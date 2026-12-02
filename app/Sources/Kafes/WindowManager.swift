@@ -1,0 +1,273 @@
+import AppKit
+import Carbon.HIToolbox
+import CKafes
+
+/// Keeps one Mac window per remote window and keeps focus, order and size in step with the server.
+final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
+    let session: RemoteSession
+    let geometry: DesktopGeometry
+    private(set) var cursor = NSCursor.arrow
+    private(set) var usesInputMethod = false
+
+    private var windows: [UInt32: RemoteWindow] = [:]
+    /// The window the server last reported, or was last asked to make, active.
+    private var serverActive: UInt32?
+    /// Whether the server was told that no window is active, when the app went to the background.
+    private var deactivated = false
+    private var observers: [NSObjectProtocol] = []
+
+    init(session: RemoteSession, geometry: DesktopGeometry) {
+        self.session = session
+        self.geometry = geometry
+        super.init()
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.applicationDidResignActive() })
+        observers.append(center.addObserver(
+            forName: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.readInputSource() })
+        readInputSource()
+    }
+
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    /// The remote window that has the keyboard, if any.
+    var keyWindow: RemoteWindow? {
+        NSApp.keyWindow as? RemoteWindow
+    }
+
+    var remoteWindows: [RemoteWindow] {
+        Array(windows.values)
+    }
+
+    // MARK: Session events
+
+    /// Applies an event that concerns windows; other events are left to the caller.
+    func handle(_ event: SessionEvent) {
+        switch event {
+        case let .windowUpserted(info):
+            windowUpserted(info)
+        case let .windowDeleted(id):
+            windowDeleted(id)
+        case let .windowPixels(id, contentWidth, contentHeight, region, bgra):
+            windowPixels(id: id, contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: bgra)
+        case let .activeWindow(id):
+            activeWindowChanged(id)
+        case let .zOrder(ids):
+            zOrderChanged(ids)
+        case let .cursor(cursor):
+            cursorChanged(cursor)
+        case .connected, .reconnecting, .ended, .failed, .launchResult:
+            break
+        }
+    }
+
+    private func windowUpserted(_ info: RemoteWindowInfo) {
+        let window: RemoteWindow
+        if let existing = windows[info.id] {
+            window = existing
+            window.info = info
+        } else {
+            window = RemoteWindow(info: info, target: self)
+            window.delegate = self
+            windows[info.id] = window
+        }
+        if window.title != info.title {
+            window.title = info.title
+            if !info.isTransient {
+                NSApp.changeWindowsItem(window, title: info.title.isEmpty ? "Kafes" : info.title, filename: false)
+            }
+        }
+
+        guard let visible = info.visible else {
+            if info.showState == RemoteWindowInfo.showMinimized, !info.isTransient {
+                if window.isVisible, !window.isMiniaturized {
+                    window.miniaturize(nil)
+                }
+            } else {
+                window.orderOut(nil)
+            }
+            return
+        }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        // While the user drags an edge, the Mac window leads and the server follows.
+        if !window.inLiveResize {
+            window.setFrame(geometry.screenRect(for: visible), display: true)
+        }
+        window.remoteView.setContentOrigin(CGPoint(
+            x: CGFloat(info.frame.x - visible.x) / geometry.scale,
+            y: CGFloat(info.frame.y - visible.y) / geometry.scale
+        ))
+        if window.hasPixels, !window.isVisible {
+            show(window)
+        }
+    }
+
+    private func windowDeleted(_ id: UInt32) {
+        guard let window = windows.removeValue(forKey: id) else { return }
+        if serverActive == id {
+            serverActive = nil
+        }
+        window.delegate = nil
+        window.close()
+    }
+
+    private func windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
+        guard let window = windows[id] else { return }
+        window.remoteView.paint(contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: bgra)
+        if !window.hasPixels {
+            window.hasPixels = true
+            if window.info.visible != nil, !window.isMiniaturized {
+                show(window)
+            }
+        }
+    }
+
+    private func activeWindowChanged(_ id: UInt32?) {
+        serverActive = id
+        guard let id, let window = windows[id], window.isVisible, window.canBecomeKey else { return }
+        if NSApp.isActive, !window.isKeyWindow {
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Restacks the Mac windows to match the server, which decides where a click lands.
+    private func zOrderChanged(_ ids: [UInt32]) {
+        let wanted = ids.compactMap { windows[$0] }.filter { $0.isVisible && !$0.info.isTransient }
+        let current = NSApp.orderedWindows.compactMap { $0 as? RemoteWindow }.filter { wanted.contains($0) }
+        guard wanted.count > 1, wanted != current else { return }
+        for (above, below) in zip(wanted, wanted.dropFirst()) {
+            below.order(.below, relativeTo: above.windowNumber)
+        }
+    }
+
+    private func cursorChanged(_ remote: RemoteCursor) {
+        switch remote {
+        case .standard:
+            cursor = .arrow
+        case .hidden:
+            cursor = NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
+        case let .bitmap(width, height, hotspotX, hotspotY, rgba):
+            guard let image = Self.image(width: width, height: height, rgba: rgba, scale: geometry.scale) else {
+                return
+            }
+            cursor = NSCursor(
+                image: image,
+                hotSpot: NSPoint(x: CGFloat(hotspotX) / geometry.scale, y: CGFloat(hotspotY) / geometry.scale)
+            )
+        }
+        let pointer = NSEvent.mouseLocation
+        if NSApp.isActive, windows.values.contains(where: { $0.isVisible && $0.frame.contains(pointer) }) {
+            cursor.set()
+        }
+    }
+
+    func closeAll() {
+        for window in windows.values {
+            window.delegate = nil
+            window.close()
+        }
+        windows.removeAll()
+        serverActive = nil
+    }
+
+    // MARK: Mac to server
+
+    private func show(_ window: RemoteWindow) {
+        if window.canBecomeKey, NSApp.isActive, serverActive == window.info.id || keyWindow == nil {
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            window.orderFront(nil)
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? RemoteWindow else { return }
+        if serverActive != window.info.id || deactivated {
+            deactivated = false
+            serverActive = window.info.id
+            session.activateWindow(window.info.id, active: true)
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        releaseKeys()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        // Restored from the Dock: the server still has the window minimized.
+        guard let window = notification.object as? RemoteWindow, window.info.visible == nil else { return }
+        session.restoreWindow(window.info.id)
+        session.activateWindow(window.info.id, active: true)
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard let window = notification.object as? RemoteWindow, let visible = window.info.visible else { return }
+        // The user sized the visible part; the server sizes the whole window, whose
+        // invisible borders extend past it by the same amounts as before.
+        let frame = window.info.frame
+        let target = geometry.desktopRect(for: window.frame)
+        let left = visible.x - frame.x
+        let top = visible.y - frame.y
+        let extraWidth = Int64(frame.width) - Int64(visible.width)
+        let extraHeight = Int64(frame.height) - Int64(visible.height)
+        session.moveWindow(window.info.id, frame: KafesRect(
+            x: target.x - left,
+            y: target.y - top,
+            width: UInt32(max(Int64(target.width) + extraWidth, 1)),
+            height: UInt32(max(Int64(target.height) + extraHeight, 1))
+        ))
+    }
+
+    private func applicationDidResignActive() {
+        releaseKeys()
+        if let serverActive {
+            session.activateWindow(serverActive, active: false)
+            deactivated = true
+        }
+    }
+
+    private func releaseKeys() {
+        session.releaseAll()
+        windows.values.forEach { $0.remoteView.keysWereReleased() }
+    }
+
+    private func readInputSource() {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let property = TISGetInputSourceProperty(source, kTISPropertyInputSourceType)
+        else {
+            usesInputMethod = false
+            return
+        }
+        let type = Unmanaged<CFString>.fromOpaque(property).takeUnretainedValue()
+        usesInputMethod = type != kTISTypeKeyboardLayout
+    }
+
+    /// An image from straight-alpha RGBA rows, `scale` pixels per point.
+    private static func image(width: Int, height: Int, rgba: Data, scale: CGFloat) -> NSImage? {
+        guard width > 0, height > 0, rgba.count >= width * height * 4,
+              let provider = CGDataProvider(data: rgba as CFData),
+              let image = CGImage(
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: width * 4,
+                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              )
+        else {
+            return nil
+        }
+        return NSImage(cgImage: image, size: NSSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale))
+    }
+}

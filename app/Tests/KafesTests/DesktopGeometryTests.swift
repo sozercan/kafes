@@ -1,0 +1,79 @@
+import CKafes
+import XCTest
+
+@testable import Kafes
+
+final class DesktopGeometryTests: XCTestCase {
+    /// A Retina display to the right of, and lower than, the primary display.
+    private let geometry = DesktopGeometry(
+        screenFrame: CGRect(x: 1000, y: -200, width: 1512, height: 982),
+        scale: 2
+    )
+
+    func testDesktopIsTheDisplayAtBackingResolution() {
+        XCTAssertEqual(geometry.pixelSize.width, 3024)
+        XCTAssertEqual(geometry.pixelSize.height, 1964)
+        XCTAssertEqual(geometry.scalePercent, 200)
+    }
+
+    func testDesktopWidthIsEvenAndCapped() {
+        let odd = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1367, height: 768), scale: 1)
+        XCTAssertEqual(odd.pixelSize.width, 1366)
+        let huge = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 6000, height: 3000), scale: 2)
+        XCTAssertEqual(huge.pixelSize.width, 8192)
+        XCTAssertEqual(huge.pixelSize.height, 6000)
+    }
+
+    func testDesktopRectMapsToScreenPointsWithTheOriginAtTheTop() {
+        let rect = geometry.screenRect(for: KafesRect(x: 200, y: 100, width: 1280, height: 840))
+        // 100 px from the top is 50 points below the display's top edge at y = 782.
+        XCTAssertEqual(rect, CGRect(x: 1100, y: 782 - 50 - 420, width: 640, height: 420))
+    }
+
+    func testScreenRectRoundTrips() {
+        let desktop = KafesRect(x: 200, y: 100, width: 1280, height: 840)
+        let back = geometry.desktopRect(for: geometry.screenRect(for: desktop))
+        XCTAssertEqual([back.x, back.y], [desktop.x, desktop.y])
+        XCTAssertEqual([back.width, back.height], [desktop.width, desktop.height])
+    }
+
+    func testPointerMapsToDesktopPixelsAndClampsOutside() {
+        let inside = geometry.desktopPoint(for: CGPoint(x: 1100.5, y: 782 - 50))
+        XCTAssertEqual(inside.x, 201)
+        XCTAssertEqual(inside.y, 100)
+        let outside = geometry.desktopPoint(for: CGPoint(x: 0, y: 5000))
+        XCTAssertEqual(outside.x, 0)
+        XCTAssertEqual(outside.y, 0)
+        let beyond = geometry.desktopPoint(for: CGPoint(x: 9000, y: -9000))
+        XCTAssertEqual(beyond.x, 3023)
+        XCTAssertEqual(beyond.y, 1963)
+    }
+
+    func testWorkAreaIsClippedToTheDisplay() {
+        // The visible frame without a 25 point menu bar and a 70 point Dock.
+        let visible = CGRect(x: 1000, y: -200 + 70, width: 1512, height: 982 - 70 - 25)
+        let workArea = geometry.desktopRect(for: visible)
+        XCTAssertEqual([workArea.x, workArea.y], [0, 50])
+        XCTAssertEqual([workArea.width, workArea.height], [3024, 1774])
+    }
+}
+
+final class WindowSurfaceTests: XCTestCase {
+    func testRegionIsWrittenAtItsOffset() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 4, height: 3))
+        let bgra = Data([0x33, 0x22, 0x11, 0xFF, 0x66, 0x55, 0x44, 0xFF])
+        XCTAssertTrue(surface.write(region: KafesRect(x: 2, y: 1, width: 2, height: 1), bgra: bgra))
+        XCTAssertEqual(surface.pixel(x: 2, y: 1), 0x112233)
+        XCTAssertEqual(surface.pixel(x: 3, y: 1), 0x445566)
+        XCTAssertEqual(surface.pixel(x: 1, y: 1), 0)
+    }
+
+    func testRegionOutsideTheSurfaceOrShortDataIsRejected() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 4, height: 3))
+        let pixel = Data([1, 2, 3, 0xFF])
+        XCTAssertFalse(surface.write(region: KafesRect(x: 4, y: 0, width: 1, height: 1), bgra: pixel))
+        XCTAssertFalse(surface.write(region: KafesRect(x: -1, y: 0, width: 1, height: 1), bgra: pixel))
+        XCTAssertFalse(surface.write(region: KafesRect(x: 0, y: 0, width: 2, height: 1), bgra: pixel))
+        XCTAssertNil(WindowSurface(width: 0, height: 10))
+    }
+}

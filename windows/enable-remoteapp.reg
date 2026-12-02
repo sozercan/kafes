@@ -1,0 +1,12 @@
+Windows Registry Editor Version 5.00
+
+; Lets a Remote Desktop client start any program as a RemoteApp, which is how Kafes
+; shows this PC's apps as Mac windows. Import as administrator, then sign out or restart.
+; Remote Desktop itself must also be on: Settings > System > Remote Desktop.
+; setup.ps1 does both; this file is for people who prefer to see every change.
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList]
+"fDisabledAllowList"=dword:00000001
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services]
+"fAllowUnlistedRemotePrograms"=dword:00000001

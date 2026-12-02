@@ -1,0 +1,25 @@
+[package]
+name = "kafes-mockhost"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "A fake Windows host for developing and testing Kafes without a Windows machine"
+
+[dependencies]
+ironrdp-server.workspace = true
+ironrdp-acceptor.workspace = true
+ironrdp-svc.workspace = true
+ironrdp-core.workspace = true
+ironrdp-pdu.workspace = true
+ironrdp-rail.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+async-trait = "0.1"
+bytes = "1"
+rcgen = "0.14"
+tokio-rustls = { version = "0.26", default-features = false }
+
+[dev-dependencies]
+kafes-core = { path = "../kafes-core" }

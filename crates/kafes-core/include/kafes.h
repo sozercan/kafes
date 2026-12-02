@@ -1,0 +1,191 @@
+/*
+ * Kafes session core: the interface between the Rust RDP core and the macOS app.
+ *
+ * Threading: call every function on the main thread. Callbacks run on the session's own
+ * thread; pointers passed to a callback are only valid until it returns. No callback
+ * runs after kafes_session_free returns, so a callback must not block on the main thread.
+ *
+ * Coordinates are desktop pixels: (0, 0) is the top-left corner of the session desktop,
+ * which the app sizes to the Mac display at its backing resolution.
+ */
+#ifndef KAFES_H
+#define KAFES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct KafesSession KafesSession;
+
+typedef struct {
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+} KafesRect;
+
+typedef struct {
+    /* "host" or "host:port". */
+    const char *host;
+    const char *username;
+    const char *password;
+    /* May be NULL. */
+    const char *domain;
+    uint16_t desktop_width;
+    uint16_t desktop_height;
+    /* Windows display scaling in percent: 100 to 500. */
+    uint32_t scale_percent;
+    /* The part of the desktop maximized windows may cover. */
+    KafesRect work_area;
+    /* Send the Command keys as Ctrl (true) or as the Windows key (false). */
+    bool command_as_control;
+    /* Share the clipboard with the Mac pasteboard. */
+    bool share_clipboard;
+    /* Connect without Network Level Authentication. Only for the mock host. */
+    bool insecure;
+} KafesConfig;
+
+/* A program to start. Strings other than `program` may be NULL. */
+typedef struct {
+    /* A path on the server, a published alias such as "||notepad", or an app user model ID. */
+    const char *program;
+    const char *arguments;
+    const char *working_directory;
+    bool is_app_user_model_id;
+} KafesLaunch;
+
+enum {
+    KAFES_STATE_CONNECTED = 1,
+    KAFES_STATE_RECONNECTING = 2,
+    /* The session ended normally. */
+    KAFES_STATE_ENDED = 3,
+    /* The connection could not be made or was lost. */
+    KAFES_STATE_FAILED = 4,
+};
+
+/* Values of KafesWindow.show_state. */
+enum {
+    KAFES_SHOW_HIDDEN = 0,
+    KAFES_SHOW_MINIMIZED = 2,
+    KAFES_SHOW_MAXIMIZED = 3,
+    KAFES_SHOW_NORMAL = 5,
+};
+
+typedef struct {
+    uint32_t id;
+    /* 0 when the window has no owner. */
+    uint32_t owner_id;
+    /* Win32 WS_* and WS_EX_* bits. */
+    uint32_t style;
+    uint32_t extended_style;
+    uint32_t show_state;
+    /* UTF-8. */
+    const char *title;
+    /* The whole window, invisible resize borders included. Pixel content starts here. */
+    KafesRect frame;
+    /* The part to show, clipped to the desktop. Only meaningful when is_visible. */
+    KafesRect visible;
+    bool is_visible;
+} KafesWindow;
+
+enum {
+    KAFES_CURSOR_DEFAULT = 0,
+    KAFES_CURSOR_HIDDEN = 1,
+    KAFES_CURSOR_BITMAP = 2,
+};
+
+typedef struct {
+    uint32_t kind;
+    uint16_t width;
+    uint16_t height;
+    uint16_t hotspot_x;
+    uint16_t hotspot_y;
+    /* RGBA8888 rows, top-down; NULL unless kind is KAFES_CURSOR_BITMAP. */
+    const uint8_t *rgba;
+    size_t rgba_len;
+} KafesCursor;
+
+typedef struct {
+    void *context;
+    void (*state)(void *context, uint32_t state, const char *message);
+    void (*window_upserted)(void *context, const KafesWindow *window);
+    void (*window_deleted)(void *context, uint32_t window_id);
+    /*
+     * New pixels for `region` of a window's content. The content is content_width by
+     * content_height and starts at the window frame's top-left corner; `region` is
+     * relative to it. `bgra` holds region.width * region.height BGRA8888 pixels,
+     * row-major, top-down.
+     */
+    void (*window_pixels)(void *context, uint32_t window_id, uint32_t content_width, uint32_t content_height,
+                          KafesRect region, const uint8_t *bgra, size_t bgra_len);
+    /* RGBA8888 rows, top-down, not premultiplied. */
+    void (*window_icon)(void *context, uint32_t window_id, bool big, uint32_t width, uint32_t height,
+                        const uint8_t *rgba, size_t rgba_len);
+    /* window_id is 0 when no RemoteApp window is active on the server. */
+    void (*active_window)(void *context, uint32_t window_id);
+    /* The server's window order, topmost first. */
+    void (*z_order)(void *context, const uint32_t *window_ids, size_t count);
+    void (*cursor)(void *context, const KafesCursor *cursor);
+    void (*application_id)(void *context, uint32_t window_id, const char *application_id);
+    void (*launch_result)(void *context, const char *program, bool ok, const char *detail);
+} KafesCallbacks;
+
+/* Values of the `command` argument of kafes_window_command (Win32 SC_* values). */
+enum {
+    KAFES_COMMAND_MINIMIZE = 0xF020,
+    KAFES_COMMAND_MAXIMIZE = 0xF030,
+    KAFES_COMMAND_CLOSE = 0xF060,
+    KAFES_COMMAND_RESTORE = 0xF120,
+};
+
+/*
+ * Starts connecting and returns the session, or NULL when the settings are invalid; the
+ * reason is then written to `error` (NUL-terminated, truncated to error_len). `launch`
+ * may be NULL. The strings are copied.
+ */
+KafesSession *kafes_session_new(const KafesConfig *config, const KafesLaunch *launch,
+                                const KafesCallbacks *callbacks, char *error, size_t error_len);
+
+/* Ends the session and waits for its thread. Safe to call with NULL. */
+void kafes_session_free(KafesSession *session);
+
+/* Starts another program in the session. Returns false when it could not be queued. */
+bool kafes_session_launch(KafesSession *session, const KafesLaunch *launch);
+
+void kafes_mouse_move(KafesSession *session, uint16_t x, uint16_t y);
+/* Buttons: 0 left, 1 middle, 2 right, 3 back, 4 forward. */
+void kafes_mouse_button(KafesSession *session, uint16_t x, uint16_t y, uint8_t button, bool pressed);
+/* 120 units are one wheel notch; positive is up or right. */
+void kafes_mouse_wheel(KafesSession *session, bool vertical, int16_t units);
+
+/* Presses or releases a key by its macOS virtual key code (kVK_*). */
+void kafes_key(KafesSession *session, uint16_t mac_key_code, bool pressed);
+/* Types UTF-8 text composed on the Mac, such as input method output. */
+void kafes_text(KafesSession *session, const char *utf8);
+/* Releases every key and button the server still thinks is held. */
+void kafes_release_all(KafesSession *session);
+
+void kafes_window_activate(KafesSession *session, uint32_t window_id, bool active);
+void kafes_window_command(KafesSession *session, uint32_t window_id, uint32_t command);
+/*
+ * Asks the server to move and resize a window to `frame` (the whole window, as in
+ * KafesWindow.frame). The server answers with the frame it applied.
+ */
+void kafes_window_move(KafesSession *session, uint32_t window_id, KafesRect frame);
+void kafes_set_work_area(KafesSession *session, KafesRect work_area);
+
+/* Exchanges clipboard changes with the Mac pasteboard. Call a few times a second. */
+void kafes_poll_clipboard(KafesSession *session);
+
+/* Sends log lines at `level` ("error", "warn", "info", "debug", "trace") to stderr. Call once. */
+void kafes_init_logging(const char *level);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* KAFES_H */

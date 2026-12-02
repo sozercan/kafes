@@ -1,0 +1,27 @@
+[package]
+name = "kafes-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "RDP RemoteApp session core for Kafes, with a C interface for the macOS app"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+ironrdp = { workspace = true, features = [
+    "client",
+    "connector",
+    "session",
+    "input",
+    "pdu",
+    "cliprdr",
+    "rustls",
+    "client-clipboard",
+] }
+ironrdp-rail.workspace = true
+ironrdp-cliprdr-native.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

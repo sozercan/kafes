@@ -1,0 +1,416 @@
+import AppKit
+import CKafes
+
+/// What a remote window's view needs from its owner.
+protocol RemoteInputTarget: AnyObject {
+    var session: RemoteSession { get }
+    var geometry: DesktopGeometry { get }
+    var cursor: NSCursor { get }
+    /// Whether the selected keyboard input source composes text (an input method).
+    var usesInputMethod: Bool { get }
+}
+
+/// One remote window: a borderless Mac window showing the window's pixels.
+final class RemoteWindow: NSWindow {
+    var info: RemoteWindowInfo
+    let remoteView: RemoteContentView
+    /// Whether any pixels arrived yet; the window stays off screen until then.
+    var hasPixels = false
+
+    init(info: RemoteWindowInfo, target: RemoteInputTarget) {
+        self.info = info
+        remoteView = RemoteContentView(target: target)
+        let style: NSWindow.StyleMask = info.isTransient ? [.borderless] : [.borderless, .miniaturizable, .resizable]
+        super.init(contentRect: .zero, styleMask: style, backing: .buffered, defer: true)
+        isReleasedWhenClosed = false
+        isOpaque = true
+        backgroundColor = .black
+        hasShadow = true
+        animationBehavior = .none
+        acceptsMouseMovedEvents = true
+        isRestorable = false
+        tabbingMode = .disallowed
+        collectionBehavior = info.isTransient ? [.transient, .ignoresCycle] : [.managed]
+        level = info.isTransient ? .popUpMenu : .normal
+        contentView = remoteView
+        initialFirstResponder = remoteView
+    }
+
+    override var canBecomeKey: Bool {
+        !info.isTransient
+    }
+
+    override var canBecomeMain: Bool {
+        !info.isTransient
+    }
+
+    /// The server places windows; AppKit must not pull them out from under the menu bar.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
+/// Draws a surface scaled to the view, repainting only the parts that changed.
+private final class SurfaceView: NSView {
+    var surface: WindowSurface? {
+        didSet { needsDisplay = true }
+    }
+
+    override var isOpaque: Bool {
+        true
+    }
+
+    /// Marks `region` of the surface, in its pixels from the top-left corner, as changed.
+    func surfaceChanged(in region: KafesRect) {
+        guard let surface, surface.width > 0, surface.height > 0 else { return }
+        let (scaleX, scaleY) = (bounds.width / CGFloat(surface.width), bounds.height / CGFloat(surface.height))
+        let changed = CGRect(
+            x: CGFloat(region.x) * scaleX,
+            y: bounds.height - CGFloat(Int(region.y) + Int(region.height)) * scaleY,
+            width: CGFloat(region.width) * scaleX,
+            height: CGFloat(region.height) * scaleY
+        )
+        setNeedsDisplay(changed.insetBy(dx: -1, dy: -1))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        guard let image = surface?.makeImage() else {
+            context.setFillColor(.black)
+            context.fill(dirtyRect)
+            return
+        }
+        // Surface pixels map one to one onto screen pixels; there is nothing to smooth.
+        context.interpolationQuality = .none
+        context.draw(image, in: bounds)
+    }
+
+    /// Mouse events belong to the window's content view.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
+/// Shows a remote window's pixels and turns Mac input into session input.
+final class RemoteContentView: NSView {
+    /// The window manager; gone once the session ended, after which input is dropped.
+    private weak var target: RemoteInputTarget?
+    private let surfaceView = SurfaceView()
+    private let compositionLabel = NSTextField(labelWithString: "")
+    private(set) var surface: WindowSurface?
+    /// Where the content's top-left corner sits relative to the view's, in points.
+    private var contentOrigin = CGPoint.zero
+    /// Keys whose press went out as a scancode, so their release does too.
+    private var pressedKeys = Set<UInt16>()
+    private var markedText = ""
+    private var eventBeingInterpreted: NSEvent?
+    private var scrollRemainder = CGPoint.zero
+
+    init(target: RemoteInputTarget) {
+        self.target = target
+        super.init(frame: .zero)
+        addSubview(surfaceView)
+
+        compositionLabel.isHidden = true
+        compositionLabel.drawsBackground = true
+        compositionLabel.backgroundColor = .textBackgroundColor
+        compositionLabel.textColor = .textColor
+        compositionLabel.font = .systemFont(ofSize: 14)
+        addSubview(compositionLabel)
+
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.activeAlways, .inVisibleRect, .mouseMoved, .cursorUpdate],
+            owner: self
+        ))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("not used")
+    }
+
+    override var isFlipped: Bool {
+        true
+    }
+
+    override var isOpaque: Bool {
+        true
+    }
+
+    /// Black wherever the surface does not reach, such as while an edge is being dragged.
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.setFill()
+        dirtyRect.fill()
+    }
+
+    override var acceptsFirstResponder: Bool {
+        true
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    // MARK: Pixels
+
+    /// Stores new pixels for `region` of content that is `contentWidth` by `contentHeight`.
+    func paint(contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
+        if surface?.width != contentWidth || surface?.height != contentHeight {
+            surface = WindowSurface(width: contentWidth, height: contentHeight)
+            surfaceView.surface = surface
+            layoutSurface()
+        }
+        if surface?.write(region: region, bgra: bgra) == true {
+            surfaceView.surfaceChanged(in: region)
+        }
+    }
+
+    /// Places the content so that the visible part of the window fills the view.
+    func setContentOrigin(_ origin: CGPoint) {
+        contentOrigin = origin
+        layoutSurface()
+    }
+
+    private func layoutSurface() {
+        guard let surface, let scale = target?.geometry.scale else { return }
+        surfaceView.frame = CGRect(
+            x: contentOrigin.x,
+            y: contentOrigin.y,
+            width: CGFloat(surface.width) / scale,
+            height: CGFloat(surface.height) / scale
+        )
+    }
+
+    // MARK: Mouse
+
+    private func button(_ button: UInt8, pressed: Bool) {
+        guard let target else { return }
+        let position = target.geometry.desktopPoint(for: NSEvent.mouseLocation)
+        target.session.mouseButton(x: position.x, y: position.y, button: button, pressed: pressed)
+    }
+
+    private func pointerMoved() {
+        guard let target else { return }
+        let position = target.geometry.desktopPoint(for: NSEvent.mouseLocation)
+        target.session.mouseMove(x: position.x, y: position.y)
+    }
+
+    /// Mac button numbers 2, 3 and 4 are middle, back and forward.
+    private func otherButton(_ event: NSEvent) -> UInt8? {
+        switch event.buttonNumber {
+        case 2: return 1
+        case 3: return 3
+        case 4: return 4
+        default: return nil
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        button(0, pressed: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        button(0, pressed: false)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        button(2, pressed: true)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        button(2, pressed: false)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        if let number = otherButton(event) {
+            button(number, pressed: true)
+        }
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        if let number = otherButton(event) {
+            button(number, pressed: false)
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        target?.cursor.set()
+        pointerMoved()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        pointerMoved()
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        pointerMoved()
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        pointerMoved()
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        target?.cursor.set()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        // 120 units are one wheel notch. A trackpad reports points; a wheel reports lines.
+        let unitsPerStep: CGFloat = event.hasPreciseScrollingDeltas ? 4 : 120
+        scrollRemainder.x += -event.scrollingDeltaX * unitsPerStep
+        scrollRemainder.y += event.scrollingDeltaY * unitsPerStep
+        // One wheel event carries at most 255 units.
+        let horizontal = max(-255, min(255, scrollRemainder.x.rounded(.towardZero)))
+        let vertical = max(-255, min(255, scrollRemainder.y.rounded(.towardZero)))
+        scrollRemainder.x -= horizontal
+        scrollRemainder.y -= vertical
+        if vertical != 0 {
+            target?.session.mouseWheel(vertical: true, units: Int16(vertical))
+        }
+        if horizontal != 0 {
+            target?.session.mouseWheel(vertical: false, units: Int16(horizontal))
+        }
+        if event.phase == .ended || event.momentumPhase == .ended {
+            scrollRemainder = .zero
+        }
+    }
+
+    // MARK: Keyboard
+
+    /// Command shortcuts go to Windows, as Ctrl shortcuts by default, before the Mac menus
+    /// see them. A few stay with the Mac: Quit, Hide, Minimize and window cycling.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.modifierFlags.contains(.command), window?.isKeyWindow == true else {
+            return false
+        }
+        let keptByTheMac: Set<UInt16> = [0x0C, 0x04, 0x2E, 0x32] // Q, H, M, `
+        if keptByTheMac.contains(event.keyCode) {
+            return false
+        }
+        keyDown(with: event)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let command = event.modifierFlags.contains(.command)
+        if target?.usesInputMethod == true, !command, !pressedKeys.contains(event.keyCode) {
+            eventBeingInterpreted = event
+            defer { eventBeingInterpreted = nil }
+            if inputContext?.handleEvent(event) == true {
+                return
+            }
+        }
+        target?.session.key(macKeyCode: event.keyCode, pressed: true)
+        if command {
+            // AppKit does not deliver key-up events while Command is held.
+            target?.session.key(macKeyCode: event.keyCode, pressed: false)
+        } else {
+            pressedKeys.insert(event.keyCode)
+        }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if pressedKeys.remove(event.keyCode) != nil {
+            target?.session.key(macKeyCode: event.keyCode, pressed: false)
+        }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        // The device-dependent flag bits tell the left and right modifier keys apart.
+        let deviceBit: UInt
+        switch event.keyCode {
+        case 0x3B: deviceBit = 0x0001 // Left Control
+        case 0x38: deviceBit = 0x0002 // Left Shift
+        case 0x3C: deviceBit = 0x0004 // Right Shift
+        case 0x37: deviceBit = 0x0008 // Left Command
+        case 0x36: deviceBit = 0x0010 // Right Command
+        case 0x3A: deviceBit = 0x0020 // Left Option
+        case 0x3D: deviceBit = 0x0040 // Right Option
+        case 0x3E: deviceBit = 0x2000 // Right Control
+        case 0x39:
+            // Caps Lock reports each toggle once; Windows toggles on a full key press.
+            target?.session.key(macKeyCode: event.keyCode, pressed: true)
+            target?.session.key(macKeyCode: event.keyCode, pressed: false)
+            return
+        default:
+            return
+        }
+        target?.session.key(macKeyCode: event.keyCode, pressed: event.modifierFlags.rawValue & deviceBit != 0)
+    }
+
+    /// Forgets held keys after the session released them all.
+    func keysWereReleased() {
+        pressedKeys.removeAll()
+        if !markedText.isEmpty {
+            inputContext?.discardMarkedText()
+            setComposition("")
+        }
+    }
+
+    private func setComposition(_ text: String) {
+        markedText = text
+        compositionLabel.stringValue = text
+        compositionLabel.isHidden = text.isEmpty
+        compositionLabel.sizeToFit()
+        compositionLabel.setFrameOrigin(CGPoint(x: 8, y: bounds.height - compositionLabel.frame.height - 8))
+    }
+}
+
+// Text composed by a Mac input method is typed into Windows as Unicode characters. The
+// text being composed is shown in a label at the bottom of the window, because the Mac
+// cannot know where the Windows caret is.
+extension RemoteContentView: NSTextInputClient {
+    private func plainText(_ string: Any) -> String {
+        (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+    }
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        setComposition("")
+        target?.session.text(plainText(string))
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        setComposition(plainText(string))
+    }
+
+    func unmarkText() {
+        setComposition("")
+    }
+
+    func hasMarkedText() -> Bool {
+        !markedText.isEmpty
+    }
+
+    func markedRange() -> NSRange {
+        markedText.isEmpty ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: markedText.utf16.count)
+    }
+
+    func selectedRange() -> NSRange {
+        NSRange(location: markedText.utf16.count, length: 0)
+    }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        nil
+    }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+        []
+    }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let window else { return .zero }
+        return window.convertToScreen(convert(compositionLabel.frame, to: nil))
+    }
+
+    func characterIndex(for point: NSPoint) -> Int {
+        NSNotFound
+    }
+
+    /// The input method did not use the key, such as Return or an arrow: send it as a key.
+    override func doCommand(by selector: Selector) {
+        guard let event = eventBeingInterpreted else { return }
+        target?.session.key(macKeyCode: event.keyCode, pressed: true)
+        pressedKeys.insert(event.keyCode)
+    }
+}

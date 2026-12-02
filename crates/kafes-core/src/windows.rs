@@ -1,0 +1,634 @@
+//! The local model of the server's RemoteApp windows.
+//!
+//! The server describes its windows with incremental window orders ([MS-RDPERP] 2.2.1.3).
+//! This module merges them into one state per window and reports what changed. It has no
+//! I/O and no platform code, so it is tested on its own.
+//!
+//! [MS-RDPERP]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdperp
+
+use std::collections::BTreeMap;
+
+use ironrdp::pdu::window::{
+    DesktopOrder, IconInfo, IconSource, MonitoredDesktop, ShowState, WindowIcon, WindowOrder,
+    WindowOrderBody, WindowState, WindowingOrder,
+};
+
+/// Upper bound on windows kept for one session, so a server cannot grow the model without limit.
+pub const MAX_WINDOWS: usize = 512;
+
+/// Upper bound on the decoded bytes of icons kept for Cached Icon orders.
+const MAX_CACHED_ICON_BYTES: usize = 32 * 1024 * 1024;
+
+/// A rectangle in pixels: `x`/`y` may be negative, `width`/`height` are never negative.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Rect {
+    pub fn right(&self) -> i64 {
+        i64::from(self.x) + i64::from(self.width)
+    }
+
+    pub fn bottom(&self) -> i64 {
+        i64::from(self.y) + i64::from(self.height)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// The overlap of two rectangles, or `None` when they do not overlap.
+    pub fn intersect(&self, other: &Rect) -> Option<Rect> {
+        let left = self.x.max(other.x);
+        let top = self.y.max(other.y);
+        let right = self.right().min(other.right());
+        let bottom = self.bottom().min(other.bottom());
+        if right <= i64::from(left) || bottom <= i64::from(top) {
+            return None;
+        }
+        Some(Rect {
+            x: left,
+            y: top,
+            width: u32::try_from(right - i64::from(left)).ok()?,
+            height: u32::try_from(bottom - i64::from(top)).ok()?,
+        })
+    }
+}
+
+/// One server window, merged from every order received for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    pub id: u32,
+    pub owner_id: Option<u32>,
+    pub style: u32,
+    pub extended_style: u32,
+    pub show_state: ShowState,
+    pub title: String,
+    /// The whole window in desktop pixels, invisible resize borders included.
+    pub frame: Rect,
+    /// The visible region as the server last described it: its offset on the desktop and
+    /// rectangles relative to that offset. `None` until the server sends one.
+    visible_offset: (i32, i32),
+    visibility_rects: Option<Vec<Rect>>,
+}
+
+impl Window {
+    fn new(id: u32) -> Self {
+        Self {
+            id,
+            owner_id: None,
+            style: 0,
+            extended_style: 0,
+            show_state: ShowState::Show,
+            title: String::new(),
+            frame: Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            visible_offset: (0, 0),
+            visibility_rects: None,
+        }
+    }
+
+    fn apply(&mut self, state: &WindowState) {
+        if let Some(owner) = state.owner_window_id {
+            self.owner_id = (owner != 0).then_some(owner);
+        }
+        if let Some(style) = state.style {
+            self.style = style.style;
+            self.extended_style = style.extended_style;
+        }
+        if let Some(show_state) = state.show_state {
+            self.show_state = show_state;
+        }
+        if let Some(title) = &state.title {
+            self.title.clone_from(title);
+        }
+        if let Some(offset) = state.window_offset {
+            self.frame.x = offset.x;
+            self.frame.y = offset.y;
+        }
+        if let Some(size) = state.window_size {
+            self.frame.width = size.width.max(1);
+            self.frame.height = size.height.max(1);
+        }
+        if let Some(offset) = state.visible_offset {
+            self.visible_offset = (offset.x, offset.y);
+        }
+        if let Some(rects) = &state.visibility_rects {
+            self.visibility_rects = Some(
+                rects
+                    .iter()
+                    .map(|rect| Rect {
+                        x: i32::from(rect.left),
+                        y: i32::from(rect.top),
+                        width: u32::from(rect.right.saturating_sub(rect.left)),
+                        height: u32::from(rect.bottom.saturating_sub(rect.top)),
+                    })
+                    .collect(),
+            );
+        }
+    }
+
+    /// The part of the window to show, in desktop pixels and clipped to `desktop`.
+    ///
+    /// It is the bounding box of the server's visibility rectangles, which leaves out the
+    /// invisible resize borders Windows 10 and 11 keep around a window. A window the
+    /// server sent no visibility for is shown whole. `None` means nothing is visible.
+    pub fn visible_frame(&self, desktop: &Rect) -> Option<Rect> {
+        if self.show_state == ShowState::Hide || self.show_state == ShowState::Minimized {
+            return None;
+        }
+        let bounds = match &self.visibility_rects {
+            None => self.frame,
+            Some(rects) => {
+                let mut bounds: Option<(i64, i64, i64, i64)> = None;
+                for rect in rects.iter().filter(|rect| !rect.is_empty()) {
+                    let left = i64::from(rect.x) + i64::from(self.visible_offset.0);
+                    let top = i64::from(rect.y) + i64::from(self.visible_offset.1);
+                    let right = left + i64::from(rect.width);
+                    let bottom = top + i64::from(rect.height);
+                    bounds = Some(match bounds {
+                        None => (left, top, right, bottom),
+                        Some((l, t, r, b)) => {
+                            (l.min(left), t.min(top), r.max(right), b.max(bottom))
+                        }
+                    });
+                }
+                let (left, top, right, bottom) = bounds?;
+                Rect {
+                    x: i32::try_from(left).ok()?,
+                    y: i32::try_from(top).ok()?,
+                    width: u32::try_from(right - left).ok()?,
+                    height: u32::try_from(bottom - top).ok()?,
+                }
+                .intersect(&self.frame)?
+            }
+        };
+        bounds.intersect(desktop)
+    }
+}
+
+/// A decoded window icon: RGBA8888 rows, top-down, not premultiplied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Icon {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// What an applied batch of orders changed, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// The window is new or one of its fields changed.
+    Upserted(u32),
+    Deleted(u32),
+    /// The server's active window changed. `None` means no RemoteApp window is active.
+    Active(Option<u32>),
+    /// The server's window order, topmost first.
+    ZOrder(Vec<u32>),
+    Icon {
+        window_id: u32,
+        big: bool,
+        icon: Icon,
+    },
+}
+
+#[derive(Debug, Default)]
+pub struct WindowModel {
+    windows: BTreeMap<u32, Window>,
+    icon_cache: BTreeMap<(u8, u16), Icon>,
+    icon_cache_bytes: usize,
+}
+
+impl WindowModel {
+    pub fn get(&self, id: u32) -> Option<&Window> {
+        self.windows.get(&id)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Window> {
+        self.windows.values()
+    }
+
+    /// Forgets every window, reporting each as deleted.
+    pub fn clear(&mut self) -> Vec<Change> {
+        let ids: Vec<u32> = self.windows.keys().copied().collect();
+        self.windows.clear();
+        ids.into_iter().map(Change::Deleted).collect()
+    }
+
+    pub fn apply(&mut self, orders: Vec<WindowingOrder>) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for order in orders {
+            match order {
+                WindowingOrder::Window(order) => self.apply_window_order(order, &mut changes),
+                WindowingOrder::Desktop(desktop) => {
+                    if desktop.resets_windows() {
+                        changes.extend(self.clear());
+                    }
+                    if let DesktopOrder::ActivelyMonitored(desktop) = desktop {
+                        if let Some(active) = desktop.active_window_id {
+                            changes.push(Change::Active(
+                                (active != MonitoredDesktop::NO_ACTIVE_WINDOW).then_some(active),
+                            ));
+                        }
+                        if let Some(z_order) = desktop.z_order {
+                            changes.push(Change::ZOrder(z_order));
+                        }
+                    }
+                }
+                // Notification-area icons are not shown yet.
+                WindowingOrder::NotifyIcon(_) => {}
+            }
+        }
+        changes
+    }
+
+    fn apply_window_order(&mut self, order: WindowOrder, changes: &mut Vec<Change>) {
+        let id = order.window_id;
+        match order.body {
+            WindowOrderBody::Deleted => {
+                if self.windows.remove(&id).is_some() {
+                    changes.push(Change::Deleted(id));
+                }
+            }
+            WindowOrderBody::Icon(icon) => {
+                if let Some(change) = self.apply_icon(id, icon) {
+                    changes.push(change);
+                }
+            }
+            WindowOrderBody::State(state) => {
+                if !self.windows.contains_key(&id)
+                    && (!order.is_new || MAX_WINDOWS <= self.windows.len())
+                {
+                    return;
+                }
+                let window = self.windows.entry(id).or_insert_with(|| Window::new(id));
+                let before = window.clone();
+                window.apply(&state);
+                if order.is_new || *window != before {
+                    changes.push(Change::Upserted(id));
+                }
+            }
+        }
+    }
+
+    fn apply_icon(&mut self, window_id: u32, icon: WindowIcon) -> Option<Change> {
+        if icon.overlay {
+            return None;
+        }
+        let decoded = match &icon.icon {
+            IconSource::Icon(info) => {
+                let decoded = decode_icon(info)?;
+                if info.cache_entry != IconInfo::NO_CACHE_ENTRY
+                    && info.cache_id != IconInfo::NO_CACHE_ID
+                {
+                    self.cache_icon((info.cache_id, info.cache_entry), decoded.clone());
+                }
+                decoded
+            }
+            IconSource::Cached(cached) => self
+                .icon_cache
+                .get(&(cached.cache_id, cached.cache_entry))?
+                .clone(),
+        };
+        Some(Change::Icon {
+            window_id,
+            big: icon.big,
+            icon: decoded,
+        })
+    }
+
+    fn cache_icon(&mut self, key: (u8, u16), icon: Icon) {
+        let replaced = self.icon_cache.get(&key).map_or(0, |icon| icon.rgba.len());
+        let total = self.icon_cache_bytes - replaced + icon.rgba.len();
+        if MAX_CACHED_ICON_BYTES < total {
+            return;
+        }
+        self.icon_cache.insert(key, icon);
+        self.icon_cache_bytes = total;
+    }
+}
+
+/// Converts a TS_ICON_INFO ([MS-RDPERP] 2.2.1.2.3) to RGBA8888 rows, top-down.
+///
+/// Color bitmaps are bottom-up rows of 1, 4 or 8 bits per pixel (palette indexes), 16
+/// (RGB555), 24 or 32 (BGRA) bits per pixel. When the color bitmap carries no alpha, the
+/// AND mask decides transparency.
+///
+/// [MS-RDPERP]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdperp
+fn decode_icon(icon: &IconInfo) -> Option<Icon> {
+    let width = usize::from(icon.width);
+    let height = usize::from(icon.height);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let bits_per_pixel = match icon.bpp {
+        1 | 4 | 8 | 16 | 24 | 32 => usize::from(icon.bpp),
+        _ => return None,
+    };
+    let color_stride = icon.bits_color.len() / height;
+    if color_stride < (width * bits_per_pixel).div_ceil(8) {
+        return None;
+    }
+    let palette = |index: u8| -> [u8; 3] {
+        let offset = usize::from(index) * 4;
+        icon.color_table
+            .get(offset..offset + 3)
+            .map_or([0, 0, 0], |bgr| [bgr[2], bgr[1], bgr[0]])
+    };
+
+    let mut rgba = vec![0; width * height * 4];
+    for y in 0..height {
+        let source = &icon.bits_color[(height - 1 - y) * color_stride..];
+        for x in 0..width {
+            let pixel = if bits_per_pixel < 8 {
+                // Packed palette indexes, most significant bits first.
+                let bit = x * bits_per_pixel;
+                let shift = 8 - bits_per_pixel - bit % 8;
+                let index = (source[bit / 8] >> shift) & ((1 << bits_per_pixel) - 1);
+                let [r, g, b] = palette(index);
+                [r, g, b, 0xFF]
+            } else {
+                let bytes = &source[x * bits_per_pixel / 8..(x + 1) * bits_per_pixel / 8];
+                match *bytes {
+                    [index] => {
+                        let [r, g, b] = palette(index);
+                        [r, g, b, 0xFF]
+                    }
+                    [low, high] => {
+                        let value = u16::from_le_bytes([low, high]);
+                        let expand = |bits: u16| {
+                            let bits = u8::try_from(bits & 0x1F).unwrap_or(0);
+                            (bits << 3) | (bits >> 2)
+                        };
+                        [expand(value >> 10), expand(value >> 5), expand(value), 0xFF]
+                    }
+                    [b, g, r] => [r, g, b, 0xFF],
+                    [b, g, r, a] => [r, g, b, a],
+                    _ => [0, 0, 0, 0],
+                }
+            };
+            rgba[(y * width + x) * 4..(y * width + x + 1) * 4].copy_from_slice(&pixel);
+        }
+    }
+
+    let has_alpha = icon.bpp == 32 && rgba.chunks_exact(4).any(|pixel| pixel[3] != 0);
+    let mask_stride = icon.bits_mask.len() / height;
+    if !has_alpha && width.div_ceil(8) <= mask_stride {
+        for y in 0..height {
+            let mask = &icon.bits_mask[(height - 1 - y) * mask_stride..];
+            for x in 0..width {
+                let transparent = mask[x / 8] & (0x80 >> (x % 8)) != 0;
+                rgba[(y * width + x) * 4 + 3] = if transparent { 0 } else { 0xFF };
+            }
+        }
+    }
+
+    Some(Icon {
+        width: u32::from(icon.width),
+        height: u32::from(icon.height),
+        rgba,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use ironrdp::pdu::geometry::ExclusiveRectangle;
+    use ironrdp::pdu::window::{WindowPoint, WindowSize, WindowStyle};
+
+    use super::*;
+
+    const DESKTOP: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+
+    fn state_order(id: u32, is_new: bool, state: WindowState) -> WindowingOrder {
+        WindowingOrder::Window(WindowOrder {
+            window_id: id,
+            is_new,
+            body: WindowOrderBody::State(Box::new(state)),
+        })
+    }
+
+    fn placed(x: i32, y: i32, width: u32, height: u32) -> WindowState {
+        WindowState {
+            window_offset: Some(WindowPoint { x, y }),
+            window_size: Some(WindowSize { width, height }),
+            ..WindowState::default()
+        }
+    }
+
+    #[test]
+    fn new_window_is_upserted_and_later_orders_merge() {
+        let mut model = WindowModel::default();
+        let changes = model.apply(vec![state_order(
+            7,
+            true,
+            WindowState {
+                title: Some("Notepad".to_owned()),
+                style: Some(WindowStyle {
+                    style: 0x00C0_0000,
+                    extended_style: 0x100,
+                }),
+                ..placed(100, 50, 800, 600)
+            },
+        )]);
+        assert_eq!(changes, [Change::Upserted(7)]);
+
+        let changes = model.apply(vec![state_order(7, false, placed(120, 60, 800, 600))]);
+        assert_eq!(changes, [Change::Upserted(7)]);
+        let window = model.get(7).unwrap();
+        assert_eq!(window.title, "Notepad");
+        assert_eq!(window.style, 0x00C0_0000);
+        assert_eq!(
+            window.frame,
+            Rect {
+                x: 120,
+                y: 60,
+                width: 800,
+                height: 600
+            }
+        );
+    }
+
+    #[test]
+    fn unchanged_update_reports_nothing() {
+        let mut model = WindowModel::default();
+        model.apply(vec![state_order(1, true, placed(0, 0, 10, 10))]);
+        assert!(
+            model
+                .apply(vec![state_order(1, false, placed(0, 0, 10, 10))])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn update_for_unknown_window_is_ignored() {
+        let mut model = WindowModel::default();
+        assert!(
+            model
+                .apply(vec![state_order(1, false, placed(0, 0, 10, 10))])
+                .is_empty()
+        );
+        assert!(model.get(1).is_none());
+    }
+
+    #[test]
+    fn delete_removes_window() {
+        let mut model = WindowModel::default();
+        model.apply(vec![state_order(1, true, placed(0, 0, 10, 10))]);
+        let changes = model.apply(vec![WindowingOrder::Window(WindowOrder {
+            window_id: 1,
+            is_new: false,
+            body: WindowOrderBody::Deleted,
+        })]);
+        assert_eq!(changes, [Change::Deleted(1)]);
+        assert!(model.get(1).is_none());
+    }
+
+    #[test]
+    fn owner_zero_means_no_owner() {
+        let mut model = WindowModel::default();
+        model.apply(vec![state_order(
+            2,
+            true,
+            WindowState {
+                owner_window_id: Some(1),
+                ..placed(0, 0, 10, 10)
+            },
+        )]);
+        assert_eq!(model.get(2).unwrap().owner_id, Some(1));
+        model.apply(vec![state_order(
+            2,
+            false,
+            WindowState {
+                owner_window_id: Some(0),
+                ..WindowState::default()
+            },
+        )]);
+        assert_eq!(model.get(2).unwrap().owner_id, None);
+    }
+
+    #[test]
+    fn window_without_visibility_is_shown_whole_and_clipped_to_desktop() {
+        let mut model = WindowModel::default();
+        // A maximized window hangs 8 pixels off every edge of the desktop.
+        model.apply(vec![state_order(1, true, placed(-8, -8, 1936, 1096))]);
+        assert_eq!(model.get(1).unwrap().visible_frame(&DESKTOP), Some(DESKTOP));
+    }
+
+    #[test]
+    fn visibility_rects_leave_out_invisible_borders() {
+        let mut model = WindowModel::default();
+        // The window rectangle includes 7 pixel resize borders on the left, right and bottom.
+        model.apply(vec![state_order(
+            1,
+            true,
+            WindowState {
+                visible_offset: Some(WindowPoint { x: 107, y: 50 }),
+                visibility_rects: Some(vec![ExclusiveRectangle {
+                    left: 0,
+                    top: 0,
+                    right: 786,
+                    bottom: 593,
+                }]),
+                ..placed(100, 50, 800, 600)
+            },
+        )]);
+        assert_eq!(
+            model.get(1).unwrap().visible_frame(&DESKTOP),
+            Some(Rect {
+                x: 107,
+                y: 50,
+                width: 786,
+                height: 593
+            })
+        );
+    }
+
+    #[test]
+    fn empty_visibility_hidden_and_minimized_windows_show_nothing() {
+        let mut model = WindowModel::default();
+        model.apply(vec![state_order(
+            1,
+            true,
+            WindowState {
+                visibility_rects: Some(Vec::new()),
+                ..placed(100, 50, 800, 600)
+            },
+        )]);
+        assert_eq!(model.get(1).unwrap().visible_frame(&DESKTOP), None);
+
+        for show_state in [ShowState::Hide, ShowState::Minimized] {
+            model.apply(vec![state_order(
+                2,
+                true,
+                WindowState {
+                    show_state: Some(show_state),
+                    ..placed(100, 50, 800, 600)
+                },
+            )]);
+            assert_eq!(model.get(2).unwrap().visible_frame(&DESKTOP), None);
+        }
+    }
+
+    #[test]
+    fn rect_intersection() {
+        let a = Rect {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+        };
+        let b = Rect {
+            x: 5,
+            y: -5,
+            width: 10,
+            height: 10,
+        };
+        assert_eq!(
+            a.intersect(&b),
+            Some(Rect {
+                x: 5,
+                y: 0,
+                width: 5,
+                height: 5
+            })
+        );
+        let apart = Rect {
+            x: 10,
+            y: 0,
+            width: 5,
+            height: 5,
+        };
+        assert_eq!(a.intersect(&apart), None);
+    }
+
+    #[test]
+    fn decodes_32bpp_icon_bottom_up() {
+        // 1x2 icon: bottom row red, top row blue, both opaque.
+        let icon = IconInfo {
+            cache_entry: IconInfo::NO_CACHE_ENTRY,
+            cache_id: IconInfo::NO_CACHE_ID,
+            bpp: 32,
+            width: 1,
+            height: 2,
+            color_table: Vec::new(),
+            bits_mask: vec![0, 0, 0, 0, 0, 0, 0, 0],
+            bits_color: vec![0, 0, 255, 255, 255, 0, 0, 255],
+        };
+        let decoded = decode_icon(&icon).unwrap();
+        assert_eq!((decoded.width, decoded.height), (1, 2));
+        assert_eq!(decoded.rgba, [0, 0, 255, 255, 255, 0, 0, 255]);
+    }
+}

@@ -1,0 +1,991 @@
+//! One RemoteApp session: runs the IronRDP client and turns its output into window events.
+
+use core::num::NonZeroU16;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+use anyhow::Context as _;
+use ironrdp::client::config::{ClipboardType, Config, ConfigBuilder, Destination};
+use ironrdp::client::output_channel::{OutputEventReceiver, output_channel};
+use ironrdp::client::rail::{RailControlEvent, RailInputEvent};
+use ironrdp::client::rdp::{
+    AutoReconnectDecision, RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent,
+};
+use ironrdp::cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy};
+use ironrdp::input::{Database, MouseButton, MousePosition, Operation, WheelRotations};
+use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp_cliprdr_native::MacClipboard;
+use ironrdp_rail::pdu::{
+    ActivatePdu, ClientSystemParameter, ExecutePdu, ExecuteResult, Rectangle, SystemCommand,
+    SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
+};
+use tracing::{debug, info, warn};
+
+use crate::keymap::{self, CommandKey};
+use crate::windows::{Change, Icon, Rect, Window, WindowModel};
+
+/// How many times an interrupted session reconnects before giving up.
+const MAX_RECONNECT_ATTEMPTS: u32 = 5;
+
+/// Connection settings for one session.
+#[derive(Clone)]
+pub struct Settings {
+    /// `host` or `host:port`.
+    pub host: String,
+    pub username: String,
+    pub password: String,
+    pub domain: Option<String>,
+    /// The session desktop in pixels: the Mac display at its backing resolution.
+    pub desktop_width: u16,
+    pub desktop_height: u16,
+    /// Windows display scaling in percent, 100 to 500.
+    pub scale_percent: u32,
+    /// The part of the desktop windows may cover when maximized, in desktop pixels.
+    pub work_area: Rect,
+    pub command_key: CommandKey,
+    /// Share the clipboard with the Mac pasteboard. The session must then be started on the
+    /// main thread, where the pasteboard lives.
+    pub share_clipboard: bool,
+    /// Connect without TLS server authentication or NLA. Only for the mock host.
+    pub insecure: bool,
+}
+
+/// A program to start in the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// A path on the server, a published alias such as `||notepad`, or an app user model ID.
+    pub program: String,
+    pub arguments: String,
+    pub working_directory: String,
+    /// Whether `program` is an app user model ID rather than a path.
+    pub is_app_user_model_id: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionState {
+    Connected,
+    Reconnecting,
+    /// The session ended normally.
+    Ended,
+    /// The connection could not be made or was lost.
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cursor<'a> {
+    Default,
+    Hidden,
+    /// RGBA8888 rows, top-down, with the hotspot in pixels.
+    Bitmap {
+        width: u16,
+        height: u16,
+        hotspot_x: u16,
+        hotspot_y: u16,
+        rgba: &'a [u8],
+    },
+}
+
+/// Receives session events. Every method is called on the session's own thread.
+pub trait Sink: Send + 'static {
+    fn state(&mut self, state: SessionState, message: &str);
+    /// A window is new or changed. `visible` is the part to show, in desktop pixels;
+    /// `None` means the window is hidden or minimized.
+    fn window_upserted(&mut self, window: &Window, visible: Option<Rect>);
+    fn window_deleted(&mut self, id: u32);
+    /// New pixels for `region` of a window's content. `content` is the size of the whole
+    /// content, which starts at the window frame's top-left corner; `region` is relative to
+    /// it. `bgra` holds `region.width * region.height` BGRA8888 pixels, row-major.
+    fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]);
+    fn window_icon(&mut self, id: u32, big: bool, icon: &Icon);
+    fn active_window(&mut self, id: Option<u32>);
+    fn z_order(&mut self, ids: &[u32]);
+    fn cursor(&mut self, cursor: Cursor<'_>);
+    fn application_id(&mut self, window_id: u32, application_id: &str);
+    fn launch_result(&mut self, program: &str, ok: bool, detail: &str);
+}
+
+/// The handle the embedding app keeps. Dropping it ends the session.
+pub struct Session {
+    input: RdpInputSender,
+    database: Mutex<Database>,
+    command_key: CommandKey,
+    clipboard: Option<MacClipboard>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Session {
+    /// Starts connecting.
+    pub fn start(
+        settings: Settings,
+        launch: Option<Launch>,
+        sink: impl Sink,
+    ) -> anyhow::Result<Self> {
+        let desktop = Rect {
+            x: 0,
+            y: 0,
+            width: u32::from(settings.desktop_width),
+            height: u32::from(settings.desktop_height),
+        };
+        let command_key = settings.command_key;
+        let config = build_config(&settings)?;
+
+        let (output_sender, output_receiver) = output_channel(64);
+        let client = RdpClient::new(config, output_sender)
+            .with_auto_reconnect(MAX_RECONNECT_ATTEMPTS)
+            .with_desktop_updates();
+        let input = client.input_sender();
+
+        let clipboard = if settings.share_clipboard {
+            MacClipboard::new(ClipboardProxy(input.clone()))
+                .inspect_err(|error| warn!(%error, "Clipboard sharing is off for this session"))
+                .ok()
+        } else {
+            None
+        };
+        let client = match &clipboard {
+            Some(clipboard) => client.with_cliprdr_backend_factory(clipboard.backend_factory()),
+            None => client,
+        };
+
+        if let Some(launch) = launch {
+            // The client holds the launch until the RemoteApp channel is ready.
+            input
+                .try_send_rail_execute(execute_pdu(&launch))
+                .map_err(|_| anyhow::anyhow!("unable to queue the program launch"))?;
+        }
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("kafes-rdp")
+            .enable_all()
+            .build()
+            .context("unable to start the session runtime")?;
+        let thread = std::thread::Builder::new()
+            .name("kafes-session".to_owned())
+            .spawn(move || {
+                let pump = runtime.spawn(pump(output_receiver, Router::new(desktop, sink)));
+                runtime.block_on(client.run());
+                // The pump ends once it has delivered the final event.
+                if let Err(error) = runtime.block_on(pump) {
+                    warn!(%error, "Session event pump failed");
+                }
+            })
+            .context("unable to start the session thread")?;
+
+        Ok(Self {
+            input,
+            database: Mutex::new(Database::new()),
+            command_key,
+            clipboard,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn launch(&self, launch: &Launch) -> bool {
+        self.input
+            .try_send_rail_execute(execute_pdu(launch))
+            .is_ok()
+    }
+
+    /// Moves the pointer to a desktop position, in pixels.
+    pub fn mouse_move(&self, x: u16, y: u16) {
+        self.apply([Operation::MouseMove(MousePosition { x, y })]);
+    }
+
+    /// Presses or releases a button at a desktop position. Buttons: 0 left, 1 middle, 2 right,
+    /// 3 back, 4 forward.
+    pub fn mouse_button(&self, x: u16, y: u16, button: u8, pressed: bool) {
+        let button = match button {
+            0 => MouseButton::Left,
+            1 => MouseButton::Middle,
+            2 => MouseButton::Right,
+            3 => MouseButton::X1,
+            4 => MouseButton::X2,
+            _ => return,
+        };
+        let position = Operation::MouseMove(MousePosition { x, y });
+        let button = if pressed {
+            Operation::MouseButtonPressed(button)
+        } else {
+            Operation::MouseButtonReleased(button)
+        };
+        self.apply([position, button]);
+    }
+
+    /// Scrolls by `units`, where 120 is one wheel notch. Positive is up or right.
+    pub fn mouse_wheel(&self, vertical: bool, units: i16) {
+        if units != 0 {
+            self.apply([Operation::WheelRotations(WheelRotations {
+                is_vertical: vertical,
+                rotation_units: units,
+            })]);
+        }
+    }
+
+    /// Presses or releases a key by its macOS virtual key code.
+    pub fn key(&self, mac_key_code: u16, pressed: bool) {
+        let Some(scancode) = keymap::scancode(mac_key_code, self.command_key) else {
+            return;
+        };
+        self.apply([if pressed {
+            Operation::KeyPressed(scancode)
+        } else {
+            Operation::KeyReleased(scancode)
+        }]);
+    }
+
+    /// Types text that was composed on the Mac, such as input method output.
+    pub fn text(&self, text: &str) {
+        for character in text.chars() {
+            self.apply([Operation::UnicodeKeyPressed(character)]);
+            self.apply([Operation::UnicodeKeyReleased(character)]);
+        }
+    }
+
+    /// Releases every key and button the server still thinks is held.
+    pub fn release_all(&self) {
+        let events = self
+            .database
+            .lock()
+            .expect("input database lock")
+            .release_all();
+        if !events.is_empty() {
+            let _ = self.input.try_send(RdpInputEvent::FastPath(events));
+        }
+    }
+
+    pub fn activate_window(&self, id: u32, active: bool) {
+        self.rail(RailInputEvent::Activate(ActivatePdu {
+            window_id: id,
+            enabled: active,
+        }));
+    }
+
+    pub fn window_command(&self, id: u32, command: SystemCommand) {
+        self.rail(RailInputEvent::SystemCommand(SystemCommandPdu {
+            window_id: id,
+            command,
+        }));
+    }
+
+    /// Asks the server to move and resize a window to `frame`, in desktop pixels. The
+    /// server answers with the frame it actually applied.
+    pub fn move_window(&self, id: u32, frame: Rect) {
+        let clamp = |value: i64| {
+            i16::try_from(value.clamp(i64::from(i16::MIN), i64::from(i16::MAX))).unwrap_or(0)
+        };
+        self.rail(RailInputEvent::WindowMove(WindowMovePdu {
+            window_id: id,
+            rectangle: Rectangle {
+                left: clamp(i64::from(frame.x)),
+                top: clamp(i64::from(frame.y)),
+                right: clamp(frame.right()),
+                bottom: clamp(frame.bottom()),
+            },
+        }));
+    }
+
+    /// Tells the server which part of the desktop maximized windows may cover.
+    pub fn set_work_area(&self, work_area: Rect) {
+        let _ = self
+            .input
+            .try_send(RdpInputEvent::RailSystemParameters(vec![
+                work_area_parameter(&work_area),
+            ]));
+    }
+
+    /// Exchanges clipboard changes with the Mac pasteboard. Call on the main thread, a few
+    /// times a second.
+    pub fn poll_clipboard(&mut self) {
+        if let Some(clipboard) = &mut self.clipboard {
+            clipboard.poll();
+        }
+    }
+
+    fn rail(&self, event: RailInputEvent) {
+        if self.input.try_send_rail_input(event).is_err() {
+            debug!(
+                ?event,
+                "Dropped a window control: the session input queue is full or closed"
+            );
+        }
+    }
+
+    fn apply<const N: usize>(&self, operations: [Operation; N]) {
+        let events = self
+            .database
+            .lock()
+            .expect("input database lock")
+            .apply(operations);
+        if !events.is_empty() {
+            let _ = self.input.try_send(RdpInputEvent::FastPath(events));
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.input.request_close();
+        if let Some(thread) = self.thread.take() {
+            // No event reaches the sink after this returns.
+            let _ = thread.join();
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ClipboardProxy(RdpInputSender);
+
+impl ClipboardMessageProxy for ClipboardProxy {
+    fn send_clipboard_message(&self, message: ClipboardMessage) {
+        if self.0.send_clipboard(message).is_err() {
+            debug!("Dropped a clipboard message: the session is closed");
+        }
+    }
+}
+
+fn execute_pdu(launch: &Launch) -> ExecutePdu {
+    ExecutePdu {
+        flags: if launch.is_app_user_model_id {
+            ExecutePdu::APP_USER_MODEL_ID
+        } else {
+            0
+        },
+        executable: launch.program.clone(),
+        working_directory: launch.working_directory.clone(),
+        arguments: launch.arguments.clone(),
+    }
+}
+
+fn work_area_parameter(work_area: &Rect) -> ClientSystemParameter {
+    let clamp = |value: i64| u16::try_from(value.clamp(0, i64::from(u16::MAX))).unwrap_or(u16::MAX);
+    ClientSystemParameter::WorkArea(SystemParameterRectangle {
+        left: clamp(i64::from(work_area.x)),
+        top: clamp(i64::from(work_area.y)),
+        right: clamp(work_area.right()),
+        bottom: clamp(work_area.bottom()),
+    })
+}
+
+fn build_config(settings: &Settings) -> anyhow::Result<Config> {
+    anyhow::ensure!(!settings.host.is_empty(), "the host is empty");
+    anyhow::ensure!(
+        settings.desktop_width != 0 && settings.desktop_height != 0,
+        "the desktop size is empty"
+    );
+    let mut builder = ConfigBuilder::new()
+        .with_destination(Destination::new(settings.host.as_str()).context("invalid host")?)
+        .with_username(settings.username.clone())
+        .with_password(settings.password.clone())
+        .with_client_name("Kafes")
+        .with_client_build(1)
+        // Servers expect the path of the Windows client library here.
+        .with_client_dir("C:\\Windows\\System32\\mstscax.dll")
+        .with_platform(MajorPlatformType::MACINTOSH)
+        .with_desktop_width(settings.desktop_width)
+        .with_desktop_height(settings.desktop_height)
+        .with_desktop_scale_factor(settings.scale_percent.clamp(100, 500))
+        .with_remote_application_mode(true)
+        .with_rail_system_parameters(vec![work_area_parameter(&settings.work_area)])
+        // Windows 11 ends RemoteApp sessions that do not use the graphics pipeline.
+        .with_graphics_pipeline(true)
+        .with_clipboard(if settings.share_clipboard {
+            ClipboardType::Enable
+        } else {
+            ClipboardType::Disable
+        })
+        // The Mac draws the pointer itself, from the shapes the server sends.
+        .with_pointer_software_rendering(false);
+    if let Some(domain) = settings
+        .domain
+        .as_deref()
+        .filter(|domain| !domain.is_empty())
+    {
+        builder = builder.with_domain(domain.to_owned());
+    }
+    if settings.insecure {
+        builder = builder.with_credssp(false);
+    } else {
+        // Network Level Authentication only: the password is never typed into a remote
+        // login screen, and the exchange is bound to the server's TLS key.
+        builder = builder.with_tls(false);
+    }
+    builder.build().context("invalid connection settings")
+}
+
+/// Routes client output to the sink, keeping the window model and the desktop pixels.
+struct Router<S> {
+    sink: S,
+    model: WindowModel,
+    desktop: Rect,
+    /// The composited desktop, `0x00RRGGBB` per pixel. Windows the server has not given
+    /// their own surface are cut out of it.
+    frame: Vec<u32>,
+    /// Windows painted from their own graphics pipeline surface.
+    surfaced: BTreeSet<u32>,
+    /// The visible frame each window was last painted from the desktop at.
+    painted: BTreeMap<u32, Rect>,
+    scratch: Vec<u8>,
+}
+
+impl<S: Sink> Router<S> {
+    fn new(desktop: Rect, sink: S) -> Self {
+        Self {
+            sink,
+            model: WindowModel::default(),
+            desktop,
+            frame: Vec::new(),
+            surfaced: BTreeSet::new(),
+            painted: BTreeMap::new(),
+            scratch: Vec::new(),
+        }
+    }
+
+    fn apply_changes(&mut self, changes: Vec<Change>) {
+        for change in changes {
+            match change {
+                Change::Upserted(id) => {
+                    let Some(window) = self.model.get(id) else {
+                        continue;
+                    };
+                    let visible = window.visible_frame(&self.desktop);
+                    self.sink.window_upserted(window, visible);
+                    self.paint_from_desktop_if_resized(id);
+                }
+                Change::Deleted(id) => {
+                    self.surfaced.remove(&id);
+                    self.painted.remove(&id);
+                    self.sink.window_deleted(id);
+                }
+                Change::Active(id) => self.sink.active_window(id),
+                Change::ZOrder(ids) => self.sink.z_order(&ids),
+                Change::Icon {
+                    window_id,
+                    big,
+                    icon,
+                } => self.sink.window_icon(window_id, big, &icon),
+            }
+        }
+    }
+
+    /// Paints a window from the desktop when it first shows or its visible size changed.
+    ///
+    /// A window that only moved keeps its pixels: the server repaints the desktop where
+    /// the window now is, and painting earlier would flash whatever was there before.
+    fn paint_from_desktop_if_resized(&mut self, id: u32) {
+        if self.surfaced.contains(&id) {
+            return;
+        }
+        let Some(visible) = self
+            .model
+            .get(id)
+            .and_then(|window| window.visible_frame(&self.desktop))
+        else {
+            self.painted.remove(&id);
+            return;
+        };
+        let previous = self.painted.insert(id, visible);
+        if previous.is_none_or(|previous| {
+            (previous.width, previous.height) != (visible.width, visible.height)
+        }) {
+            self.paint_from_desktop(id, visible);
+        }
+    }
+
+    /// Sends `area` of the desktop, in desktop pixels, as content of window `id`.
+    fn paint_from_desktop(&mut self, id: u32, area: Rect) {
+        let Some(window) = self.model.get(id) else {
+            return;
+        };
+        let Some(area) = area.intersect(&self.desktop) else {
+            return;
+        };
+        let frame_width = usize::try_from(self.desktop.width).unwrap_or(0);
+        if self.frame.len() < frame_width * usize::try_from(self.desktop.height).unwrap_or(0) {
+            return;
+        }
+        // INVARIANT: `area` lies inside the desktop, so its edges are not negative.
+        let (left, top) = (
+            usize::try_from(area.x).unwrap_or(0),
+            usize::try_from(area.y).unwrap_or(0),
+        );
+        let (width, height) = (
+            usize::try_from(area.width).unwrap_or(0),
+            usize::try_from(area.height).unwrap_or(0),
+        );
+        self.scratch.clear();
+        self.scratch.reserve(width * height * 4);
+        for row in top..top + height {
+            let start = row * frame_width + left;
+            for pixel in &self.frame[start..start + width] {
+                // `0x00RRGGBB` is B, G, R, 0 in memory; the desktop is opaque.
+                self.scratch
+                    .extend_from_slice(&(pixel | 0xFF00_0000).to_le_bytes());
+            }
+        }
+        let region = Rect {
+            x: area.x - window.frame.x,
+            y: area.y - window.frame.y,
+            width: area.width,
+            height: area.height,
+        };
+        self.sink.window_pixels(
+            id,
+            (window.frame.width, window.frame.height),
+            region,
+            &self.scratch,
+        );
+    }
+
+    fn desktop_update(
+        &mut self,
+        buffer: &[u32],
+        width: NonZeroU16,
+        height: NonZeroU16,
+        region: Rect,
+    ) {
+        let size = (u32::from(width.get()), u32::from(height.get()));
+        let pixel_count = usize::from(width.get()) * usize::from(height.get());
+        if (self.desktop.width, self.desktop.height) != size || self.frame.len() != pixel_count {
+            self.desktop.width = size.0;
+            self.desktop.height = size.1;
+            self.frame = vec![0; pixel_count];
+        }
+        let frame_width = usize::from(width.get());
+        let (left, top) = (
+            usize::try_from(region.x).unwrap_or(0),
+            usize::try_from(region.y).unwrap_or(0),
+        );
+        let region_width = usize::try_from(region.width).unwrap_or(0);
+        for (row, source) in buffer.chunks_exact(region_width.max(1)).enumerate() {
+            let start = (top + row) * frame_width + left;
+            let Some(target) = self.frame.get_mut(start..start + region_width) else {
+                break;
+            };
+            target.copy_from_slice(source);
+        }
+
+        let targets: Vec<(u32, Rect)> = self
+            .model
+            .iter()
+            .filter(|window| !self.surfaced.contains(&window.id))
+            .filter_map(|window| {
+                Some((
+                    window.id,
+                    window.visible_frame(&self.desktop)?.intersect(&region)?,
+                ))
+            })
+            .collect();
+        for (id, area) in targets {
+            self.paint_from_desktop(id, area);
+        }
+    }
+
+    fn surface_update(
+        &mut self,
+        window_id: u64,
+        size: (u16, u16),
+        left: u16,
+        top: u16,
+        right: u16,
+        rgba: &[u8],
+    ) {
+        let Ok(id) = u32::try_from(window_id) else {
+            return;
+        };
+        if self.model.get(id).is_none() || right <= left {
+            return;
+        }
+        self.surfaced.insert(id);
+        self.painted.remove(&id);
+        let width = usize::from(right - left);
+        let rows = rgba.len() / (width * 4);
+        self.scratch.clear();
+        self.scratch.reserve(rows * width * 4);
+        for pixel in rgba[..rows * width * 4].chunks_exact(4) {
+            // Window surfaces are treated as opaque until alpha is verified against a real server.
+            self.scratch
+                .extend_from_slice(&[pixel[2], pixel[1], pixel[0], 0xFF]);
+        }
+        let region = Rect {
+            x: i32::from(left),
+            y: i32::from(top),
+            width: u32::try_from(width).unwrap_or(0),
+            height: u32::try_from(rows).unwrap_or(0),
+        };
+        self.sink.window_pixels(
+            id,
+            (u32::from(size.0), u32::from(size.1)),
+            region,
+            &self.scratch,
+        );
+    }
+}
+
+async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>) {
+    while let Some(event) = events.recv().await {
+        match event {
+            RdpOutputEvent::Connected => {
+                info!("Session connected");
+                router.sink.state(SessionState::Connected, "");
+            }
+            RdpOutputEvent::AutoReconnected => router.sink.state(SessionState::Connected, ""),
+            RdpOutputEvent::AutoReconnecting {
+                attempt,
+                maximum_attempts,
+                response,
+                ..
+            } => {
+                info!(
+                    attempt,
+                    maximum_attempts, "Session interrupted; reconnecting"
+                );
+                router.sink.state(
+                    SessionState::Reconnecting,
+                    &format!("attempt {attempt} of {maximum_attempts}"),
+                );
+                let _ = response.send(AutoReconnectDecision::Continue);
+            }
+            RdpOutputEvent::ConnectionFailure(error) => {
+                let message = format!("{}", error.report());
+                warn!(%message, "Connection failed");
+                let changes = router.model.clear();
+                router.apply_changes(changes);
+                router.sink.state(SessionState::Failed, &message);
+            }
+            RdpOutputEvent::Terminated(result) => {
+                let changes = router.model.clear();
+                router.apply_changes(changes);
+                match result {
+                    Ok(reason) => router.sink.state(SessionState::Ended, &reason.to_string()),
+                    Err(error) => router
+                        .sink
+                        .state(SessionState::Failed, &format!("{}", error.report())),
+                }
+            }
+            RdpOutputEvent::WindowingOrders(orders) => {
+                tracing::trace!(?orders, "Windowing orders");
+                let changes = router.model.apply(orders);
+                router.apply_changes(changes);
+            }
+            RdpOutputEvent::WindowSurfaceUpdates(updates) => {
+                for update in updates {
+                    router.surface_update(
+                        update.window_id,
+                        (update.width, update.height),
+                        update.region.left,
+                        update.region.top,
+                        update.region.right,
+                        &update.data,
+                    );
+                }
+            }
+            RdpOutputEvent::DesktopUpdate(update) => {
+                let (buffer, width, height, region) = update.into_parts();
+                let region = Rect {
+                    x: i32::from(region.left),
+                    y: i32::from(region.top),
+                    width: u32::from(region.right - region.left) + 1,
+                    height: u32::from(region.bottom - region.top) + 1,
+                };
+                router.desktop_update(&buffer, width, height, region);
+            }
+            RdpOutputEvent::PointerDefault => router.sink.cursor(Cursor::Default),
+            RdpOutputEvent::PointerHidden => router.sink.cursor(Cursor::Hidden),
+            RdpOutputEvent::PointerBitmap(pointer) => router.sink.cursor(Cursor::Bitmap {
+                width: pointer.width,
+                height: pointer.height,
+                hotspot_x: pointer.hotspot_x,
+                hotspot_y: pointer.hotspot_y,
+                rgba: &pointer.bitmap_data,
+            }),
+            RdpOutputEvent::RailExecuteResult(result) => {
+                let ok = result.result == ExecuteResult::Ok;
+                let detail = if ok {
+                    String::new()
+                } else {
+                    format!("{:?}", result.result)
+                };
+                router.sink.launch_result(&result.executable, ok, &detail);
+            }
+            RdpOutputEvent::RailExecuteFailed {
+                executable, reason, ..
+            } => {
+                router
+                    .sink
+                    .launch_result(&executable, false, &format!("{reason:?}"));
+            }
+            RdpOutputEvent::RailApplicationId {
+                window_id,
+                application_id,
+                ..
+            } => router.sink.application_id(window_id, &application_id),
+            RdpOutputEvent::RailControl(RailControlEvent::ZOrderSync(sync)) => {
+                debug!(?sync, "Server z-order marker");
+            }
+            RdpOutputEvent::LogonError(errors) => debug!(?errors, "Server logon notification"),
+            other => debug!(event = ?core::mem::discriminant(&other), "Unhandled session event"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ironrdp::pdu::window::{
+        WindowOrder, WindowOrderBody, WindowPoint, WindowSize, WindowState, WindowingOrder,
+    };
+
+    use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Seen {
+        Upserted(u32, Option<Rect>),
+        Deleted(u32),
+        Pixels {
+            id: u32,
+            content: (u32, u32),
+            region: Rect,
+            bgra: Vec<u8>,
+        },
+    }
+
+    #[derive(Clone, Default)]
+    struct Recorder(std::sync::Arc<Mutex<Vec<Seen>>>);
+
+    impl Recorder {
+        fn take(&self) -> Vec<Seen> {
+            core::mem::take(&mut self.0.lock().unwrap())
+        }
+    }
+
+    impl Sink for Recorder {
+        fn state(&mut self, _: SessionState, _: &str) {}
+        fn window_upserted(&mut self, window: &Window, visible: Option<Rect>) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(Seen::Upserted(window.id, visible));
+        }
+        fn window_deleted(&mut self, id: u32) {
+            self.0.lock().unwrap().push(Seen::Deleted(id));
+        }
+        fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]) {
+            self.0.lock().unwrap().push(Seen::Pixels {
+                id,
+                content,
+                region,
+                bgra: bgra.to_vec(),
+            });
+        }
+        fn window_icon(&mut self, _: u32, _: bool, _: &Icon) {}
+        fn active_window(&mut self, _: Option<u32>) {}
+        fn z_order(&mut self, _: &[u32]) {}
+        fn cursor(&mut self, _: Cursor<'_>) {}
+        fn application_id(&mut self, _: u32, _: &str) {}
+        fn launch_result(&mut self, _: &str, _: bool, _: &str) {}
+    }
+
+    const DESKTOP: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 4,
+        height: 4,
+    };
+
+    fn rect(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn window_order(id: u32, is_new: bool, frame: Rect) -> WindowingOrder {
+        WindowingOrder::Window(WindowOrder {
+            window_id: id,
+            is_new,
+            body: WindowOrderBody::State(Box::new(WindowState {
+                window_offset: Some(WindowPoint {
+                    x: frame.x,
+                    y: frame.y,
+                }),
+                window_size: Some(WindowSize {
+                    width: frame.width,
+                    height: frame.height,
+                }),
+                ..WindowState::default()
+            })),
+        })
+    }
+
+    fn router() -> (Router<Recorder>, Recorder) {
+        let recorder = Recorder::default();
+        (Router::new(DESKTOP, recorder.clone()), recorder)
+    }
+
+    fn full_desktop(router: &mut Router<Recorder>, pixels: [u32; 16]) {
+        let four = NonZeroU16::new(4).unwrap();
+        router.desktop_update(&pixels, four, four, DESKTOP);
+    }
+
+    #[test]
+    fn desktop_update_paints_only_the_part_inside_a_window() {
+        let (mut router, recorder) = router();
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(1, 1, 2, 2))]);
+        router.apply_changes(changes);
+        recorder.take();
+
+        let mut pixels = [0; 16];
+        pixels[5] = 0x0011_2233; // (1, 1)
+        full_desktop(&mut router, pixels);
+
+        assert_eq!(
+            recorder.take(),
+            [Seen::Pixels {
+                id: 1,
+                content: (2, 2),
+                region: rect(0, 0, 2, 2),
+                bgra: vec![
+                    0x33, 0x22, 0x11, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn partial_desktop_update_is_cut_to_the_window_and_offset_into_it() {
+        let (mut router, recorder) = router();
+        full_desktop(&mut router, [0; 16]);
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(1, 1, 3, 3))]);
+        router.apply_changes(changes);
+        recorder.take();
+
+        // One changed pixel at (2, 3), inside the window at window position (1, 2).
+        let one = NonZeroU16::new(4).unwrap();
+        router.desktop_update(&[0x00AA_BBCC], one, one, rect(2, 3, 1, 1));
+
+        assert_eq!(
+            recorder.take(),
+            [Seen::Pixels {
+                id: 1,
+                content: (3, 3),
+                region: rect(1, 2, 1, 1),
+                bgra: vec![0xCC, 0xBB, 0xAA, 0xFF],
+            }]
+        );
+    }
+
+    #[test]
+    fn new_window_is_painted_from_the_desktop_but_a_moved_one_is_not() {
+        let (mut router, recorder) = router();
+        full_desktop(&mut router, [0x0000_00FF; 16]);
+
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(0, 0, 2, 1))]);
+        router.apply_changes(changes);
+        assert_eq!(
+            recorder.take(),
+            [
+                Seen::Upserted(1, Some(rect(0, 0, 2, 1))),
+                Seen::Pixels {
+                    id: 1,
+                    content: (2, 1),
+                    region: rect(0, 0, 2, 1),
+                    bgra: vec![0xFF, 0, 0, 0xFF, 0xFF, 0, 0, 0xFF],
+                }
+            ]
+        );
+
+        let changes = router
+            .model
+            .apply(vec![window_order(1, false, rect(2, 2, 2, 1))]);
+        router.apply_changes(changes);
+        assert_eq!(recorder.take(), [Seen::Upserted(1, Some(rect(2, 2, 2, 1)))]);
+    }
+
+    #[test]
+    fn window_hanging_off_the_desktop_gets_only_its_on_screen_part() {
+        let (mut router, recorder) = router();
+        full_desktop(&mut router, [0; 16]);
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(-1, -1, 3, 3))]);
+        router.apply_changes(changes);
+
+        let seen = recorder.take();
+        assert_eq!(seen[0], Seen::Upserted(1, Some(rect(0, 0, 2, 2))));
+        assert!(matches!(
+            &seen[1],
+            Seen::Pixels { content: (3, 3), region, .. } if *region == rect(1, 1, 2, 2)
+        ));
+    }
+
+    #[test]
+    fn surfaced_window_ignores_the_desktop_and_converts_rgba_to_bgra() {
+        let (mut router, recorder) = router();
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(0, 0, 2, 2))]);
+        router.apply_changes(changes);
+        recorder.take();
+
+        router.surface_update(1, (2, 2), 1, 0, 2, &[10, 20, 30, 0, 40, 50, 60, 0]);
+        assert_eq!(
+            recorder.take(),
+            [Seen::Pixels {
+                id: 1,
+                content: (2, 2),
+                region: rect(1, 0, 1, 2),
+                bgra: vec![30, 20, 10, 0xFF, 60, 50, 40, 0xFF],
+            }]
+        );
+
+        full_desktop(&mut router, [0x00FF_FFFF; 16]);
+        assert!(recorder.take().is_empty());
+    }
+
+    #[test]
+    fn surface_update_for_unknown_window_is_dropped() {
+        let (mut router, recorder) = router();
+        router.surface_update(9, (1, 1), 0, 0, 1, &[1, 2, 3, 4]);
+        assert!(recorder.take().is_empty());
+    }
+
+    #[test]
+    fn deleted_window_stops_receiving_pixels() {
+        let (mut router, recorder) = router();
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(0, 0, 2, 2))]);
+        router.apply_changes(changes);
+        let changes = router.model.apply(vec![WindowingOrder::Window(WindowOrder {
+            window_id: 1,
+            is_new: false,
+            body: WindowOrderBody::Deleted,
+        })]);
+        router.apply_changes(changes);
+        recorder.take();
+
+        full_desktop(&mut router, [0x00FF_FFFF; 16]);
+        assert!(recorder.take().is_empty());
+    }
+
+    #[test]
+    fn work_area_is_clamped_to_the_wire_range() {
+        assert_eq!(
+            work_area_parameter(&rect(-5, 50, 100_000, 100)),
+            ClientSystemParameter::WorkArea(SystemParameterRectangle {
+                left: 0,
+                top: 50,
+                right: u16::MAX,
+                bottom: 150,
+            })
+        );
+    }
+}

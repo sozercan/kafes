@@ -1,0 +1,138 @@
+import AppKit
+import CKafes
+import XCTest
+
+@testable import Kafes
+
+/// The app's session and window code against the mock host: a real connection, real
+/// pixels and real Mac windows, without a Windows PC. The windows show briefly.
+final class MockHostTests: XCTestCase {
+    private var host: Process?
+
+    override func tearDown() {
+        host?.terminate()
+        host = nil
+    }
+
+    private func startMockHost() throws -> String {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let candidates = ["release", "debug"].map { root.appendingPathComponent("target/\($0)/kafes-mockhost") }
+        guard let binary = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+            throw XCTSkip("Build the mock host first: cargo build -p kafes-mockhost")
+        }
+        let port = Int.random(in: 40000..<60000)
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = [String(port)]
+        try process.run()
+        host = process
+        return "127.0.0.1:\(port)"
+    }
+
+    private func wait(for what: String, timeout: TimeInterval = 10, until done: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !done() {
+            guard Date() < deadline else {
+                XCTFail("timed out waiting for \(what)")
+                return
+            }
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+    }
+
+    /// Whether a pixel has `color`, give or take what a lossy codec changes.
+    private func shows(_ window: RemoteWindow, x: Int, y: Int, color: UInt32) -> Bool {
+        guard let pixel = window.remoteView.surface?.pixel(x: x, y: y) else { return false }
+        return [0, 8, 16].allSatisfy { shift in
+            abs(Int((pixel >> shift) & 0xFF) - Int((color >> shift) & 0xFF)) <= 8
+        }
+    }
+
+    func testWindowLifecycleAgainstTheMockHost() throws {
+        _ = NSApplication.shared
+        let address = try startMockHost()
+        // The mock host needs a moment to listen; the session retries nothing on its first connection.
+        Thread.sleep(forTimeInterval: 1)
+
+        // A 1600 by 1000 pixel desktop on an 800 by 500 point display.
+        let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2)
+        var manager: WindowManager?
+        var failure: String?
+        let session = try RemoteSession(
+            settings: ConnectionSettings(
+                host: address, username: "kafes", password: "kafes", domain: "",
+                program: "notepad.exe", commandAsControl: true, insecure: true
+            ),
+            geometry: geometry,
+            workArea: KafesRect(x: 0, y: 0, width: 1600, height: 1000)
+        ) { event in
+            switch event {
+            case let .failed(detail), let .ended(detail): failure = detail
+            default: manager?.handle(event)
+            }
+        }
+        defer { session.close() }
+        let windows = WindowManager(session: session, geometry: geometry)
+        manager = windows
+        defer { windows.closeAll() }
+
+        // The launched program's window appears where the server put it, with its pixels.
+        wait(for: "the first window") { failure != nil || windows.remoteWindows.first?.isVisible == true }
+        XCTAssertNil(failure)
+        let window = try XCTUnwrap(windows.remoteWindows.first)
+        XCTAssertTrue(window.title.contains("notepad.exe"), window.title)
+        XCTAssertFalse(window.info.isTransient)
+        // 120 px from the desktop's top-left corner is 60 points; 640 by 420 px is 320 by 210 points.
+        XCTAssertEqual(window.frame, CGRect(x: 60, y: 500 - 60 - 210, width: 320, height: 210))
+        XCTAssertEqual(window.remoteView.surface?.width, 640)
+        XCTAssertEqual(window.remoteView.surface?.height, 420)
+        wait(for: "the title bar and close box") {
+            shows(window, x: 10, y: 10, color: 0x2662D9) && shows(window, x: 630, y: 10, color: 0xD93025)
+        }
+
+        // What the view draws: the title bar along the top, the close box at its right end.
+        let view = window.remoteView
+        view.displayIfNeeded()
+        let drawn = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: drawn)
+        let scale = CGFloat(drawn.pixelsWide) / view.bounds.width
+        func drawnColor(x: CGFloat, y: CGFloat) -> [Int] {
+            let color = drawn.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB)
+            return [color?.redComponent, color?.greenComponent, color?.blueComponent].map { Int((($0 ?? -1) * 255).rounded()) }
+        }
+        // The display's color profile shifts the values, so compare which channel leads.
+        let (titleBar, closeBox, body) = (drawnColor(x: 20, y: 6), drawnColor(x: 312, y: 6), drawnColor(x: 20, y: 200))
+        XCTAssertTrue(titleBar[2] > titleBar[0] + 60 && titleBar[2] > titleBar[1] + 60, "title bar: \(titleBar)")
+        XCTAssertTrue(closeBox[0] > closeBox[1] + 60 && closeBox[0] > closeBox[2] + 60, "close box: \(closeBox)")
+        XCTAssertTrue(body.allSatisfy { $0 > 200 }, "body: \(body)")
+
+        // A key press on the Mac reaches the server, which draws a square for it.
+        XCTAssertFalse(shows(window, x: 14, y: 42, color: 0x333A45))
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0
+            ))
+            type == .keyDown ? window.remoteView.keyDown(with: event) : window.remoteView.keyUp(with: event)
+        }
+        wait(for: "the key press to be drawn") { shows(window, x: 14, y: 42, color: 0x333A45) }
+
+        // Resizing the Mac window asks the server for the new size, and the server's answer wins.
+        window.setFrame(CGRect(x: 100, y: 150, width: 400, height: 250), display: true)
+        windows.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: window))
+        wait(for: "the resize") { window.remoteView.surface?.width == 800 }
+        XCTAssertEqual(window.frame, CGRect(x: 100, y: 150, width: 400, height: 250))
+        XCTAssertEqual(window.info.frame.x, 200)
+        XCTAssertEqual(window.info.frame.y, 200)
+        XCTAssertEqual(window.remoteView.surface?.height, 500)
+        wait(for: "the resized window's close box") { shows(window, x: 790, y: 10, color: 0xD93025) }
+
+        // Closing asks the server, which removes the window.
+        session.closeWindow(window.info.id)
+        wait(for: "the window to close") { windows.remoteWindows.isEmpty }
+        XCTAssertFalse(window.isVisible)
+        XCTAssertNil(failure)
+    }
+}
