@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/kafes-core", "crates/kafes-mockhost"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+# IronRDP is pinned to one commit: its RemoteApp (RAIL) support is new and the API still moves.
+ironrdp = { git = "https://github.com/Devolutions/IronRDP", rev = "9f996140c81d3704107a69030681791ee2b8b8bc" }
+ironrdp-rail = { git = "https://github.com/Devolutions/IronRDP", rev = "9f996140c81d3704107a69030681791ee2b8b8bc" }
+ironrdp-cliprdr-native = { git = "https://github.com/Devolutions/IronRDP", rev = "9f996140c81d3704107a69030681791ee2b8b8bc" }
+ironrdp-server = { git = "https://github.com/Devolutions/IronRDP", rev = "9f996140c81d3704107a69030681791ee2b8b8bc", default-features = false, features = ["rayon"] }
+ironrdp-acceptor = { git = "https://github.com/Devolutions/IronRDP", rev = "9f996140c81d3704107a69030681791ee2b8b8bc" }
+ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "9f996140c81d3704107a69030681791ee2b8b8bc" }
+ironrdp-core = { git = "https://github.com/Devolutions/IronRDP", rev = "9f996140c81d3704107a69030681791ee2b8b8bc" }
+ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "9f996140c81d3704107a69030681791ee2b8b8bc" }
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+debug = "line-tables-only"

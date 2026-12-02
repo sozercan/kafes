@@ -1,0 +1,3 @@
+[toolchain]
+# Matches the toolchain IronRDP is developed against.
+channel = "1.94.1"
