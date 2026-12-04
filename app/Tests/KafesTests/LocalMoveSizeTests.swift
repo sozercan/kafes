@@ -4,88 +4,119 @@ import XCTest
 @testable import Kafes
 
 final class LocalMoveSizeTests: XCTestCase {
-    private let desktop = KafesRect(x: 0, y: 0, width: 3024, height: 1964)
+    /// A 3024 by 1964 pixel desktop on a 200% display.
+    private let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982), scale: 2)
+    private let window = KafesRect(x: 200, y: 300, width: 1600, height: 1000)
 
-    /// A window grabbed at (500, 600) on a 200% display; by default it is 1600 by 1000
-    /// pixels and shown whole.
+    /// The button went down at (500, 600) in points, (1000, 764) on the desktop: 800 by
+    /// 464 pixels into the default window.
     private func tracking(
         _ kind: Int,
-        frame: KafesRect = KafesRect(x: 200, y: 300, width: 1600, height: 1000),
+        frame: KafesRect? = nil,
         visible: KafesRect? = nil,
         min: (UInt32, UInt32) = (0, 0),
-        max: (UInt32, UInt32) = (.max, .max)
+        max: (UInt32, UInt32) = (.max, .max),
+        grab: (Int32, Int32) = (800, 464)
     ) -> LocalMoveSize? {
-        LocalMoveSize(
-            MoveSizeRequest(kind: UInt32(kind), minWidth: min.0, minHeight: min.1, maxWidth: max.0, maxHeight: max.1),
+        let frame = frame ?? window
+        return LocalMoveSize(
+            MoveSizeRequest(
+                kind: UInt32(kind), minWidth: min.0, minHeight: min.1, maxWidth: max.0, maxHeight: max.1,
+                grabX: grab.0, grabY: grab.1
+            ),
             startPointer: CGPoint(x: 500, y: 600),
             startFrame: frame,
             visible: visible ?? frame,
-            desktop: desktop,
-            scale: 2
+            geometry: geometry
         )
     }
 
-    func testAMoveFollowsThePointer() throws {
+    func testAMoveKeepsThePointerWhereItHoldsTheWindow() throws {
         let move = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_MOVE))
-        // Right 30 points and up 20: right 60 pixels and up 40 on the desktop.
-        let frames = move.frames(pointer: CGPoint(x: 530, y: 620))
+        // Right 30 points and up 20: the pointer is at (1060, 724) on the desktop.
+        let frames = move.frames(pointer: CGPoint(x: 530, y: 620), frame: window, visible: window)
         let moved = KafesRect(x: 260, y: 260, width: 1600, height: 1000)
         XCTAssertEqual(frames, LocalMoveSize.Frames(frame: moved, visible: moved))
     }
 
-    func testAMoveKeepsTheInvisibleBorders() throws {
-        // Windows 11 keeps 7 pixel resize borders left, right and below the shown part.
+    func testAMoveTakesTheSizeWindowsGaveTheWindow() throws {
+        // A maximized window, 8 pixels past each desktop edge. Dragging its title bar makes
+        // Windows restore it to 1200 by 800, held 600 by 20 pixels from its corner.
+        let maximized = KafesRect(x: -8, y: -8, width: 3040, height: 1980)
         let move = try XCTUnwrap(tracking(
             KAFES_MOVE_SIZE_MOVE,
-            visible: KafesRect(x: 207, y: 300, width: 1586, height: 993)
+            frame: maximized,
+            visible: KafesRect(x: 0, y: 0, width: 3024, height: 1964),
+            grab: (600, 20)
         ))
-        let frames = move.frames(pointer: CGPoint(x: 530, y: 600))
+        let restored = KafesRect(x: 400, y: 744, width: 1200, height: 800)
+        let frames = move.frames(
+            pointer: CGPoint(x: 500, y: 600),
+            frame: restored,
+            visible: KafesRect(x: 407, y: 744, width: 1186, height: 793)
+        )
+        XCTAssertEqual(frames.frame, restored)
+        XCTAssertEqual(frames.visible, KafesRect(x: 407, y: 744, width: 1186, height: 793))
+    }
+
+    func testAGrabFromBeforeARestoreKeepsItsProportion() throws {
+        // Held 2400 pixels into a 3040 pixel maximized window, which then becomes 1200 wide.
+        let maximized = KafesRect(x: -8, y: -8, width: 3040, height: 1980)
+        let move = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_MOVE, frame: maximized, grab: (2400, 20)))
+        let restored = KafesRect(x: 0, y: 0, width: 1200, height: 800)
+        let frames = move.frames(pointer: CGPoint(x: 1000, y: 600), frame: restored, visible: restored)
+        // 2400 / 3040 of 1200 is 947 pixels left of the pointer at x = 2000.
+        XCTAssertEqual(frames.frame, KafesRect(x: 1053, y: 744, width: 1200, height: 800))
+    }
+
+    func testAMoveKeepsTheInvisibleBorders() throws {
+        // Windows 11 keeps 7 pixel resize borders left, right and below the shown part.
+        let shown = KafesRect(x: 207, y: 300, width: 1586, height: 993)
+        let move = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_MOVE, visible: shown))
+        let frames = move.frames(pointer: CGPoint(x: 530, y: 600), frame: window, visible: shown)
         XCTAssertEqual(frames.frame, KafesRect(x: 260, y: 300, width: 1600, height: 1000))
         XCTAssertEqual(frames.visible, KafesRect(x: 267, y: 300, width: 1586, height: 993))
     }
 
     func testAMoveShowsWhatComesOntoTheDesktop() throws {
         // The bottom 336 pixels are below the desktop until the window moves up.
-        let frame = KafesRect(x: 200, y: 1300, width: 1600, height: 1000)
-        let move = try XCTUnwrap(tracking(
-            KAFES_MOVE_SIZE_MOVE,
-            frame: frame,
-            visible: KafesRect(x: 200, y: 1300, width: 1600, height: 664)
-        ))
-        // Up 150 points: 300 pixels.
-        let frames = move.frames(pointer: CGPoint(x: 500, y: 750))
+        let low = KafesRect(x: 200, y: 1300, width: 1600, height: 1000)
+        let shown = KafesRect(x: 200, y: 1300, width: 1600, height: 664)
+        let move = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_MOVE, frame: low, visible: shown, grab: (800, 0)))
+        // The pointer at 1000 pixels from the top.
+        let frames = move.frames(pointer: CGPoint(x: 500, y: 482), frame: low, visible: shown)
         XCTAssertEqual(frames.frame, KafesRect(x: 200, y: 1000, width: 1600, height: 1000))
         XCTAssertEqual(frames.visible, KafesRect(x: 200, y: 1000, width: 1600, height: 964))
 
         // Dragged off the desktop, nothing is left to show.
-        XCTAssertNil(move.frames(pointer: CGPoint(x: 500, y: -1000)).visible)
+        XCTAssertNil(move.frames(pointer: CGPoint(x: 500, y: -1000), frame: low, visible: shown).visible)
     }
 
     func testAResizeMovesOnlyTheDraggedEdges() throws {
         let topLeft = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_TOP_LEFT))
         // Left 10 points and up 10: the top-left corner grows the window by 20 pixels each way.
         XCTAssertEqual(
-            topLeft.frames(pointer: CGPoint(x: 490, y: 610)).frame,
+            topLeft.frames(pointer: CGPoint(x: 490, y: 610), frame: window, visible: window).frame,
             KafesRect(x: 180, y: 280, width: 1620, height: 1020)
         )
 
         let bottom = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_BOTTOM))
         // Down 50 points: the bottom edge moves 100 pixels down; the sides stay.
         XCTAssertEqual(
-            bottom.frames(pointer: CGPoint(x: 600, y: 550)).frame,
+            bottom.frames(pointer: CGPoint(x: 600, y: 550), frame: window, visible: window).frame,
             KafesRect(x: 200, y: 300, width: 1600, height: 1100)
         )
     }
 
     func testAResizeStopsAtTheWindowsSizeLimits() throws {
         let right = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_RIGHT, min: (1500, 0), max: (1700, .max)))
-        XCTAssertEqual(right.frames(pointer: CGPoint(x: 400, y: 600)).frame.width, 1500)
-        XCTAssertEqual(right.frames(pointer: CGPoint(x: 600, y: 600)).frame.width, 1700)
+        XCTAssertEqual(right.frames(pointer: CGPoint(x: 400, y: 600), frame: window, visible: window).frame.width, 1500)
+        XCTAssertEqual(right.frames(pointer: CGPoint(x: 600, y: 600), frame: window, visible: window).frame.width, 1700)
 
         // The left edge stops too, with the right edge where it was.
         let left = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_LEFT, min: (1500, 0), max: (1700, .max)))
         XCTAssertEqual(
-            left.frames(pointer: CGPoint(x: 600, y: 600)).frame,
+            left.frames(pointer: CGPoint(x: 600, y: 600), frame: window, visible: window).frame,
             KafesRect(x: 300, y: 300, width: 1500, height: 1000)
         )
     }

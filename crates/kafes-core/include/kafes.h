@@ -175,7 +175,10 @@ typedef struct {
      * The user pressed the mouse button on a window's title bar or edge, and Windows left
      * the move or resize to the Mac: `kind` (a KAFES_MOVE_SIZE_* value) says which, and
      * the whole window may be min_width by min_height up to max_width by max_height
-     * pixels. Move the Mac window with the pointer, without sending pointer moves. When
+     * pixels. For a move, the pointer holds the window grab_x and grab_y pixels from its
+     * top-left corner; Windows may have resized the window as the move started, such as
+     * when it restores a maximized window. Move the Mac window with the pointer, without
+     * sending pointer moves. When
      * the button comes up, send the window's new frame with kafes_window_move, then the
      * pointer position and the button release, which end the move on the server.
      * KAFES_MOVE_SIZE_ENDED says the server ended it, after the release or because it was
@@ -184,7 +187,8 @@ typedef struct {
      * those itself and they are not reported.
      */
     void (*move_size)(void *context, uint32_t window_id, uint32_t kind, uint32_t min_width,
-                      uint32_t min_height, uint32_t max_width, uint32_t max_height);
+                      uint32_t min_height, uint32_t max_width, uint32_t max_height, int32_t grab_x,
+                      int32_t grab_y);
 } KafesCallbacks;
 
 /* Values of the `kind` argument of the move_size callback (MS-RDPERP RAIL_WMSZ_* values). */

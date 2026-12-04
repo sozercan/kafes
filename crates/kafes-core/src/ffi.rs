@@ -115,7 +115,7 @@ pub struct KafesCallbacks {
     application_id: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     launch_result: Option<unsafe extern "C" fn(*mut c_void, *const c_char, bool, *const c_char)>,
     server_trusted: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
-    move_size: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32)>,
+    move_size: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32, i32, i32)>,
 }
 
 // SAFETY: the header requires callbacks, and the context they receive, to be usable from
@@ -302,6 +302,8 @@ impl Sink for KafesCallbacks {
                 min.1,
                 max.0,
                 max.1,
+                move_size.grab.0,
+                move_size.grab.1,
             );
         }
     }
@@ -311,7 +313,7 @@ impl Sink for KafesCallbacks {
             return;
         };
         // SAFETY: plain values only.
-        unsafe { callback(self.context, id, MOVE_SIZE_ENDED, 0, 0, 0, 0) }
+        unsafe { callback(self.context, id, MOVE_SIZE_ENDED, 0, 0, 0, 0, 0, 0) }
     }
 }
 

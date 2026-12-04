@@ -162,17 +162,13 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         }
         // When the button came up before the server's message arrived, the release went
         // to the server, which then ends the move itself.
-        let desktop = KafesRect(
-            x: 0, y: 0, width: UInt32(geometry.pixelSize.width), height: UInt32(geometry.pixelSize.height)
-        )
         guard NSEvent.pressedMouseButtons & 1 != 0, let press = window.press,
               let moveSize = LocalMoveSize(
                   request,
                   startPointer: press.pointer,
                   startFrame: press.frame,
                   visible: press.visible,
-                  desktop: desktop,
-                  scale: geometry.scale
+                  geometry: geometry
               )
         else {
             return
@@ -185,7 +181,9 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     func pointerDragged(in window: RemoteWindow) -> Bool {
         guard let moveSize = window.moveSize, !moveSize.released else { return false }
-        let frames = moveSize.frames(pointer: NSEvent.mouseLocation)
+        let frames = moveSize.frames(
+            pointer: NSEvent.mouseLocation, frame: window.info.frame, visible: window.info.visible
+        )
         if let visible = frames.visible {
             place(window, frame: frames.frame, visible: visible)
         }
@@ -195,7 +193,9 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     /// Sends the new frame before the release, which ends the move on the server.
     func buttonReleasing(in window: RemoteWindow) {
         guard var moveSize = window.moveSize, !moveSize.released else { return }
-        let frames = moveSize.frames(pointer: NSEvent.mouseLocation)
+        let frames = moveSize.frames(
+            pointer: NSEvent.mouseLocation, frame: window.info.frame, visible: window.info.visible
+        )
         if let visible = frames.visible {
             place(window, frame: frames.frame, visible: visible)
         }

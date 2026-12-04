@@ -112,11 +112,18 @@ pub struct MoveSize {
     pub min_size: (u32, u32),
     /// The largest whole-window size the window accepts, in desktop pixels.
     pub max_size: (u32, u32),
+    /// For a move, where the pointer holds the window: its offset from the window's
+    /// top-left corner, in desktop pixels. Windows may resize the window as the move
+    /// starts, such as when it restores a maximized window, so this places the window
+    /// under the pointer where the frame from before the press would not. `(0, 0)` for a
+    /// resize.
+    pub grab: (i32, i32),
 }
 
 impl MoveSize {
-    /// The sizes in the Min Max Info PDU Windows sends just before a move or resize.
-    fn new(kind: MoveSizeType, limits: Option<&MinMaxInfoPdu>) -> Self {
+    /// The move or resize a Move/Size Start PDU begins, with the sizes in the Min Max
+    /// Info PDU Windows sends just before it.
+    fn new(start: &LocalMoveSizePdu, limits: Option<&MinMaxInfoPdu>) -> Self {
         let size = |width: i16, height: i16| {
             (
                 u32::try_from(width).unwrap_or(0),
@@ -131,10 +138,17 @@ impl MoveSize {
             ),
             None => ((0, 0), (u32::MAX, u32::MAX)),
         };
+        let kind = start.move_size_type;
+        let grab = if kind == MoveSizeType::Move {
+            (i32::from(start.x), i32::from(start.y))
+        } else {
+            (0, 0)
+        };
         Self {
             kind,
             min_size,
             max_size,
+            grab,
         }
     }
 }
@@ -764,7 +778,7 @@ impl LocalMoves {
             return;
         }
         self.active.insert(id);
-        sink.move_size_started(id, MoveSize::new(pdu.move_size_type, self.limits.get(&id)));
+        sink.move_size_started(id, MoveSize::new(pdu, self.limits.get(&id)));
     }
 }
 
@@ -1230,8 +1244,8 @@ mod tests {
             window_id: 7,
             is_start,
             move_size_type: kind,
-            x: 0,
-            y: 0,
+            x: 40,
+            y: 12,
         };
         let mut moves = LocalMoves::default();
         let mut sink = Recorder::default();
@@ -1239,10 +1253,12 @@ mod tests {
         // Without size limits, any size goes.
         moves.apply(&pdu(MoveSizeType::Move, true), &mut sink);
         moves.apply(&pdu(MoveSizeType::Move, false), &mut sink);
+        // A move says where the pointer holds the window.
         let unlimited = MoveSize {
             kind: MoveSizeType::Move,
             min_size: (0, 0),
             max_size: (u32::MAX, u32::MAX),
+            grab: (40, 12),
         };
         assert_eq!(
             sink.take(),
@@ -1259,10 +1275,12 @@ mod tests {
         );
         moves.apply(&pdu(MoveSizeType::BottomRight, true), &mut sink);
         moves.apply(&pdu(MoveSizeType::BottomRight, false), &mut sink);
+        // A resize's start holds the pointer position, which the Mac does not need.
         let limited = MoveSize {
             kind: MoveSizeType::BottomRight,
             min_size: (664, 404),
             max_size: (2590, 1630),
+            grab: (0, 0),
         };
         assert_eq!(
             sink.take(),

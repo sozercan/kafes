@@ -234,9 +234,10 @@ final class RemoteSession: RemoteControl {
             ))
         }
 
-        callbacks.move_size = { context, id, kind, minWidth, minHeight, maxWidth, maxHeight in
+        callbacks.move_size = { context, id, kind, minWidth, minHeight, maxWidth, maxHeight, grabX, grabY in
             let request = Int(kind) == KAFES_MOVE_SIZE_ENDED ? nil : MoveSizeRequest(
-                kind: kind, minWidth: minWidth, minHeight: minHeight, maxWidth: maxWidth, maxHeight: maxHeight
+                kind: kind, minWidth: minWidth, minHeight: minHeight, maxWidth: maxWidth, maxHeight: maxHeight,
+                grabX: grabX, grabY: grabY
             )
             RemoteSession.relay(context).post(.moveSize(id: id, request))
         }
