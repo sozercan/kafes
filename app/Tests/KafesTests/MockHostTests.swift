@@ -20,7 +20,12 @@ final class MockHostTests: XCTestCase {
             .deletingLastPathComponent()
         let candidates = ["release", "debug"].map { root.appendingPathComponent("target/\($0)/kafes-mockhost") }
         guard let binary = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
-            throw XCTSkip("Build the mock host first: cargo build -p kafes-mockhost")
+            let message = "Build the mock host first: cargo build -p kafes-mockhost"
+            // In CI a missing mock host is a broken build, not a reason to skip.
+            if ProcessInfo.processInfo.environment["CI"] != nil {
+                throw NSError(domain: "MockHostTests", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+            }
+            throw XCTSkip(message)
         }
         let port = Int.random(in: 40000..<60000)
         let process = Process()
