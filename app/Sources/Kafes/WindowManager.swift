@@ -184,9 +184,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         let frames = moveSize.frames(
             pointer: NSEvent.mouseLocation, frame: window.info.frame, visible: window.info.visible
         )
-        if let visible = frames.visible {
-            place(window, frame: frames.frame, visible: visible)
-        }
+        // Off the desktop entirely, the window still follows the pointer.
+        place(window, frame: frames.frame, visible: frames.visible ?? frames.frame)
         return true
     }
 
@@ -196,9 +195,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         let frames = moveSize.frames(
             pointer: NSEvent.mouseLocation, frame: window.info.frame, visible: window.info.visible
         )
-        if let visible = frames.visible {
-            place(window, frame: frames.frame, visible: visible)
-        }
+        // Off the desktop entirely, the window still follows the pointer.
+        place(window, frame: frames.frame, visible: frames.visible ?? frames.frame)
         control.moveWindow(window.info.id, frame: frames.frame)
         moveSize.released = true
         window.moveSize = moveSize
