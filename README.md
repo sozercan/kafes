@@ -35,11 +35,10 @@ a borderless Mac window that moves, resizes, minimizes and closes like any other
 
 ## Requirements
 
-|  |  |
-| --- | --- |
-| **Mac** | Apple Silicon, macOS 13 Ventura or later |
-| **Windows** | Windows 10 or 11 **Pro, Enterprise or Education** on a PC or VM. Windows Home cannot accept Remote Desktop connections. |
-| **To build** | Xcode with Swift 5.10 or later, and Rust through [`rustup`](https://rustup.rs) |
+- **Mac:** Apple Silicon with macOS 13 Ventura or later.
+- **Windows:** a PC or VM with Windows 10 or 11 **Pro, Enterprise or Education**. Windows
+  Home cannot accept Remote Desktop connections.
+- **To build:** Xcode with Swift 5.10 or later, and Rust through [`rustup`](https://rustup.rs).
 
 ## Install
 
