@@ -1,0 +1,115 @@
+# Contributing to Kafes
+
+Thanks for helping. This guide covers building Kafes, running it without Windows, the
+tests, and how the code is laid out. For using Kafes, see the [README](README.md).
+
+## Setup
+
+You need:
+
+- An Apple Silicon Mac with macOS 13 or later.
+- Xcode with Swift 5.10 or later.
+- Rust through [`rustup`](https://rustup.rs), which installs the toolchain pinned in
+  [`rust-toolchain.toml`](rust-toolchain.toml).
+
+Build and open the app:
+
+```sh
+scripts/build.sh        # builds build/Kafes.app
+open build/Kafes.app
+```
+
+The build is signed ad hoc, so macOS may ask again for Keychain access after each rebuild.
+
+## Try it without Windows
+
+```sh
+scripts/run-mock.sh
+```
+
+This starts the mock host, a fake PC that serves toy windows, and connects Kafes to it.
+Drag a window by its title bar, click its body to recolor it, right-click for a popup,
+type to draw squares, and click the red box to close it.
+
+## Tests
+
+```sh
+cargo test                                          # core, and core against the mock host
+cargo build --release -p kafes-mockhost
+scripts/build.sh && swift test --package-path app   # the app against the mock host
+```
+
+The app test opens a real window for a moment.
+
+## Layout
+
+```
+app/                    Swift/AppKit app: windows, input, connection window
+crates/kafes-core/      Rust session core on IronRDP, behind a small C interface (include/kafes.h)
+crates/kafes-mockhost/  A fake Windows host for development and tests
+windows/                One-time setup for the Windows side
+docs/                   Design and the research behind it
+```
+
+The part that parses data from the network is written in Rust on
+[IronRDP](https://github.com/Devolutions/IronRDP), pinned to one commit. The Mac side is
+plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this
+split, and [docs/design.md](docs/design.md) covers the design and what is planned.
+
+### Dock apps
+
+Each Windows app gets its own Dock icon through a small app bundle in
+`~/Library/Application Support/Kafes/Apps/<PC>/`. The bundle runs the Kafes executable
+itself (a hard link, not a copy) and gets its windows from Kafes over a local socket.
+Windows are grouped by the application the server reports.
+
+## What is tested
+
+It has run against a Windows 11 Pro VM: signing in with Network Level Authentication
+works, and Notepad showed up as a Mac window. Most behavior is only tested against the
+mock host.
+
+**Covered by automated tests against the mock host:**
+
+- Connect, start a program, and get one borderless Mac window per Windows window, placed
+  and drawn where the server put it.
+- Windows follow the server when they move, resize and close.
+- Key presses reach the server, as do mouse clicks, drags and typed Unicode text in the core.
+- Resizing from the Mac side: the server applies the size it accepts.
+- Popups such as menus are recognized, and a second program starts in the same session.
+- Windows are grouped by the application the server reports, each group goes to its own
+  Dock app, and window events and input cross the link between Kafes and a Dock app.
+
+**Checked by hand against the mock host:** Kafes starts a separate "Notepad" Dock app that
+shows the window where the server put it, and the Dock app quits when Kafes does.
+
+**Written but not exercised by a test or by hand yet:**
+
+- Mouse and scroll wheel input from real Mac events, and ⌘ sent as Ctrl.
+- Dragging a Mac window edge to resize, minimizing to the Dock, and window order and focus
+  following the server.
+- Text clipboard sharing, pointer shapes, and typing through a Mac input method.
+- The key left of 1 and the key next to left Shift on ISO keyboards, which macOS reports
+  the other way round.
+- Asking to trust a PC's changed certificate.
+
+**Needs a real Windows PC, which the tests do not have:**
+
+- Reconnecting after sleep.
+- Dock apps with real Windows apps: how Windows names apps, their icons, and focus moving
+  between Dock apps.
+- Windows' own graphics path, where each window can arrive as a separate surface.
+- Cropping the invisible resize borders that Windows 10 and 11 put around windows.
+- Real menus, tooltips, dialogs and multi-window apps such as Office.
+- H.264 video, which is not decoded yet, so Windows falls back to its other codecs.
+
+If you have a real Windows PC or VM, trying any of these and reporting what happens is
+one of the most useful ways to help.
+
+## Pull requests
+
+- Keep changes focused, and add or update tests for behavior you change.
+- Run the tests above before opening a pull request.
+- Use [Conventional Commits](https://www.conventionalcommits.org) for commit messages and
+  pull request titles, such as `fix(app): keep connect window controls inside the window`.
+- Sign off your commits (`git commit -s`).
