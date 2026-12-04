@@ -60,6 +60,12 @@ final class RemoteWindow: NSWindow {
         press = info.visible.map { (NSEvent.mouseLocation, info.frame, $0) }
     }
 
+    /// A move or resize that starts after this came too late: the release went to the
+    /// server, and a later press may be on another window.
+    func leftButtonReleased() {
+        press = nil
+    }
+
     /// The server places windows; AppKit must not pull them out from under the menu bar.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         frameRect
@@ -234,6 +240,7 @@ final class RemoteContentView: NSView {
     override func mouseUp(with event: NSEvent) {
         if let remoteWindow {
             target?.buttonReleasing(in: remoteWindow)
+            remoteWindow.leftButtonReleased()
         }
         button(0, pressed: false)
     }
