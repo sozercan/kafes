@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use kafes_core::keymap::CommandKey;
-use kafes_core::session::{Cursor, Launch, Session, SessionState, Settings, Sink};
+use kafes_core::session::{Cursor, Launch, MoveSize, Session, SessionState, Settings, Sink};
 use kafes_core::trust::ServerTrust;
 use kafes_core::windows::{Icon, Rect, Window};
 use kafes_mockhost::layout;
@@ -67,6 +67,9 @@ impl Sink for ChannelSink {
     fn launch_result(&mut self, program: &str, ok: bool, _: &str) {
         let _ = self.0.send(Event::LaunchResult(program.to_owned(), ok));
     }
+    // The mock host moves windows itself.
+    fn move_size_started(&mut self, _: u32, _: MoveSize) {}
+    fn move_size_ended(&mut self, _: u32) {}
 }
 
 /// What the app would hold: each window's state and the pixels painted into it.

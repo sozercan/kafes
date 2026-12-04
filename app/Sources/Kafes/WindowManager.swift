@@ -63,6 +63,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             zOrderChanged(ids)
         case let .cursor(cursor):
             cursorChanged(cursor)
+        case let .moveSize(id, request):
+            moveSize(id, request)
         case .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
              .launchResult, .applicationID, .windowIcon:
             break
@@ -99,8 +101,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
-        // While the user drags an edge, the Mac window leads and the server follows.
-        if !window.inLiveResize {
+        // While the user drags the window or an edge, the Mac window leads and the server follows.
+        if !window.inLiveResize, window.moveSize == nil {
             window.setFrame(geometry.screenRect(for: visible), display: true)
         }
         window.remoteView.setContentOrigin(CGPoint(
@@ -147,6 +149,67 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         guard wanted.count > 1, wanted != current else { return }
         for (above, below) in zip(wanted, wanted.dropFirst()) {
             below.order(.below, relativeTo: above.windowNumber)
+        }
+    }
+
+    // MARK: Moves and resizes
+
+    /// How long a released move waits for the server to end it before the window follows
+    /// the server again anyway.
+    static let moveSizeEndTimeout: TimeInterval = 2
+
+    private func moveSize(_ id: UInt32, _ request: MoveSizeRequest?) {
+        guard let window = windows[id] else { return }
+        guard let request else {
+            moveSizeEnded(window)
+            return
+        }
+        // When the button came up before the server's message arrived, the release went
+        // to the server, which then ends the move itself.
+        guard NSEvent.pressedMouseButtons & 1 != 0, let press = window.press,
+              let moveSize = LocalMoveSize(
+                  request,
+                  startPointer: press.pointer,
+                  startScreenFrame: press.screenFrame,
+                  startFrame: press.frame,
+                  scale: geometry.scale
+              )
+        else {
+            return
+        }
+        window.moveSize = moveSize
+        window.moveSizeCount += 1
+        // Catch up with the pointer, which moved while the message was on its way.
+        _ = pointerDragged(in: window)
+    }
+
+    func pointerDragged(in window: RemoteWindow) -> Bool {
+        guard let moveSize = window.moveSize, !moveSize.released else { return false }
+        window.setFrame(moveSize.frames(pointer: NSEvent.mouseLocation).screen, display: true)
+        return true
+    }
+
+    /// Sends the new frame before the release, which ends the move on the server.
+    func buttonReleasing(in window: RemoteWindow) {
+        guard var moveSize = window.moveSize, !moveSize.released else { return }
+        let frames = moveSize.frames(pointer: NSEvent.mouseLocation)
+        window.setFrame(frames.screen, display: true)
+        control.moveWindow(window.info.id, frame: frames.remote)
+        moveSize.released = true
+        window.moveSize = moveSize
+        let count = window.moveSizeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.moveSizeEndTimeout) { [weak self, weak window] in
+            guard let self, let window, window.moveSizeCount == count else { return }
+            moveSizeEnded(window)
+        }
+    }
+
+    /// The window follows the server again: its frame now, or once the server moves it.
+    private func moveSizeEnded(_ window: RemoteWindow) {
+        guard window.moveSize != nil else { return }
+        window.moveSize = nil
+        if !window.inLiveResize, let visible = window.info.visible {
+            window.setFrame(geometry.screenRect(for: visible), display: true)
         }
     }
 

@@ -18,10 +18,13 @@ use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp::session::GracefulDisconnectReason;
 use ironrdp_cliprdr_native::MacClipboard;
 use ironrdp_rail::pdu::{
-    ActivatePdu, ClientSystemParameter, ExecutePdu, ExecuteResult, GetApplicationIdRequestPdu,
-    Rectangle, SystemCommand, SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
+    ActivatePdu, ClientStatusPdu, ClientSystemParameter, ExecutePdu, ExecuteResult,
+    GetApplicationIdRequestPdu, LocalMoveSizePdu, MinMaxInfoPdu, Rectangle, SystemCommand,
+    SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
 };
 use tracing::{debug, info, warn};
+
+pub use ironrdp_rail::pdu::MoveSizeType;
 
 use crate::keymap::{self, CommandKey};
 use crate::trust::{ServerTrust, TrustGuard};
@@ -97,6 +100,45 @@ pub enum Cursor<'a> {
     },
 }
 
+/// A move or resize that Windows left to the Mac: the user pressed the mouse button on a
+/// window's title bar or edge, and the Mac now moves the window with the pointer. When the
+/// button comes up, the Mac sends the window's new frame with `Session::move_window` and
+/// then the button release, which ends the move on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveSize {
+    /// The dragged edge or corner, or `MoveSizeType::Move` for the title bar.
+    pub kind: MoveSizeType,
+    /// The smallest whole-window size the window accepts, in desktop pixels.
+    pub min_size: (u32, u32),
+    /// The largest whole-window size the window accepts, in desktop pixels.
+    pub max_size: (u32, u32),
+}
+
+impl MoveSize {
+    /// The sizes in the Min Max Info PDU Windows sends just before a move or resize.
+    fn new(kind: MoveSizeType, limits: Option<&MinMaxInfoPdu>) -> Self {
+        let size = |width: i16, height: i16| {
+            (
+                u32::try_from(width).unwrap_or(0),
+                u32::try_from(height).unwrap_or(0),
+            )
+        };
+        let (min_size, max_size) = match limits {
+            // Minimum track size, then maximum track size.
+            Some(info) => (
+                size(info.values[4], info.values[5]),
+                size(info.values[6], info.values[7]),
+            ),
+            None => ((0, 0), (u32::MAX, u32::MAX)),
+        };
+        Self {
+            kind,
+            min_size,
+            max_size,
+        }
+    }
+}
+
 /// Receives session events. Every method is called on the session's own thread.
 pub trait Sink: Send + 'static {
     fn state(&mut self, state: SessionState, message: &str);
@@ -117,6 +159,11 @@ pub trait Sink: Send + 'static {
     fn cursor(&mut self, cursor: Cursor<'_>);
     fn application_id(&mut self, window_id: u32, application_id: &str);
     fn launch_result(&mut self, program: &str, ok: bool, detail: &str);
+    /// The user started moving or resizing a window, which the Mac now does locally.
+    fn move_size_started(&mut self, id: u32, move_size: MoveSize);
+    /// The server ended a move or resize, after the button release or because it was
+    /// cancelled, such as with Escape.
+    fn move_size_ended(&mut self, id: u32);
 }
 
 /// The handle the embedding app keeps. Dropping it ends the session.
@@ -445,6 +492,14 @@ fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Confi
         .with_desktop_scale_factor(settings.scale_percent.clamp(100, 500))
         .with_remote_application_mode(true)
         .with_rail_system_parameters(vec![work_area_parameter(&settings.work_area)])
+        // Windows hands title bar and edge drags to the Mac, so a window follows the
+        // pointer without a round trip to the server for every step.
+        .with_rail_client_status_flags(
+            ClientStatusPdu::ALLOW_LOCAL_MOVE_SIZE
+                | ClientStatusPdu::Z_ORDER_SYNC
+                | ClientStatusPdu::POWER_DISPLAY_REQUEST
+                | ClientStatusPdu::BIDIRECTIONAL_CLOAK,
+        )
         // Windows 11 ends RemoteApp sessions that do not use the graphics pipeline.
         .with_graphics_pipeline(true)
         .with_clipboard(if settings.share_clipboard {
@@ -682,6 +737,37 @@ impl<S: Sink> Router<S> {
     }
 }
 
+/// Follows the moves and resizes Windows leaves to the Mac.
+#[derive(Default)]
+struct LocalMoves {
+    /// The size limits each window last sent, for its next move or resize.
+    limits: BTreeMap<u32, MinMaxInfoPdu>,
+    /// The windows the Mac is moving or resizing.
+    active: BTreeSet<u32>,
+}
+
+impl LocalMoves {
+    fn apply(&mut self, pdu: &LocalMoveSizePdu, sink: &mut impl Sink) {
+        let id = pdu.window_id;
+        if !pdu.is_start {
+            if self.active.remove(&id) {
+                sink.move_size_ended(id);
+            }
+            return;
+        }
+        // A move or resize started from the window menu follows the keyboard, which
+        // Windows does itself.
+        if matches!(
+            pdu.move_size_type,
+            MoveSizeType::KeyMove | MoveSizeType::KeySize
+        ) {
+            return;
+        }
+        self.active.insert(id);
+        sink.move_size_started(id, MoveSize::new(pdu.move_size_type, self.limits.get(&id)));
+    }
+}
+
 async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, trust: TrustGuard) {
     // A refused certificate ends the session with its fingerprint, so the app can ask
     // whether to trust it.
@@ -691,6 +777,7 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
             .state(SessionState::CertificateRefused, &fingerprint),
         None => router.sink.state(SessionState::Failed, message),
     };
+    let mut local_moves = LocalMoves::default();
     while let Some(event) = events.recv().await {
         match event {
             RdpOutputEvent::Connected | RdpOutputEvent::AutoReconnected => {
@@ -803,6 +890,13 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
             RdpOutputEvent::RailControl(RailControlEvent::ZOrderSync(sync)) => {
                 debug!(?sync, "Server z-order marker");
             }
+            RdpOutputEvent::RailControl(RailControlEvent::MinMaxInfo(info)) => {
+                local_moves.limits.insert(info.window_id, info);
+            }
+            RdpOutputEvent::RailControl(RailControlEvent::LocalMoveSize(pdu)) => {
+                debug!(?pdu, "Local move or resize");
+                local_moves.apply(&pdu, &mut router.sink);
+            }
             RdpOutputEvent::LogonError(errors) => debug!(?errors, "Server logon notification"),
             other => debug!(event = ?core::mem::discriminant(&other), "Unhandled session event"),
         }
@@ -827,6 +921,8 @@ mod tests {
             region: Rect,
             bgra: Vec<u8>,
         },
+        MoveSizeStarted(u32, MoveSize),
+        MoveSizeEnded(u32),
     }
 
     #[derive(Clone, Default)]
@@ -863,6 +959,15 @@ mod tests {
         fn z_order(&mut self, _: &[u32]) {}
         fn cursor(&mut self, _: Cursor<'_>) {}
         fn application_id(&mut self, _: u32, _: &str) {}
+        fn move_size_started(&mut self, id: u32, move_size: MoveSize) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(Seen::MoveSizeStarted(id, move_size));
+        }
+        fn move_size_ended(&mut self, id: u32) {
+            self.0.lock().unwrap().push(Seen::MoveSizeEnded(id));
+        }
         fn launch_result(&mut self, _: &str, _: bool, _: &str) {}
     }
 
@@ -1117,5 +1222,58 @@ mod tests {
             &GracefulDisconnectReason::ServerInitiated,
             false
         ));
+    }
+
+    #[test]
+    fn the_mac_moves_windows_unless_the_keyboard_does() {
+        let pdu = |kind, is_start| LocalMoveSizePdu {
+            window_id: 7,
+            is_start,
+            move_size_type: kind,
+            x: 0,
+            y: 0,
+        };
+        let mut moves = LocalMoves::default();
+        let mut sink = Recorder::default();
+
+        // Without size limits, any size goes.
+        moves.apply(&pdu(MoveSizeType::Move, true), &mut sink);
+        moves.apply(&pdu(MoveSizeType::Move, false), &mut sink);
+        let unlimited = MoveSize {
+            kind: MoveSizeType::Move,
+            min_size: (0, 0),
+            max_size: (u32::MAX, u32::MAX),
+        };
+        assert_eq!(
+            sink.take(),
+            [Seen::MoveSizeStarted(7, unlimited), Seen::MoveSizeEnded(7)]
+        );
+
+        // The Min Max Info PDU before a resize sets its limits.
+        moves.limits.insert(
+            7,
+            MinMaxInfoPdu {
+                window_id: 7,
+                values: [2586, 1562, 0, 0, 664, 404, 2590, 1630],
+            },
+        );
+        moves.apply(&pdu(MoveSizeType::BottomRight, true), &mut sink);
+        moves.apply(&pdu(MoveSizeType::BottomRight, false), &mut sink);
+        let limited = MoveSize {
+            kind: MoveSizeType::BottomRight,
+            min_size: (664, 404),
+            max_size: (2590, 1630),
+        };
+        assert_eq!(
+            sink.take(),
+            [Seen::MoveSizeStarted(7, limited), Seen::MoveSizeEnded(7)]
+        );
+
+        // Windows itself moves a window with the keyboard, and the Mac hears of neither end.
+        moves.apply(&pdu(MoveSizeType::KeyMove, true), &mut sink);
+        moves.apply(&pdu(MoveSizeType::KeyMove, false), &mut sink);
+        moves.apply(&pdu(MoveSizeType::KeySize, true), &mut sink);
+        moves.apply(&pdu(MoveSizeType::KeySize, false), &mut sink);
+        assert_eq!(sink.take(), []);
     }
 }

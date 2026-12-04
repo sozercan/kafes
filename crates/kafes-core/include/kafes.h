@@ -171,7 +171,35 @@ typedef struct {
      * otherwise. Called before KAFES_STATE_CONNECTED, after every connection.
      */
     void (*server_trusted)(void *context, uint32_t trust, const char *sha256);
+    /*
+     * The user pressed the mouse button on a window's title bar or edge, and Windows left
+     * the move or resize to the Mac: `kind` (a KAFES_MOVE_SIZE_* value) says which, and
+     * the whole window may be min_width by min_height up to max_width by max_height
+     * pixels. Move the Mac window with the pointer, without sending pointer moves. When
+     * the button comes up, send the window's new frame with kafes_window_move, then the
+     * pointer position and the button release, which end the move on the server.
+     * KAFES_MOVE_SIZE_ENDED says the server ended it, after the release or because it was
+     * cancelled, such as with Escape; the window's frame then follows the server again.
+     * Moves and resizes started from the window menu follow the keyboard; Windows does
+     * those itself and they are not reported.
+     */
+    void (*move_size)(void *context, uint32_t window_id, uint32_t kind, uint32_t min_width,
+                      uint32_t min_height, uint32_t max_width, uint32_t max_height);
 } KafesCallbacks;
+
+/* Values of the `kind` argument of the move_size callback (MS-RDPERP RAIL_WMSZ_* values). */
+enum {
+    KAFES_MOVE_SIZE_ENDED = 0,
+    KAFES_MOVE_SIZE_LEFT = 1,
+    KAFES_MOVE_SIZE_RIGHT = 2,
+    KAFES_MOVE_SIZE_TOP = 3,
+    KAFES_MOVE_SIZE_TOP_LEFT = 4,
+    KAFES_MOVE_SIZE_TOP_RIGHT = 5,
+    KAFES_MOVE_SIZE_BOTTOM = 6,
+    KAFES_MOVE_SIZE_BOTTOM_LEFT = 7,
+    KAFES_MOVE_SIZE_BOTTOM_RIGHT = 8,
+    KAFES_MOVE_SIZE_MOVE = 9,
+};
 
 /*
  * Values of the `command` argument of kafes_window_command (Win32 SC_* values).
