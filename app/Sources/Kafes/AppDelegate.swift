@@ -86,9 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case let .reconnecting(detail):
             NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", host, detail)
         case let .ended(detail):
-            sessionStopped(status: detail.isEmpty ? "Disconnected." : "Disconnected: \(detail)")
+            let reason = Self.readable(detail)
+            sessionStopped(status: reason.isEmpty ? "Disconnected." : "Disconnected: \(reason)")
         case let .failed(detail):
-            sessionStopped(status: "Could not stay connected to \(host): \(detail)")
+            sessionStopped(status: "Could not stay connected to \(host): \(Self.readable(detail))")
         case let .launchResult(program, ok, detail):
             if !ok {
                 let alert = NSAlert()
@@ -99,6 +100,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .windowUpserted, .windowDeleted, .windowPixels, .activeWindow, .zOrder, .cursor:
             windows?.handle(event)
         }
+    }
+
+    /// Drops the category tag the session puts in front of a reason, such as
+    /// "[Protocol independent error] ".
+    static func readable(_ detail: String) -> String {
+        guard detail.hasPrefix("["), let end = detail.firstIndex(of: "]") else { return detail }
+        return detail[detail.index(after: end)...].trimmingCharacters(in: .whitespaces)
     }
 
     private func sessionStopped(status: String) {

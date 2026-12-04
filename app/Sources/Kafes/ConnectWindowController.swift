@@ -10,10 +10,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private let domainField = NSTextField()
     private let programField = NSTextField()
     private let savePasswordBox = NSButton(checkboxWithTitle: "Save password in Keychain", target: nil, action: nil)
-    private let commandBox = NSButton(checkboxWithTitle: "Send ⌘ as Ctrl (⌘C, ⌘V, ⌘S work as on a Mac)", target: nil, action: nil)
+    private let commandBox = NSButton(checkboxWithTitle: "Send ⌘ as Ctrl", target: nil, action: nil)
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
     private let connectButton = NSButton(title: "Connect", target: nil, action: nil)
+    private var statusRow: NSView?
     private let defaults = UserDefaults.standard
 
     init() {
@@ -63,19 +64,30 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = 10
 
+        commandBox.toolTip = "⌘C, ⌘V, ⌘S and other shortcuts work in Windows apps as they do on a Mac."
+        for field in [hostField, usernameField, passwordField, domainField, programField] {
+            field.widthAnchor.constraint(equalToConstant: 320).isActive = true
+        }
+
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
         statusLabel.textColor = .secondaryLabelColor
-        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Room for the spinner beside the text.
+        statusLabel.preferredMaxLayoutWidth = grid.fittingSize.width - 24
+        let status = NSStackView(views: [spinner, statusLabel])
+        status.orientation = .horizontal
+        status.alignment = .firstBaseline
+        status.isHidden = true
+        statusRow = status
+
         connectButton.keyEquivalent = "\r"
         connectButton.target = self
         connectButton.action = #selector(connectClicked)
-        let footer = NSStackView(views: [spinner, statusLabel, NSView(), connectButton])
-        footer.orientation = .horizontal
-        footer.alignment = .centerY
+        let buttons = NSStackView(views: [NSView(), connectButton])
+        buttons.orientation = .horizontal
 
-        let stack = NSStackView(views: [grid, footer])
+        let stack = NSStackView(views: [grid, status, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 16
@@ -83,14 +95,14 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         stack.translatesAutoresizingMaskIntoConstraints = false
         guard let content = window?.contentView else { return }
         content.addSubview(stack)
+        // The window takes the size of its contents.
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: content.topAnchor),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.widthAnchor.constraint(equalToConstant: 480),
-            footer.widthAnchor.constraint(equalTo: grid.widthAnchor),
-            hostField.widthAnchor.constraint(greaterThanOrEqualToConstant: 320),
+            status.widthAnchor.constraint(equalTo: grid.widthAnchor),
+            buttons.widthAnchor.constraint(equalTo: grid.widthAnchor),
         ])
     }
 
@@ -166,6 +178,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
 
     func show(status: String, busy: Bool = false) {
         statusLabel.stringValue = status
+        statusRow?.isHidden = status.isEmpty && !busy
         connectButton.isEnabled = !busy
         if busy {
             spinner.startAnimation(nil)
