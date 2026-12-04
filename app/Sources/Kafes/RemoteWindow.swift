@@ -21,8 +21,9 @@ final class RemoteWindow: NSWindow {
     let remoteView: RemoteContentView
     /// Whether any pixels arrived yet; the window stays off screen until then.
     var hasPixels = false
-    /// Where the left button last went down: the pointer and both window frames then.
-    private(set) var press: (pointer: CGPoint, screenFrame: CGRect, frame: KafesRect)?
+    /// Where the left button last went down, and the window's whole frame and shown part
+    /// then. `nil` when the window was not shown.
+    private(set) var press: (pointer: CGPoint, frame: KafesRect, visible: KafesRect)?
     /// The move or resize the Mac is doing, while the server waits for its result.
     var moveSize: LocalMoveSize?
     /// Counts moves and resizes, so a late timeout leaves a newer one alone.
@@ -56,7 +57,7 @@ final class RemoteWindow: NSWindow {
     }
 
     func leftButtonPressed() {
-        press = (NSEvent.mouseLocation, frame, info.frame)
+        press = info.visible.map { (NSEvent.mouseLocation, info.frame, $0) }
     }
 
     /// The server places windows; AppKit must not pull them out from under the menu bar.

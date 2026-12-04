@@ -102,13 +102,9 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             window.deminiaturize(nil)
         }
         // While the user drags the window or an edge, the Mac window leads and the server follows.
-        if !window.inLiveResize, window.moveSize == nil {
-            window.setFrame(geometry.screenRect(for: visible), display: true)
+        if window.moveSize == nil {
+            place(window, frame: info.frame, visible: visible)
         }
-        window.remoteView.setContentOrigin(CGPoint(
-            x: CGFloat(info.frame.x - visible.x) / geometry.scale,
-            y: CGFloat(info.frame.y - visible.y) / geometry.scale
-        ))
         if window.hasPixels, !window.isVisible {
             show(window)
         }
@@ -166,12 +162,16 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         }
         // When the button came up before the server's message arrived, the release went
         // to the server, which then ends the move itself.
+        let desktop = KafesRect(
+            x: 0, y: 0, width: UInt32(geometry.pixelSize.width), height: UInt32(geometry.pixelSize.height)
+        )
         guard NSEvent.pressedMouseButtons & 1 != 0, let press = window.press,
               let moveSize = LocalMoveSize(
                   request,
                   startPointer: press.pointer,
-                  startScreenFrame: press.screenFrame,
                   startFrame: press.frame,
+                  visible: press.visible,
+                  desktop: desktop,
                   scale: geometry.scale
               )
         else {
@@ -185,7 +185,10 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     func pointerDragged(in window: RemoteWindow) -> Bool {
         guard let moveSize = window.moveSize, !moveSize.released else { return false }
-        window.setFrame(moveSize.frames(pointer: NSEvent.mouseLocation).screen, display: true)
+        let frames = moveSize.frames(pointer: NSEvent.mouseLocation)
+        if let visible = frames.visible {
+            place(window, frame: frames.frame, visible: visible)
+        }
         return true
     }
 
@@ -193,8 +196,10 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     func buttonReleasing(in window: RemoteWindow) {
         guard var moveSize = window.moveSize, !moveSize.released else { return }
         let frames = moveSize.frames(pointer: NSEvent.mouseLocation)
-        window.setFrame(frames.screen, display: true)
-        control.moveWindow(window.info.id, frame: frames.remote)
+        if let visible = frames.visible {
+            place(window, frame: frames.frame, visible: visible)
+        }
+        control.moveWindow(window.info.id, frame: frames.frame)
         moveSize.released = true
         window.moveSize = moveSize
         let count = window.moveSizeCount
@@ -208,9 +213,21 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     private func moveSizeEnded(_ window: RemoteWindow) {
         guard window.moveSize != nil else { return }
         window.moveSize = nil
-        if !window.inLiveResize, let visible = window.info.visible {
+        if let visible = window.info.visible {
+            place(window, frame: window.info.frame, visible: visible)
+        }
+    }
+
+    /// Shows the `visible` part of a window whose whole frame is `frame`, in desktop pixels.
+    private func place(_ window: RemoteWindow, frame: KafesRect, visible: KafesRect) {
+        // While the user drags a Mac window edge, the Mac window leads and the server follows.
+        if !window.inLiveResize {
             window.setFrame(geometry.screenRect(for: visible), display: true)
         }
+        window.remoteView.setContentOrigin(CGPoint(
+            x: CGFloat(frame.x - visible.x) / geometry.scale,
+            y: CGFloat(frame.y - visible.y) / geometry.scale
+        ))
     }
 
     private func cursorChanged(_ remote: RemoteCursor) {

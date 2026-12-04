@@ -23,24 +23,36 @@ struct LocalMoveSize {
         var bottom = false
     }
 
+    /// The window's shown part and the whole window, in desktop pixels.
+    struct Frames: Equatable {
+        /// The whole window, for the server.
+        var frame: KafesRect
+        /// The part the Mac window shows; `nil` once the window is off the desktop.
+        var visible: KafesRect?
+    }
+
     private let edges: Edges
     private let request: MoveSizeRequest
     /// Where the button went down, in screen points.
     private let startPointer: CGPoint
-    /// The Mac window's frame when the button went down.
-    private let startScreenFrame: CGRect
-    /// The whole remote window's frame when the button went down, in desktop pixels.
+    /// The whole window when the button went down.
     private let startFrame: KafesRect
+    /// How far the shown part sat inside the whole window on each side: the invisible
+    /// resize borders. A side cut off by the desktop edge counts as having none.
+    private let insets: (left: Int64, top: Int64, right: Int64, bottom: Int64)
+    private let desktop: KafesRect
     private let scale: CGFloat
     /// Whether the button came up and the server is yet to end the move.
     var released = false
 
-    /// `nil` for a kind the Mac does not track.
+    /// `nil` for a kind the Mac does not track. Rectangles are in desktop pixels; `visible`
+    /// is the shown part of `startFrame`, clipped to `desktop`.
     init?(
         _ request: MoveSizeRequest,
         startPointer: CGPoint,
-        startScreenFrame: CGRect,
         startFrame: KafesRect,
+        visible: KafesRect,
+        desktop: KafesRect,
         scale: CGFloat
     ) {
         var edges = Edges()
@@ -61,55 +73,78 @@ struct LocalMoveSize {
         self.edges = edges
         self.request = request
         self.startPointer = startPointer
-        self.startScreenFrame = startScreenFrame
         self.startFrame = startFrame
+        self.desktop = desktop
         self.scale = scale
+
+        let frame = Self.sides(startFrame)
+        let shown = Self.sides(visible)
+        let screen = Self.sides(desktop)
+        // On a side the desktop cuts off, the shown part ends at the desktop edge, which
+        // says nothing about the border.
+        let inset = { (frameSide: Int64, shownSide: Int64, desktopSide: Int64, inward: Int64) in
+            shownSide == desktopSide && (frameSide - desktopSide) * inward < 0 ? 0 : (shownSide - frameSide) * inward
+        }
+        insets = (
+            left: max(inset(frame.left, shown.left, screen.left, 1), 0),
+            top: max(inset(frame.top, shown.top, screen.top, 1), 0),
+            right: max(inset(frame.right, shown.right, screen.right, -1), 0),
+            bottom: max(inset(frame.bottom, shown.bottom, screen.bottom, -1), 0)
+        )
     }
 
-    /// The Mac window's frame and the whole remote window's frame with the pointer at
-    /// `pointer`. A resize keeps the window within the size limits; the Mac window keeps
-    /// whatever it does not show of the remote window, such as parts off the desktop.
-    func frames(pointer: CGPoint) -> (screen: CGRect, remote: KafesRect) {
+    /// The window with the pointer at `pointer`. A resize keeps it within its size limits.
+    func frames(pointer: CGPoint) -> Frames {
         let dx = Int64(((pointer.x - startPointer.x) * scale).rounded())
         // Desktop pixels grow downward; screen points grow upward.
         let dy = Int64(((startPointer.y - pointer.y) * scale).rounded())
-        let (left, top) = (Int64(startFrame.x), Int64(startFrame.y))
-        let (right, bottom) = (left + Int64(startFrame.width), top + Int64(startFrame.height))
+        let start = Self.sides(startFrame)
+        var (left, top, right, bottom) = start
 
-        var (newLeft, newTop, newRight, newBottom) = (left, top, right, bottom)
         let isMove = edges.left && edges.right
         if isMove {
-            (newLeft, newRight, newTop, newBottom) = (left + dx, right + dx, top + dy, bottom + dy)
+            (left, right, top, bottom) = (left + dx, right + dx, top + dy, bottom + dy)
         } else {
             let (minWidth, maxWidth) = Self.limits(request.minWidth, request.maxWidth)
             let (minHeight, maxHeight) = Self.limits(request.minHeight, request.maxHeight)
             if edges.left {
-                newLeft = min(max(left + dx, right - maxWidth), right - minWidth)
+                left = min(max(left + dx, right - maxWidth), right - minWidth)
             }
             if edges.right {
-                newRight = max(min(right + dx, left + maxWidth), left + minWidth)
+                right = max(min(right + dx, left + maxWidth), left + minWidth)
             }
             if edges.top {
-                newTop = min(max(top + dy, bottom - maxHeight), bottom - minHeight)
+                top = min(max(top + dy, bottom - maxHeight), bottom - minHeight)
             }
             if edges.bottom {
-                newBottom = max(min(bottom + dy, top + maxHeight), top + minHeight)
+                bottom = max(min(bottom + dy, top + maxHeight), top + minHeight)
             }
         }
 
-        let points = { (pixels: Int64) in CGFloat(pixels) / scale }
-        var screen = startScreenFrame
-        screen.origin.x += points(newLeft - left)
-        screen.size.width += points((newRight - right) - (newLeft - left))
-        screen.origin.y -= points(newBottom - bottom)
-        screen.size.height += points((newBottom - bottom) - (newTop - top))
-        let remote = KafesRect(
-            x: Int32(clamping: newLeft),
-            y: Int32(clamping: newTop),
-            width: UInt32(clamping: max(newRight - newLeft, 1)),
-            height: UInt32(clamping: max(newBottom - newTop, 1))
+        let frame = Self.rect(left: left, top: top, right: right, bottom: bottom)
+        let screen = Self.sides(desktop)
+        let visibleLeft = max(left + insets.left, screen.left)
+        let visibleTop = max(top + insets.top, screen.top)
+        let visibleRight = min(right - insets.right, screen.right)
+        let visibleBottom = min(bottom - insets.bottom, screen.bottom)
+        let visible = visibleLeft < visibleRight && visibleTop < visibleBottom
+            ? Self.rect(left: visibleLeft, top: visibleTop, right: visibleRight, bottom: visibleBottom)
+            : nil
+        return Frames(frame: frame, visible: visible)
+    }
+
+    private static func sides(_ rect: KafesRect) -> (left: Int64, top: Int64, right: Int64, bottom: Int64) {
+        let (left, top) = (Int64(rect.x), Int64(rect.y))
+        return (left, top, left + Int64(rect.width), top + Int64(rect.height))
+    }
+
+    private static func rect(left: Int64, top: Int64, right: Int64, bottom: Int64) -> KafesRect {
+        KafesRect(
+            x: Int32(clamping: left),
+            y: Int32(clamping: top),
+            width: UInt32(clamping: max(right - left, 1)),
+            height: UInt32(clamping: max(bottom - top, 1))
         )
-        return (screen, remote)
     }
 
     /// The size range a window takes along one axis, never below one pixel.
