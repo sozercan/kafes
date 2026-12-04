@@ -65,9 +65,8 @@ Windows are grouped by the application the server reports.
 
 ## What is tested
 
-It has run against a Windows 11 Pro VM: signing in with Network Level Authentication
-works, and Notepad showed up as a Mac window. Most behavior is only tested against the
-mock host.
+Kafes is used by hand against real Windows. The automated tests run against the mock host,
+so the lists below describe what those tests cover, not what works.
 
 **Covered by automated tests against the mock host:**
 

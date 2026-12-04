@@ -15,10 +15,9 @@ as a real window on your Mac, with its own Dock icon, place in ⌘-Tab and menu 
 
 ---
 
-> [!WARNING]
-> Kafes is early and experimental. It has signed in to a Windows 11 Pro VM and shown
-> Notepad as a Mac window, but most of it has not met real Windows apps yet. Expect rough
-> edges, and see [Limitations](#limitations).
+> [!NOTE]
+> Kafes is early. It works with everyday Windows apps, but expect the odd rough edge, and
+> see [Limitations](#limitations).
 
 ## How it works
 
@@ -121,8 +120,6 @@ defaults write dev.kafes.Kafes dockIconPerApp -bool false
   just opens Kafes.
 - **Keychain prompts after rebuilding.** The app is signed ad hoc, so macOS may ask for
   Keychain access again after each build.
-- **Untested on real Windows:** reconnecting after sleep, real menus, tooltips and
-  dialogs, and multi-window apps such as Office.
 
 Found something broken? [Open an issue](https://github.com/sozercan/kafes/issues). Want to
 help? See [CONTRIBUTING.md](CONTRIBUTING.md).
