@@ -6,7 +6,7 @@
 //!
 //! [MS-RDPERP]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdperp
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ironrdp::pdu::window::{
     DesktopOrder, IconInfo, IconSource, MonitoredDesktop, ShowState, WindowIcon, WindowOrder,
@@ -74,6 +74,9 @@ pub struct Window {
     /// rectangles relative to that offset. `None` until the server sends one.
     visible_offset: (i32, i32),
     visibility_rects: Option<Vec<Rect>>,
+    /// Whether the desktop window manager hides the window although it is shown, as
+    /// Windows 11 does with shell windows such as the Snap bar between uses.
+    cloaked: bool,
 }
 
 impl Window {
@@ -93,6 +96,7 @@ impl Window {
             },
             visible_offset: (0, 0),
             visibility_rects: None,
+            cloaked: false,
         }
     }
 
@@ -142,7 +146,10 @@ impl Window {
     /// invisible resize borders Windows 10 and 11 keep around a window. A window the
     /// server sent no visibility for is shown whole. `None` means nothing is visible.
     pub fn visible_frame(&self, desktop: &Rect) -> Option<Rect> {
-        if self.show_state == ShowState::Hide || self.show_state == ShowState::Minimized {
+        if self.cloaked
+            || self.show_state == ShowState::Hide
+            || self.show_state == ShowState::Minimized
+        {
             return None;
         }
         let bounds = match &self.visibility_rects {
@@ -203,6 +210,9 @@ pub enum Change {
 #[derive(Debug, Default)]
 pub struct WindowModel {
     windows: BTreeMap<u32, Window>,
+    /// Windows the server cloaked, kept apart from `windows` because a cloak can come
+    /// before the window's first order.
+    cloaked: BTreeSet<u32>,
     icon_cache: BTreeMap<(u8, u16), Icon>,
     icon_cache_bytes: usize,
 }
@@ -214,6 +224,23 @@ impl WindowModel {
 
     pub fn iter(&self) -> impl Iterator<Item = &Window> {
         self.windows.values()
+    }
+
+    /// Records a window's cloak state from a RemoteApp Cloak PDU.
+    pub fn set_cloaked(&mut self, id: u32, cloaked: bool) -> Option<Change> {
+        if cloaked {
+            if self.cloaked.len() >= MAX_WINDOWS {
+                return None;
+            }
+            self.cloaked.insert(id);
+        } else {
+            self.cloaked.remove(&id);
+        }
+        let window = self.windows.get_mut(&id)?;
+        (window.cloaked != cloaked).then(|| {
+            window.cloaked = cloaked;
+            Change::Upserted(id)
+        })
     }
 
     /// Forgets every window, reporting each as deleted.
@@ -254,6 +281,7 @@ impl WindowModel {
         let id = order.window_id;
         match order.body {
             WindowOrderBody::Deleted => {
+                self.cloaked.remove(&id);
                 if self.windows.remove(&id).is_some() {
                     changes.push(Change::Deleted(id));
                 }
@@ -269,7 +297,11 @@ impl WindowModel {
                 {
                     return;
                 }
-                let window = self.windows.entry(id).or_insert_with(|| Window::new(id));
+                let cloaked = self.cloaked.contains(&id);
+                let window = self.windows.entry(id).or_insert_with(|| Window {
+                    cloaked,
+                    ..Window::new(id)
+                });
                 let before = window.clone();
                 window.apply(&state);
                 if order.is_new || *window != before {
@@ -580,6 +612,22 @@ mod tests {
             )]);
             assert_eq!(model.get(2).unwrap().visible_frame(&DESKTOP), None);
         }
+    }
+
+    #[test]
+    fn cloaked_windows_show_nothing_until_uncloaked() {
+        let mut model = WindowModel::default();
+        model.apply(vec![state_order(1, true, placed(100, 50, 800, 600))]);
+        assert_eq!(model.set_cloaked(1, true), Some(Change::Upserted(1)));
+        assert_eq!(model.get(1).unwrap().visible_frame(&DESKTOP), None);
+        assert_eq!(model.set_cloaked(1, true), None);
+        assert_eq!(model.set_cloaked(1, false), Some(Change::Upserted(1)));
+        assert!(model.get(1).unwrap().visible_frame(&DESKTOP).is_some());
+
+        // A cloak that comes before the window's first order still applies.
+        assert_eq!(model.set_cloaked(2, true), None);
+        model.apply(vec![state_order(2, true, placed(0, 0, 10, 10))]);
+        assert_eq!(model.get(2).unwrap().visible_frame(&DESKTOP), None);
     }
 
     #[test]

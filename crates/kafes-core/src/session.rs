@@ -904,6 +904,12 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
             RdpOutputEvent::RailControl(RailControlEvent::ZOrderSync(sync)) => {
                 debug!(?sync, "Server z-order marker");
             }
+            RdpOutputEvent::RailControl(RailControlEvent::Cloak(cloak)) => {
+                debug!(?cloak, "Window cloak");
+                if let Some(change) = router.model.set_cloaked(cloak.window_id, cloak.cloaked) {
+                    router.apply_changes(vec![change]);
+                }
+            }
             RdpOutputEvent::RailControl(RailControlEvent::MinMaxInfo(info)) => {
                 local_moves.limits.insert(info.window_id, info);
             }
