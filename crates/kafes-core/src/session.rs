@@ -753,18 +753,22 @@ impl<S: Sink> Router<S> {
 
 /// Follows the moves and resizes Windows leaves to the Mac.
 #[derive(Default)]
+///
+/// Windows runs one move or resize at a time, and sends the window's size limits just
+/// before it starts, so one of each is kept.
 struct LocalMoves {
-    /// The size limits each window last sent, for its next move or resize.
-    limits: BTreeMap<u32, MinMaxInfoPdu>,
-    /// The windows the Mac is moving or resizing.
-    active: BTreeSet<u32>,
+    /// The size limits the server last sent, for the move or resize that follows.
+    limits: Option<MinMaxInfoPdu>,
+    /// The window the Mac is moving or resizing.
+    active: Option<u32>,
 }
 
 impl LocalMoves {
     fn apply(&mut self, pdu: &LocalMoveSizePdu, sink: &mut impl Sink) {
         let id = pdu.window_id;
         if !pdu.is_start {
-            if self.active.remove(&id) {
+            if self.active == Some(id) {
+                self.active = None;
                 sink.move_size_ended(id);
             }
             return;
@@ -777,8 +781,12 @@ impl LocalMoves {
         ) {
             return;
         }
-        self.active.insert(id);
-        sink.move_size_started(id, MoveSize::new(pdu, self.limits.get(&id)));
+        // A start ends any move whose end never came.
+        if let Some(previous) = self.active.replace(id).filter(|&previous| previous != id) {
+            sink.move_size_ended(previous);
+        }
+        let limits = self.limits.as_ref().filter(|limits| limits.window_id == id);
+        sink.move_size_started(id, MoveSize::new(pdu, limits));
     }
 }
 
@@ -911,7 +919,7 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                 }
             }
             RdpOutputEvent::RailControl(RailControlEvent::MinMaxInfo(info)) => {
-                local_moves.limits.insert(info.window_id, info);
+                local_moves.limits = Some(info);
             }
             RdpOutputEvent::RailControl(RailControlEvent::LocalMoveSize(pdu)) => {
                 debug!(?pdu, "Local move or resize");
@@ -1272,13 +1280,10 @@ mod tests {
         );
 
         // The Min Max Info PDU before a resize sets its limits.
-        moves.limits.insert(
-            7,
-            MinMaxInfoPdu {
-                window_id: 7,
-                values: [2586, 1562, 0, 0, 664, 404, 2590, 1630],
-            },
-        );
+        moves.limits = Some(MinMaxInfoPdu {
+            window_id: 7,
+            values: [2586, 1562, 0, 0, 664, 404, 2590, 1630],
+        });
         moves.apply(&pdu(MoveSizeType::BottomRight, true), &mut sink);
         moves.apply(&pdu(MoveSizeType::BottomRight, false), &mut sink);
         // A resize's start holds the pointer position, which the Mac does not need.
@@ -1292,6 +1297,32 @@ mod tests {
             sink.take(),
             [Seen::MoveSizeStarted(7, limited), Seen::MoveSizeEnded(7)]
         );
+
+        // Limits for another window do not apply, and a start ends a move whose end never came.
+        let mut other = pdu(MoveSizeType::Move, true);
+        other.window_id = 8;
+        moves.apply(&pdu(MoveSizeType::Move, true), &mut sink);
+        moves.apply(&other, &mut sink);
+        moves.apply(&pdu(MoveSizeType::Move, false), &mut sink);
+        assert_eq!(
+            sink.take(),
+            [
+                Seen::MoveSizeStarted(
+                    7,
+                    MoveSize {
+                        min_size: (664, 404),
+                        max_size: (2590, 1630),
+                        ..unlimited
+                    }
+                ),
+                Seen::MoveSizeEnded(7),
+                Seen::MoveSizeStarted(8, unlimited),
+            ]
+        );
+        let mut other_end = pdu(MoveSizeType::Move, false);
+        other_end.window_id = 8;
+        moves.apply(&other_end, &mut sink);
+        assert_eq!(sink.take(), [Seen::MoveSizeEnded(8)]);
 
         // Windows itself moves a window with the keyboard, and the Mac hears of neither end.
         moves.apply(&pdu(MoveSizeType::KeyMove, true), &mut sink);
