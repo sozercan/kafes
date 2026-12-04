@@ -16,6 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// The settings of the last connection, to connect again with.
     private var settings: ConnectionSettings?
     private let trustStore = ServerTrustStore()
+    /// Whether a Windows window showed since the last connection was made.
+    private var sawWindow = false
+    /// Whether the last connection was made again after a sign-out that ended it at once.
+    private var retriedAfterSignOut = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let environment = ProcessInfo.processInfo.environment
@@ -57,8 +61,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: Session
 
-    private func connect(_ settings: ConnectionSettings) {
+    private func connect(_ settings: ConnectionSettings, afterSignOut: Bool = false) {
         endSession()
+        sawWindow = false
+        retriedAfterSignOut = afterSignOut
         var settings = settings
         // The mock host makes a new certificate each time it starts.
         if !settings.insecure {
@@ -137,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case let .ended(detail):
             let reason = Self.readable(detail)
             sessionStopped(status: reason.isEmpty ? "Disconnected." : "Disconnected: \(reason)")
+        case .signedOut:
+            signedOut()
         case let .failed(detail):
             sessionStopped(status: "Could not stay connected to \(host): \(Self.readable(detail))")
         case let .serverTrusted(trust):
@@ -154,6 +162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
         case .windowUpserted, .windowDeleted, .windowPixels, .activeWindow, .zOrder, .cursor,
              .applicationID, .windowIcon:
+            if case let .windowUpserted(info) = event, info.visible != nil {
+                sawWindow = true
+            }
             if let router {
                 router.handle(event)
             } else {
@@ -199,6 +210,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             trustStore.remember(.fingerprint(sha256), host: settings.host)
         }
         connect(settings)
+    }
+
+    /// Windows signs a RemoteApp session out about 20 seconds after its last program closes:
+    /// the normal end of a session, so Kafes ends it quietly. A connection made while that
+    /// sign-out was still under way ends before any window shows; Kafes connects once more.
+    private func signedOut() {
+        endSession()
+        guard let settings, !sawWindow, !retriedAfterSignOut else {
+            connectWindow.show(status: "Windows signed out after its last app closed.")
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.session == nil else { return }
+            self.connect(settings, afterSignOut: true)
+        }
     }
 
     private func sessionStopped(status: String) {

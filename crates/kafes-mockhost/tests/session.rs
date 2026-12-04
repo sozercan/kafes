@@ -463,3 +463,53 @@ fn window_lifecycle_against_the_mock_host() {
 
     drop(session);
 }
+
+#[test]
+fn closing_a_window_in_the_background_activates_it_first() {
+    let port = start_mock_host();
+    let (sender, events) = channel();
+    let launch = |program: &str| Launch {
+        program: program.to_owned(),
+        arguments: String::new(),
+        working_directory: String::new(),
+        is_app_user_model_id: false,
+    };
+    let session = Session::start(
+        settings(port, ServerTrust::FirstUse),
+        Some(launch("first.exe")),
+        ChannelSink(sender),
+    )
+    .unwrap();
+    let mut screen = Screen::default();
+    wait_until(&events, &mut screen, "the first window opened", |screen| {
+        screen.windows.len() == 1
+    });
+    let first = *screen.windows.keys().next().unwrap();
+    assert!(session.launch(&launch("second.exe")));
+    wait_until(
+        &events,
+        &mut screen,
+        "the second window opened and took activation",
+        |screen| screen.windows.len() == 2 && screen.active.is_some_and(|id| id != first),
+    );
+
+    // Windows apps may not ask to save changes from the background, so the window comes
+    // to the front before it is asked to close.
+    session.window_command(first, SC_CLOSE.try_into().unwrap());
+    let mut activated = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let event = events
+            .recv_timeout(remaining)
+            .expect("timed out waiting for the window to close");
+        match &event {
+            Event::Active(Some(id)) if *id == first => activated = true,
+            Event::Deleted(id) if *id == first => break,
+            _ => {}
+        }
+        screen.apply(event);
+    }
+    assert!(activated, "the window was activated before it closed");
+    drop(session);
+}
