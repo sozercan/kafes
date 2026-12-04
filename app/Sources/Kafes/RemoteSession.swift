@@ -8,8 +8,10 @@ struct ConnectionSettings {
     var domain: String
     var program: String
     var commandAsControl: Bool
-    /// No server authentication. Only for the mock host.
+    /// No Network Level Authentication. Only for the mock host.
     var insecure: Bool
+    /// The server certificates to accept.
+    var serverTrust: ServerTrust = .firstUse
 }
 
 struct RemoteWindowInfo: Codable {
@@ -53,6 +55,11 @@ enum SessionEvent {
     case reconnecting(String)
     case ended(String)
     case failed(String)
+    /// The connection trusted the PC as this says; remember it for the next connection.
+    case serverTrusted(ServerTrust)
+    /// The PC presented a certificate the connection does not trust, with this SHA-256
+    /// fingerprint, so the session ended before the password was sent.
+    case certificateRefused(String)
     case windowUpserted(RemoteWindowInfo)
     case windowDeleted(UInt32)
     case windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data)
@@ -138,6 +145,7 @@ final class RemoteSession: RemoteControl {
             case KAFES_STATE_CONNECTED: event = .connected
             case KAFES_STATE_RECONNECTING: event = .reconnecting(message)
             case KAFES_STATE_ENDED: event = .ended(message)
+            case KAFES_STATE_CERTIFICATE_REFUSED: event = .certificateRefused(message)
             default: event = .failed(message)
             }
             RemoteSession.relay(context).post(event)
@@ -219,6 +227,11 @@ final class RemoteSession: RemoteControl {
             ))
         }
 
+        callbacks.server_trusted = { context, kind, sha256 in
+            guard let trust = ServerTrust(kind: kind, sha256: sha256.map { String(cString: $0) }) else { return }
+            RemoteSession.relay(context).post(.serverTrusted(trust))
+        }
+
         var errorBuffer = [CChar](repeating: 0, count: 512)
         let errorCapacity = errorBuffer.count
         let size = geometry.pixelSize
@@ -227,26 +240,30 @@ final class RemoteSession: RemoteControl {
                 settings.password.withCString { password in
                     settings.domain.withCString { domain in
                         settings.program.withCString { program in
-                            var config = KafesConfig(
-                                host: host,
-                                username: username,
-                                password: password,
-                                domain: settings.domain.isEmpty ? nil : domain,
-                                desktop_width: size.width,
-                                desktop_height: size.height,
-                                scale_percent: geometry.scalePercent,
-                                work_area: workArea,
-                                command_as_control: settings.commandAsControl,
-                                share_clipboard: true,
-                                insecure: settings.insecure
-                            )
-                            var launch = KafesLaunch(
-                                program: program,
-                                arguments: nil,
-                                working_directory: nil,
-                                is_app_user_model_id: false
-                            )
-                            return kafes_session_new(&config, &launch, &callbacks, &errorBuffer, errorCapacity)
+                            (settings.serverTrust.sha256 ?? "").withCString { sha256 in
+                                var config = KafesConfig(
+                                    host: host,
+                                    username: username,
+                                    password: password,
+                                    domain: settings.domain.isEmpty ? nil : domain,
+                                    desktop_width: size.width,
+                                    desktop_height: size.height,
+                                    scale_percent: geometry.scalePercent,
+                                    work_area: workArea,
+                                    command_as_control: settings.commandAsControl,
+                                    share_clipboard: true,
+                                    insecure: settings.insecure,
+                                    server_trust: settings.serverTrust.kind,
+                                    server_certificate_sha256: sha256
+                                )
+                                var launch = KafesLaunch(
+                                    program: program,
+                                    arguments: nil,
+                                    working_directory: nil,
+                                    is_app_user_model_id: false
+                                )
+                                return kafes_session_new(&config, &launch, &callbacks, &errorBuffer, errorCapacity)
+                            }
                         }
                     }
                 }

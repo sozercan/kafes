@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use kafes_core::keymap::CommandKey;
 use kafes_core::session::{Cursor, Launch, Session, SessionState, Settings, Sink};
+use kafes_core::trust::ServerTrust;
 use kafes_core::windows::{Icon, Rect, Window};
 use kafes_mockhost::layout;
 
@@ -15,6 +16,7 @@ const SC_CLOSE: u16 = 0xF060;
 #[derive(Debug)]
 enum Event {
     State(SessionState, String),
+    Trusted(ServerTrust),
     Upserted(Window, Option<Rect>),
     Deleted(u32),
     Pixels {
@@ -33,6 +35,9 @@ struct ChannelSink(Sender<Event>);
 impl Sink for ChannelSink {
     fn state(&mut self, state: SessionState, message: &str) {
         let _ = self.0.send(Event::State(state, message.to_owned()));
+    }
+    fn server_trusted(&mut self, trust: &ServerTrust) {
+        let _ = self.0.send(Event::Trusted(trust.clone()));
     }
     fn window_upserted(&mut self, window: &Window, visible: Option<Rect>) {
         let _ = self.0.send(Event::Upserted(window.clone(), visible));
@@ -111,6 +116,7 @@ impl Screen {
         match event {
             Event::State(SessionState::Connected, _) => self.connected = true,
             Event::State(state, message) => panic!("unexpected session state {state:?}: {message}"),
+            Event::Trusted(_) => {}
             Event::Upserted(window, visible) => {
                 self.windows.insert(window.id, (window, visible));
             }
@@ -201,6 +207,78 @@ fn start_mock_host() -> u16 {
     port
 }
 
+fn settings(port: u16, server_trust: ServerTrust) -> Settings {
+    Settings {
+        host: format!("127.0.0.1:{port}"),
+        username: "kafes".to_owned(),
+        password: "kafes".to_owned(),
+        domain: None,
+        desktop_width: 1600,
+        desktop_height: 1000,
+        scale_percent: 100,
+        work_area: Rect {
+            x: 0,
+            y: 0,
+            width: 1600,
+            height: 1000,
+        },
+        command_key: CommandKey::Control,
+        // The pasteboard needs the main thread, which a test does not run on.
+        share_clipboard: false,
+        insecure: true,
+        server_trust,
+    }
+}
+
+/// Connects with `server_trust` and returns the trust the session reported, if any, and
+/// the state it settled in.
+fn connect_with(
+    port: u16,
+    server_trust: ServerTrust,
+) -> (Option<ServerTrust>, SessionState, String) {
+    let (sender, events) = channel();
+    let _session = Session::start(settings(port, server_trust), None, ChannelSink(sender)).unwrap();
+    let mut trusted = None;
+    loop {
+        match events.recv_timeout(Duration::from_secs(10)) {
+            Ok(Event::Trusted(trust)) => trusted = Some(trust),
+            Ok(Event::State(state, message)) => return (trusted, state, message),
+            Ok(_) => {}
+            Err(_) => panic!("timed out waiting for the session to connect or fail"),
+        }
+    }
+}
+
+#[test]
+fn server_certificate_is_trusted_on_first_use_and_then_only_that_one() {
+    let port = start_mock_host();
+
+    // The mock host's self-signed certificate is accepted the first time and reported.
+    let (trusted, state, _) = connect_with(port, ServerTrust::FirstUse);
+    assert_eq!(state, SessionState::Connected);
+    let Some(ServerTrust::Fingerprint(fingerprint)) = trusted else {
+        panic!("first use reported {trusted:?}");
+    };
+
+    // The remembered fingerprint connects again.
+    let (trusted, state, _) = connect_with(port, ServerTrust::Fingerprint(fingerprint.clone()));
+    assert_eq!(state, SessionState::Connected);
+    assert_eq!(trusted, Some(ServerTrust::Fingerprint(fingerprint.clone())));
+
+    // Another certificate, or one no authority vouches for, ends the session with the
+    // fingerprint the server presented.
+    let other = ServerTrust::fingerprint(&"0".repeat(64)).unwrap();
+    for trust in [other, ServerTrust::Authority] {
+        let (trusted, state, message) = connect_with(port, trust.clone());
+        assert_eq!(
+            (trusted, state),
+            (None, SessionState::CertificateRefused),
+            "{trust:?}"
+        );
+        assert_eq!(message, fingerprint, "{trust:?}");
+    }
+}
+
 fn point(value: i32) -> u16 {
     u16::try_from(value).unwrap()
 }
@@ -222,25 +300,7 @@ fn window_lifecycle_against_the_mock_host() {
     let port = start_mock_host();
     let (sender, events) = channel();
     let session = Session::start(
-        Settings {
-            host: format!("127.0.0.1:{port}"),
-            username: "kafes".to_owned(),
-            password: "kafes".to_owned(),
-            domain: None,
-            desktop_width: 1600,
-            desktop_height: 1000,
-            scale_percent: 100,
-            work_area: Rect {
-                x: 0,
-                y: 0,
-                width: 1600,
-                height: 1000,
-            },
-            command_key: CommandKey::Control,
-            // The pasteboard needs the main thread, which a test does not run on.
-            share_clipboard: false,
-            insecure: true,
-        },
+        settings(port, ServerTrust::FirstUse),
         Some(Launch {
             program: r"C:\Windows\System32\notepad.exe".to_owned(),
             arguments: String::new(),

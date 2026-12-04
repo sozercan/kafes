@@ -63,7 +63,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             zOrderChanged(ids)
         case let .cursor(cursor):
             cursorChanged(cursor)
-        case .connected, .reconnecting, .ended, .failed, .launchResult, .applicationID, .windowIcon:
+        case .connected, .reconnecting, .ended, .failed, .serverTrusted, .certificateRefused, .launchResult,
+             .applicationID, .windowIcon:
             break
         }
     }

@@ -9,6 +9,7 @@ use ironrdp_rail::pdu::SystemCommand;
 
 use crate::keymap::CommandKey;
 use crate::session::{Cursor, Launch, Session, SessionState, Settings, Sink};
+use crate::trust::ServerTrust;
 use crate::windows::{Icon, Rect, Window};
 
 #[repr(C)]
@@ -55,7 +56,13 @@ pub struct KafesConfig {
     command_as_control: bool,
     share_clipboard: bool,
     insecure: bool,
+    server_trust: u32,
+    server_certificate_sha256: *const c_char,
 }
+
+const TRUST_FIRST_USE: u32 = 0;
+const TRUST_AUTHORITY: u32 = 1;
+const TRUST_FINGERPRINT: u32 = 2;
 
 #[repr(C)]
 pub struct KafesLaunch {
@@ -104,6 +111,7 @@ pub struct KafesCallbacks {
     cursor: Option<unsafe extern "C" fn(*mut c_void, *const KafesCursor)>,
     application_id: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     launch_result: Option<unsafe extern "C" fn(*mut c_void, *const c_char, bool, *const c_char)>,
+    server_trusted: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
 }
 
 // SAFETY: the header requires callbacks, and the context they receive, to be usable from
@@ -123,6 +131,7 @@ impl Sink for KafesCallbacks {
             SessionState::Reconnecting => 2,
             SessionState::Ended => 3,
             SessionState::Failed => 4,
+            SessionState::CertificateRefused => 5,
         };
         let message = c_text(message);
         // SAFETY: the pointer is valid for the call, as the header promises the callee.
@@ -256,6 +265,22 @@ impl Sink for KafesCallbacks {
         // SAFETY: the pointers are valid for the call.
         unsafe { callback(self.context, program.as_ptr(), ok, detail.as_ptr()) }
     }
+
+    fn server_trusted(&mut self, trust: &ServerTrust) {
+        let Some(callback) = self.server_trusted else {
+            return;
+        };
+        let (kind, fingerprint) = match trust {
+            ServerTrust::FirstUse => (TRUST_FIRST_USE, None),
+            ServerTrust::Authority => (TRUST_AUTHORITY, None),
+            ServerTrust::Fingerprint(fingerprint) => (TRUST_FINGERPRINT, Some(c_text(fingerprint))),
+        };
+        let fingerprint = fingerprint
+            .as_ref()
+            .map_or(core::ptr::null(), |fingerprint| fingerprint.as_ptr());
+        // SAFETY: the pointer is NULL or valid for the call.
+        unsafe { callback(self.context, kind, fingerprint) }
+    }
 }
 
 pub struct KafesSession(Session);
@@ -326,6 +351,22 @@ pub unsafe extern "C" fn kafes_session_new(
         unsafe { write_error(error, error_len, "missing settings or callbacks") };
         return core::ptr::null_mut();
     };
+    // SAFETY: the header requires the string to be NULL or NUL-terminated.
+    let fingerprint = unsafe { text(config.server_certificate_sha256) };
+    let server_trust = match config.server_trust {
+        TRUST_FIRST_USE => Ok(ServerTrust::FirstUse),
+        TRUST_AUTHORITY => Ok(ServerTrust::Authority),
+        TRUST_FINGERPRINT => ServerTrust::fingerprint(&fingerprint),
+        other => Err(anyhow::anyhow!("unknown server trust {other}")),
+    };
+    let server_trust = match server_trust {
+        Ok(server_trust) => server_trust,
+        Err(failure) => {
+            // SAFETY: forwarded from the caller.
+            unsafe { write_error(error, error_len, &format!("{failure:#}")) };
+            return core::ptr::null_mut();
+        }
+    };
     // SAFETY: the header requires each string to be NULL or NUL-terminated.
     let settings = unsafe {
         Settings {
@@ -344,6 +385,7 @@ pub unsafe extern "C" fn kafes_session_new(
             },
             share_clipboard: config.share_clipboard,
             insecure: config.insecure,
+            server_trust,
         }
     };
     // SAFETY: `launch` is NULL or valid, as the header requires.

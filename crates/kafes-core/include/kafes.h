@@ -47,7 +47,25 @@ typedef struct {
     bool share_clipboard;
     /* Connect without Network Level Authentication. Only for the mock host. */
     bool insecure;
+    /* The server certificates to accept: a KAFES_TRUST_* value. */
+    uint32_t server_trust;
+    /* With KAFES_TRUST_FINGERPRINT: the certificate's SHA-256 as 64 hex digits. May be NULL otherwise. */
+    const char *server_certificate_sha256;
 } KafesConfig;
+
+/*
+ * Values of KafesConfig.server_trust. Certificates that a root the Mac trusts issued for
+ * the host name always pass; these decide on the rest, such as the self-signed
+ * certificate Windows makes for Remote Desktop.
+ */
+enum {
+    /* Nothing is known about the server: accept the certificate it presents. */
+    KAFES_TRUST_FIRST_USE = 0,
+    /* Accept only certificates the Mac trusts. */
+    KAFES_TRUST_AUTHORITY = 1,
+    /* Accept only the certificate with the fingerprint in server_certificate_sha256. */
+    KAFES_TRUST_FINGERPRINT = 2,
+};
 
 /* A program to start. Strings other than `program` may be NULL. */
 typedef struct {
@@ -65,6 +83,12 @@ enum {
     KAFES_STATE_ENDED = 3,
     /* The connection could not be made or was lost. */
     KAFES_STATE_FAILED = 4,
+    /*
+     * The server presented a certificate the session does not trust, and the session ended
+     * before the password was sent. The message is the certificate's SHA-256 as 64
+     * lowercase hex digits.
+     */
+    KAFES_STATE_CERTIFICATE_REFUSED = 5,
 };
 
 /* Values of KafesWindow.show_state. */
@@ -132,6 +156,13 @@ typedef struct {
     void (*cursor)(void *context, const KafesCursor *cursor);
     void (*application_id)(void *context, uint32_t window_id, const char *application_id);
     void (*launch_result)(void *context, const char *program, bool ok, const char *detail);
+    /*
+     * The session connected, trusting the server as `trust` (a KAFES_TRUST_* value) says;
+     * remember it for the next connection to this host. `sha256` is the certificate's
+     * fingerprint as 64 lowercase hex digits with KAFES_TRUST_FINGERPRINT, and NULL
+     * otherwise. Called before KAFES_STATE_CONNECTED, after every connection.
+     */
+    void (*server_trusted)(void *context, uint32_t trust, const char *sha256);
 } KafesCallbacks;
 
 /* Values of the `command` argument of kafes_window_command (Win32 SC_* values). */

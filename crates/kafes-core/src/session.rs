@@ -22,6 +22,7 @@ use ironrdp_rail::pdu::{
 use tracing::{debug, info, warn};
 
 use crate::keymap::{self, CommandKey};
+use crate::trust::{ServerTrust, TrustGuard};
 use crate::windows::{Change, Icon, Rect, Window, WindowModel};
 
 /// How many times an interrupted session reconnects before giving up.
@@ -46,8 +47,10 @@ pub struct Settings {
     /// Share the clipboard with the Mac pasteboard. The session must then be started on the
     /// main thread, where the pasteboard lives.
     pub share_clipboard: bool,
-    /// Connect without TLS server authentication or NLA. Only for the mock host.
+    /// Connect without NLA. Only for the mock host.
     pub insecure: bool,
+    /// The server certificates to accept.
+    pub server_trust: ServerTrust,
 }
 
 /// A program to start in the session.
@@ -69,6 +72,10 @@ pub enum SessionState {
     Ended,
     /// The connection could not be made or was lost.
     Failed,
+    /// The server presented a certificate the session does not trust, so the session
+    /// ended before the password was sent. The message is the certificate's SHA-256
+    /// fingerprint.
+    CertificateRefused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +95,9 @@ pub enum Cursor<'a> {
 /// Receives session events. Every method is called on the session's own thread.
 pub trait Sink: Send + 'static {
     fn state(&mut self, state: SessionState, message: &str);
+    /// The session connected, trusting the server as `trust` says. Called before
+    /// `SessionState::Connected`, after every connection, reconnects included.
+    fn server_trusted(&mut self, trust: &ServerTrust);
     /// A window is new or changed. `visible` is the part to show, in desktop pixels;
     /// `None` means the window is hidden or minimized.
     fn window_upserted(&mut self, window: &Window, visible: Option<Rect>);
@@ -127,7 +137,8 @@ impl Session {
             height: u32::from(settings.desktop_height),
         };
         let command_key = settings.command_key;
-        let config = build_config(&settings)?;
+        let trust = TrustGuard::new(settings.server_trust.clone());
+        let config = build_config(&settings, &trust)?;
 
         let (output_sender, output_receiver) = output_channel(64);
         let client = RdpClient::new(config, output_sender)
@@ -163,7 +174,7 @@ impl Session {
         let thread = std::thread::Builder::new()
             .name("kafes-session".to_owned())
             .spawn(move || {
-                let pump = runtime.spawn(pump(output_receiver, Router::new(desktop, sink)));
+                let pump = runtime.spawn(pump(output_receiver, Router::new(desktop, sink), trust));
                 runtime.block_on(client.run());
                 // The pump ends once it has delivered the final event.
                 if let Err(error) = runtime.block_on(pump) {
@@ -375,7 +386,7 @@ fn work_area_parameter(work_area: &Rect) -> ClientSystemParameter {
     })
 }
 
-fn build_config(settings: &Settings) -> anyhow::Result<Config> {
+fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Config> {
     anyhow::ensure!(!settings.host.is_empty(), "the host is empty");
     anyhow::ensure!(
         settings.desktop_width != 0 && settings.desktop_height != 0,
@@ -403,7 +414,9 @@ fn build_config(settings: &Settings) -> anyhow::Result<Config> {
             ClipboardType::Disable
         })
         // The Mac draws the pointer itself, from the shapes the server sends.
-        .with_pointer_software_rendering(false);
+        .with_pointer_software_rendering(false)
+        // Certificates the Mac trusts pass; the guard decides on the rest.
+        .with_certificate_validation_callback(trust.certificate_check());
     if let Some(domain) = settings
         .domain
         .as_deref()
@@ -630,14 +643,22 @@ impl<S: Sink> Router<S> {
     }
 }
 
-async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>) {
+async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, trust: TrustGuard) {
+    // A refused certificate ends the session with its fingerprint, so the app can ask
+    // whether to trust it.
+    let failed = |router: &mut Router<S>, message: &str| match trust.refused() {
+        Some(fingerprint) => router
+            .sink
+            .state(SessionState::CertificateRefused, &fingerprint),
+        None => router.sink.state(SessionState::Failed, message),
+    };
     while let Some(event) = events.recv().await {
         match event {
-            RdpOutputEvent::Connected => {
+            RdpOutputEvent::Connected | RdpOutputEvent::AutoReconnected => {
                 info!("Session connected");
+                router.sink.server_trusted(&trust.connected());
                 router.sink.state(SessionState::Connected, "");
             }
-            RdpOutputEvent::AutoReconnected => router.sink.state(SessionState::Connected, ""),
             RdpOutputEvent::AutoReconnecting {
                 attempt,
                 maximum_attempts,
@@ -648,6 +669,11 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>) {
                     attempt,
                     maximum_attempts, "Session interrupted; reconnecting"
                 );
+                // Retrying cannot get past a refused certificate.
+                if trust.refused().is_some() {
+                    let _ = response.send(AutoReconnectDecision::Stop);
+                    continue;
+                }
                 router.sink.state(
                     SessionState::Reconnecting,
                     &format!("attempt {attempt} of {maximum_attempts}"),
@@ -659,16 +685,14 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>) {
                 warn!(%message, "Connection failed");
                 let changes = router.model.clear();
                 router.apply_changes(changes);
-                router.sink.state(SessionState::Failed, &message);
+                failed(&mut router, &message);
             }
             RdpOutputEvent::Terminated(result) => {
                 let changes = router.model.clear();
                 router.apply_changes(changes);
                 match result {
                     Ok(reason) => router.sink.state(SessionState::Ended, &reason.to_string()),
-                    Err(error) => router
-                        .sink
-                        .state(SessionState::Failed, &format!("{}", error.report())),
+                    Err(error) => failed(&mut router, &format!("{}", error.report())),
                 }
             }
             RdpOutputEvent::WindowingOrders(orders) => {
@@ -768,6 +792,7 @@ mod tests {
 
     impl Sink for Recorder {
         fn state(&mut self, _: SessionState, _: &str) {}
+        fn server_trusted(&mut self, _: &ServerTrust) {}
         fn window_upserted(&mut self, window: &Window, visible: Option<Rect>) {
             self.0
                 .lock()

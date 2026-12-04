@@ -36,6 +36,7 @@ Written but not exercised by a test or by hand yet:
 - Text clipboard sharing, pointer shapes, and typing through a Mac input method.
 - The key left of 1 and the key next to left Shift on ISO keyboards, which macOS reports
   the other way round.
+- Asking to trust a PC's changed certificate.
 
 ## Requirements
 
@@ -74,6 +75,13 @@ Kafes takes that session over.
 Open Kafes and enter the PC's name or address, your Windows user name and password, and
 the program to start, such as `notepad.exe` or a full path. Kafes signs in with Network
 Level Authentication only, so the password is never typed into a remote login screen.
+
+Windows signs its Remote Desktop certificate itself, so Kafes trusts the certificate a PC
+presents the first time and remembers it. If a later connection presents a different one,
+Kafes stops before sending the password, shows both fingerprints and asks whether to
+trust the new certificate. Reinstalling Windows changes it; so would someone intercepting
+the connection. As in Microsoft's client, a certificate that an authority your Mac trusts
+issued for the PC's name is always accepted.
 
 | Shortcut | What it does |
 | --- | --- |

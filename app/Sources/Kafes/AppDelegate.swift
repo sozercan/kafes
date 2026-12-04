@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var hub: DockHub?
     private var clipboardTimer: Timer?
     private var host = ""
+    /// The settings of the last connection, to connect again with.
+    private var settings: ConnectionSettings?
+    private let trustStore = ServerTrustStore()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let environment = ProcessInfo.processInfo.environment
@@ -56,6 +59,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func connect(_ settings: ConnectionSettings) {
         endSession()
+        var settings = settings
+        // The mock host makes a new certificate each time it starts.
+        if !settings.insecure {
+            settings.serverTrust = trustStore.trust(host: settings.host)
+        }
+        self.settings = settings
         guard let screen = NSScreen.screens.first else { return }
         let geometry = DesktopGeometry(screenFrame: screen.frame, scale: screen.backingScaleFactor)
         do {
@@ -130,6 +139,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             sessionStopped(status: reason.isEmpty ? "Disconnected." : "Disconnected: \(reason)")
         case let .failed(detail):
             sessionStopped(status: "Could not stay connected to \(host): \(Self.readable(detail))")
+        case let .serverTrusted(trust):
+            if let settings, !settings.insecure {
+                trustStore.remember(trust, host: settings.host)
+            }
+        case let .certificateRefused(sha256):
+            certificateRefused(sha256)
         case let .launchResult(program, ok, detail):
             if !ok {
                 let alert = NSAlert()
@@ -152,6 +167,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     static func readable(_ detail: String) -> String {
         guard detail.hasPrefix("["), let end = detail.firstIndex(of: "]") else { return detail }
         return detail[detail.index(after: end)...].trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Asks whether to trust a PC's new certificate, and connects again if so.
+    private func certificateRefused(_ sha256: String) {
+        sessionStopped(status: "Not connected: \(host) presented a certificate Kafes does not trust.")
+        guard let settings else { return }
+        let before: String
+        if case let .fingerprint(previous) = settings.serverTrust {
+            before = "Trusted until now:\n\(ServerTrust.readable(previous))"
+        } else {
+            before = "Trusted until now: certificates from an authority your Mac trusts."
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "The certificate of “\(settings.host)” has changed."
+        alert.informativeText = """
+        Kafes stopped before sending your password. Windows presents a new certificate after it is \
+        reinstalled or renews its Remote Desktop certificate, but a new certificate can also mean \
+        that someone is intercepting the connection.
+
+        \(before)
+
+        Presented now:
+        \(ServerTrust.readable(sha256))
+        """
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Trust New Certificate")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        if !settings.insecure {
+            trustStore.remember(.fingerprint(sha256), host: settings.host)
+        }
+        connect(settings)
     }
 
     private func sessionStopped(status: String) {

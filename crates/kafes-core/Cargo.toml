@@ -23,6 +23,7 @@ ironrdp = { workspace = true, features = [
 ironrdp-rail.workspace = true
 ironrdp-cliprdr-native.workspace = true
 anyhow.workspace = true
+sha2 = "0.10"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
