@@ -162,7 +162,11 @@ void kafes_mouse_button(KafesSession *session, uint16_t x, uint16_t y, uint8_t b
 /* 120 units are one wheel notch; positive is up or right. */
 void kafes_mouse_wheel(KafesSession *session, bool vertical, int16_t units);
 
-/* Presses or releases a key by its macOS virtual key code (kVK_*). */
+/*
+ * Presses or releases a key by its macOS virtual key code (kVK_*), taken as a place on the
+ * keyboard. macOS reports two keys of ISO keyboards the other way round: pass
+ * kVK_ANSI_Grave for the key left of 1 and kVK_ISO_Section for the key next to left Shift.
+ */
 void kafes_key(KafesSession *session, uint16_t mac_key_code, bool pressed);
 /* Types UTF-8 text composed on the Mac, such as input method output. */
 void kafes_text(KafesSession *session, const char *utf8);

@@ -34,6 +34,8 @@ Written but not exercised by a test or by hand yet:
 - Dragging a Mac window edge to resize, minimizing to the Dock, and window order and focus
   following the server.
 - Text clipboard sharing, pointer shapes, and typing through a Mac input method.
+- The key left of 1 and the key next to left Shift on ISO keyboards, which macOS reports
+  the other way round.
 
 ## Requirements
 

@@ -301,10 +301,10 @@ final class RemoteContentView: NSView {
                 return
             }
         }
-        target?.control.key(macKeyCode: event.keyCode, pressed: true)
+        send(event, pressed: true)
         if command {
             // AppKit does not deliver key-up events while Command is held.
-            target?.control.key(macKeyCode: event.keyCode, pressed: false)
+            send(event, pressed: false)
         } else {
             pressedKeys.insert(event.keyCode)
         }
@@ -312,8 +312,12 @@ final class RemoteContentView: NSView {
 
     override func keyUp(with event: NSEvent) {
         if pressedKeys.remove(event.keyCode) != nil {
-            target?.control.key(macKeyCode: event.keyCode, pressed: false)
+            send(event, pressed: false)
         }
+    }
+
+    private func send(_ event: NSEvent, pressed: Bool) {
+        target?.control.key(macKeyCode: KeyboardLayout.keyCode(for: event), pressed: pressed)
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -410,7 +414,7 @@ extension RemoteContentView: NSTextInputClient {
     /// The input method did not use the key, such as Return or an arrow: send it as a key.
     override func doCommand(by selector: Selector) {
         guard let event = eventBeingInterpreted else { return }
-        target?.control.key(macKeyCode: event.keyCode, pressed: true)
+        send(event, pressed: true)
         pressedKeys.insert(event.keyCode)
     }
 }
