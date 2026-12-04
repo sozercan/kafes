@@ -140,6 +140,17 @@ impl Window {
         }
     }
 
+    /// Whether the window is a click-through overlay drawn only through DirectComposition,
+    /// such as the Snap layouts zone Windows 11 shows at the top of the screen while a
+    /// window is dragged. The server sends no pixels of its own for it, so it would show
+    /// as whatever the desktop has behind it, and it cannot be clicked anyway.
+    fn is_overlay(&self) -> bool {
+        const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+        const WS_EX_NOREDIRECTIONBITMAP: u32 = 0x0020_0000;
+        let overlay = WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
+        self.extended_style & overlay == overlay
+    }
+
     /// The part of the window to show, in desktop pixels and clipped to `desktop`.
     ///
     /// It is the bounding box of the server's visibility rectangles, which leaves out the
@@ -147,6 +158,7 @@ impl Window {
     /// server sent no visibility for is shown whole. `None` means nothing is visible.
     pub fn visible_frame(&self, desktop: &Rect) -> Option<Rect> {
         if self.cloaked
+            || self.is_overlay()
             || self.show_state == ShowState::Hide
             || self.show_state == ShowState::Minimized
         {
@@ -628,6 +640,27 @@ mod tests {
         assert_eq!(model.set_cloaked(2, true), None);
         model.apply(vec![state_order(2, true, placed(0, 0, 10, 10))]);
         assert_eq!(model.get(2).unwrap().visible_frame(&DESKTOP), None);
+    }
+
+    #[test]
+    fn click_through_composition_overlays_show_nothing() {
+        let mut model = WindowModel::default();
+        // The Snap layouts zone, as Windows 11 sent it during a title bar drag.
+        let style = |extended_style| WindowState {
+            style: Some(WindowStyle {
+                style: 0x9400_0000,
+                extended_style,
+            }),
+            ..placed(0, 64, 1920, 720)
+        };
+        model.apply(vec![state_order(1, true, style(0x0020_00A8))]);
+        assert_eq!(model.get(1).unwrap().visible_frame(&DESKTOP), None);
+
+        // Click-through alone, or composition alone, is still shown.
+        for extended_style in [0x0000_00A8, 0x0020_0088] {
+            model.apply(vec![state_order(2, true, style(extended_style))]);
+            assert!(model.get(2).unwrap().visible_frame(&DESKTOP).is_some());
+        }
     }
 
     #[test]
