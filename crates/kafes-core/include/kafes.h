@@ -176,6 +176,8 @@ void kafes_window_command(KafesSession *session, uint32_t window_id, uint32_t co
  * KafesWindow.frame). The server answers with the frame it applied.
  */
 void kafes_window_move(KafesSession *session, uint32_t window_id, KafesRect frame);
+/* Asks which application owns a window; the answer comes through callbacks.application_id. */
+void kafes_window_request_application_id(KafesSession *session, uint32_t window_id);
 void kafes_set_work_area(KafesSession *session, KafesRect work_area);
 
 /* Exchanges clipboard changes with the Mac pasteboard. Call a few times a second. */

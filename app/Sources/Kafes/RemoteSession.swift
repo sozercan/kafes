@@ -12,7 +12,7 @@ struct ConnectionSettings {
     var insecure: Bool
 }
 
-struct RemoteWindowInfo {
+struct RemoteWindowInfo: Codable {
     static let showMinimized = UInt32(KAFES_SHOW_MINIMIZED)
 
     var id: UInt32
@@ -60,10 +60,55 @@ enum SessionEvent {
     case zOrder([UInt32])
     case cursor(RemoteCursor)
     case launchResult(program: String, ok: Bool, detail: String)
+    /// The application that owns a window, in answer to `requestApplicationID`.
+    case applicationID(window: UInt32, id: String)
+    /// A window's icon as straight-alpha RGBA rows; `big` is the Alt-Tab size.
+    case windowIcon(id: UInt32, big: Bool, width: Int, height: Int, rgba: Data)
+}
+
+/// What the window code asks of the Windows side. The session does it directly; a Dock
+/// app forwards it to the Kafes process that holds the session.
+protocol RemoteControl: AnyObject {
+    func mouseMove(x: UInt16, y: UInt16)
+    func mouseButton(x: UInt16, y: UInt16, button: UInt8, pressed: Bool)
+    func mouseWheel(vertical: Bool, units: Int16)
+    func key(macKeyCode: UInt16, pressed: Bool)
+    func text(_ text: String)
+    func releaseAll()
+    func activateWindow(_ id: UInt32, active: Bool)
+    func minimizeWindow(_ id: UInt32)
+    func restoreWindow(_ id: UInt32)
+    func closeWindow(_ id: UInt32)
+    /// `frame` is the whole window, as in `RemoteWindowInfo.frame`.
+    func moveWindow(_ id: UInt32, frame: KafesRect)
+}
+
+extension KafesRect: @retroactive Codable {
+    private enum CodingKeys: String, CodingKey {
+        case x, y, width, height
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            x: try container.decode(Int32.self, forKey: .x),
+            y: try container.decode(Int32.self, forKey: .y),
+            width: try container.decode(UInt32.self, forKey: .width),
+            height: try container.decode(UInt32.self, forKey: .height)
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(x, forKey: .x)
+        try container.encode(y, forKey: .y)
+        try container.encode(width, forKey: .width)
+        try container.encode(height, forKey: .height)
+    }
 }
 
 /// One connection to a Windows host. Used on the main thread only.
-final class RemoteSession {
+final class RemoteSession: RemoteControl {
     /// Receives the core's callbacks on the session thread and hands them to the main thread.
     private final class Relay {
         /// Read and written on the main thread only.
@@ -149,6 +194,22 @@ final class RemoteSession {
                 event = .standard
             }
             RemoteSession.relay(context).post(.cursor(event))
+        }
+        callbacks.window_icon = { context, id, big, width, height, rgba, length in
+            guard let rgba else { return }
+            RemoteSession.relay(context).post(.windowIcon(
+                id: id,
+                big: big,
+                width: Int(width),
+                height: Int(height),
+                rgba: Data(bytes: rgba, count: length)
+            ))
+        }
+        callbacks.application_id = { context, id, application in
+            RemoteSession.relay(context).post(.applicationID(
+                window: id,
+                id: application.map { String(cString: $0) } ?? ""
+            ))
         }
         callbacks.launch_result = { context, program, ok, detail in
             RemoteSession.relay(context).post(.launchResult(
@@ -272,6 +333,10 @@ final class RemoteSession {
     /// Asks the server to move and resize a window; `frame` is the whole window.
     func moveWindow(_ id: UInt32, frame: KafesRect) {
         kafes_window_move(handle, id, frame)
+    }
+
+    func requestApplicationID(_ id: UInt32) {
+        kafes_window_request_application_id(handle, id)
     }
 
     func pollClipboard() {

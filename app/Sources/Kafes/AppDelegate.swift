@@ -4,7 +4,13 @@ import CKafes
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let connectWindow = ConnectWindowController()
     private var session: RemoteSession?
+    /// Kafes' own windows: those whose Windows app is unknown, or all of them when Dock
+    /// apps are off.
     private var windows: WindowManager?
+    /// Sends each Windows app's windows to a Dock app of its own.
+    private var router: DockRouter?
+    /// Made when the first Dock app starts.
+    private var hub: DockHub?
     private var clipboardTimer: Timer?
     private var host = ""
 
@@ -43,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationWillTerminate(_ notification: Notification) {
         session?.close()
+        hub?.removeSocketFile()
     }
 
     // MARK: Session
@@ -58,8 +65,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 workArea: geometry.desktopRect(for: screen.visibleFrame)
             ) { [weak self] event in self?.handle(event) }
             self.session = session
-            windows = WindowManager(session: session, geometry: geometry)
+            let windows = WindowManager(control: session, geometry: geometry)
+            self.windows = windows
             host = settings.host
+            if UserDefaults.standard.object(forKey: "dockIconPerApp") as? Bool ?? true {
+                router = DockRouter(
+                    local: windows,
+                    requestApplicationID: { [weak session] id in session?.requestApplicationID(id) },
+                    makeApp: { [weak self, weak session] appID, name in
+                        guard let self, let session else { return nil }
+                        return self.startDockApp(appID: appID, name: name, geometry: geometry, session: session)
+                    }
+                )
+            }
             clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak session] _ in
                 session?.pollClipboard()
             }
@@ -69,9 +87,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    private func startDockApp(appID: String, name: String, geometry: DesktopGeometry, session: RemoteSession) -> DockAppLink? {
+        if hub == nil {
+            hub = DockHub()
+        }
+        guard let hub else { return nil }
+        do {
+            let app = try hub.start(host: host, appID: appID, name: name, geometry: geometry, control: session)
+            app.onFailure = { [weak self, bundleID = app.bundleID] unsent in
+                self?.router?.dockAppFailed(bundleID: bundleID, unsent: unsent)
+            }
+            app.onYielded = { [weak self] bundleID in
+                self?.router?.yielded(to: bundleID)
+            }
+            return app
+        } catch {
+            NSLog("Kafes: could not prepare a Dock app for %@: %@", appID, error.localizedDescription)
+            return nil
+        }
+    }
+
     private func endSession() {
         clipboardTimer?.invalidate()
         clipboardTimer = nil
+        router?.closeAll()
+        router = nil
         windows?.closeAll()
         windows = nil
         session?.close()
@@ -97,8 +137,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 alert.informativeText = detail
                 alert.runModal()
             }
-        case .windowUpserted, .windowDeleted, .windowPixels, .activeWindow, .zOrder, .cursor:
-            windows?.handle(event)
+        case .windowUpserted, .windowDeleted, .windowPixels, .activeWindow, .zOrder, .cursor,
+             .applicationID, .windowIcon:
+            if let router {
+                router.handle(event)
+            } else {
+                windows?.handle(event)
+            }
         }
     }
 

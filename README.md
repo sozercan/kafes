@@ -9,9 +9,10 @@ to a Windows PC or VM you already have.
 
 ## Status
 
-Early and experimental. The app builds and runs, and its tests pass against a mock
-Windows host that is part of this repository. **It has not been run against real Windows
-yet**, so expect rough edges there: see [Not verified yet](#not-verified-yet).
+Early and experimental. It has run against a Windows 11 Pro VM: signing in with Network
+Level Authentication works, and Notepad showed up as a Mac window. Most behavior is only
+tested against a mock Windows host that is part of this repository, so expect rough edges
+on real Windows: see [Not verified yet](#not-verified-yet).
 
 Covered by automated tests against the mock host:
 
@@ -21,6 +22,11 @@ Covered by automated tests against the mock host:
 - Key presses reach the server, as do mouse clicks, drags and typed Unicode text in the core.
 - Resizing from the Mac side: the server applies the size it accepts.
 - Popups such as menus are recognized, and a second program starts in the same session.
+- Windows are grouped by the application the server reports, each group goes to its own
+  Dock app, and window events and input cross the link between Kafes and a Dock app.
+
+Checked by hand against the mock host: Kafes starts a separate "Notepad" Dock app that
+shows the window where the server put it, and the Dock app quits when Kafes does.
 
 Written but not exercised by a test or by hand yet:
 
@@ -94,11 +100,29 @@ scripts/build.sh && swift test --package-path app   # the app against the mock h
 
 The app test opens a real window for a moment.
 
+## Dock icons
+
+Each Windows app gets its own Dock icon, app menu and place in ⌘-Tab. Kafes makes a small
+app for it in `~/Library/Application Support/Kafes/Apps/<PC>/`, named after the Windows
+app and showing its icon, and runs it while that app has windows open. The small app runs
+the Kafes executable itself (a hard link, not a copy) and gets its windows from Kafes over
+a local socket.
+
+Quitting one of these apps (⌘Q, or Quit in the Dock) closes its windows on Windows, so the
+app can still ask to save. Windows whose app Windows does not name are shown by Kafes
+itself. To turn this off and keep every window in Kafes:
+
+```sh
+defaults write dev.kafes.Kafes dockIconPerApp -bool false
+```
+
 ## Not verified yet
 
 These need a real Windows PC, which the tests do not have:
 
-- Signing in with Network Level Authentication, and reconnecting after sleep.
+- Reconnecting after sleep.
+- Dock apps with real Windows apps: how Windows names apps, their icons, and focus moving
+  between Dock apps.
 - Windows' own graphics path, where each window can arrive as a separate surface.
 - Cropping the invisible resize borders that Windows 10 and 11 put around windows.
 - Real menus, tooltips, dialogs and multi-window apps such as Office.
@@ -106,7 +130,9 @@ These need a real Windows PC, which the tests do not have:
 Known gaps in this version:
 
 - One display: the session desktop is the primary display at the size it had when you connected.
-- No audio, file sharing, drag and drop or per-app Dock icons. See [docs/design.md](docs/design.md) for the plan.
+- No audio, file sharing or drag and drop. See [docs/design.md](docs/design.md) for the plan.
+- A Dock app is not a launcher yet: opening one while its Windows app is not running just
+  opens Kafes.
 - H.264 video is not decoded yet, so Windows falls back to its other codecs.
 - The build is signed ad hoc, so macOS may ask again for Keychain access after each rebuild.
 

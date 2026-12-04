@@ -74,7 +74,7 @@ final class MockHostTests: XCTestCase {
             }
         }
         defer { session.close() }
-        let windows = WindowManager(session: session, geometry: geometry)
+        let windows = WindowManager(control: session, geometry: geometry)
         manager = windows
         defer { windows.closeAll() }
 

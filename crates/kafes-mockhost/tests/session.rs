@@ -24,6 +24,7 @@ enum Event {
         bgra: Vec<u8>,
     },
     Active(Option<u32>),
+    ApplicationId(u32, String),
     LaunchResult(String, bool),
 }
 
@@ -53,7 +54,11 @@ impl Sink for ChannelSink {
     }
     fn z_order(&mut self, _: &[u32]) {}
     fn cursor(&mut self, _: Cursor<'_>) {}
-    fn application_id(&mut self, _: u32, _: &str) {}
+    fn application_id(&mut self, window_id: u32, application_id: &str) {
+        let _ = self
+            .0
+            .send(Event::ApplicationId(window_id, application_id.to_owned()));
+    }
     fn launch_result(&mut self, program: &str, ok: bool, _: &str) {
         let _ = self.0.send(Event::LaunchResult(program.to_owned(), ok));
     }
@@ -67,6 +72,7 @@ struct Screen {
     connected: bool,
     launched: Vec<(String, bool)>,
     active: Option<u32>,
+    application_ids: BTreeMap<u32, String>,
 }
 
 #[derive(Default)]
@@ -123,6 +129,9 @@ impl Screen {
                 .or_default()
                 .paint(content, region, &bgra),
             Event::Active(id) => self.active = id,
+            Event::ApplicationId(id, application_id) => {
+                self.application_ids.insert(id, application_id);
+            }
             Event::LaunchResult(program, ok) => self.launched.push((program, ok)),
         }
     }
@@ -355,6 +364,16 @@ fn window_lifecycle_against_the_mock_host() {
             screen.windows[&main.id].0.frame == resized
                 && screen.shows(main.id, (790, 10), layout::CLOSE_BOX)
         },
+    );
+
+    // The server names the program that owns a window, which is how the app groups
+    // windows into Mac apps.
+    session.request_application_id(main.id);
+    wait_until(
+        &events,
+        &mut screen,
+        "the window's application ID",
+        |screen| screen.application_ids.get(&main.id).map(String::as_str) == Some("notepad.exe"),
     );
 
     // Closing from the Mac side asks the server, which deletes the window.

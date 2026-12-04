@@ -19,7 +19,10 @@ use ironrdp_pdu::window::{
     WindowSize, WindowState, WindowStyle, WindowingOrder,
 };
 use ironrdp_pdu::{PduResult, decode_err};
-use ironrdp_rail::pdu::{ExecuteResult, ExecuteResultPdu, HandshakePdu, RailPdu, SystemCommand};
+use ironrdp_rail::pdu::{
+    ExecuteResult, ExecuteResultPdu, GetApplicationIdResponsePdu, HandshakePdu, RailPdu,
+    SystemCommand,
+};
 use ironrdp_server::{
     BitmapUpdate, DesktopSize, DisplayContext, DisplayUpdate, KeyboardEvent, MouseButton,
     MouseEvent, PixelFormat, RdpServer, RdpServerDisplay, RdpServerDisplayUpdates,
@@ -279,6 +282,23 @@ impl Desk {
         for id in popups {
             self.close(id);
         }
+    }
+
+    /// The program that owns a window, like Windows' application ID: the launched name,
+    /// shared by a window and the popups it owns.
+    fn application_id(&self, id: u32) -> Option<String> {
+        let mut window = self.windows.iter().find(|window| window.id == id)?;
+        while let Some(owner) = window.owner {
+            window = self.windows.iter().find(|window| window.id == owner)?;
+        }
+        Some(
+            window
+                .title
+                .split(" (")
+                .next()
+                .unwrap_or(&window.title)
+                .to_owned(),
+        )
     }
 
     fn activate(&mut self, id: u32) {
@@ -622,6 +642,16 @@ impl SvcProcessor for RailChannel {
                         executable: execute.executable,
                     },
                 ))]);
+            }
+            RailPdu::GetApplicationIdRequest(request) => {
+                if let Some(application_id) = desk.application_id(request.window_id) {
+                    return Ok(vec![SvcMessage::from(RailPdu::GetApplicationIdResponse(
+                        GetApplicationIdResponsePdu {
+                            window_id: request.window_id,
+                            application_id,
+                        },
+                    ))]);
+                }
             }
             RailPdu::Activate(activate) if activate.enabled => desk.activate(activate.window_id),
             RailPdu::WindowMove(moved) => {

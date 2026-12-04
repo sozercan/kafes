@@ -4,8 +4,10 @@ import CKafes
 
 /// Keeps one Mac window per remote window and keeps focus, order and size in step with the server.
 final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
-    let session: RemoteSession
+    let control: RemoteControl
     let geometry: DesktopGeometry
+    /// Shown in the Window menu for windows without a title.
+    let appName: String
     private(set) var cursor = NSCursor.arrow
     private(set) var usesInputMethod = false
 
@@ -16,9 +18,10 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     private var deactivated = false
     private var observers: [NSObjectProtocol] = []
 
-    init(session: RemoteSession, geometry: DesktopGeometry) {
-        self.session = session
+    init(control: RemoteControl, geometry: DesktopGeometry, appName: String = "Kafes") {
+        self.control = control
         self.geometry = geometry
+        self.appName = appName
         super.init()
         let center = NotificationCenter.default
         observers.append(center.addObserver(
@@ -60,7 +63,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             zOrderChanged(ids)
         case let .cursor(cursor):
             cursorChanged(cursor)
-        case .connected, .reconnecting, .ended, .failed, .launchResult:
+        case .connected, .reconnecting, .ended, .failed, .launchResult, .applicationID, .windowIcon:
             break
         }
     }
@@ -78,7 +81,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         if window.title != info.title {
             window.title = info.title
             if !info.isTransient {
-                NSApp.changeWindowsItem(window, title: info.title.isEmpty ? "Kafes" : info.title, filename: false)
+                NSApp.changeWindowsItem(window, title: info.title.isEmpty ? appName : info.title, filename: false)
             }
         }
 
@@ -191,7 +194,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         if serverActive != window.info.id || deactivated {
             deactivated = false
             serverActive = window.info.id
-            session.activateWindow(window.info.id, active: true)
+            control.activateWindow(window.info.id, active: true)
         }
     }
 
@@ -202,8 +205,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     func windowDidDeminiaturize(_ notification: Notification) {
         // Restored from the Dock: the server still has the window minimized.
         guard let window = notification.object as? RemoteWindow, window.info.visible == nil else { return }
-        session.restoreWindow(window.info.id)
-        session.activateWindow(window.info.id, active: true)
+        control.restoreWindow(window.info.id)
+        control.activateWindow(window.info.id, active: true)
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
@@ -216,7 +219,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         let top = visible.y - frame.y
         let extraWidth = Int64(frame.width) - Int64(visible.width)
         let extraHeight = Int64(frame.height) - Int64(visible.height)
-        session.moveWindow(window.info.id, frame: KafesRect(
+        control.moveWindow(window.info.id, frame: KafesRect(
             x: target.x - left,
             y: target.y - top,
             width: UInt32(max(Int64(target.width) + extraWidth, 1)),
@@ -226,14 +229,15 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     private func applicationDidResignActive() {
         releaseKeys()
-        if let serverActive {
-            session.activateWindow(serverActive, active: false)
+        // Only for a window shown here: with Dock apps, another process may own it.
+        if let serverActive, windows[serverActive] != nil {
+            control.activateWindow(serverActive, active: false)
             deactivated = true
         }
     }
 
     private func releaseKeys() {
-        session.releaseAll()
+        control.releaseAll()
         windows.values.forEach { $0.remoteView.keysWereReleased() }
     }
 
@@ -249,7 +253,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     }
 
     /// An image from straight-alpha RGBA rows, `scale` pixels per point.
-    private static func image(width: Int, height: Int, rgba: Data, scale: CGFloat) -> NSImage? {
+    static func image(width: Int, height: Int, rgba: Data, scale: CGFloat) -> NSImage? {
         guard width > 0, height > 0, rgba.count >= width * height * 4,
               let provider = CGDataProvider(data: rgba as CFData),
               let image = CGImage(

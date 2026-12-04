@@ -16,8 +16,8 @@ use ironrdp::input::{Database, MouseButton, MousePosition, Operation, WheelRotat
 use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp_cliprdr_native::MacClipboard;
 use ironrdp_rail::pdu::{
-    ActivatePdu, ClientSystemParameter, ExecutePdu, ExecuteResult, Rectangle, SystemCommand,
-    SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
+    ActivatePdu, ClientSystemParameter, ExecutePdu, ExecuteResult, GetApplicationIdRequestPdu,
+    Rectangle, SystemCommand, SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
 };
 use tracing::{debug, info, warn};
 
@@ -283,6 +283,14 @@ impl Session {
                 bottom: clamp(frame.bottom()),
             },
         }));
+    }
+
+    /// Asks the server which application owns a window. The answer arrives as
+    /// `Sink::application_id`.
+    pub fn request_application_id(&self, id: u32) {
+        self.rail(RailInputEvent::GetApplicationId(
+            GetApplicationIdRequestPdu { window_id: id },
+        ));
     }
 
     /// Tells the server which part of the desktop maximized windows may cover.

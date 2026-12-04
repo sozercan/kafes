@@ -509,6 +509,20 @@ pub unsafe extern "C" fn kafes_window_command(
 ///
 /// See `include/kafes.h`.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_window_request_application_id(
+    session: *mut KafesSession,
+    window_id: u32,
+) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(session) = unsafe { live(session) } {
+        session.request_application_id(window_id);
+    }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn kafes_window_move(
     session: *mut KafesSession,
     window_id: u32,

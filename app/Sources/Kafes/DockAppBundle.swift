@@ -1,0 +1,151 @@
+import AppKit
+import CryptoKit
+
+/// A small generated app that stands for one Windows app in the Dock and the app
+/// switcher. It runs the Kafes executable in Dock app mode and shows only that app's
+/// windows, which it gets from the Kafes process holding the session.
+///
+/// Bundles live in `~/Library/Application Support/Kafes/Apps/<host>/<id>/<Name>.app` and are
+/// reused across sessions, so a pinned Dock icon keeps working.
+struct DockAppBundle {
+    /// Info.plist key that marks a Dock app bundle.
+    static let markerKey = "KafesDockApp"
+
+    /// Where Kafes listens for its Dock apps. A Dock app says which one it is with its
+    /// bundle ID.
+    static func socketPath() throws -> String {
+        let folder = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        .appendingPathComponent("Kafes", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("dock.sock").path
+    }
+
+    let url: URL
+    let bundleID: String
+    let name: String
+
+    /// Where the bundles live.
+    static func defaultRoot() throws -> URL {
+        try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        .appendingPathComponent("Kafes/Apps", isDirectory: true)
+    }
+
+    /// Finds or makes the bundle for `appID` on `host`, and points it at `executable`, the
+    /// running Kafes executable unless a test says otherwise.
+    static func prepare(
+        host: String,
+        appID: String,
+        name: String,
+        root: URL? = nil,
+        executable: String? = Bundle.main.executablePath
+    ) throws -> DockAppBundle {
+        let digest = SHA256.hash(data: Data("\(host.lowercased())\n\(appID.lowercased())".utf8))
+        let id = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        let fileManager = FileManager.default
+        let folder = try (root ?? defaultRoot())
+        .appendingPathComponent(fileName(host), isDirectory: true)
+        .appendingPathComponent(id, isDirectory: true)
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        // Keep the name an existing bundle was given, so the Dock entry stays the same.
+        let existing = try fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .first { $0.pathExtension == "app" }
+        let url = existing ?? folder.appendingPathComponent("\(fileName(name)).app", isDirectory: true)
+        let bundle = DockAppBundle(
+            url: url,
+            bundleID: "dev.kafes.app.\(id)",
+            name: url.deletingPathExtension().lastPathComponent
+        )
+        try bundle.write(executable: executable)
+        return bundle
+    }
+
+    /// A display name for a Windows app, from its window title and application ID.
+    /// "Untitled - Notepad" gives "Notepad"; "C:\...\mspaint.exe" gives "Mspaint".
+    static func displayName(title: String, appID: String) -> String {
+        let invisible = CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{200E}\u{200F}\u{FEFF}")
+        let clean = { (text: String) in
+            String(text.unicodeScalars.filter { !invisible.contains($0) })
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let title = clean(title)
+        if let last = title.components(separatedBy: " - ").last.map(clean), title.contains(" - "), !last.isEmpty {
+            return last
+        }
+        let lastPart = clean(appID).split(whereSeparator: { "\\/|!".contains($0) }).last.map(String.init) ?? ""
+        if lastPart.lowercased().hasSuffix(".exe") {
+            let stem = String(lastPart.dropLast(4))
+            if !stem.isEmpty {
+                return stem.prefix(1).uppercased() + stem.dropFirst()
+            }
+        }
+        if !title.isEmpty, title.count <= 40 {
+            return title
+        }
+        return lastPart.isEmpty ? "Windows App" : lastPart
+    }
+
+    private static func fileName(_ text: String) -> String {
+        let allowed = CharacterSet(charactersIn: "/:\\").inverted
+        let cleaned = String(text.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespaces))
+        return cleaned.isEmpty ? "Windows App" : String(cleaned.prefix(64))
+    }
+
+    private func write(executable source: String?) throws {
+        let fileManager = FileManager.default
+        let contents = url.appendingPathComponent("Contents", isDirectory: true)
+        let macOS = contents.appendingPathComponent("MacOS", isDirectory: true)
+        try fileManager.createDirectory(at: macOS, withIntermediateDirectories: true)
+
+        let info: [String: Any] = [
+            "CFBundleExecutable": "Kafes",
+            "CFBundleIdentifier": bundleID,
+            "CFBundleName": name,
+            "CFBundleDisplayName": name,
+            "CFBundlePackageType": "APPL",
+            "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleVersion": "1",
+            "LSMinimumSystemVersion": "13.0",
+            "NSHighResolutionCapable": true,
+            "NSPrincipalClass": "NSApplication",
+            Self.markerKey: true,
+        ]
+        let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        let plistURL = contents.appendingPathComponent("Info.plist")
+        if (try? Data(contentsOf: plistURL)) != plist {
+            try plist.write(to: plistURL, options: .atomic)
+        }
+
+        // A hard link to the running executable: no copy, and it is the same signed code.
+        // Relinked when Kafes is rebuilt or moved, so the two sides always match.
+        guard let source, let sourceID = Self.fileID(source) else { return }
+        let target = macOS.appendingPathComponent("Kafes").path
+        if Self.fileID(target) != sourceID {
+            try? fileManager.removeItem(atPath: target)
+            do {
+                try fileManager.linkItem(atPath: source, toPath: target)
+            } catch {
+                // Different volumes cannot share a file.
+                try fileManager.copyItem(atPath: source, toPath: target)
+            }
+        }
+    }
+
+    /// The device and inode of a file, which hard links share.
+    private static func fileID(_ path: String) -> String? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return "\(info.st_dev):\(info.st_ino)"
+    }
+
+    /// Shows `image` as the bundle's icon in Finder and in the Dock while it is not running.
+    func setIcon(_ image: NSImage) {
+        NSWorkspace.shared.setIcon(image, forFile: url.path, options: [])
+    }
+}

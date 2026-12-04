@@ -3,7 +3,7 @@ import CKafes
 
 /// What a remote window's view needs from its owner.
 protocol RemoteInputTarget: AnyObject {
-    var session: RemoteSession { get }
+    var control: RemoteControl { get }
     var geometry: DesktopGeometry { get }
     var cursor: NSCursor { get }
     /// Whether the selected keyboard input source composes text (an input method).
@@ -187,13 +187,13 @@ final class RemoteContentView: NSView {
     private func button(_ button: UInt8, pressed: Bool) {
         guard let target else { return }
         let position = target.geometry.desktopPoint(for: NSEvent.mouseLocation)
-        target.session.mouseButton(x: position.x, y: position.y, button: button, pressed: pressed)
+        target.control.mouseButton(x: position.x, y: position.y, button: button, pressed: pressed)
     }
 
     private func pointerMoved() {
         guard let target else { return }
         let position = target.geometry.desktopPoint(for: NSEvent.mouseLocation)
-        target.session.mouseMove(x: position.x, y: position.y)
+        target.control.mouseMove(x: position.x, y: position.y)
     }
 
     /// Mac button numbers 2, 3 and 4 are middle, back and forward.
@@ -266,10 +266,10 @@ final class RemoteContentView: NSView {
         scrollRemainder.x -= horizontal
         scrollRemainder.y -= vertical
         if vertical != 0 {
-            target?.session.mouseWheel(vertical: true, units: Int16(vertical))
+            target?.control.mouseWheel(vertical: true, units: Int16(vertical))
         }
         if horizontal != 0 {
-            target?.session.mouseWheel(vertical: false, units: Int16(horizontal))
+            target?.control.mouseWheel(vertical: false, units: Int16(horizontal))
         }
         if event.phase == .ended || event.momentumPhase == .ended {
             scrollRemainder = .zero
@@ -301,10 +301,10 @@ final class RemoteContentView: NSView {
                 return
             }
         }
-        target?.session.key(macKeyCode: event.keyCode, pressed: true)
+        target?.control.key(macKeyCode: event.keyCode, pressed: true)
         if command {
             // AppKit does not deliver key-up events while Command is held.
-            target?.session.key(macKeyCode: event.keyCode, pressed: false)
+            target?.control.key(macKeyCode: event.keyCode, pressed: false)
         } else {
             pressedKeys.insert(event.keyCode)
         }
@@ -312,7 +312,7 @@ final class RemoteContentView: NSView {
 
     override func keyUp(with event: NSEvent) {
         if pressedKeys.remove(event.keyCode) != nil {
-            target?.session.key(macKeyCode: event.keyCode, pressed: false)
+            target?.control.key(macKeyCode: event.keyCode, pressed: false)
         }
     }
 
@@ -330,13 +330,13 @@ final class RemoteContentView: NSView {
         case 0x3E: deviceBit = 0x2000 // Right Control
         case 0x39:
             // Caps Lock reports each toggle once; Windows toggles on a full key press.
-            target?.session.key(macKeyCode: event.keyCode, pressed: true)
-            target?.session.key(macKeyCode: event.keyCode, pressed: false)
+            target?.control.key(macKeyCode: event.keyCode, pressed: true)
+            target?.control.key(macKeyCode: event.keyCode, pressed: false)
             return
         default:
             return
         }
-        target?.session.key(macKeyCode: event.keyCode, pressed: event.modifierFlags.rawValue & deviceBit != 0)
+        target?.control.key(macKeyCode: event.keyCode, pressed: event.modifierFlags.rawValue & deviceBit != 0)
     }
 
     /// Forgets held keys after the session released them all.
@@ -367,7 +367,7 @@ extension RemoteContentView: NSTextInputClient {
 
     func insertText(_ string: Any, replacementRange: NSRange) {
         setComposition("")
-        target?.session.text(plainText(string))
+        target?.control.text(plainText(string))
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
@@ -410,7 +410,7 @@ extension RemoteContentView: NSTextInputClient {
     /// The input method did not use the key, such as Return or an arrow: send it as a key.
     override func doCommand(by selector: Selector) {
         guard let event = eventBeingInterpreted else { return }
-        target?.session.key(macKeyCode: event.keyCode, pressed: true)
+        target?.control.key(macKeyCode: event.keyCode, pressed: true)
         pressedKeys.insert(event.keyCode)
     }
 }
