@@ -1959,6 +1959,7 @@ dependencies = [
  "ironrdp",
  "ironrdp-cliprdr-native",
  "ironrdp-rail",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
  "tracing-subscriber",

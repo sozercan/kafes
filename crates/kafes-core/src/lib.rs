@@ -4,4 +4,5 @@
 mod ffi;
 pub mod keymap;
 pub mod session;
+pub mod trust;
 pub mod windows;
