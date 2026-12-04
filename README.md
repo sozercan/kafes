@@ -123,3 +123,7 @@ docs/                   Design and the research behind it
 The part that parses data from the network is written in Rust on
 [IronRDP](https://github.com/Devolutions/IronRDP), pinned to one commit. The Mac side is
 plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this split.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

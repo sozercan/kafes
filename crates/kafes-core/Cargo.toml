@@ -2,6 +2,7 @@
 name = "kafes-core"
 version.workspace = true
 edition.workspace = true
+license = "MIT"
 publish.workspace = true
 description = "RDP RemoteApp session core for Kafes, with a C interface for the macOS app"
 
