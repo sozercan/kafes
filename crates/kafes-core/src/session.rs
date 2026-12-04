@@ -400,19 +400,19 @@ fn execute_pdu(launch: &Launch) -> ExecutePdu {
 }
 
 /// Whether the server ended the session because it was signed out, rather than merely
-/// disconnected. Windows reports that it signs a RemoteApp session out after its last
-/// program closes as a disconnection "initiated by an administrative tool on the server
-/// running in the user's session".
-fn is_sign_out(reason: &GracefulDisconnectReason) -> bool {
+/// disconnected. `windows_shown` says whether any window was still on screen when it ended.
+///
+/// Windows reports that it signs a RemoteApp session out after its last program closes as a
+/// disconnection "initiated by an administrative tool on the server running in the user's
+/// session". The same code also covers a disconnection run from inside the session, which
+/// leaves programs running, so it counts as a sign-out only once no window is left.
+fn is_sign_out(reason: &GracefulDisconnectReason, windows_shown: bool) -> bool {
     let GracefulDisconnectReason::Other(description) = reason else {
         return false;
     };
-    [
-        ProtocolIndependentCode::RpcInitiatedDisconnectByuser,
-        ProtocolIndependentCode::LogoffByUser,
-    ]
-    .into_iter()
-    .any(|code| *description == ErrorInfo::ProtocolIndependentCode(code).description())
+    let is = |code| *description == ErrorInfo::ProtocolIndependentCode(code).description();
+    is(ProtocolIndependentCode::LogoffByUser)
+        || (!windows_shown && is(ProtocolIndependentCode::RpcInitiatedDisconnectByuser))
 }
 
 fn work_area_parameter(work_area: &Rect) -> ClientSystemParameter {
@@ -727,10 +727,14 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                 failed(&mut router, &message);
             }
             RdpOutputEvent::Terminated(result) => {
+                let windows_shown = router
+                    .model
+                    .iter()
+                    .any(|window| window.visible_frame(&router.desktop).is_some());
                 let changes = router.model.clear();
                 router.apply_changes(changes);
                 match result {
-                    Ok(reason) if is_sign_out(&reason) => {
+                    Ok(reason) if is_sign_out(&reason, windows_shown) => {
                         router
                             .sink
                             .state(SessionState::SignedOut, &reason.to_string());
@@ -1093,12 +1097,25 @@ mod tests {
         let reason = |code| {
             GracefulDisconnectReason::Other(ErrorInfo::ProtocolIndependentCode(code).description())
         };
-        assert!(is_sign_out(&reason(
-            ProtocolIndependentCode::RpcInitiatedDisconnectByuser
-        )));
-        assert!(is_sign_out(&reason(ProtocolIndependentCode::LogoffByUser)));
-        assert!(!is_sign_out(&reason(ProtocolIndependentCode::IdleTimeout)));
-        assert!(!is_sign_out(&GracefulDisconnectReason::UserInitiated));
-        assert!(!is_sign_out(&GracefulDisconnectReason::ServerInitiated));
+        let by_tool = reason(ProtocolIndependentCode::RpcInitiatedDisconnectByuser);
+        // Windows signs a RemoteApp session out this way once its last window is gone.
+        assert!(is_sign_out(&by_tool, false));
+        // The same code disconnects a session whose programs keep running.
+        assert!(!is_sign_out(&by_tool, true));
+        let logoff = reason(ProtocolIndependentCode::LogoffByUser);
+        assert!(is_sign_out(&logoff, false));
+        assert!(is_sign_out(&logoff, true));
+        assert!(!is_sign_out(
+            &reason(ProtocolIndependentCode::IdleTimeout),
+            false
+        ));
+        assert!(!is_sign_out(
+            &GracefulDisconnectReason::UserInitiated,
+            false
+        ));
+        assert!(!is_sign_out(
+            &GracefulDisconnectReason::ServerInitiated,
+            false
+        ));
     }
 }

@@ -20,6 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var sawWindow = false
     /// Whether the last connection was made again after a sign-out that ended it at once.
     private var retriedAfterSignOut = false
+    /// Connecting once more after such a sign-out; any other connection or disconnection
+    /// cancels it.
+    private var pendingRetry: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let environment = ProcessInfo.processInfo.environment
@@ -123,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func endSession() {
+        pendingRetry?.cancel()
+        pendingRetry = nil
         clipboardTimer?.invalidate()
         clipboardTimer = nil
         router?.closeAll()
@@ -221,10 +226,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             connectWindow.show(status: "Windows signed out after its last app closed.")
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.session == nil else { return }
-            self.connect(settings, afterSignOut: true)
+        let retry = DispatchWorkItem { [weak self] in
+            self?.connect(settings, afterSignOut: true)
         }
+        pendingRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: retry)
     }
 
     private func sessionStopped(status: String) {
