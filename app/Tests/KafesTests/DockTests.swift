@@ -73,11 +73,11 @@ final class DockRouterTests: XCTestCase {
         router.closeAll()
     }
 
-    private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0) -> SessionEvent {
+    private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0, shown: Bool = true) -> SessionEvent {
         let frame = KafesRect(x: 10, y: 10, width: 200, height: 100)
         return .windowUpserted(RemoteWindowInfo(
-            id: id, ownerID: owner, style: 0x10C0_0000, extendedStyle: 0, showState: 5,
-            title: title, frame: frame, visible: frame
+            id: id, ownerID: owner, style: 0x10C0_0000, extendedStyle: 0, showState: shown ? 5 : 0,
+            title: title, frame: frame, visible: shown ? frame : nil
         ))
     }
 
@@ -121,6 +121,27 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(links.map(\.name), ["Notepad", "Calculator"])
         XCTAssertEqual(links[1].windowIDs, [4])
         XCTAssertFalse(local.remoteWindows.contains { $0.info.id == 4 })
+    }
+
+    func testHiddenWindowStartsNoDockAppUntilShown() throws {
+        // The RemoteApp shell keeps hidden windows of its own, such as Rdptray.
+        router.handle(window(5, title: "Rdptray", shown: false))
+        router.handle(.applicationID(window: 5, id: "C:\\Windows\\System32\\rdpinit.exe"))
+        router.handle(window(5, title: "Rdptray", shown: false))
+        wait(0.2)
+        XCTAssertTrue(links.isEmpty, "a hidden window adds nothing to the Dock")
+        XCTAssertTrue(local.remoteWindows.isEmpty, "nor does the wait for its application send it to Kafes")
+
+        // Shown, it gets a Dock app, with its latest state.
+        router.handle(window(5, title: "Rdptray"))
+        let shell = try XCTUnwrap(links.first)
+        XCTAssertEqual(shell.windowIDs, [5])
+
+        // A hidden window of an app that already has a Dock app goes to it.
+        router.handle(window(6, title: "Tray helper", shown: false))
+        router.handle(.applicationID(window: 6, id: "c:\\windows\\system32\\rdpinit.exe"))
+        XCTAssertEqual(shell.windowIDs, [5, 6])
+        XCTAssertEqual(links.count, 1)
     }
 
     func testWindowWithoutAnApplicationIsShownByKafes() {

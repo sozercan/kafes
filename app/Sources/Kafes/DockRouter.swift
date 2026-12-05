@@ -110,6 +110,10 @@ final class DockRouter {
 
     private var destinations: [UInt32: Destination] = [:]
     private var pending: [UInt32: [SessionEvent]] = [:]
+    /// Pending windows whose application is known but has no Dock app, and that are not
+    /// shown, such as the hidden windows of the RemoteApp shell. They start a Dock app
+    /// once shown, so a hidden window never adds an icon to the Dock.
+    private var parked: [UInt32: String] = [:]
     /// The last state of every window, to name new apps and to recover from a lost one.
     private var infos: [UInt32: RemoteWindowInfo] = [:]
     private var apps: [String: DockApp] = [:]
@@ -141,7 +145,14 @@ final class DockRouter {
         case let .windowUpserted(info):
             infos[info.id] = info
             if pending[info.id] != nil {
+                if parked[info.id] != nil {
+                    // Only the latest state of a hidden window matters.
+                    pending[info.id]?.removeAll { if case .windowUpserted = $0 { true } else { false } }
+                }
                 pending[info.id]?.append(event)
+                if let appID = parked[info.id], info.visible != nil {
+                    resolve(info.id, appID: appID)
+                }
             } else if let destination = destinations[info.id] {
                 deliver(event, to: destination, window: info.id)
             } else if info.ownerID != 0, let destination = destinations[info.ownerID] {
@@ -159,6 +170,7 @@ final class DockRouter {
             resolve(window, appID: appID)
         case let .windowDeleted(id):
             infos[id] = nil
+            parked[id] = nil
             if pending.removeValue(forKey: id) != nil { return }
             guard let destination = destinations.removeValue(forKey: id) else { return }
             deliver(event, to: destination, window: id)
@@ -198,6 +210,7 @@ final class DockRouter {
         apps.removeAll()
         destinations.removeAll()
         pending.removeAll()
+        parked.removeAll()
         infos.removeAll()
         local.closeAll()
     }
@@ -231,6 +244,15 @@ final class DockRouter {
     // MARK: Routing
 
     private func resolve(_ id: UInt32, appID: String?) {
+        guard pending[id] != nil else { return }
+        // The wait for the application ended long ago for a parked window.
+        if appID == nil, parked[id] != nil { return }
+        let key = appID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if !key.isEmpty, apps[key] == nil, infos[id]?.visible == nil {
+            parked[id] = appID
+            return
+        }
+        parked[id] = nil
         guard let events = pending.removeValue(forKey: id) else { return }
         let destination = destination(appID: appID, title: infos[id]?.title ?? "")
         destinations[id] = destination
