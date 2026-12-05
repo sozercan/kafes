@@ -103,18 +103,29 @@ final class DockRouter {
             }
         }
 
-        /// What the window's destination needs, the window first.
+        /// The most pixel data one replayed update carries, well within what a Dock app
+        /// accepts in one message.
+        static let maxPixelBytes = 16 << 20
+
+        /// What the window's destination needs, the window first. The pixels go in bands
+        /// of rows, so a large window never makes one oversized message.
         func events(id: UInt32, info: RemoteWindowInfo?) -> [SessionEvent] {
             var events = info.map { [SessionEvent.windowUpserted($0)] } ?? []
             events += [false, true].compactMap { icons[$0] }
             if let surface {
-                events.append(.windowPixels(
-                    id: id,
-                    contentWidth: surface.width,
-                    contentHeight: surface.height,
-                    region: KafesRect(x: 0, y: 0, width: UInt32(surface.width), height: UInt32(surface.height)),
-                    bgra: surface.bgra()
-                ))
+                let bgra = surface.bgra()
+                let rowBytes = surface.width * 4
+                let bandRows = max(Self.maxPixelBytes / rowBytes, 1)
+                for top in stride(from: 0, to: surface.height, by: bandRows) {
+                    let rows = min(bandRows, surface.height - top)
+                    events.append(.windowPixels(
+                        id: id,
+                        contentWidth: surface.width,
+                        contentHeight: surface.height,
+                        region: KafesRect(x: 0, y: Int32(top), width: UInt32(surface.width), height: UInt32(rows)),
+                        bgra: bgra.subdata(in: top * rowBytes..<(top + rows) * rowBytes)
+                    ))
+                }
             }
             return events
         }
@@ -304,11 +315,15 @@ final class DockRouter {
         for event in events {
             deliver(event, to: destination, window: id)
         }
-        // Hidden windows of an application that just got its Dock app go to it too.
-        if case .app = destination, let appID {
-            let key = Self.key(appID)
-            for (other, window) in parked where Self.key(window.appID) == key {
-                unpark(other)
+        // Hidden windows of an application that has its Dock app go to it too.
+        guard case .app = destination, let appID else { return }
+        let key = Self.key(appID)
+        let joining = parked.filter { Self.key($0.value.appID) == key }
+        for (other, window) in joining {
+            parked[other] = nil
+            destinations[other] = destination
+            for event in window.events(id: other, info: infos[other]) {
+                deliver(event, to: destination, window: other)
             }
         }
     }

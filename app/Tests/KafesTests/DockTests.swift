@@ -160,6 +160,27 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(Set(paint.windowIDs), [1, 2])
     }
 
+    func testALargeHiddenWindowsPixelsArriveInBands() throws {
+        // 2048 pixels wide: 16 MiB is 2048 rows, so 3000 rows make two bands.
+        router.handle(window(1, title: "Big", shown: false))
+        router.handle(.applicationID(window: 1, id: "big.app"))
+        let rows = Data(count: 2048 * 3000 * 4)
+        router.handle(.windowPixels(
+            id: 1, contentWidth: 2048, contentHeight: 3000, region: KafesRect(x: 0, y: 0, width: 2048, height: 3000),
+            bgra: rows
+        ))
+        router.handle(window(1, title: "Big"))
+        let app = try XCTUnwrap(links.first)
+        let bands = app.received.compactMap { command -> KafesRect? in
+            if case let .pixels(_, _, _, region) = command { return region }
+            return nil
+        }
+        XCTAssertEqual(bands, [
+            KafesRect(x: 0, y: 0, width: 2048, height: 2048),
+            KafesRect(x: 0, y: 2048, width: 2048, height: 952),
+        ])
+    }
+
     private func windowInfo(_ event: SessionEvent) -> RemoteWindowInfo? {
         if case let .windowUpserted(info) = event { return info }
         return nil
