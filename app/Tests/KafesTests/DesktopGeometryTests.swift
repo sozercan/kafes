@@ -76,4 +76,17 @@ final class WindowSurfaceTests: XCTestCase {
         XCTAssertFalse(surface.write(region: KafesRect(x: 0, y: 0, width: 2, height: 1), bgra: pixel))
         XCTAssertNil(WindowSurface(width: 0, height: 10))
     }
+
+    func testRowsComeOutTightlyPackedWithoutRowPadding() throws {
+        // Three pixels make 12 byte rows, which the bitmap pads, so a wrong stride or
+        // offset shows up as misplaced bytes.
+        let surface = try XCTUnwrap(WindowSurface(width: 3, height: 4))
+        let all = Data((0..<48).map { UInt8($0) })
+        XCTAssertTrue(surface.write(region: KafesRect(x: 0, y: 0, width: 3, height: 4), bgra: all))
+
+        XCTAssertEqual(surface.bgra(rows: 0..<4), all)
+        XCTAssertEqual(surface.bgra(rows: 1..<3), all.subdata(in: 12..<36))
+        XCTAssertEqual(surface.bgra(rows: 3..<9), all.subdata(in: 36..<48), "rows past the bottom are left out")
+        XCTAssertEqual(surface.bgra(rows: 4..<6), Data())
+    }
 }
