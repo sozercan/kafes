@@ -81,6 +81,45 @@ final class DockRouter {
         case app(DockApp)
     }
 
+    /// A hidden window waiting to be shown before it starts a Dock app. It holds at most
+    /// one window's pixels and two icons, however long it waits; its latest state is in
+    /// `infos`.
+    private struct ParkedWindow {
+        let appID: String
+        var icons: [Bool: SessionEvent] = [:]
+        var surface: WindowSurface?
+
+        mutating func absorb(_ event: SessionEvent) {
+            switch event {
+            case let .windowIcon(_, big, _, _, _):
+                icons[big] = event
+            case let .windowPixels(_, contentWidth, contentHeight, region, bgra):
+                if surface?.width != contentWidth || surface?.height != contentHeight {
+                    surface = WindowSurface(width: contentWidth, height: contentHeight)
+                }
+                surface?.write(region: region, bgra: bgra)
+            default:
+                break
+            }
+        }
+
+        /// What the window's destination needs, the window first.
+        func events(id: UInt32, info: RemoteWindowInfo?) -> [SessionEvent] {
+            var events = info.map { [SessionEvent.windowUpserted($0)] } ?? []
+            events += [false, true].compactMap { icons[$0] }
+            if let surface {
+                events.append(.windowPixels(
+                    id: id,
+                    contentWidth: surface.width,
+                    contentHeight: surface.height,
+                    region: KafesRect(x: 0, y: 0, width: UInt32(surface.width), height: UInt32(surface.height)),
+                    bgra: surface.bgra()
+                ))
+            }
+            return events
+        }
+    }
+
     private final class DockApp {
         let appID: String
         let link: DockAppLink
@@ -110,10 +149,11 @@ final class DockRouter {
 
     private var destinations: [UInt32: Destination] = [:]
     private var pending: [UInt32: [SessionEvent]] = [:]
-    /// Pending windows whose application is known but has no Dock app, and that are not
-    /// shown, such as the hidden windows of the RemoteApp shell. They start a Dock app
-    /// once shown, so a hidden window never adds an icon to the Dock.
-    private var parked: [UInt32: String] = [:]
+    /// Windows whose application is known but has no Dock app, and that are not shown,
+    /// such as the hidden windows of the RemoteApp shell. Each goes to its application's
+    /// Dock app once shown or once that app starts, so a hidden window never adds an icon
+    /// to the Dock.
+    private var parked: [UInt32: ParkedWindow] = [:]
     /// The last state of every window, to name new apps and to recover from a lost one.
     private var infos: [UInt32: RemoteWindowInfo] = [:]
     private var apps: [String: DockApp] = [:]
@@ -144,15 +184,12 @@ final class DockRouter {
         switch event {
         case let .windowUpserted(info):
             infos[info.id] = info
-            if pending[info.id] != nil {
-                if parked[info.id] != nil {
-                    // Only the latest state of a hidden window matters.
-                    pending[info.id]?.removeAll { if case .windowUpserted = $0 { true } else { false } }
+            if parked[info.id] != nil {
+                if info.visible != nil {
+                    unpark(info.id)
                 }
+            } else if pending[info.id] != nil {
                 pending[info.id]?.append(event)
-                if let appID = parked[info.id], info.visible != nil {
-                    resolve(info.id, appID: appID)
-                }
             } else if let destination = destinations[info.id] {
                 deliver(event, to: destination, window: info.id)
             } else if info.ownerID != 0, let destination = destinations[info.ownerID] {
@@ -170,7 +207,7 @@ final class DockRouter {
             resolve(window, appID: appID)
         case let .windowDeleted(id):
             infos[id] = nil
-            parked[id] = nil
+            if parked.removeValue(forKey: id) != nil { return }
             if pending.removeValue(forKey: id) != nil { return }
             guard let destination = destinations.removeValue(forKey: id) else { return }
             deliver(event, to: destination, window: id)
@@ -181,7 +218,9 @@ final class DockRouter {
                 }
             }
         case let .windowPixels(id, _, _, _, _), let .windowIcon(id, _, _, _, _):
-            if pending[id] != nil {
+            if parked[id] != nil {
+                parked[id]?.absorb(event)
+            } else if pending[id] != nil {
                 pending[id]?.append(event)
             } else if let destination = destinations[id] {
                 deliver(event, to: destination, window: id)
@@ -244,27 +283,44 @@ final class DockRouter {
     // MARK: Routing
 
     private func resolve(_ id: UInt32, appID: String?) {
-        guard pending[id] != nil else { return }
-        // The wait for the application ended long ago for a parked window.
-        if appID == nil, parked[id] != nil { return }
-        let key = appID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if !key.isEmpty, apps[key] == nil, infos[id]?.visible == nil {
-            parked[id] = appID
+        guard let events = pending.removeValue(forKey: id) else { return }
+        if let appID, !Self.key(appID).isEmpty, apps[Self.key(appID)] == nil, infos[id]?.visible == nil {
+            var window = ParkedWindow(appID: appID)
+            events.forEach { window.absorb($0) }
+            parked[id] = window
             return
         }
-        parked[id] = nil
-        guard let events = pending.removeValue(forKey: id) else { return }
+        route(id, appID: appID, events: events)
+    }
+
+    private func unpark(_ id: UInt32) {
+        guard let window = parked.removeValue(forKey: id) else { return }
+        route(id, appID: window.appID, events: window.events(id: id, info: infos[id]))
+    }
+
+    private func route(_ id: UInt32, appID: String?, events: [SessionEvent]) {
         let destination = destination(appID: appID, title: infos[id]?.title ?? "")
         destinations[id] = destination
         for event in events {
             deliver(event, to: destination, window: id)
         }
+        // Hidden windows of an application that just got its Dock app go to it too.
+        if case .app = destination, let appID {
+            let key = Self.key(appID)
+            for (other, window) in parked where Self.key(window.appID) == key {
+                unpark(other)
+            }
+        }
+    }
+
+    private static func key(_ appID: String) -> String {
+        appID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     private func destination(appID: String?, title: String) -> Destination {
         let appID = appID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !appID.isEmpty else { return .local }
-        let key = appID.lowercased()
+        let key = Self.key(appID)
         if let app = apps[key] {
             return .app(app)
         }

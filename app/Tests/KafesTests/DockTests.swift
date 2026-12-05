@@ -128,20 +128,41 @@ final class DockRouterTests: XCTestCase {
         router.handle(window(5, title: "Rdptray", shown: false))
         router.handle(.applicationID(window: 5, id: "C:\\Windows\\System32\\rdpinit.exe"))
         router.handle(window(5, title: "Rdptray", shown: false))
+        router.handle(pixels(5))
+        router.handle(pixels(5))
         wait(0.2)
         XCTAssertTrue(links.isEmpty, "a hidden window adds nothing to the Dock")
         XCTAssertTrue(local.remoteWindows.isEmpty, "nor does the wait for its application send it to Kafes")
 
-        // Shown, it gets a Dock app, with its latest state.
+        // Shown, it gets a Dock app: its latest state first, then its pixels, folded into one.
         router.handle(window(5, title: "Rdptray"))
         let shell = try XCTUnwrap(links.first)
-        XCTAssertEqual(shell.windowIDs, [5])
+        XCTAssertEqual(shell.received, [
+            .window(try XCTUnwrap(windowInfo(window(5, title: "Rdptray")))),
+            .pixels(id: 5, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1)),
+        ])
 
         // A hidden window of an app that already has a Dock app goes to it.
         router.handle(window(6, title: "Tray helper", shown: false))
         router.handle(.applicationID(window: 6, id: "c:\\windows\\system32\\rdpinit.exe"))
         XCTAssertEqual(shell.windowIDs, [5, 6])
         XCTAssertEqual(links.count, 1)
+    }
+
+    func testHiddenWindowsJoinTheirAppWhenItStarts() throws {
+        router.handle(window(1, title: "Helper", shown: false))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        XCTAssertTrue(links.isEmpty)
+
+        router.handle(window(2, title: "A - Paint"))
+        router.handle(.applicationID(window: 2, id: "PAINT"))
+        let paint = try XCTUnwrap(links.first)
+        XCTAssertEqual(Set(paint.windowIDs), [1, 2])
+    }
+
+    private func windowInfo(_ event: SessionEvent) -> RemoteWindowInfo? {
+        if case let .windowUpserted(info) = event { return info }
+        return nil
     }
 
     func testWindowWithoutAnApplicationIsShownByKafes() {

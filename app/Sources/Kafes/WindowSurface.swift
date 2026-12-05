@@ -57,6 +57,20 @@ final class WindowSurface {
         return true
     }
 
+    /// All the pixels as BGRA rows, top row first.
+    func bgra() -> Data {
+        guard let base = context.data else { return Data() }
+        let rowBytes = context.bytesPerRow
+        var data = Data(count: width * height * 4)
+        data.withUnsafeMutableBytes { target in
+            guard let targetBase = target.baseAddress else { return }
+            for row in 0..<height {
+                memcpy(targetBase + row * width * 4, base + row * rowBytes, width * 4)
+            }
+        }
+        return data
+    }
+
     /// A snapshot of the pixels. Later writes do not change it.
     func makeImage() -> CGImage? {
         context.makeImage()
