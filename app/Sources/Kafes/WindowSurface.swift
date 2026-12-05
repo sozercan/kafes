@@ -57,15 +57,16 @@ final class WindowSurface {
         return true
     }
 
-    /// All the pixels as BGRA rows, top row first.
-    func bgra() -> Data {
-        guard let base = context.data else { return Data() }
+    /// The pixels of `rows` as BGRA rows, top row first.
+    func bgra(rows: Range<Int>) -> Data {
+        let rows = rows.clamped(to: 0..<height)
+        guard let base = context.data, !rows.isEmpty else { return Data() }
         let rowBytes = context.bytesPerRow
-        var data = Data(count: width * height * 4)
+        var data = Data(count: rows.count * width * 4)
         data.withUnsafeMutableBytes { target in
             guard let targetBase = target.baseAddress else { return }
-            for row in 0..<height {
-                memcpy(targetBase + row * width * 4, base + row * rowBytes, width * 4)
+            for (index, row) in rows.enumerated() {
+                memcpy(targetBase + index * width * 4, base + row * rowBytes, width * 4)
             }
         }
         return data

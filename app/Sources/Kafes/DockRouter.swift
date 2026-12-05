@@ -107,27 +107,26 @@ final class DockRouter {
         /// accepts in one message.
         static let maxPixelBytes = 16 << 20
 
-        /// What the window's destination needs, the window first. The pixels go in bands
-        /// of rows, so a large window never makes one oversized message.
-        func events(id: UInt32, info: RemoteWindowInfo?) -> [SessionEvent] {
-            var events = info.map { [SessionEvent.windowUpserted($0)] } ?? []
-            events += [false, true].compactMap { icons[$0] }
-            if let surface {
-                let bgra = surface.bgra()
-                let rowBytes = surface.width * 4
-                let bandRows = max(Self.maxPixelBytes / rowBytes, 1)
-                for top in stride(from: 0, to: surface.height, by: bandRows) {
-                    let rows = min(bandRows, surface.height - top)
-                    events.append(.windowPixels(
-                        id: id,
-                        contentWidth: surface.width,
-                        contentHeight: surface.height,
-                        region: KafesRect(x: 0, y: Int32(top), width: UInt32(surface.width), height: UInt32(rows)),
-                        bgra: bgra.subdata(in: top * rowBytes..<(top + rows) * rowBytes)
-                    ))
-                }
+        /// Hands `deliver` what the window's destination needs, the window first. The
+        /// pixels go in bands of rows, each copied only as it is delivered, so a large
+        /// window never makes one oversized message or a second copy of itself.
+        func replay(id: UInt32, info: RemoteWindowInfo?, to deliver: (SessionEvent) -> Void) {
+            if let info {
+                deliver(.windowUpserted(info))
             }
-            return events
+            [false, true].compactMap { icons[$0] }.forEach(deliver)
+            guard let surface else { return }
+            let bandRows = max(Self.maxPixelBytes / (surface.width * 4), 1)
+            for top in stride(from: 0, to: surface.height, by: bandRows) {
+                let rows = top..<min(top + bandRows, surface.height)
+                deliver(.windowPixels(
+                    id: id,
+                    contentWidth: surface.width,
+                    contentHeight: surface.height,
+                    region: KafesRect(x: 0, y: Int32(top), width: UInt32(surface.width), height: UInt32(rows.count)),
+                    bgra: surface.bgra(rows: rows)
+                ))
+            }
         }
     }
 
@@ -306,15 +305,20 @@ final class DockRouter {
 
     private func unpark(_ id: UInt32) {
         guard let window = parked.removeValue(forKey: id) else { return }
-        route(id, appID: window.appID, events: window.events(id: id, info: infos[id]))
+        route(id, appID: window.appID) { deliver in
+            window.replay(id: id, info: infos[id], to: deliver)
+        }
     }
 
     private func route(_ id: UInt32, appID: String?, events: [SessionEvent]) {
+        route(id, appID: appID) { deliver in events.forEach(deliver) }
+    }
+
+    /// Sends a window, whose events `replay` hands over, to its application's destination.
+    private func route(_ id: UInt32, appID: String?, replay: ((SessionEvent) -> Void) -> Void) {
         let destination = destination(appID: appID, title: infos[id]?.title ?? "")
         destinations[id] = destination
-        for event in events {
-            deliver(event, to: destination, window: id)
-        }
+        replay { deliver($0, to: destination, window: id) }
         // Hidden windows of an application that has its Dock app go to it too.
         guard case .app = destination, let appID else { return }
         let key = Self.key(appID)
@@ -322,9 +326,7 @@ final class DockRouter {
         for (other, window) in joining {
             parked[other] = nil
             destinations[other] = destination
-            for event in window.events(id: other, info: infos[other]) {
-                deliver(event, to: destination, window: other)
-            }
+            window.replay(id: other, info: infos[other]) { deliver($0, to: destination, window: other) }
         }
     }
 
