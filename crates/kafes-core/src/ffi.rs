@@ -132,6 +132,7 @@ impl Sink for KafesCallbacks {
             SessionState::Ended => 3,
             SessionState::Failed => 4,
             SessionState::CertificateRefused => 5,
+            SessionState::SignedOut => 6,
         };
         let message = c_text(message);
         // SAFETY: the pointer is valid for the call, as the header promises the callee.

@@ -14,6 +14,8 @@ use ironrdp::client::rdp::{
 use ironrdp::cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy};
 use ironrdp::input::{Database, MouseButton, MousePosition, Operation, WheelRotations};
 use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
+use ironrdp::session::GracefulDisconnectReason;
 use ironrdp_cliprdr_native::MacClipboard;
 use ironrdp_rail::pdu::{
     ActivatePdu, ClientSystemParameter, ExecutePdu, ExecuteResult, GetApplicationIdRequestPdu,
@@ -70,6 +72,9 @@ pub enum SessionState {
     Reconnecting,
     /// The session ended normally.
     Ended,
+    /// Windows signed the session out, so nothing is left running in it. It does that on
+    /// its own about 20 seconds after the last RemoteApp program closes.
+    SignedOut,
     /// The connection could not be made or was lost.
     Failed,
     /// The server presented a certificate the session does not trust, so the session
@@ -272,7 +277,12 @@ impl Session {
         }));
     }
 
+    /// Sends a window a system command. A window is activated before it is closed: Windows
+    /// apps may not ask whether to save changes while they are in the background.
     pub fn window_command(&self, id: u32, command: SystemCommand) {
+        if command == SystemCommand::Close {
+            self.activate_window(id, true);
+        }
         self.rail(RailInputEvent::SystemCommand(SystemCommandPdu {
             window_id: id,
             command,
@@ -363,17 +373,46 @@ impl ClipboardMessageProxy for ClipboardProxy {
     }
 }
 
+/// Programs start in the user's profile folder unless the launch names another, as they do
+/// from the Start menu. Otherwise they would start in the System32 folder.
+const DEFAULT_WORKING_DIRECTORY: &str = "%USERPROFILE%";
+
 fn execute_pdu(launch: &Launch) -> ExecutePdu {
+    let (mut flags, working_directory) = if launch.is_app_user_model_id {
+        (
+            ExecutePdu::APP_USER_MODEL_ID,
+            launch.working_directory.clone(),
+        )
+    } else if launch.working_directory.is_empty() {
+        (0, DEFAULT_WORKING_DIRECTORY.to_owned())
+    } else {
+        (0, launch.working_directory.clone())
+    };
+    if working_directory.contains('%') {
+        flags |= ExecutePdu::EXPAND_WORKING_DIRECTORY;
+    }
     ExecutePdu {
-        flags: if launch.is_app_user_model_id {
-            ExecutePdu::APP_USER_MODEL_ID
-        } else {
-            0
-        },
+        flags,
         executable: launch.program.clone(),
-        working_directory: launch.working_directory.clone(),
+        working_directory,
         arguments: launch.arguments.clone(),
     }
+}
+
+/// Whether the server ended the session because it was signed out, rather than merely
+/// disconnected. `windows_shown` says whether any window was still on screen when it ended.
+///
+/// Windows reports that it signs a RemoteApp session out after its last program closes as a
+/// disconnection "initiated by an administrative tool on the server running in the user's
+/// session". The same code also covers a disconnection run from inside the session, which
+/// leaves programs running, so it counts as a sign-out only once no window is left.
+fn is_sign_out(reason: &GracefulDisconnectReason, windows_shown: bool) -> bool {
+    let GracefulDisconnectReason::Other(description) = reason else {
+        return false;
+    };
+    let is = |code| *description == ErrorInfo::ProtocolIndependentCode(code).description();
+    is(ProtocolIndependentCode::LogoffByUser)
+        || (!windows_shown && is(ProtocolIndependentCode::RpcInitiatedDisconnectByuser))
 }
 
 fn work_area_parameter(work_area: &Rect) -> ClientSystemParameter {
@@ -688,9 +727,18 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                 failed(&mut router, &message);
             }
             RdpOutputEvent::Terminated(result) => {
+                let windows_shown = router
+                    .model
+                    .iter()
+                    .any(|window| window.visible_frame(&router.desktop).is_some());
                 let changes = router.model.clear();
                 router.apply_changes(changes);
                 match result {
+                    Ok(reason) if is_sign_out(&reason, windows_shown) => {
+                        router
+                            .sink
+                            .state(SessionState::SignedOut, &reason.to_string());
+                    }
                     Ok(reason) => router.sink.state(SessionState::Ended, &reason.to_string()),
                     Err(error) => failed(&mut router, &format!("{}", error.report())),
                 }
@@ -1020,5 +1068,54 @@ mod tests {
                 bottom: 150,
             })
         );
+    }
+
+    #[test]
+    fn programs_start_in_the_profile_folder_unless_told_otherwise() {
+        let launch = |working_directory: &str, is_app_user_model_id: bool| Launch {
+            program: "notepad.exe".to_owned(),
+            arguments: String::new(),
+            working_directory: working_directory.to_owned(),
+            is_app_user_model_id,
+        };
+
+        let pdu = execute_pdu(&launch("", false));
+        assert_eq!(pdu.working_directory, "%USERPROFILE%");
+        assert_eq!(pdu.flags, ExecutePdu::EXPAND_WORKING_DIRECTORY);
+
+        let pdu = execute_pdu(&launch(r"C:\Work", false));
+        assert_eq!(pdu.working_directory, r"C:\Work");
+        assert_eq!(pdu.flags, 0);
+
+        let pdu = execute_pdu(&launch("", true));
+        assert_eq!(pdu.working_directory, "");
+        assert_eq!(pdu.flags, ExecutePdu::APP_USER_MODEL_ID);
+    }
+
+    #[test]
+    fn a_sign_out_is_told_apart_from_a_disconnection() {
+        let reason = |code| {
+            GracefulDisconnectReason::Other(ErrorInfo::ProtocolIndependentCode(code).description())
+        };
+        let by_tool = reason(ProtocolIndependentCode::RpcInitiatedDisconnectByuser);
+        // Windows signs a RemoteApp session out this way once its last window is gone.
+        assert!(is_sign_out(&by_tool, false));
+        // The same code disconnects a session whose programs keep running.
+        assert!(!is_sign_out(&by_tool, true));
+        let logoff = reason(ProtocolIndependentCode::LogoffByUser);
+        assert!(is_sign_out(&logoff, false));
+        assert!(is_sign_out(&logoff, true));
+        assert!(!is_sign_out(
+            &reason(ProtocolIndependentCode::IdleTimeout),
+            false
+        ));
+        assert!(!is_sign_out(
+            &GracefulDisconnectReason::UserInitiated,
+            false
+        ));
+        assert!(!is_sign_out(
+            &GracefulDisconnectReason::ServerInitiated,
+            false
+        ));
     }
 }

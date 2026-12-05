@@ -59,8 +59,8 @@ extension DockCommand {
             return (.bitmapCursor(width: width, height: height, hotspotX: hotspotX, hotspotY: hotspotY), rgba)
         case let .windowIcon(_, _, width, height, rgba):
             return (.icon(width: width, height: height), rgba)
-        case .connected, .reconnecting, .ended, .failed, .serverTrusted, .certificateRefused, .launchResult,
-             .applicationID:
+        case .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
+             .launchResult, .applicationID:
             return nil
         }
     }
@@ -177,7 +177,8 @@ final class DockRouter {
             }
         case .zOrder, .cursor:
             broadcast(event)
-        case .connected, .reconnecting, .ended, .failed, .serverTrusted, .certificateRefused, .launchResult:
+        case .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
+             .launchResult:
             break
         }
     }

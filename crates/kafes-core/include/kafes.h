@@ -67,7 +67,10 @@ enum {
     KAFES_TRUST_FINGERPRINT = 2,
 };
 
-/* A program to start. Strings other than `program` may be NULL. */
+/*
+ * A program to start. Strings other than `program` may be NULL. Without a working
+ * directory, a program that is not an app user model ID starts in the user's profile folder.
+ */
 typedef struct {
     /* A path on the server, a published alias such as "||notepad", or an app user model ID. */
     const char *program;
@@ -89,6 +92,11 @@ enum {
      * lowercase hex digits.
      */
     KAFES_STATE_CERTIFICATE_REFUSED = 5,
+    /*
+     * Windows signed the session out, so nothing is left running in it. It does that on its
+     * own about 20 seconds after the last RemoteApp program closes.
+     */
+    KAFES_STATE_SIGNED_OUT = 6,
 };
 
 /* Values of KafesWindow.show_state. */
@@ -165,7 +173,10 @@ typedef struct {
     void (*server_trusted)(void *context, uint32_t trust, const char *sha256);
 } KafesCallbacks;
 
-/* Values of the `command` argument of kafes_window_command (Win32 SC_* values). */
+/*
+ * Values of the `command` argument of kafes_window_command (Win32 SC_* values).
+ * KAFES_COMMAND_CLOSE activates the window first, so its app can ask to save changes.
+ */
 enum {
     KAFES_COMMAND_MINIMIZE = 0xF020,
     KAFES_COMMAND_MAXIMIZE = 0xF030,

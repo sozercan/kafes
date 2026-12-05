@@ -54,6 +54,9 @@ enum SessionEvent {
     case connected
     case reconnecting(String)
     case ended(String)
+    /// Windows signed the session out, as it does about 20 seconds after the last program
+    /// closes. Nothing is left running in it.
+    case signedOut(String)
     case failed(String)
     /// The connection trusted the PC as this says; remember it for the next connection.
     case serverTrusted(ServerTrust)
@@ -145,6 +148,7 @@ final class RemoteSession: RemoteControl {
             case KAFES_STATE_CONNECTED: event = .connected
             case KAFES_STATE_RECONNECTING: event = .reconnecting(message)
             case KAFES_STATE_ENDED: event = .ended(message)
+            case KAFES_STATE_SIGNED_OUT: event = .signedOut(message)
             case KAFES_STATE_CERTIFICATE_REFUSED: event = .certificateRefused(message)
             default: event = .failed(message)
             }
