@@ -73,11 +73,11 @@ final class DockRouterTests: XCTestCase {
         router.closeAll()
     }
 
-    private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0) -> SessionEvent {
+    private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0, shown: Bool = true) -> SessionEvent {
         let frame = KafesRect(x: 10, y: 10, width: 200, height: 100)
         return .windowUpserted(RemoteWindowInfo(
-            id: id, ownerID: owner, style: 0x10C0_0000, extendedStyle: 0, showState: 5,
-            title: title, frame: frame, visible: frame
+            id: id, ownerID: owner, style: 0x10C0_0000, extendedStyle: 0, showState: shown ? 5 : 0,
+            title: title, frame: frame, visible: shown ? frame : nil
         ))
     }
 
@@ -121,6 +121,69 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(links.map(\.name), ["Notepad", "Calculator"])
         XCTAssertEqual(links[1].windowIDs, [4])
         XCTAssertFalse(local.remoteWindows.contains { $0.info.id == 4 })
+    }
+
+    func testHiddenWindowStartsNoDockAppUntilShown() throws {
+        // The RemoteApp shell keeps hidden windows of its own, such as Rdptray.
+        router.handle(window(5, title: "Rdptray", shown: false))
+        router.handle(.applicationID(window: 5, id: "C:\\Windows\\System32\\rdpinit.exe"))
+        router.handle(window(5, title: "Rdptray", shown: false))
+        router.handle(pixels(5))
+        router.handle(pixels(5))
+        wait(0.2)
+        XCTAssertTrue(links.isEmpty, "a hidden window adds nothing to the Dock")
+        XCTAssertTrue(local.remoteWindows.isEmpty, "nor does the wait for its application send it to Kafes")
+
+        // Shown, it gets a Dock app: its latest state first, then its pixels, folded into one.
+        router.handle(window(5, title: "Rdptray"))
+        let shell = try XCTUnwrap(links.first)
+        XCTAssertEqual(shell.received, [
+            .window(try XCTUnwrap(windowInfo(window(5, title: "Rdptray")))),
+            .pixels(id: 5, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1)),
+        ])
+
+        // A hidden window of an app that already has a Dock app goes to it.
+        router.handle(window(6, title: "Tray helper", shown: false))
+        router.handle(.applicationID(window: 6, id: "c:\\windows\\system32\\rdpinit.exe"))
+        XCTAssertEqual(shell.windowIDs, [5, 6])
+        XCTAssertEqual(links.count, 1)
+    }
+
+    func testHiddenWindowsJoinTheirAppWhenItStarts() throws {
+        router.handle(window(1, title: "Helper", shown: false))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        XCTAssertTrue(links.isEmpty)
+
+        router.handle(window(2, title: "A - Paint"))
+        router.handle(.applicationID(window: 2, id: "PAINT"))
+        let paint = try XCTUnwrap(links.first)
+        XCTAssertEqual(Set(paint.windowIDs), [1, 2])
+    }
+
+    func testALargeHiddenWindowsPixelsArriveInBands() throws {
+        // 2048 pixels wide: 16 MiB is 2048 rows, so 3000 rows make two bands.
+        router.handle(window(1, title: "Big", shown: false))
+        router.handle(.applicationID(window: 1, id: "big.app"))
+        let rows = Data(count: 2048 * 3000 * 4)
+        router.handle(.windowPixels(
+            id: 1, contentWidth: 2048, contentHeight: 3000, region: KafesRect(x: 0, y: 0, width: 2048, height: 3000),
+            bgra: rows
+        ))
+        router.handle(window(1, title: "Big"))
+        let app = try XCTUnwrap(links.first)
+        let bands = app.received.compactMap { command -> KafesRect? in
+            if case let .pixels(_, _, _, region) = command { return region }
+            return nil
+        }
+        XCTAssertEqual(bands, [
+            KafesRect(x: 0, y: 0, width: 2048, height: 2048),
+            KafesRect(x: 0, y: 2048, width: 2048, height: 952),
+        ])
+    }
+
+    private func windowInfo(_ event: SessionEvent) -> RemoteWindowInfo? {
+        if case let .windowUpserted(info) = event { return info }
+        return nil
     }
 
     func testWindowWithoutAnApplicationIsShownByKafes() {
