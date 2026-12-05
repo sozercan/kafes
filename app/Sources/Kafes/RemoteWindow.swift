@@ -8,6 +8,11 @@ protocol RemoteInputTarget: AnyObject {
     var cursor: NSCursor { get }
     /// Whether the selected keyboard input source composes text (an input method).
     var usesInputMethod: Bool { get }
+    /// The pointer moved with the left button down. `true` when the window follows it on
+    /// the Mac, so the server must not see the move.
+    func pointerDragged(in window: RemoteWindow) -> Bool
+    /// The left button is about to come up.
+    func buttonReleasing(in window: RemoteWindow)
 }
 
 /// One remote window: a borderless Mac window showing the window's pixels.
@@ -16,6 +21,13 @@ final class RemoteWindow: NSWindow {
     let remoteView: RemoteContentView
     /// Whether any pixels arrived yet; the window stays off screen until then.
     var hasPixels = false
+    /// Where the left button last went down, and the window's whole frame and shown part
+    /// then. `nil` when the window was not shown.
+    private(set) var press: (pointer: CGPoint, frame: KafesRect, visible: KafesRect)?
+    /// The move or resize the Mac is doing, while the server waits for its result.
+    var moveSize: LocalMoveSize?
+    /// Counts moves and resizes, so a late timeout leaves a newer one alone.
+    var moveSizeCount = 0
 
     init(info: RemoteWindowInfo, target: RemoteInputTarget) {
         self.info = info
@@ -42,6 +54,16 @@ final class RemoteWindow: NSWindow {
 
     override var canBecomeMain: Bool {
         !info.isTransient
+    }
+
+    func leftButtonPressed() {
+        press = info.visible.map { (NSEvent.mouseLocation, info.frame, $0) }
+    }
+
+    /// A move or resize that starts after this came too late: the release went to the
+    /// server, and a later press may be on another window.
+    func leftButtonReleased() {
+        press = nil
     }
 
     /// The server places windows; AppKit must not pull them out from under the menu bar.
@@ -206,11 +228,20 @@ final class RemoteContentView: NSView {
         }
     }
 
+    private var remoteWindow: RemoteWindow? {
+        window as? RemoteWindow
+    }
+
     override func mouseDown(with event: NSEvent) {
+        remoteWindow?.leftButtonPressed()
         button(0, pressed: true)
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let remoteWindow {
+            target?.buttonReleasing(in: remoteWindow)
+            remoteWindow.leftButtonReleased()
+        }
         button(0, pressed: false)
     }
 
@@ -240,6 +271,9 @@ final class RemoteContentView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let remoteWindow, target?.pointerDragged(in: remoteWindow) == true {
+            return
+        }
         pointerMoved()
     }
 

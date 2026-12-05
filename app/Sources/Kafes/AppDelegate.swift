@@ -166,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 alert.runModal()
             }
         case .windowUpserted, .windowDeleted, .windowPixels, .activeWindow, .zOrder, .cursor,
-             .applicationID, .windowIcon:
+             .applicationID, .windowIcon, .moveSize:
             if case let .windowUpserted(info) = event, info.visible != nil {
                 sawWindow = true
             }

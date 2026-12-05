@@ -33,6 +33,8 @@ Written but not exercised by a test or by hand yet:
 - Mouse and scroll wheel input from real Mac events, and ⌘ sent as Ctrl.
 - Dragging a Mac window edge to resize, minimizing to the Dock, and window order and focus
   following the server.
+- Moving a window by its title bar, or resizing it by an edge Windows draws, on the Mac
+  side. The exchange with the server was checked against Windows 11; the Mac drag was not.
 - Text clipboard sharing, pointer shapes, and typing through a Mac input method.
 - The key left of 1 and the key next to left Shift on ISO keyboards, which macOS reports
   the other way round.

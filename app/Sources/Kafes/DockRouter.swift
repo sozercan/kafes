@@ -31,6 +31,8 @@ extension SessionEvent {
             self = .cursor(.hidden)
         case let .bitmapCursor(width, height, hotspotX, hotspotY):
             self = .cursor(.bitmap(width: width, height: height, hotspotX: hotspotX, hotspotY: hotspotY, rgba: payload))
+        case let .moveSize(id, request):
+            self = .moveSize(id: id, request)
         case .setup, .icon, .activate, .yieldActivation:
             return nil
         }
@@ -59,6 +61,8 @@ extension DockCommand {
             return (.bitmapCursor(width: width, height: height, hotspotX: hotspotX, hotspotY: hotspotY), rgba)
         case let .windowIcon(_, _, width, height, rgba):
             return (.icon(width: width, height: height), rgba)
+        case let .moveSize(id, request):
+            return (.moveSize(id: id, request), Data())
         case .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
              .launchResult, .applicationID:
             return nil
@@ -168,6 +172,11 @@ final class DockRouter {
             if pending[id] != nil {
                 pending[id]?.append(event)
             } else if let destination = destinations[id] {
+                deliver(event, to: destination, window: id)
+            }
+        case let .moveSize(id, _):
+            // A window still waiting for its app is not shown, so nobody is dragging it.
+            if let destination = destinations[id] {
                 deliver(event, to: destination, window: id)
             }
         case let .activeWindow(id):
