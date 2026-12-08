@@ -29,8 +29,9 @@ a borderless Mac window that moves, resizes, minimizes and closes like any other
   app menu and place in ⌘-Tab.
 - **Mac shortcuts carry over.** ⌘C, ⌘V, ⌘S and the rest arrive in Windows as Ctrl.
 - **Shared text clipboard.** Copy on one side, paste on the other.
-- **Your password stays local.** Kafes signs in with Network Level Authentication, so you
-  never type into a remote login screen, and the password is kept in your Keychain.
+- **Network Level Authentication.** Kafes sends your credentials to the Windows host
+  over an encrypted connection instead of typing them into a remote login screen.
+  Saving your password in your Mac's Keychain is optional and enabled by default.
 
 ## Requirements
 
