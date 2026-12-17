@@ -143,6 +143,7 @@ final class SurfaceView: NSView {
         } else {
             layer.contents = surface.makeImage()
         }
+        FrameTrace.mark("Layer updated", windowID: (self.window as? RemoteWindow)?.info.id)
     }
 
     // AppKit also draws into offscreen contexts for printing and snapshots.
@@ -239,6 +240,7 @@ final class RemoteContentView: NSView {
             install(WindowSurface(width: contentWidth, height: contentHeight))
         }
         if surface?.write(region: region, bgra: bgra) == true {
+            FrameTrace.mark("Pixels applied", windowID: (self.window as? RemoteWindow)?.info.id)
             surfaceView.surfaceChanged(in: region)
         }
     }
@@ -349,6 +351,9 @@ final class RemoteContentView: NSView {
         let precise = event.hasPreciseScrollingDeltas
         let vertical = verticalScroll.units(event.scrollingDeltaY, precise: precise)
         let horizontal = horizontalScroll.units(-event.scrollingDeltaX, precise: precise)
+        if vertical != 0 || horizontal != 0 {
+            FrameTrace.mark("Wheel from AppKit", windowID: (self.window as? RemoteWindow)?.info.id)
+        }
         if vertical != 0 {
             target?.control.mouseWheel(vertical: true, units: vertical)
         }

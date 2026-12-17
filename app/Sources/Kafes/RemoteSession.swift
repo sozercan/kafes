@@ -1,5 +1,18 @@
 import CKafes
 import Foundation
+import os
+
+/// Local Instruments events across the session and Dock processes. A scroll
+/// can produce many paints, so don't pair each input with an arbitrary frame.
+enum FrameTrace {
+    private static let log = OSSignposter(subsystem: "dev.kafes.Kafes", category: "Frame pacing")
+
+    static func mark(_ name: StaticString, windowID: @autoclosure () -> UInt32? = nil) {
+        guard log.isEnabled else { return }
+        let id = windowID() ?? 0
+        log.emitEvent(name, "window \(id, privacy: .public)")
+    }
+}
 
 enum ClipboardMode: UInt32, CaseIterable {
     case off, text, full
@@ -158,8 +171,10 @@ final class RemoteSession: RemoteControl {
         func post(_ event: SessionEvent) {
             let bytes: Int
             switch event {
-            case let .windowPixels(_, _, _, _, data), let .windowIcon(_, _, _, _, data),
-                 let .cursor(.bitmap(_, _, _, _, data)):
+            case let .windowPixels(id, _, _, _, data):
+                FrameTrace.mark("Pixels ready", windowID: id)
+                bytes = data.count
+            case let .windowIcon(_, _, _, _, data), let .cursor(.bitmap(_, _, _, _, data)):
                 bytes = data.count
             default:
                 bytes = 0
@@ -388,6 +403,7 @@ final class RemoteSession: RemoteControl {
     }
 
     func mouseWheel(vertical: Bool, units: Int16) {
+        FrameTrace.mark("Wheel to session")
         kafes_mouse_wheel(handle, vertical, units)
     }
 

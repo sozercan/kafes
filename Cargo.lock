@@ -1728,7 +1728,6 @@ dependencies = [
 [[package]]
 name = "ironrdp-egfx"
 version = "0.5.1"
-source = "git+https://github.com/Devolutions/IronRDP?rev=077d4f24b10564745980740b3b1dea3cd67942df#077d4f24b10564745980740b3b1dea3cd67942df"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",

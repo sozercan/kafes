@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["vendor/ironrdp-egfx"]
 resolver = "2"
 members = ["crates/kafes-core", "crates/kafes-mockhost"]
 
@@ -27,3 +28,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [profile.release]
 debug = "line-tables-only"
+
+[patch."https://github.com/Devolutions/IronRDP"]
+ironrdp-egfx = { path = "vendor/ironrdp-egfx" }

@@ -38,18 +38,25 @@ clipboard sharing, audio playback and persistent launchers.
 
 ```sh
 cargo test --workspace --locked                     # core and mock sessions
+cargo test --locked -p ironrdp-egfx --lib            # patched graphics compositor
 cargo build --release --locked -p kafes-mockhost
 scripts/build.sh && swift test --package-path app   # the app against the mock host
 ```
 
-The app tests open real windows briefly. To measure the median time to convert a
-full RemoteApp frame to premultiplied BGRA at three resolutions, run
+The app tests open real windows briefly. To measure an overlapping scroll in
+a padded RemoteApp surface and pixel conversion at three resolutions, run
 
 ```sh
-cargo test --release --locked -p kafes-core measure_surface_conversion -- --ignored --nocapture
+cargo test --release --locked -p ironrdp-egfx -p kafes-core --lib measure_ -- --ignored --nocapture
 ```
 
-The measurement excludes decoding, socket delivery and drawing.
+These measurements exclude network traffic, decoding, socket delivery and drawing.
+For a live session, record the Kafes and Dock app processes together in Instruments
+using the os_signpost instrument. Filter for the `Frame pacing` category. Start
+from an idle window and compare the first wheel event, delivery to the session,
+the first returned pixels and the layer update. Layer updates precede physical
+display. During sustained scrolling, compare gaps between events at each stage.
+Windows can combine inputs or return several paints for one input.
 
 ## Layout
 
@@ -62,7 +69,12 @@ docs/                   Design and the research behind it
 ```
 
 The part that parses data from the network is written in Rust on
-[IronRDP](https://github.com/Devolutions/IronRDP), pinned to one commit. The Mac side is
+[IronRDP](https://github.com/Devolutions/IronRDP), pinned to one commit.
+The Cargo patch in `vendor/ironrdp-egfx` uses the same revision. It copies
+adjacent pixels in runs when scaling RemoteApp windows and moves overlapping
+scroll rectangles in place. When updating IronRDP, refresh
+the crate and its dependency pins together and retest both paths.
+The Mac side is
 plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this
 split, and [docs/design.md](docs/design.md) covers the design and what is planned.
 
