@@ -114,8 +114,6 @@ final class RemoteContentView: NSView {
     private let surfaceView = SurfaceView()
     private let compositionLabel = NSTextField(labelWithString: "")
     private(set) var surface: WindowSurface?
-    /// Where the content's top-left corner sits relative to the view's, in points.
-    private var contentOrigin = CGPoint.zero
     /// Keys whose press went out as a scancode, so their release does too.
     private var pressedKeys = Set<UInt16>()
     private var markedText = ""
@@ -173,23 +171,12 @@ final class RemoteContentView: NSView {
     func install(_ bitmap: WindowSurface?) {
         surface = bitmap
         surfaceView.surface = bitmap
-        layoutSurface()
     }
 
-    /// Places the content so that the visible part of the window fills the view.
-    func setContentOrigin(_ origin: CGPoint) {
-        contentOrigin = origin
-        layoutSurface()
-    }
-
-    private func layoutSurface() {
-        guard let surface, let scale = target?.geometry.scale else { return }
-        surfaceView.frame = CGRect(
-            x: contentOrigin.x,
-            y: contentOrigin.y,
-            width: CGFloat(surface.width) / scale,
-            height: CGFloat(surface.height) / scale
-        )
+    /// A scaled graphics surface can have more pixels than the window. Fit it to the
+    /// whole window so clipping at a desktop edge only changes which part is shown.
+    func setContentFrame(_ frame: CGRect) {
+        surfaceView.frame = frame
     }
 
     // MARK: Mouse

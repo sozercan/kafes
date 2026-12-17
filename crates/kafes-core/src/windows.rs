@@ -7,6 +7,7 @@
 //! [MS-RDPERP]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdperp
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use ironrdp::pdu::window::{
     DesktopOrder, IconInfo, IconSource, MonitoredDesktop, ShowState, WindowIcon, WindowOrder,
@@ -68,7 +69,7 @@ pub struct Window {
     pub extended_style: u32,
     pub show_state: ShowState,
     pub title: String,
-    /// The whole window in desktop pixels, invisible resize borders included.
+    /// The window order's frame in desktop pixels, excluding separately reported resize margins.
     pub frame: Rect,
     /// The visible region as the server last described it: its offset on the desktop and
     /// rectangles relative to that offset. `None` until the server sends one.
@@ -219,9 +220,50 @@ pub enum Change {
     },
 }
 
+/// Borders Windows leaves out of window orders but counts in move requests and tracking sizes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Margins {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+/// Only move requests need this part of the model on the input thread.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ResizeMargins(Arc<Mutex<BTreeMap<u32, Margins>>>);
+
+impl ResizeMargins {
+    fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<u32, Margins>> {
+        self.0.lock().expect("resize margins")
+    }
+
+    pub fn get(&self, id: u32) -> Margins {
+        self.entries().get(&id).copied().unwrap_or_default()
+    }
+
+    fn apply(&self, id: u32, is_new: bool, state: &WindowState) {
+        if !is_new && state.resize_margin_x.is_none() && state.resize_margin_y.is_none() {
+            return;
+        }
+        let mut entries = self.entries();
+        let margins = entries.entry(id).or_default();
+        if is_new {
+            *margins = Margins::default();
+        }
+        if let Some(x) = state.resize_margin_x {
+            (margins.left, margins.right) = (x.start, x.end);
+        }
+        if let Some(y) = state.resize_margin_y {
+            (margins.top, margins.bottom) = (y.start, y.end);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct WindowModel {
     windows: BTreeMap<u32, Window>,
+    pub(crate) resize_margins: ResizeMargins,
     /// Windows the server cloaked, kept apart from `windows` because a cloak can come
     /// before the window's first order.
     cloaked: BTreeSet<u32>,
@@ -259,6 +301,7 @@ impl WindowModel {
     pub fn clear(&mut self) -> Vec<Change> {
         let ids: Vec<u32> = self.windows.keys().copied().collect();
         self.windows.clear();
+        self.resize_margins.entries().clear();
         self.cloaked.clear();
         self.icon_cache.clear();
         self.icon_cache_bytes = 0;
@@ -297,6 +340,7 @@ impl WindowModel {
         match order.body {
             WindowOrderBody::Deleted => {
                 self.cloaked.remove(&id);
+                self.resize_margins.entries().remove(&id);
                 if self.windows.remove(&id).is_some() {
                     changes.push(Change::Deleted(id));
                 }
@@ -313,6 +357,7 @@ impl WindowModel {
                     return;
                 }
                 let cloaked = self.cloaked.contains(&id);
+                self.resize_margins.apply(id, order.is_new, &state);
                 let window = self.windows.entry(id).or_insert_with(|| Window {
                     cloaked,
                     ..Window::new(id)
@@ -473,6 +518,55 @@ mod tests {
             window_size: Some(WindowSize { width, height }),
             ..WindowState::default()
         }
+    }
+
+    #[test]
+    fn resize_margins_follow_partial_orders_and_window_lifetime() {
+        use ironrdp::pdu::window::ResizeMargins as Axis;
+
+        let mut model = WindowModel::default();
+        let input = model.resize_margins.clone();
+        let new_window = state_order(
+            1,
+            true,
+            WindowState {
+                resize_margin_x: Some(Axis { start: 10, end: 10 }),
+                ..placed(100, 50, 800, 600)
+            },
+        );
+        model.apply(vec![
+            new_window.clone(),
+            state_order(
+                1,
+                false,
+                WindowState {
+                    resize_margin_y: Some(Axis { start: 0, end: 10 }),
+                    ..WindowState::default()
+                },
+            ),
+            state_order(1, false, placed(120, 60, 800, 600)),
+        ]);
+        assert_eq!(
+            input.get(1),
+            Margins {
+                left: 10,
+                right: 10,
+                top: 0,
+                bottom: 10
+            }
+        );
+        assert_eq!(model.get(1).unwrap().frame.width, 800);
+        assert_eq!(input.get(2), Margins::default());
+
+        model.apply(vec![WindowingOrder::Window(WindowOrder {
+            window_id: 1,
+            is_new: false,
+            body: WindowOrderBody::Deleted,
+        })]);
+        assert_eq!(input.get(1), Margins::default());
+        model.apply(vec![new_window]);
+        model.clear();
+        assert_eq!(input.get(1), Margins::default());
     }
 
     #[test]

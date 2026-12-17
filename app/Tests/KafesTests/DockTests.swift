@@ -176,6 +176,42 @@ final class DockRouterTests: XCTestCase {
         XCTAssertNil(local.textInputFrame)
     }
 
+    func testMovingAScaledWindowPreservesItsRightAndBottomControls() throws {
+        // Windows can map a 400 by 220 window to a 448 by 256 graphics target.
+        // It also leaves 8 invisible pixels on the left, right and bottom.
+        var info = try XCTUnwrap(windowInfo(window(1)))
+        info.frame = KafesRect(x: -100, y: -60, width: 400, height: 220)
+        info.visible = KafesRect(x: 0, y: 0, width: 292, height: 152)
+        local.handle(.windowUpserted(info))
+        let view = try XCTUnwrap(local.remoteWindows.first?.remoteView)
+        func paint(_ region: KafesRect) {
+            local.handle(.windowPixels(
+                id: 1, contentWidth: 448, contentHeight: 256, region: region,
+                bgra: Data(repeating: 255, count: Int(region.width * region.height) * 4)
+            ))
+        }
+        func check(at points: [CGPoint], file: StaticString = #filePath, line: UInt = #line) throws {
+            let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            let scale = CGFloat(image.pixelsWide) / view.bounds.width
+            for point in points {
+                let color = try XCTUnwrap(image.colorAt(x: Int(point.x * scale), y: Int(point.y * scale)))
+                XCTAssertGreaterThan(color.alphaComponent, 0.9, "Missing control at \(point)", file: file, line: line)
+            }
+        }
+
+        paint(KafesRect(x: 420, y: 10, width: 16, height: 16))  // Close button
+        paint(KafesRect(x: 118, y: 232, width: 16, height: 12)) // Status bar
+        try check(at: [CGPoint(x: 12, y: 144)])
+
+        // Move fully onto the desktop without receiving another pixel update.
+        info.frame.x = 100
+        info.frame.y = 40
+        info.visible = KafesRect(x: 108, y: 40, width: 384, height: 212)
+        local.handle(.windowUpserted(info))
+        try check(at: [CGPoint(x: 374, y: 15), CGPoint(x: 104, y: 204)])
+    }
+
     func testHiddenWindowStartsNoDockAppUntilShown() throws {
         // The RemoteApp shell keeps hidden windows of its own, such as Rdptray.
         router.handle(window(5, title: "Rdptray", shown: false))

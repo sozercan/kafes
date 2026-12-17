@@ -120,7 +120,7 @@ typedef struct {
     uint32_t show_state;
     /* UTF-8. */
     const char *title;
-    /* The whole window, invisible resize borders included. Pixel content starts here. */
+    /* The window before visibility clipping, excluding separately reported resize margins. */
     KafesRect frame;
     /* The part to show, clipped to the desktop. Only meaningful when is_visible. */
     KafesRect visible;
@@ -151,8 +151,8 @@ typedef struct {
     void (*window_deleted)(void *context, uint32_t window_id);
     /*
      * New pixels for `region` of a window's content. The content is content_width by
-     * content_height and starts at the window frame's top-left corner; `region` is
-     * relative to it. `bgra` holds region.width * region.height premultiplied BGRA8888 pixels,
+     * content_height. Fit it to the whole window frame before clipping to the visible part.
+     * `region` is in content pixels. `bgra` holds region.width * region.height premultiplied BGRA8888 pixels,
      * row-major, top-down.
      */
     void (*window_pixels)(void *context, uint32_t window_id, uint32_t content_width, uint32_t content_height,

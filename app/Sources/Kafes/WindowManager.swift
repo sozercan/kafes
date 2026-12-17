@@ -243,9 +243,11 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         if !window.inLiveResize {
             window.setFrame(geometry.screenRect(for: visible), display: true)
         }
-        window.remoteView.setContentOrigin(CGPoint(
-            x: CGFloat(frame.x - visible.x) / geometry.scale,
-            y: CGFloat(frame.y - visible.y) / geometry.scale
+        window.remoteView.setContentFrame(CGRect(
+            x: (CGFloat(frame.x) - CGFloat(visible.x)) / geometry.scale,
+            y: (CGFloat(frame.y) - CGFloat(visible.y)) / geometry.scale,
+            width: CGFloat(frame.width) / geometry.scale,
+            height: CGFloat(frame.height) / geometry.scale
         ))
     }
 

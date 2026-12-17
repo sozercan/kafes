@@ -32,7 +32,7 @@ pub use ironrdp_rail::pdu::MoveSizeType;
 
 use crate::keymap::{self, CommandKey};
 use crate::trust::{ServerTrust, TrustGuard};
-use crate::windows::{Change, Icon, Rect, Window, WindowModel};
+use crate::windows::{Change, Icon, Margins, Rect, ResizeMargins, Window, WindowModel};
 
 /// How many times an interrupted session reconnects before giving up.
 const MAX_RECONNECT_ATTEMPTS: u32 = 5;
@@ -131,11 +131,18 @@ pub struct MoveSize {
 impl MoveSize {
     /// The move or resize a Move/Size Start PDU begins, with the sizes in the Min Max
     /// Info PDU Windows sends just before it.
-    fn new(start: &LocalMoveSizePdu, limits: Option<&MinMaxInfoPdu>) -> Self {
-        let size = |width: i16, height: i16| {
+    fn new(start: &LocalMoveSizePdu, limits: Option<&MinMaxInfoPdu>, margins: Margins) -> Self {
+        // The Mac tracks the window order's frame. Windows counts the resize
+        // margins in both track sizes, even when they have no pixels.
+        let length = |limit: i16, start: u32, end: u32| {
+            u32::try_from(limit)
+                .unwrap_or(0)
+                .saturating_sub(start.saturating_add(end))
+        };
+        let size = |width, height| {
             (
-                u32::try_from(width).unwrap_or(0),
-                u32::try_from(height).unwrap_or(0),
+                length(width, margins.left, margins.right),
+                length(height, margins.top, margins.bottom),
             )
         };
         let (min_size, max_size) = match limits {
@@ -171,9 +178,9 @@ pub trait Sink: Send + 'static {
     /// `None` means the window is hidden or minimized.
     fn window_upserted(&mut self, window: &Window, visible: Option<Rect>);
     fn window_deleted(&mut self, id: u32);
-    /// New pixels for `region` of a window's content. `content` is the size of the whole
-    /// content, which starts at the window frame's top-left corner; `region` is relative to
-    /// it. `bgra` holds premultiplied BGRA8888 pixels, row-major.
+    /// New pixels for `region` of a window's content. `content` is the size of the bitmap
+    /// to fit to the whole window frame. `region` is in bitmap pixels, and `bgra` holds
+    /// premultiplied BGRA8888 pixels, row-major.
     fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]);
     fn window_icon(&mut self, id: u32, big: bool, icon: &Icon);
     fn active_window(&mut self, id: Option<u32>);
@@ -192,6 +199,7 @@ pub trait Sink: Send + 'static {
 /// The handle the embedding app keeps. Dropping it ends the session.
 pub struct Session {
     input: Arc<InputQueue>,
+    resize_margins: ResizeMargins,
     command_key: CommandKey,
     clipboard: Option<MacClipboard>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -245,10 +253,12 @@ impl Session {
             .context("unable to start the session runtime")?;
         let input = Arc::new(InputQueue::new(input));
         runtime.spawn(input.clone().run());
+        let router = Router::new(desktop, sink);
+        let resize_margins = router.model.resize_margins.clone();
         let thread = std::thread::Builder::new()
             .name("kafes-session".to_owned())
             .spawn(move || {
-                let pump = runtime.spawn(pump(output_receiver, Router::new(desktop, sink), trust));
+                let pump = runtime.spawn(pump(output_receiver, router, trust));
                 runtime.block_on(client.run());
                 // The pump ends once it has delivered the final event.
                 if let Err(error) = runtime.block_on(pump) {
@@ -259,7 +269,7 @@ impl Session {
 
         Ok(Self {
             input,
-
+            resize_margins,
             command_key,
             clipboard,
             thread: Some(thread),
@@ -364,17 +374,9 @@ impl Session {
     /// Asks the server to move and resize a window to `frame`, in desktop pixels. The
     /// server answers with the frame it actually applied.
     pub fn move_window(&self, id: u32, frame: Rect) {
-        let clamp = |value: i64| {
-            i16::try_from(value.clamp(i64::from(i16::MIN), i64::from(i16::MAX))).unwrap_or(0)
-        };
         self.rail(RailInputEvent::WindowMove(WindowMovePdu {
             window_id: id,
-            rectangle: Rectangle {
-                left: clamp(i64::from(frame.x)),
-                top: clamp(i64::from(frame.y)),
-                right: clamp(frame.right()),
-                bottom: clamp(frame.bottom()),
-            },
+            rectangle: move_rectangle(frame, self.resize_margins.get(id)),
         }));
     }
 
@@ -463,6 +465,20 @@ fn is_sign_out(reason: &GracefulDisconnectReason, windows_shown: bool) -> bool {
         || (!windows_shown && is(ProtocolIndependentCode::RpcInitiatedDisconnectByuser))
 }
 
+/// Client Window Move includes the resize margins omitted from the server's frame.
+/// Sending the frame unchanged would shrink the window on every title bar drag.
+fn move_rectangle(frame: Rect, margins: Margins) -> Rectangle {
+    let clamp = |value: i64| {
+        i16::try_from(value.clamp(i64::from(i16::MIN), i64::from(i16::MAX))).unwrap_or(0)
+    };
+    Rectangle {
+        left: clamp(i64::from(frame.x) - i64::from(margins.left)),
+        top: clamp(i64::from(frame.y) - i64::from(margins.top)),
+        right: clamp(frame.right() + i64::from(margins.right)),
+        bottom: clamp(frame.bottom() + i64::from(margins.bottom)),
+    }
+}
+
 fn work_area_parameter(work_area: &Rect) -> ClientSystemParameter {
     let clamp = |value: i64| u16::try_from(value.clamp(0, i64::from(u16::MAX))).unwrap_or(u16::MAX);
     ClientSystemParameter::WorkArea(SystemParameterRectangle {
@@ -497,6 +513,7 @@ fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Confi
         // pointer without a round trip to the server for every step.
         .with_rail_client_status_flags(
             ClientStatusPdu::ALLOW_LOCAL_MOVE_SIZE
+                | ClientStatusPdu::WINDOW_RESIZE_MARGIN
                 | ClientStatusPdu::Z_ORDER_SYNC
                 | ClientStatusPdu::POWER_DISPLAY_REQUEST
                 | ClientStatusPdu::BIDIRECTIONAL_CLOAK,
@@ -819,7 +836,8 @@ struct LocalMoves {
 }
 
 impl LocalMoves {
-    fn apply(&mut self, pdu: &LocalMoveSizePdu, sink: &mut impl Sink) {
+    fn apply(&mut self, pdu: &LocalMoveSizePdu, router: &mut Router<impl Sink>) {
+        let sink = &mut router.sink;
         let id = pdu.window_id;
         if !pdu.is_start {
             if self.active == Some(id) {
@@ -841,7 +859,8 @@ impl LocalMoves {
             sink.move_size_ended(previous);
         }
         let limits = self.limits.as_ref().filter(|limits| limits.window_id == id);
-        sink.move_size_started(id, MoveSize::new(pdu, limits));
+        let margins = router.model.resize_margins.get(id);
+        sink.move_size_started(id, MoveSize::new(pdu, limits, margins));
     }
 }
 
@@ -987,7 +1006,7 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
             }
             RdpOutputEvent::RailControl(RailControlEvent::LocalMoveSize(pdu)) => {
                 debug!(?pdu, "Local move or resize");
-                local_moves.apply(&pdu, &mut router.sink);
+                local_moves.apply(&pdu, &mut router);
             }
             RdpOutputEvent::LogonError(errors) => debug!(?errors, "Server logon notification"),
             other => debug!(event = ?core::mem::discriminant(&other), "Unhandled session event"),
@@ -1499,6 +1518,40 @@ mod tests {
     }
 
     #[test]
+    fn move_and_tracking_sizes_account_for_resize_margins_once() {
+        let margins = Margins {
+            left: 10,
+            top: 0,
+            right: 10,
+            bottom: 10,
+        };
+        let frame = rect(0, 40, 2512, 1500);
+        assert_eq!(
+            move_rectangle(frame, margins),
+            Rectangle {
+                left: -10,
+                top: 40,
+                right: 2522,
+                bottom: 1550,
+            }
+        );
+        let limits = MinMaxInfoPdu {
+            window_id: 7,
+            values: [0, 0, 0, 0, 664, 404, 2532, 1510],
+        };
+        let start = LocalMoveSizePdu {
+            window_id: 7,
+            is_start: true,
+            move_size_type: MoveSizeType::BottomRight,
+            x: 0,
+            y: 0,
+        };
+        let resize = MoveSize::new(&start, Some(&limits), margins);
+        assert_eq!(resize.min_size, (644, 394));
+        assert_eq!(resize.max_size, (frame.width, frame.height));
+    }
+
+    #[test]
     fn the_mac_moves_windows_unless_the_keyboard_does() {
         let pdu = |kind, is_start| LocalMoveSizePdu {
             window_id: 7,
@@ -1508,11 +1561,11 @@ mod tests {
             y: 12,
         };
         let mut moves = LocalMoves::default();
-        let mut sink = Recorder::default();
+        let (mut router, sink) = router();
 
         // Without size limits, any size goes.
-        moves.apply(&pdu(MoveSizeType::Move, true), &mut sink);
-        moves.apply(&pdu(MoveSizeType::Move, false), &mut sink);
+        moves.apply(&pdu(MoveSizeType::Move, true), &mut router);
+        moves.apply(&pdu(MoveSizeType::Move, false), &mut router);
         // A move says where the pointer holds the window.
         let unlimited = MoveSize {
             kind: MoveSizeType::Move,
@@ -1530,8 +1583,8 @@ mod tests {
             window_id: 7,
             values: [2586, 1562, 0, 0, 664, 404, 2590, 1630],
         });
-        moves.apply(&pdu(MoveSizeType::BottomRight, true), &mut sink);
-        moves.apply(&pdu(MoveSizeType::BottomRight, false), &mut sink);
+        moves.apply(&pdu(MoveSizeType::BottomRight, true), &mut router);
+        moves.apply(&pdu(MoveSizeType::BottomRight, false), &mut router);
         // A resize's start holds the pointer position, which the Mac does not need.
         let limited = MoveSize {
             kind: MoveSizeType::BottomRight,
@@ -1547,9 +1600,9 @@ mod tests {
         // Limits for another window do not apply, and a start ends a move whose end never came.
         let mut other = pdu(MoveSizeType::Move, true);
         other.window_id = 8;
-        moves.apply(&pdu(MoveSizeType::Move, true), &mut sink);
-        moves.apply(&other, &mut sink);
-        moves.apply(&pdu(MoveSizeType::Move, false), &mut sink);
+        moves.apply(&pdu(MoveSizeType::Move, true), &mut router);
+        moves.apply(&other, &mut router);
+        moves.apply(&pdu(MoveSizeType::Move, false), &mut router);
         assert_eq!(
             sink.take(),
             [
@@ -1567,14 +1620,14 @@ mod tests {
         );
         let mut other_end = pdu(MoveSizeType::Move, false);
         other_end.window_id = 8;
-        moves.apply(&other_end, &mut sink);
+        moves.apply(&other_end, &mut router);
         assert_eq!(sink.take(), [Seen::MoveSizeEnded(8)]);
 
         // Windows itself moves a window with the keyboard, and the Mac hears of neither end.
-        moves.apply(&pdu(MoveSizeType::KeyMove, true), &mut sink);
-        moves.apply(&pdu(MoveSizeType::KeyMove, false), &mut sink);
-        moves.apply(&pdu(MoveSizeType::KeySize, true), &mut sink);
-        moves.apply(&pdu(MoveSizeType::KeySize, false), &mut sink);
+        moves.apply(&pdu(MoveSizeType::KeyMove, true), &mut router);
+        moves.apply(&pdu(MoveSizeType::KeyMove, false), &mut router);
+        moves.apply(&pdu(MoveSizeType::KeySize, true), &mut router);
+        moves.apply(&pdu(MoveSizeType::KeySize, false), &mut router);
         assert_eq!(sink.take(), []);
     }
 }
