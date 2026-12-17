@@ -1596,6 +1596,7 @@ dependencies = [
  "ironrdp-propertyset",
  "ironrdp-rail",
  "ironrdp-rdcleanpath",
+ "ironrdp-rdpdr",
  "ironrdp-rdpeai",
  "ironrdp-rdpei",
  "ironrdp-rdpemsc",

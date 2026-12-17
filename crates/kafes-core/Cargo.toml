@@ -19,6 +19,7 @@ ironrdp = { workspace = true, features = [
     "cliprdr",
     "rustls",
     "client-clipboard",
+    "client-rdpdr",
     "client-sound",
 ] }
 ironrdp-rail.workspace = true

@@ -533,6 +533,11 @@ fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Confi
         })
         .with_sound(settings.audio)
         .with_audio_capture(false)
+        // Windows needs RDPDR to create the Remote Audio device. IronRDP's
+        // no-op backend completes the handshake without sharing Mac devices.
+        .with_rdpdr(settings.audio)
+        .with_ports(false)
+        .with_printers(false)
         .with_keyboard_layout(settings.keyboard_layout)
         .with_rail_support_level(
             RailSupportLevel::SUPPORTED | RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED,
@@ -1109,6 +1114,10 @@ mod tests {
         let trust = TrustGuard::new(ServerTrust::FirstUse);
         let config = build_config(&settings, &trust).unwrap();
         assert!(config.channels().sound);
+        let devices = &config.channels().rdpdr;
+        assert!(devices.enabled);
+        assert_eq!(devices.drives, Default::default());
+        assert!(!devices.ports && !devices.printers);
         assert!(!config.channels().audio_capture);
         assert!(config.channels().text_input);
         assert!(matches!(config.channels().clipboard, ClipboardType::Enable));
@@ -1120,6 +1129,9 @@ mod tests {
                 .contains(RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED)
         );
         settings.audio = false;
+        let config = build_config(&settings, &trust).unwrap();
+        assert!(!config.channels().rdpdr.enabled);
+        assert!(matches!(config.channels().clipboard, ClipboardType::Enable));
         settings.clipboard = ClipboardMode::Off;
         let config = build_config(&settings, &trust).unwrap();
         assert!(!config.channels().sound);
