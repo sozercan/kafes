@@ -18,6 +18,8 @@ enum DockCommand: Codable, Equatable {
     case bitmapCursor(width: Int, height: Int, hotspotX: Int, hotspotY: Int)
     /// Payload: straight-alpha RGBA rows.
     case icon(width: Int, height: Int)
+    /// `nil` when the server ended the move or resize.
+    case moveSize(id: UInt32, MoveSizeRequest?)
     /// Come to the front: Windows activated one of this app's windows.
     case activate
     /// Let another Dock app come to the front.

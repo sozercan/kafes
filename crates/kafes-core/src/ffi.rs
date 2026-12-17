@@ -8,7 +8,7 @@ use std::ffi::CString;
 use ironrdp_rail::pdu::SystemCommand;
 
 use crate::keymap::CommandKey;
-use crate::session::{Cursor, Launch, Session, SessionState, Settings, Sink};
+use crate::session::{Cursor, Launch, MoveSize, Session, SessionState, Settings, Sink};
 use crate::trust::ServerTrust;
 use crate::windows::{Icon, Rect, Window};
 
@@ -64,6 +64,9 @@ const TRUST_FIRST_USE: u32 = 0;
 const TRUST_AUTHORITY: u32 = 1;
 const TRUST_FINGERPRINT: u32 = 2;
 
+/// The `kind` of a move_size callback for the end of a move or resize.
+const MOVE_SIZE_ENDED: u32 = 0;
+
 #[repr(C)]
 pub struct KafesLaunch {
     program: *const c_char,
@@ -112,6 +115,7 @@ pub struct KafesCallbacks {
     application_id: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     launch_result: Option<unsafe extern "C" fn(*mut c_void, *const c_char, bool, *const c_char)>,
     server_trusted: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
+    move_size: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32, i32, i32)>,
 }
 
 // SAFETY: the header requires callbacks, and the context they receive, to be usable from
@@ -132,6 +136,7 @@ impl Sink for KafesCallbacks {
             SessionState::Ended => 3,
             SessionState::Failed => 4,
             SessionState::CertificateRefused => 5,
+            SessionState::SignedOut => 6,
         };
         let message = c_text(message);
         // SAFETY: the pointer is valid for the call, as the header promises the callee.
@@ -280,6 +285,35 @@ impl Sink for KafesCallbacks {
             .map_or(core::ptr::null(), |fingerprint| fingerprint.as_ptr());
         // SAFETY: the pointer is NULL or valid for the call.
         unsafe { callback(self.context, kind, fingerprint) }
+    }
+
+    fn move_size_started(&mut self, id: u32, move_size: MoveSize) {
+        let Some(callback) = self.move_size else {
+            return;
+        };
+        let (min, max) = (move_size.min_size, move_size.max_size);
+        // SAFETY: plain values only.
+        unsafe {
+            callback(
+                self.context,
+                id,
+                u32::from(move_size.kind as u16),
+                min.0,
+                min.1,
+                max.0,
+                max.1,
+                move_size.grab.0,
+                move_size.grab.1,
+            );
+        }
+    }
+
+    fn move_size_ended(&mut self, id: u32) {
+        let Some(callback) = self.move_size else {
+            return;
+        };
+        // SAFETY: plain values only.
+        unsafe { callback(self.context, id, MOVE_SIZE_ENDED, 0, 0, 0, 0, 0, 0) }
     }
 }
 

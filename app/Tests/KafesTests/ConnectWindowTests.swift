@@ -20,7 +20,10 @@ final class ConnectWindowTests: XCTestCase {
         collect(content)
         XCTAssertGreaterThan(controls.count, 8)
         for control in controls where !control.isHiddenOrHasHiddenAncestor {
-            let frame = control.convert(control.bounds, to: content)
+            // Alignment rects, not frames: a push button's frame includes bezel
+            // padding whose size depends on the macOS version.
+            let superview = try XCTUnwrap(control.superview)
+            let frame = superview.convert(control.alignmentRect(forFrame: control.frame), to: content)
             XCTAssertTrue(
                 content.bounds.insetBy(dx: 19, dy: 19).contains(frame),
                 "\(type(of: control)) at \(frame) is outside \(content.bounds)"

@@ -54,6 +54,9 @@ enum SessionEvent {
     case connected
     case reconnecting(String)
     case ended(String)
+    /// Windows signed the session out, as it does about 20 seconds after the last program
+    /// closes. Nothing is left running in it.
+    case signedOut(String)
     case failed(String)
     /// The connection trusted the PC as this says; remember it for the next connection.
     case serverTrusted(ServerTrust)
@@ -71,6 +74,9 @@ enum SessionEvent {
     case applicationID(window: UInt32, id: String)
     /// A window's icon as straight-alpha RGBA rows; `big` is the Alt-Tab size.
     case windowIcon(id: UInt32, big: Bool, width: Int, height: Int, rgba: Data)
+    /// The user started moving or resizing a window, which the Mac now does; `nil` when
+    /// the server ended it.
+    case moveSize(id: UInt32, MoveSizeRequest?)
 }
 
 /// What the window code asks of the Windows side. The session does it directly; a Dock
@@ -145,6 +151,7 @@ final class RemoteSession: RemoteControl {
             case KAFES_STATE_CONNECTED: event = .connected
             case KAFES_STATE_RECONNECTING: event = .reconnecting(message)
             case KAFES_STATE_ENDED: event = .ended(message)
+            case KAFES_STATE_SIGNED_OUT: event = .signedOut(message)
             case KAFES_STATE_CERTIFICATE_REFUSED: event = .certificateRefused(message)
             default: event = .failed(message)
             }
@@ -227,6 +234,13 @@ final class RemoteSession: RemoteControl {
             ))
         }
 
+        callbacks.move_size = { context, id, kind, minWidth, minHeight, maxWidth, maxHeight, grabX, grabY in
+            let request = Int(kind) == KAFES_MOVE_SIZE_ENDED ? nil : MoveSizeRequest(
+                kind: kind, minWidth: minWidth, minHeight: minHeight, maxWidth: maxWidth, maxHeight: maxHeight,
+                grabX: grabX, grabY: grabY
+            )
+            RemoteSession.relay(context).post(.moveSize(id: id, request))
+        }
         callbacks.server_trusted = { context, kind, sha256 in
             guard let trust = ServerTrust(kind: kind, sha256: sha256.map { String(cString: $0) }) else { return }
             RemoteSession.relay(context).post(.serverTrusted(trust))

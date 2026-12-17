@@ -67,7 +67,10 @@ enum {
     KAFES_TRUST_FINGERPRINT = 2,
 };
 
-/* A program to start. Strings other than `program` may be NULL. */
+/*
+ * A program to start. Strings other than `program` may be NULL. Without a working
+ * directory, a program that is not an app user model ID starts in the user's profile folder.
+ */
 typedef struct {
     /* A path on the server, a published alias such as "||notepad", or an app user model ID. */
     const char *program;
@@ -89,6 +92,11 @@ enum {
      * lowercase hex digits.
      */
     KAFES_STATE_CERTIFICATE_REFUSED = 5,
+    /*
+     * Windows signed the session out, so nothing is left running in it. It does that on its
+     * own about 20 seconds after the last RemoteApp program closes.
+     */
+    KAFES_STATE_SIGNED_OUT = 6,
 };
 
 /* Values of KafesWindow.show_state. */
@@ -163,9 +171,44 @@ typedef struct {
      * otherwise. Called before KAFES_STATE_CONNECTED, after every connection.
      */
     void (*server_trusted)(void *context, uint32_t trust, const char *sha256);
+    /*
+     * The user pressed the mouse button on a window's title bar or edge, and Windows left
+     * the move or resize to the Mac: `kind` (a KAFES_MOVE_SIZE_* value) says which, and
+     * the whole window may be min_width by min_height up to max_width by max_height
+     * pixels. For a move, the pointer holds the window grab_x and grab_y pixels from its
+     * top-left corner; Windows may have resized the window as the move started, such as
+     * when it restores a maximized window. Move the Mac window with the pointer, without
+     * sending pointer moves. When
+     * the button comes up, send the window's new frame with kafes_window_move, then the
+     * pointer position and the button release, which end the move on the server.
+     * KAFES_MOVE_SIZE_ENDED says the server ended it, after the release or because it was
+     * cancelled, such as with Escape; the window's frame then follows the server again.
+     * Moves and resizes started from the window menu follow the keyboard; Windows does
+     * those itself and they are not reported.
+     */
+    void (*move_size)(void *context, uint32_t window_id, uint32_t kind, uint32_t min_width,
+                      uint32_t min_height, uint32_t max_width, uint32_t max_height, int32_t grab_x,
+                      int32_t grab_y);
 } KafesCallbacks;
 
-/* Values of the `command` argument of kafes_window_command (Win32 SC_* values). */
+/* Values of the `kind` argument of the move_size callback (MS-RDPERP RAIL_WMSZ_* values). */
+enum {
+    KAFES_MOVE_SIZE_ENDED = 0,
+    KAFES_MOVE_SIZE_LEFT = 1,
+    KAFES_MOVE_SIZE_RIGHT = 2,
+    KAFES_MOVE_SIZE_TOP = 3,
+    KAFES_MOVE_SIZE_TOP_LEFT = 4,
+    KAFES_MOVE_SIZE_TOP_RIGHT = 5,
+    KAFES_MOVE_SIZE_BOTTOM = 6,
+    KAFES_MOVE_SIZE_BOTTOM_LEFT = 7,
+    KAFES_MOVE_SIZE_BOTTOM_RIGHT = 8,
+    KAFES_MOVE_SIZE_MOVE = 9,
+};
+
+/*
+ * Values of the `command` argument of kafes_window_command (Win32 SC_* values).
+ * KAFES_COMMAND_CLOSE activates the window first, so its app can ask to save changes.
+ */
 enum {
     KAFES_COMMAND_MINIMIZE = 0xF020,
     KAFES_COMMAND_MAXIMIZE = 0xF030,
