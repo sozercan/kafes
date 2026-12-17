@@ -484,6 +484,61 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(links.count, 1)
     }
 
+    func testRecoveryPreservesTheActiveDialogWithoutActivatingItsOwner() throws {
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        router.handle(window(2, owner: 1))
+        router.handle(pixels(1))
+        router.handle(pixels(2))
+        router.handle(.zOrder([2, 1]))
+        router.handle(.activeWindow(2))
+        router.dockAppFailed(bundleID: "app.paint")
+
+        let dialog = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 2 })
+        XCTAssertTrue(dialog.isVisible)
+        if NSApp.isActive { XCTAssertTrue(dialog.isKeyWindow) }
+        // Background test processes don't get key-window notifications from AppKit.
+        // A notification for the active dialog should produce no activation echo.
+        local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: dialog))
+        XCTAssertFalse(control.calls.contains { $0.hasPrefix("activate ") })
+        let owner = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 1 })
+        local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: owner))
+        XCTAssertTrue(control.calls.contains("activate 1 true"))
+    }
+
+    func testRecoveryKeepsAMinimizedWindowInTheDockUntilReopened() throws {
+        // The test runner needs the same Dock presence as Kafes to minimize a window.
+        let policy = NSApp.activationPolicy()
+        XCTAssertTrue(NSApp.setActivationPolicy(.regular))
+        defer { NSApp.setActivationPolicy(policy) }
+        guard case var .windowUpserted(info) = window(1) else { return XCTFail() }
+        info.visible = KafesRect(x: 16, y: 12, width: 188, height: 96)
+        let expected = geometry.screenRect(for: try XCTUnwrap(info.visible))
+        router.handle(.windowUpserted(info))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        router.handle(pixels(1))
+        info.showState = RemoteWindowInfo.showMinimized
+        info.visible = nil
+        info.frame = KafesRect(x: -32000, y: -32000, width: 160, height: 28)
+        router.handle(.windowUpserted(info))
+        let minimized = expectation(forNotification: NSWindow.didMiniaturizeNotification, object: nil) {
+            ($0.object as? RemoteWindow)?.info.id == 1
+        }
+        router.dockAppFailed(bundleID: "app.paint")
+
+        let recovered = try XCTUnwrap(local.remoteWindows.first)
+        wait(for: [minimized], timeout: 5)
+        XCTAssertTrue(recovered.isMiniaturized)
+        XCTAssertEqual(recovered.frame, expected)
+        XCTAssertNil(recovered.info.visible)
+        XCTAssertEqual(recovered.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
+        XCTAssertFalse(control.calls.contains { $0.hasPrefix("restore ") || $0.hasPrefix("activate ") })
+        let reopened = expectation(forNotification: NSWindow.didDeminiaturizeNotification, object: recovered)
+        recovered.deminiaturize(nil)
+        wait(for: [reopened], timeout: 5)
+        XCTAssertEqual(control.calls.filter { $0 == "restore 1" }.count, 1)
+    }
+
     func testStalledProxyFallsBackWithAllPixels() throws {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let host = DockAppHost(bundle: bundle, geometry: geometry, control: control)

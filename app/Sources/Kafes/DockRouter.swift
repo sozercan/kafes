@@ -95,6 +95,8 @@ final class DockRouter {
         var appID = ""
         var icons: [Bool: SessionEvent] = [:]
         var surface: WindowSurface?
+        // A minimized window can report an offscreen sentinel instead of its restore frame.
+        var lastPlacement: (frame: KafesRect, visible: KafesRect)?
 
         func absorb(_ event: SessionEvent) {
             switch event {
@@ -323,10 +325,14 @@ final class DockRouter {
         apps[key] = nil
         app.link.end()
         local.control.releaseAll()
-        for (id, buffer) in app.windows {
-            recoveryBytes -= buffer.surface?.allocationSize ?? 0
-            destinations[id] = .local
-            if let info = infos[id] { local.restore(info, surface: buffer.surface) }
+        local.recover(activeID: activeID) {
+            for (id, buffer) in app.windows {
+                recoveryBytes -= buffer.surface?.allocationSize ?? 0
+                destinations[id] = .local
+                if let info = infos[id] {
+                    local.restore(info, surface: buffer.surface, lastPlacement: buffer.lastPlacement)
+                }
+            }
         }
     }
 
@@ -436,6 +442,9 @@ final class DockRouter {
         case .local:
             local.handle(event)
         case let .app(app):
+            if case let .windowUpserted(info) = event, let visible = info.visible {
+                app.windows[id]?.lastPlacement = (info.frame, visible)
+            }
             if case let .windowIcon(_, big, _, _, _) = event {
                 // The first icon, then the first big one, is the app's Dock icon.
                 if app.hasBigIcon || (app.hasIcon && !big) { return }

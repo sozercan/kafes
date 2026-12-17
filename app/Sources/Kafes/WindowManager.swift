@@ -15,6 +15,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     /// The window the server last reported, or was last asked to make, active.
     private var serverActive: UInt32?
     private var stacking: [UInt32] = []
+    private var recovering = false
     private(set) var textInputFrame: CGRect?
     /// Whether the server was told that no window is active, when the app went to the background.
     private var deactivated = false
@@ -84,13 +85,44 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         }
     }
 
+    /// AppKit can change the key window while we rebuild the group. Only apply
+    /// the server's focus and stacking once every replacement exists.
+    func recover(activeID: UInt32?, _ restoreWindows: () -> Void) {
+        recovering = true
+        defer { recovering = false }
+        restoreWindows()
+        activeWindowChanged(activeID)
+        zOrderChanged(stacking)
+    }
+
     /// Take ownership of an existing bitmap when a window moves out of a Dock app.
-    func restore(_ info: RemoteWindowInfo, surface: WindowSurface?) {
+    func restore(
+        _ info: RemoteWindowInfo, surface: WindowSurface?,
+        lastPlacement: (frame: KafesRect, visible: KafesRect)? = nil
+    ) {
         windowUpserted(info)
-        guard let surface, let window = windows[info.id] else { return }
-        window.remoteView.install(surface)
-        window.hasPixels = true
-        if info.visible != nil, !window.isMiniaturized { show(window) }
+        guard let window = windows[info.id] else { return }
+        if let surface {
+            window.remoteView.install(surface)
+            window.hasPixels = true
+        }
+        if info.visible != nil, window.hasPixels, !window.isMiniaturized {
+            show(window)
+        } else if recovering, info.showState == RemoteWindowInfo.showMinimized,
+                  !info.isTransient, !window.isMiniaturized {
+            if let lastPlacement {
+                place(window, frame: lastPlacement.frame, visible: lastPlacement.visible)
+            } else {
+                // The proxy may have received the window already minimized.
+                let frame = geometry.screenRect(for: info.frame)
+                let visible = frame.intersection(geometry.screenFrame)
+                window.setFrame(visible.isEmpty ? geometry.screenFrame.insetBy(
+                    dx: geometry.screenFrame.width / 4, dy: geometry.screenFrame.height / 4
+                ) : visible, display: false)
+            }
+            window.orderFront(nil)
+            window.miniaturize(nil)
+        }
     }
 
     private func windowUpserted(_ info: RemoteWindowInfo) {
@@ -288,6 +320,10 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     // MARK: Mac to server
 
     private func show(_ window: RemoteWindow) {
+        if recovering {
+            window.orderFront(nil)
+            return
+        }
         if window.canBecomeKey, NSApp.isActive, serverActive == window.info.id || keyWindow == nil {
             window.makeKeyAndOrderFront(nil)
         } else {
@@ -299,6 +335,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? RemoteWindow else { return }
         readInputSource()
+        guard !recovering else { return }
         if serverActive != window.info.id || deactivated {
             deactivated = false
             serverActive = window.info.id
