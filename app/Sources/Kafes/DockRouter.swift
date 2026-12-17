@@ -211,19 +211,22 @@ final class DockRouter {
     func handle(_ event: SessionEvent) {
         switch event {
         case let .windowUpserted(info):
-            infos[info.id] = info
+            let previous = infos.updateValue(info, forKey: info.id)
             if parked[info.id] != nil {
                 if info.visible != nil {
                     unpark(info.id)
                 }
-            } else if pending[info.id] != nil {
-                // Replay the latest info when the application is known.
+            } else if let window = pending[info.id] {
+                // A minimize can replace the only visible placement before replay.
+                if let previous, let visible = previous.visible {
+                    window.lastPlacement = (previous.frame, visible)
+                }
                 return
             } else if let destination = destinations[info.id] {
                 deliver(event, to: destination, window: info.id)
             } else if info.ownerID != 0, let destination = destinations[info.ownerID] {
                 // Dialogs and menus belong with the window that owns them.
-                attach(info.id, BufferedWindow(), to: destination)
+                route(info.id, BufferedWindow(), owner: destination)
             } else {
                 let window = BufferedWindow()
                 let id = info.id
@@ -328,11 +331,11 @@ final class DockRouter {
         local.recover(activeID: activeID) {
             for (id, buffer) in app.windows {
                 recoveryBytes -= buffer.surface?.allocationSize ?? 0
-                destinations[id] = .local
-                if let info = infos[id] {
-                    local.restore(info, surface: buffer.surface, lastPlacement: buffer.lastPlacement)
-                }
+                // A budget failure can interrupt attachment before the owner's
+                // dialogs are routed. Include them before recovery restores focus.
+                attach(id, buffer, to: .local)
             }
+            attachParkedWindows(for: key, to: .local)
         }
     }
 
@@ -346,7 +349,7 @@ final class DockRouter {
     private func resolve(_ id: UInt32, appID: String?) {
         guard let window = pending.removeValue(forKey: id), let info = infos[id] else { return }
         if info.ownerID != 0, let owner = destinations[info.ownerID] {
-            attach(id, window, to: owner)
+            route(id, window, owner: owner)
             return
         }
         window.appID = appID ?? ""
@@ -371,14 +374,32 @@ final class DockRouter {
         route(id, window)
     }
 
-    private func route(_ id: UInt32, _ window: BufferedWindow) {
-        let destination = destination(appID: window.appID, title: infos[id]?.title ?? "")
+    private func route(_ id: UInt32, _ window: BufferedWindow, owner: Destination? = nil) {
+        // Only replay focus if this group supplies the missing active window.
+        let waitingForFocus = activeID.flatMap { destinations[$0] == nil ? $0 : nil }
+        let destination = owner ?? destination(appID: window.appID, title: infos[id]?.title ?? "")
         attach(id, window, to: destination)
-        guard case .app = destinations[id] else { return }
-        let key = Self.key(window.appID)
-        for (other, buffer) in parked.filter({ Self.key($0.value.appID) == key }) {
-            parked[other] = nil
-            attach(other, buffer, to: destination)
+        if owner == nil, case .app = destinations[id] {
+            attachParkedWindows(for: Self.key(window.appID), to: destination)
+        }
+
+        // Any attachment or send can synchronously move the group back to Kafes.
+        // Only hand off activation after every dialog and parked window is ready.
+        guard let focus = waitingForFocus, activeID == focus,
+              case let .app(app) = destinations[focus] else { return }
+        deliver(.activeWindow(focus), to: .app(app), window: focus)
+        if case let .app(current) = destinations[focus], current === app {
+            bringForward(app)
+        }
+    }
+
+    private func attachParkedWindows(for key: String, to destination: Destination) {
+        let ids = parked.compactMap { Self.key($0.value.appID) == key ? $0.key : nil }
+        for id in ids {
+            // Attaching one window can trigger recovery and drain the rest.
+            if let buffer = parked.removeValue(forKey: id) {
+                attach(id, buffer, to: destination)
+            }
         }
     }
 
@@ -390,26 +411,23 @@ final class DockRouter {
             recoveryBytes += window.surface?.allocationSize ?? 0
             if recoveryBytes > recoveryLimit {
                 dockAppFailed(bundleID: app.link.bundleID)
-            } else {
-                window.replay(id: id, info: infos[id]) { event in
-                    if case .app = destinations[id] { deliver(event, to: destination, window: id) }
-                }
+                return
+            }
+            window.replay(id: id, info: infos[id]) { event in
+                if case .app = destinations[id] { deliver(event, to: destination, window: id) }
             }
             window.icons.removeAll()
         } else {
             destinations[id] = .local
-            if let info = infos[id] { local.restore(info, surface: window.surface) }
+            if let info = infos[id] {
+                local.restore(info, surface: window.surface, lastPlacement: window.lastPlacement)
+            }
         }
-        // State may have arrived before the proxy existed. Only the current active
-        // window can ask for focus, and bringForward still checks the frontmost app.
-        if case let .app(app) = destinations[id] {
+        // State may have arrived before the proxy existed.
+        if case .app = destinations[id] {
             if let cursor { deliver(.cursor(cursor), to: destination, window: id) }
             if let inputArea { deliver(.textInputArea(inputArea), to: destination, window: id) }
             if !stacking.isEmpty { deliver(.zOrder(stacking), to: destination, window: id) }
-            if activeID == id {
-                deliver(.activeWindow(id), to: destination, window: id)
-                bringForward(app)
-            }
         }
         for child in waitingChildren(of: id) {
             if let buffer = pending.removeValue(forKey: child) {

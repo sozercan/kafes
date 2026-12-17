@@ -27,6 +27,7 @@ private final class FakeLink: DockAppLink {
     let bundleID: String
     let name: String
     var received: [DockCommand] = []
+    var onSend: ((DockCommand) -> Void)?
     var ended = false
 
     init(bundleID: String, name: String) {
@@ -34,7 +35,10 @@ private final class FakeLink: DockAppLink {
         self.name = name
     }
 
-    func send(_ command: DockCommand, payload: Data) { received.append(command) }
+    func send(_ command: DockCommand, payload: Data) {
+        received.append(command)
+        onSend?(command)
+    }
     func end() { ended = true }
 
     var windowIDs: [UInt32] {
@@ -555,6 +559,26 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(router.appBundleIDs.isEmpty)
     }
 
+    func testFailureDuringFocusReplayDoesNotYieldToTheFailedDockApp() throws {
+        front = "dev.kafes.Kafes"
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        let link = try XCTUnwrap(links.first)
+        router.handle(window(2))
+        router.handle(pixels(2))
+        router.handle(.activeWindow(2))
+
+        // A full startup queue can fail synchronously inside send.
+        link.onSend = { [weak router, bundleID = link.bundleID] command in
+            if case .active(2) = command { router?.dockAppFailed(bundleID: bundleID) }
+        }
+        router.handle(.applicationID(window: 2, id: "paint"))
+        XCTAssertTrue(link.ended)
+        XCTAssertTrue(yielded.isEmpty)
+        XCTAssertFalse(link.received.contains(.activate))
+        XCTAssertEqual(Set(local.remoteWindows.map(\.info.id)), [1, 2])
+    }
+
     func testRecoveryBudgetTransfersPendingSurfaceAndOwnedDialogToLocal() throws {
         router.recoveryLimit = 0
         router.handle(window(1))
@@ -567,6 +591,93 @@ final class DockRouterTests: XCTestCase {
         for window in local.remoteWindows {
             XCTAssertEqual(window.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
         }
+    }
+
+    func testRecoveryBudgetSuppressesOwnerActivationUntilPendingDialogsAreReady() throws {
+        router.recoveryLimit = 0
+        router.handle(window(1))
+        router.handle(window(2, owner: 1))
+        router.handle(window(3, owner: 2))
+        for id: UInt32 in [1, 2, 3] { router.handle(pixels(id)) }
+        router.handle(.zOrder([3, 2, 1]))
+        router.handle(.activeWindow(3))
+
+        // Simulate AppKit making the owner key during the dialog's initial layout,
+        // even when the test process is in the background.
+        let layout = expectation(forNotification: NSWindow.didResizeNotification, object: nil) { [local] notification in
+            guard let dialog = notification.object as? RemoteWindow, dialog.info.id == 3,
+                  let local, let owner = local.remoteWindows.first(where: { $0.info.id == 1 }) else { return false }
+            local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: owner))
+            return true
+        }
+        router.handle(.applicationID(window: 1, id: "paint"))
+        wait(for: [layout], timeout: 0)
+
+        let dialog = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 3 })
+        XCTAssertTrue(dialog.isVisible)
+        if NSApp.isActive { XCTAssertTrue(dialog.isKeyWindow) }
+        local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: dialog))
+        XCTAssertFalse(control.calls.contains { $0.hasPrefix("activate ") }, "\(control.calls)")
+    }
+
+    func testRecoveryBudgetKeepsTheLastPlacementOfAPendingMinimizedDialog() throws {
+        let policy = NSApp.activationPolicy()
+        XCTAssertTrue(NSApp.setActivationPolicy(.regular))
+        defer { NSApp.setActivationPolicy(policy) }
+        router.recoveryLimit = 0
+        front = "dev.kafes.Kafes"
+        router.handle(window(1))
+        router.handle(.activeWindow(1))
+        var dialog = try XCTUnwrap(windowInfo(window(2, owner: 1)))
+        dialog.visible = KafesRect(x: 16, y: 12, width: 188, height: 96)
+        let expected = geometry.screenRect(for: try XCTUnwrap(dialog.visible))
+        router.handle(.windowUpserted(dialog))
+        router.handle(pixels(2))
+        dialog.showState = RemoteWindowInfo.showMinimized
+        dialog.visible = nil
+        dialog.frame = KafesRect(x: -32000, y: -32000, width: 160, height: 28)
+        router.handle(.windowUpserted(dialog))
+
+        // Only the dialog has pixels, so it triggers recovery during attachment.
+        let minimized = expectation(forNotification: NSWindow.didMiniaturizeNotification, object: nil) {
+            ($0.object as? RemoteWindow)?.info.id == 2
+        }
+        router.handle(.applicationID(window: 1, id: "paint"))
+        XCTAssertTrue(yielded.isEmpty, "the dialog failed before the group was ready for activation")
+        wait(for: [minimized], timeout: 5)
+        let restored = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 2 })
+        XCTAssertTrue(restored.isMiniaturized)
+        XCTAssertEqual(restored.frame, expected)
+        XCTAssertEqual(restored.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
+    }
+
+    func testRecoveryBudgetRestoresAllParkedMinimizedWindowsTogether() throws {
+        let policy = NSApp.activationPolicy()
+        XCTAssertTrue(NSApp.setActivationPolicy(.regular))
+        defer { NSApp.setActivationPolicy(policy) }
+        router.recoveryLimit = 0
+        front = "dev.kafes.Kafes"
+        for id: UInt32 in [2, 3] {
+            var info = try XCTUnwrap(windowInfo(window(id, shown: false)))
+            info.showState = RemoteWindowInfo.showMinimized
+            router.handle(.windowUpserted(info))
+            router.handle(.applicationID(window: id, id: "PAINT"))
+            router.handle(pixels(id))
+        }
+        XCTAssertTrue(links.isEmpty)
+
+        // The first parked bitmap exceeds the budget, whichever is attached first.
+        let minimized = expectation(forNotification: NSWindow.didMiniaturizeNotification, object: nil) {
+            ($0.object as? RemoteWindow)?.isMiniaturized == true
+        }
+        minimized.expectedFulfillmentCount = 2
+        router.handle(window(1))
+        router.handle(.activeWindow(1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        XCTAssertTrue(yielded.isEmpty, "the parked windows failed before the group was ready for activation")
+        wait(for: [minimized], timeout: 5)
+        XCTAssertEqual(Set(local.remoteWindows.filter(\.isMiniaturized).map(\.info.id)), [2, 3])
+        XCTAssertTrue(try XCTUnwrap(links.first).ended)
     }
 
     func testFirstBigIconBecomesTheDockIcon() throws {
