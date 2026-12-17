@@ -11,9 +11,13 @@ struct ProgramLaunchers {
         let program: String
 
         func matches(_ session: ConnectionSettings) -> Bool {
-            !session.insecure && host.lowercased() == session.host.lowercased()
-                && username.lowercased() == session.username.lowercased()
-                && domain.lowercased() == session.domain.lowercased()
+            !session.insecure && matches(host: session.host, username: session.username, domain: session.domain)
+        }
+
+        func matches(host: String, username: String, domain: String) -> Bool {
+            self.host.lowercased() == host.lowercased()
+                && self.username.lowercased() == username.lowercased()
+                && self.domain.lowercased() == domain.lowercased()
         }
     }
 
@@ -59,13 +63,30 @@ struct ProgramLaunchers {
     /// them or substitute a different full path for the one Windows reported.
     func bundle(for appID: String) -> DockAppBundle? {
         let id = appID.lowercased()
-        if let exact = bundles[id] { return exact }
         let last = { (path: String) in path.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last }
         guard let name = last(id) else { return nil }
+        if name != id, let exact = bundles[id] { return exact }
         let matches = bundles.filter { program, _ in
             last(program) == name && (name == id || name == program)
         }
         return matches.count == 1 ? matches.first?.value : nil
+    }
+
+    /// Kafes can open one Windows session at a time. Without an active session,
+    /// the first recognized launcher determines which connection to confirm.
+    static func batch(
+        for documents: [URL], session: ConnectionSettings?, defaults: UserDefaults = .standard
+    ) -> (matching: [Target], other: [Target]) {
+        let targets = documents.compactMap { target(for: $0, defaults: defaults) }
+        guard let first = targets.first else { return ([], []) }
+        var matching: [Target] = []
+        var other: [Target] = []
+        for target in targets {
+            let matches = session.map { target.matches($0) }
+                ?? target.matches(host: first.host, username: first.username, domain: first.domain)
+            if matches { matching.append(target) } else { other.append(target) }
+        }
+        return (matching, other)
     }
 
     /// A launcher opens its own Info.plist with Kafes, including when Kafes is already

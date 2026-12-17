@@ -86,6 +86,42 @@ final class ProgramLauncherTests: XCTestCase {
         XCTAssertNotEqual(other.bundleID, original.bundleID)
     }
 
+    func testBatchKeepsAllMatchingLaunchersInOrderAndSeparatesOtherAccounts() throws {
+        func document(_ program: String, _ session: ConnectionSettings) throws -> URL {
+            launchers.requested(program)
+            try launchers.completed(program, ok: true, settings: session)
+            let bundle = try XCTUnwrap(launchers.bundle(for: program))
+            return bundle.url.appendingPathComponent("Contents/Info.plist")
+        }
+        var other = settings
+        other.domain = "Other"
+        let documents = try [
+            root.appendingPathComponent("unknown"),
+            document("one.exe", settings),
+            document("two.exe", other),
+            document("three.exe", settings),
+        ]
+        let disconnected = ProgramLaunchers.batch(for: documents, session: nil, defaults: preferences)
+        XCTAssertEqual(disconnected.matching.map(\.program), ["one.exe", "three.exe"])
+        XCTAssertEqual(disconnected.other.map(\.program), ["two.exe"])
+        let connected = ProgramLaunchers.batch(for: documents, session: other, defaults: preferences)
+        XCTAssertEqual(connected.matching.map(\.program), ["two.exe"])
+        XCTAssertEqual(connected.other.map(\.program), ["one.exe", "three.exe"])
+        other.insecure = true
+        XCTAssertTrue(ProgramLaunchers.batch(for: documents, session: other, defaults: preferences).matching.isEmpty)
+    }
+
+    func testBareProgramCannotOverrideAnAmbiguousFilename() throws {
+        for program in ["paint.exe", settings.program] {
+            launchers.requested(program)
+            try launchers.completed(program, ok: true, settings: settings)
+        }
+        XCTAssertNil(launchers.bundle(for: "Paint.exe"))
+        let exact = try XCTUnwrap(launchers.bundle(for: settings.program))
+        let document = exact.url.appendingPathComponent("Contents/Info.plist")
+        XCTAssertEqual(ProgramLaunchers.target(for: document, defaults: preferences)?.program, settings.program)
+    }
+
     func testDoNotConfuseProgramsWithSameFilename() throws {
         let other = #"D:\Paint.exe"#
         launchers.requested(settings.program)

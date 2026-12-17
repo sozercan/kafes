@@ -59,23 +59,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let url = urls.first, let target = ProgramLaunchers.target(for: url) else { return }
-        guard session != nil else {
+        let batch = ProgramLaunchers.batch(for: urls, session: session == nil ? nil : settings)
+        if session != nil {
+            for target in batch.matching { launch(target.program) }
+        } else if let target = batch.matching.first {
             pendingRetry?.cancel()
             pendingRetry = nil
-            connectWindow.prepareLauncher(
-                host: target.host, username: target.username, domain: target.domain, program: target.program
-            )
-            return
+            connectWindow.prepareLauncher(target, additional: Array(batch.matching.dropFirst()))
         }
-        guard let settings, target.matches(settings) else {
+        if !batch.other.isEmpty {
             let alert = NSAlert()
-            alert.messageText = "Another Windows session is open."
-            alert.informativeText = "Disconnect before opening \(target.program) as \(target.username) on \(target.host)."
+            alert.messageText = "Some programs require another Windows session."
+            let programs = batch.other.map { "\($0.program) as \($0.username) on \($0.host)" }
+            alert.informativeText = "Open these separately after disconnecting.\n" + programs.joined(separator: "\n")
             alert.runModal()
-            return
         }
-        launch(target.program)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -175,8 +173,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func handle(_ event: SessionEvent) {
         switch event {
         case .connected:
+            let additional = settings.map { connectWindow.takeAdditionalPrograms(for: $0) } ?? []
             connectWindow.show(status: "")
             connectWindow.close()
+            for program in additional { launch(program) }
         case let .reconnecting(detail):
             session?.releaseAll()
             NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", host, detail)

@@ -19,9 +19,13 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private let connectButton = NSButton(title: "Connect", target: nil, action: nil)
     private var statusRow: NSView?
     private let defaults: UserDefaults
+    private let keychain: Keychain.Operations
+    private var retryPasswordLookup: String?
+    private var additionalLaunchers: [ProgramLaunchers.Target] = []
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, keychain: Keychain.Operations = .init()) {
         self.defaults = defaults
+        self.keychain = keychain
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 440, height: 10),
             styleMask: [.titled, .closable, .miniaturizable],
@@ -115,11 +119,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         ])
     }
 
-    private func account(host: String, username: String, domain: String) -> String {
-        let user = domain.isEmpty ? username : "\(domain)\\\(username)"
-        return "\(user)@\(host)"
-    }
-
     // File sharing is an opt-in for one PC. Don't carry it into a new
     // connection when a launcher or an edit changes the destination.
     private func loadClipboardMode() {
@@ -129,6 +128,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     private func loadSavedSettings() {
+        Keychain.reconcileSavedAccounts(defaults: defaults, rename: keychain.rename, remove: keychain.remove)
         hostField.stringValue = defaults.string(forKey: "host") ?? ""
         usernameField.stringValue = defaults.string(forKey: "username") ?? ""
         domainField.stringValue = defaults.string(forKey: "domain") ?? ""
@@ -146,29 +146,51 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
               !usernameField.stringValue.isEmpty, passwordField.stringValue.isEmpty else {
             return
         }
-        let account = account(host: hostField.stringValue, username: usernameField.stringValue, domain: domainField.stringValue)
-        passwordField.stringValue = Keychain.password(account: account) ?? ""
+        let account = Keychain.account(
+            host: hostField.stringValue, username: usernameField.stringValue, domain: domainField.stringValue
+        )
+        guard !Keychain.isPendingAccount(account, defaults: defaults), let password = keychain.read(account) else {
+            retryPasswordLookup = account
+            return
+        }
+        retryPasswordLookup = nil
+        passwordField.stringValue = password
     }
 
-    func prepareLauncher(host: String, username: String, domain: String, program: String) {
-        if hostField.stringValue != host || usernameField.stringValue != username || domainField.stringValue != domain {
+    func prepareLauncher(_ target: ProgramLaunchers.Target, additional: [ProgramLaunchers.Target]) {
+        if hostField.stringValue != target.host || usernameField.stringValue != target.username
+            || domainField.stringValue != target.domain {
+            retryPasswordLookup = nil
             passwordField.stringValue = ""
         }
-        hostField.stringValue = host
-        usernameField.stringValue = username
-        domainField.stringValue = domain
-        programField.stringValue = program
+        hostField.stringValue = target.host
+        usernameField.stringValue = target.username
+        domainField.stringValue = target.domain
+        programField.stringValue = target.program
+        additionalLaunchers = additional
         loadClipboardMode()
         loadSavedPassword()
         show(status: "")
         showWindow(nil)
     }
 
+    /// Keep the selection across failed connections and consume it only once.
+    func takeAdditionalPrograms(for session: ConnectionSettings) -> [String] {
+        defer { additionalLaunchers = [] }
+        return additionalLaunchers.filter { $0.matches(session) }.map(\.program)
+    }
+
     func controlTextDidChange(_ notification: Notification) {
         let field = notification.object as? NSTextField
         if field === hostField { loadClipboardMode() }
         if field === hostField || field === usernameField || field === domainField {
+            retryPasswordLookup = nil
             passwordField.stringValue = ""
+        }
+        if field === passwordField { retryPasswordLookup = nil }
+        if field !== passwordField, !additionalLaunchers.isEmpty {
+            additionalLaunchers = []
+            show(status: "")
         }
     }
 
@@ -185,6 +207,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     func fill(host: String, username: String, password: String) {
+        retryPasswordLookup = nil
         hostField.stringValue = host
         loadClipboardMode()
         usernameField.stringValue = username
@@ -193,7 +216,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
 
     @objc func connectClicked() {
         let trimmed = { (field: NSTextField) in field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let settings = ConnectionSettings(
+        var settings = ConnectionSettings(
             host: trimmed(hostField),
             username: trimmed(usernameField),
             password: passwordField.stringValue,
@@ -209,6 +232,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             show(status: "Enter the PC, the user name and a program to start.")
             return
         }
+        let account = Keychain.account(host: settings.host, username: settings.username, domain: settings.domain)
+        let saving = savePasswordBox.state == .on
+        Keychain.reconcileSavedAccounts(
+            defaults: defaults, forgetting: saving ? nil : account, rename: keychain.rename, remove: keychain.remove
+        )
         defaults.set(settings.host, forKey: "host")
         defaults.set(settings.username, forKey: "username")
         defaults.set(settings.domain, forKey: "domain")
@@ -217,19 +245,30 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         defaults.set(settings.audio, forKey: "audio")
         defaults.set(settings.video, forKey: "video")
         defaults.set(settings.commandAsControl, forKey: "commandAsControl")
-        defaults.set(savePasswordBox.state == .on, forKey: "savePassword")
-        let account = account(host: settings.host, username: settings.username, domain: settings.domain)
-        if savePasswordBox.state == .on {
-            Keychain.save(password: settings.password, account: account)
-        } else {
-            Keychain.delete(account: account)
+        defaults.set(saving, forKey: "savePassword")
+        if !saving {
+            retryPasswordLookup = nil
+        } else if !Keychain.isPendingAccount(account, defaults: defaults) {
+            if !settings.password.isEmpty {
+                _ = keychain.save(settings.password, account)
+            } else if retryPasswordLookup == account, let password = keychain.read(account) {
+                // Only retry a failed lookup while the password field is untouched.
+                retryPasswordLookup = nil
+                settings.password = password
+                passwordField.stringValue = password
+            }
         }
         onConnect?(settings)
     }
 
     func show(status: String, busy: Bool = false) {
-        statusLabel.stringValue = status
-        statusRow?.isHidden = status.isEmpty && !busy
+        var message = status
+        if !busy, !additionalLaunchers.isEmpty {
+            if !message.isEmpty { message += "\n" }
+            message += "Also open " + additionalLaunchers.map(\.program).joined(separator: ", ")
+        }
+        statusLabel.stringValue = message
+        statusRow?.isHidden = message.isEmpty && !busy
         connectButton.isEnabled = !busy
         if busy {
             spinner.startAnimation(nil)
