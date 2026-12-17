@@ -94,14 +94,11 @@ private final class SurfaceView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        guard let image = surface?.makeImage() else {
+        guard let surface else {
             context.clear(dirtyRect)
             return
         }
-        // Surface pixels map one to one onto screen pixels; there is nothing to smooth.
-        context.setBlendMode(.copy)
-        context.interpolationQuality = .none
-        context.draw(image, in: bounds)
+        surface.draw(in: context, bounds: bounds, dirtyRect: dirtyRect)
     }
 
     /// Mouse events belong to the window's content view.

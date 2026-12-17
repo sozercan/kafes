@@ -88,6 +88,16 @@ final class DockChannel<Incoming: Decodable> {
         self.fd = fd
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        // macOS can default to 8 KiB for local streams. A Retina frame would
+        // then wake the reader and writer thousands of times. Both endpoints
+        // need room. Smaller system limits are fine: we handle short I/O.
+        for option in [SO_SNDBUF, SO_RCVBUF] {
+            for var bytes: Int32 in [2 << 20, 512 << 10] {
+                if setsockopt(fd, SOL_SOCKET, option, &bytes, socklen_t(MemoryLayout<Int32>.size)) == 0 {
+                    break
+                }
+            }
+        }
     }
 
     deinit {
@@ -215,20 +225,21 @@ final class DockChannel<Incoming: Decodable> {
 
     private func readExactly(_ count: Int) -> Data? {
         var data = Data(count: count)
-        var done = 0
-        while done < count {
-            let result = data.withUnsafeMutableBytes { buffer in
-                read(fd, buffer.baseAddress! + done, count - done)
+        let complete = data.withUnsafeMutableBytes { buffer in
+            var done = 0
+            while done < count {
+                let result = read(fd, buffer.baseAddress! + done, count - done)
+                if result > 0 {
+                    done += result
+                } else if result < 0, errno == EINTR {
+                    continue
+                } else {
+                    return false
+                }
             }
-            if result > 0 {
-                done += result
-            } else if result < 0, errno == EINTR {
-                continue
-            } else {
-                return nil
-            }
+            return true
         }
-        return data
+        return complete ? data : nil
     }
 
     private func writeAll(_ data: Data) -> Bool {

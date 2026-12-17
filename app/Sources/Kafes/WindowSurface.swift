@@ -67,21 +67,66 @@ final class WindowSurface {
         return true
     }
 
-    /// The pixels of `rows` as BGRA rows, top row first.
-    func bgra(rows: Range<Int>) -> Data {
+    /// Tightly packed BGRA pixels, top row first, without any IOSurface padding.
+    func bgra(rows: Range<Int>, columns: Range<Int>? = nil) -> Data {
         let rows = rows.clamped(to: 0..<height)
-        guard let base = context.data, !rows.isEmpty else { return Data() }
+        let columns = (columns ?? 0..<width).clamped(to: 0..<width)
+        guard let base = context.data, !rows.isEmpty, !columns.isEmpty else { return Data() }
         let rowBytes = context.bytesPerRow
+        let packed = columns.count * 4
         if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return Data() }
         defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
-        var data = Data(count: rows.count * width * 4)
+        var data = Data(count: rows.count * packed)
         data.withUnsafeMutableBytes { target in
             guard let targetBase = target.baseAddress else { return }
             for (index, row) in rows.enumerated() {
-                memcpy(targetBase + index * width * 4, base + row * rowBytes, width * 4)
+                memcpy(targetBase + index * packed, base + row * rowBytes + columns.lowerBound * 4, packed)
             }
         }
         return data
+    }
+
+    /// Draw into an unflipped view. AppKit clips the destination, but taking a
+    /// snapshot of the full bitmap would still copy every pixel for a caret.
+    func draw(in target: CGContext, bounds: CGRect, dirtyRect: CGRect) {
+        let dirty = bounds.intersection(dirtyRect)
+        guard !dirty.isEmpty else { return }
+        target.setBlendMode(.copy)
+        target.interpolationQuality = .none
+        let sx = CGFloat(width) / bounds.width
+        let sy = CGFloat(height) / bounds.height
+        // Round out in surface pixels, then map those exact edges back into
+        // view coordinates. The bitmap's first row is at the top of the view.
+        let left = Int(floor((dirty.minX - bounds.minX) * sx))
+        let top = Int(floor((bounds.maxY - dirty.maxY) * sy))
+        let columns = left..<min(width, Int(ceil((dirty.maxX - bounds.minX) * sx)))
+        let rows = top..<min(height, Int(ceil((bounds.maxY - dirty.minY) * sy)))
+        // For large repaints, use Core Graphics' full snapshot directly
+        // instead of packing most of the bitmap into another buffer.
+        if columns.count * rows.count < width * height / 2,
+           let image = makeImage(rows: rows, columns: columns) {
+            target.draw(image, in: CGRect(
+                x: bounds.minX + CGFloat(columns.lowerBound) / sx,
+                y: bounds.maxY - CGFloat(rows.upperBound) / sy,
+                width: CGFloat(columns.count) / sx,
+                height: CGFloat(rows.count) / sy
+            ))
+        } else if let image = makeImage() {
+            target.draw(image, in: bounds)
+        } else {
+            target.clear(dirty)
+        }
+    }
+
+    private func makeImage(rows: Range<Int>, columns: Range<Int>) -> CGImage? {
+        let data = bgra(rows: rows, columns: columns)
+        guard !data.isEmpty, let provider = CGDataProvider(data: data as CFData),
+              let space = context.colorSpace else { return nil }
+        return CGImage(
+            width: columns.count, height: rows.count, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: columns.count * 4, space: space, bitmapInfo: context.bitmapInfo,
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )
     }
 
     /// A snapshot of the pixels. Later writes do not change it.

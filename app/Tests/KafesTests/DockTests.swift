@@ -394,7 +394,11 @@ final class DockChannelTests: XCTestCase {
         app.start()
         kafes.start()
 
-        let big = Data((0..<300_000).map { UInt8($0 % 251) })
+        // Larger than a tuned socket buffer so the next header still tests
+        // framing across multiple reads.
+        var big = Data(repeating: 0x55, count: (3 << 20) + 3)
+        big[0] = 0x12
+        big[big.count - 1] = 0x34
         let region = KafesRect(x: 1, y: 2, width: 3, height: 4)
         kafes.send(DockCommand.pixels(id: 9, contentWidth: 640, contentHeight: 480, region: region), payload: big)
         kafes.send(DockCommand.active(nil))

@@ -19,6 +19,7 @@ use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp::session::GracefulDisconnectReason;
 use ironrdp_cliprdr_native::MacClipboard;
+use ironrdp_egfx::compositor::WindowUpdate;
 use ironrdp_rail::pdu::{
     ActivatePdu, ClientStatusPdu, ClientSystemParameter, ExecutePdu, ExecuteResult,
     GetApplicationIdRequestPdu, LanguageImeInfoPdu, LanguageProfileType, LocalMoveSizePdu,
@@ -708,38 +709,87 @@ impl<S: Sink> Router<S> {
         }
     }
 
-    fn surface_update(
-        &mut self,
-        window_id: u64,
-        size: (u16, u16),
-        left: u16,
-        top: u16,
-        right: u16,
-        rgba: &mut [u8],
-    ) {
-        let Ok(id) = u32::try_from(window_id) else {
-            return;
-        };
-        if self.model.get(id).is_none() || right <= left {
-            return;
+    // IronRDP often delivers a frame as thousands of adjacent ~64px tiles.
+    // Join only touching tiles in delivery order, never across frames or a
+    // gap: there are no pixels to fill that gap in a delta update.
+    fn surface_updates(&mut self, mut updates: &mut [WindowUpdate]) {
+        while let Some(first) = updates.first() {
+            if !valid_tile(first) {
+                updates = &mut updates[1..];
+                continue;
+            }
+            let count = strip_length(updates);
+            let (tiles, remaining) = updates.split_at_mut(count);
+            updates = remaining;
+            let first = &tiles[0];
+            let Ok(id) = u32::try_from(first.window_id) else {
+                continue;
+            };
+            if self.model.get(id).is_none() {
+                continue;
+            }
+            self.surfaced.insert(id);
+            self.painted.remove(&id);
+            let region = Rect {
+                x: i32::from(first.region.left),
+                y: i32::from(first.region.top),
+                width: u32::from(tiles[count - 1].region.right - first.region.left),
+                height: u32::from(first.region.bottom - first.region.top),
+            };
+            let size = (u32::from(first.width), u32::from(first.height));
+            let bgra = if count == 1 {
+                // Keep the common single-rectangle path in place.
+                tiles[0].data.as_mut_slice()
+            } else {
+                let height = usize::from(first.region.bottom - first.region.top);
+                self.scratch.clear();
+                self.scratch.reserve(region.width as usize * height * 4);
+                for row in 0..height {
+                    for tile in tiles.iter() {
+                        let stride = usize::from(tile.region.right - tile.region.left) * 4;
+                        self.scratch
+                            .extend_from_slice(&tile.data[row * stride..(row + 1) * stride]);
+                    }
+                }
+                self.scratch.as_mut_slice()
+            };
+            premultiply_bgra(bgra);
+            self.sink.window_pixels(id, size, region, bgra);
         }
-        self.surfaced.insert(id);
-        self.painted.remove(&id);
-        let width = usize::from(right - left);
-        let rows = rgba.len() / (width * 4);
-        // Reuse the owned IronRDP update instead of allocating a second
-        // frame. The callback copies just this dirty rectangle into AppKit.
-        let bgra = &mut rgba[..rows * width * 4];
-        premultiply_bgra(bgra);
-        let region = Rect {
-            x: i32::from(left),
-            y: i32::from(top),
-            width: u32::try_from(width).unwrap_or(0),
-            height: u32::try_from(rows).unwrap_or(0),
-        };
-        self.sink
-            .window_pixels(id, (u32::from(size.0), u32::from(size.1)), region, bgra);
     }
+}
+
+fn valid_tile(tile: &WindowUpdate) -> bool {
+    let r = &tile.region;
+    r.left < r.right
+        && r.right <= tile.width
+        && r.top < r.bottom
+        && r.bottom <= tile.height
+        && tile.data.len() == usize::from(r.right - r.left) * usize::from(r.bottom - r.top) * 4
+}
+
+/// Count the horizontal run starting at a valid tile. Bound the scratch
+/// allocation even for very tall or wide updates.
+fn strip_length(updates: &[WindowUpdate]) -> usize {
+    let first = &updates[0];
+    let mut right = first.region.right;
+    let mut bytes = first.data.len();
+    for (index, tile) in updates.iter().enumerate().skip(1) {
+        if tile.window_id != first.window_id
+            || tile.width != first.width
+            || tile.height != first.height
+            || tile.region.top != first.region.top
+            || tile.region.bottom != first.region.bottom
+            || tile.region.left != right
+            || bytes + tile.data.len() > 2 << 20
+            || !valid_tile(tile)
+        {
+            return index;
+        }
+        right = tile.region.right;
+        bytes += tile.data.len();
+    }
+    updates.len()
 }
 
 /// IronRDP supplies straight RGBA. Core Graphics expects premultiplied BGRA.
@@ -872,17 +922,8 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                 let changes = router.model.apply(orders);
                 router.apply_changes(changes);
             }
-            RdpOutputEvent::WindowSurfaceUpdates(updates) => {
-                for mut update in updates {
-                    router.surface_update(
-                        update.window_id,
-                        (update.width, update.height),
-                        update.region.left,
-                        update.region.top,
-                        update.region.right,
-                        &mut update.data,
-                    );
-                }
+            RdpOutputEvent::WindowSurfaceUpdates(mut updates) => {
+                router.surface_updates(&mut updates)
             }
             RdpOutputEvent::DesktopUpdate(update) => {
                 let (buffer, width, height, region) = update.into_parts();
@@ -956,6 +997,7 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
 
 #[cfg(test)]
 mod tests {
+    use ironrdp::pdu::geometry::ExclusiveRectangle;
     use ironrdp::pdu::window::{
         WindowOrder, WindowOrderBody, WindowPoint, WindowSize, WindowState, WindowingOrder,
     };
@@ -1206,6 +1248,26 @@ mod tests {
         ));
     }
 
+    fn tile(
+        id: u64,
+        (width, height): (u16, u16),
+        (left, top, right, bottom): (u16, u16, u16, u16),
+        data: &[u8],
+    ) -> WindowUpdate {
+        WindowUpdate::new(
+            id,
+            width,
+            height,
+            ExclusiveRectangle {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            data.to_vec(),
+        )
+    }
+
     #[test]
     fn surfaced_window_ignores_the_desktop_and_converts_rgba_to_bgra() {
         let (mut router, recorder) = router();
@@ -1215,7 +1277,12 @@ mod tests {
         router.apply_changes(changes);
         recorder.take();
 
-        router.surface_update(1, (2, 2), 1, 0, 2, &mut [10, 20, 30, 255, 40, 50, 60, 128]);
+        router.surface_updates(&mut [tile(
+            1,
+            (2, 2),
+            (1, 0, 2, 2),
+            &[10, 20, 30, 255, 40, 50, 60, 128],
+        )]);
         assert_eq!(
             recorder.take(),
             [Seen::Pixels {
@@ -1228,6 +1295,85 @@ mod tests {
 
         full_desktop(&mut router, [0x00FF_FFFF; 16]);
         assert!(recorder.take().is_empty());
+    }
+
+    #[test]
+    fn surface_tiles_are_interleaved_by_row_and_keep_alpha() {
+        let (mut router, recorder) = router();
+        let changes = router.model.apply(vec![window_order(1, true, DESKTOP)]);
+        router.apply_changes(changes);
+        recorder.take();
+
+        router.surface_updates(&mut [
+            tile(1, (4, 4), (1, 1, 2, 3), &[10, 20, 30, 255, 40, 50, 60, 128]),
+            tile(
+                1,
+                (4, 4),
+                (2, 1, 4, 3),
+                &[1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255, 4, 0, 0, 255],
+            ),
+        ]);
+        assert_eq!(
+            recorder.take(),
+            [Seen::Pixels {
+                id: 1,
+                content: (4, 4),
+                region: rect(1, 1, 3, 2),
+                bgra: vec![
+                    30, 20, 10, 255, 0, 0, 1, 255, 0, 0, 2, 255, 30, 25, 20, 128, 0, 0, 3, 255, 0,
+                    0, 4, 255,
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn surface_tiles_keep_order_and_stop_at_gaps_resizes_and_other_windows() {
+        let (mut router, recorder) = router();
+        let changes = router.model.apply(vec![
+            window_order(1, true, DESKTOP),
+            window_order(2, true, DESKTOP),
+        ]);
+        router.apply_changes(changes);
+        recorder.take();
+        let pixel = |id, width, x, y| tile(id, (width, 4), (x, y, x + 1, y + 1), &[0, 0, 0, 255]);
+        let mut short = pixel(1, 4, 0, 0);
+        short.data.pop();
+        router.surface_updates(&mut [
+            short,
+            pixel(1, 4, 1, 0),
+            pixel(1, 4, 3, 0),
+            pixel(1, 4, 3, 0),
+            pixel(1, 4, 0, 0),
+            pixel(1, 4, 1, 1),
+            pixel(1, 5, 2, 1),
+            pixel(2, 5, 3, 1),
+        ]);
+        let actual: Vec<_> = recorder
+            .take()
+            .into_iter()
+            .map(|event| match event {
+                Seen::Pixels {
+                    id,
+                    content,
+                    region,
+                    ..
+                } => (id, content.0, region.x, region.y, region.width),
+                _ => panic!("expected pixels"),
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (1, 4, 1, 0, 1),
+                (1, 4, 3, 0, 1),
+                (1, 4, 3, 0, 1),
+                (1, 4, 0, 0, 1),
+                (1, 4, 1, 1, 1),
+                (1, 5, 2, 1, 1),
+                (2, 5, 3, 1, 1),
+            ]
+        );
     }
 
     #[test]
@@ -1267,7 +1413,7 @@ mod tests {
     #[test]
     fn surface_update_for_unknown_window_is_dropped() {
         let (mut router, recorder) = router();
-        router.surface_update(9, (1, 1), 0, 0, 1, &mut [1, 2, 3, 4]);
+        router.surface_updates(&mut [tile(9, (1, 1), (0, 0, 1, 1), &[1, 2, 3, 4])]);
         assert!(recorder.take().is_empty());
     }
 
