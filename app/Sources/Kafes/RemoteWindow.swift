@@ -1,5 +1,6 @@
 import AppKit
 import CKafes
+import IOSurface
 
 /// What a remote window's view needs from its owner.
 protocol RemoteInputTarget: AnyObject {
@@ -73,25 +74,60 @@ final class RemoteWindow: NSWindow {
     }
 }
 
-/// Draws a surface scaled to the view, repainting only the parts that changed.
-private final class SurfaceView: NSView {
+/// Present at the surface's native resolution. Core Animation fits the image
+/// to the whole window, including the portions clipped by the desktop.
+final class SurfaceView: NSView {
     var surface: WindowSurface? {
-        didSet { needsDisplay = true }
+        didSet {
+            buffers.removeAll()
+            needsDisplay = true
+        }
     }
+
+    // Keep the writable bitmap separate from the layers the compositor may
+    // still be reading. Each spare only needs changes since its last use.
+    private struct Buffer {
+        let storage: IOSurface
+        var dirty: CGRect
+    }
+    private var buffers: [Buffer] = []
+
+    override var wantsUpdateLayer: Bool { true }
 
     /// Marks `region` of the surface, in its pixels from the top-left corner, as changed.
     func surfaceChanged(in region: KafesRect) {
-        guard let surface, surface.width > 0, surface.height > 0 else { return }
-        let (scaleX, scaleY) = (bounds.width / CGFloat(surface.width), bounds.height / CGFloat(surface.height))
-        let changed = CGRect(
-            x: CGFloat(region.x) * scaleX,
-            y: bounds.height - CGFloat(Int(region.y) + Int(region.height)) * scaleY,
-            width: CGFloat(region.width) * scaleX,
-            height: CGFloat(region.height) * scaleY
-        )
-        setNeedsDisplay(changed.insetBy(dx: -1, dy: -1))
+        let changed = CGRect(x: Int(region.x), y: Int(region.y), width: Int(region.width), height: Int(region.height))
+        for index in buffers.indices {
+            buffers[index].dirty = buffers[index].dirty.union(changed)
+        }
+        needsDisplay = true
     }
 
+    override func updateLayer() {
+        guard let layer else { return }
+        guard let surface else {
+            layer.contents = nil
+            return
+        }
+        layer.minificationFilter = .nearest
+        layer.magnificationFilter = .nearest
+        let current = layer.contents as? IOSurface
+        if let current, buffers.contains(where: { $0.storage === current && $0.dirty.isNull }) { return }
+        var available = buffers.firstIndex { $0.storage !== current && !$0.storage.isInUse }
+        // Never wait on the compositor or allocate an unbounded queue of frames.
+        if available == nil, buffers.count < 2, let storage = surface.makeDisplayBuffer() {
+            available = buffers.count
+            buffers.append(Buffer(storage: storage, dirty: CGRect(x: 0, y: 0, width: surface.width, height: surface.height)))
+        }
+        if let index = available, surface.copy(to: buffers[index].storage, dirty: buffers[index].dirty) {
+            buffers[index].dirty = .null
+            layer.contents = buffers[index].storage
+        } else {
+            layer.contents = surface.makeImage()
+        }
+    }
+
+    // AppKit also draws into offscreen contexts for printing and snapshots.
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         guard let surface else {
@@ -107,6 +143,23 @@ private final class SurfaceView: NSView {
     }
 }
 
+/// Only sub-unit motion carries over. The core splits large samples into
+/// wire-sized events in one packet, so a reversal never drains an old swipe.
+struct ScrollDelta {
+    private var remainder: CGFloat = 0
+
+    mutating func units(_ delta: CGFloat, precise: Bool) -> Int16 {
+        // A trackpad reports points. A wheel reports lines, at 120 units per notch.
+        let motion = delta * (precise ? 4 : 120)
+        guard motion.isFinite, motion != 0 else { return 0 }
+        if motion.sign != remainder.sign { remainder = 0 }
+        let total = motion + remainder
+        let whole = total.rounded(.towardZero)
+        remainder = total - whole
+        return Int16(max(CGFloat(Int16.min), min(CGFloat(Int16.max), whole)))
+    }
+}
+
 /// Shows a remote window's pixels and turns Mac input into session input.
 final class RemoteContentView: NSView {
     /// The window manager; gone once the session ended, after which input is dropped.
@@ -118,11 +171,15 @@ final class RemoteContentView: NSView {
     private var pressedKeys = Set<UInt16>()
     private var markedText = ""
     private var eventBeingInterpreted: NSEvent?
-    private var scrollRemainder = CGPoint.zero
+    private var horizontalScroll = ScrollDelta()
+    private var verticalScroll = ScrollDelta()
 
     init(target: RemoteInputTarget) {
         self.target = target
         super.init(frame: .zero)
+        surfaceView.wantsLayer = true
+        surfaceView.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        surfaceView.layerContentsPlacement = .scaleAxesIndependently
         addSubview(surfaceView)
 
         compositionLabel.isHidden = true
@@ -265,23 +322,24 @@ final class RemoteContentView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // 120 units are one wheel notch. A trackpad reports points; a wheel reports lines.
-        let unitsPerStep: CGFloat = event.hasPreciseScrollingDeltas ? 4 : 120
-        scrollRemainder.x += -event.scrollingDeltaX * unitsPerStep
-        scrollRemainder.y += event.scrollingDeltaY * unitsPerStep
-        // One wheel event carries at most 255 units.
-        let horizontal = max(-255, min(255, scrollRemainder.x.rounded(.towardZero)))
-        let vertical = max(-255, min(255, scrollRemainder.y.rounded(.towardZero)))
-        scrollRemainder.x -= horizontal
-        scrollRemainder.y -= vertical
+        if event.phase == .began || event.phase == .cancelled || event.momentumPhase == .cancelled {
+            horizontalScroll = ScrollDelta()
+            verticalScroll = ScrollDelta()
+            if event.phase != .began { return }
+            pointerMoved()
+        }
+        let precise = event.hasPreciseScrollingDeltas
+        let vertical = verticalScroll.units(event.scrollingDeltaY, precise: precise)
+        let horizontal = horizontalScroll.units(-event.scrollingDeltaX, precise: precise)
         if vertical != 0 {
-            target?.control.mouseWheel(vertical: true, units: Int16(vertical))
+            target?.control.mouseWheel(vertical: true, units: vertical)
         }
         if horizontal != 0 {
-            target?.control.mouseWheel(vertical: false, units: Int16(horizontal))
+            target?.control.mouseWheel(vertical: false, units: horizontal)
         }
         if event.phase == .ended || event.momentumPhase == .ended {
-            scrollRemainder = .zero
+            horizontalScroll = ScrollDelta()
+            verticalScroll = ScrollDelta()
         }
     }
 

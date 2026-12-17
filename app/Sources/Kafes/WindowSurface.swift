@@ -17,9 +17,7 @@ final class WindowSurface {
         }
         // Use the actual IOSurface stride, including any driver padding. Core
         // Graphics allocates its own bitmap if the driver declines this size.
-        let storage = IOSurface(properties: [
-            .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: UInt32(0x42475241),
-        ])
+        let storage = Self.allocate(width: width, height: height)
         let format = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let context = CGContext(
             data: storage?.baseAddress,
@@ -36,6 +34,39 @@ final class WindowSurface {
         self.height = height
         self.storage = storage
         self.context = context
+    }
+
+    private static func allocate(width: Int, height: Int) -> IOSurface? {
+        IOSurface(properties: [
+            .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: UInt32(0x42475241),
+        ])
+    }
+
+    func makeDisplayBuffer() -> IOSurface? {
+        guard storage != nil else { return nil }
+        return Self.allocate(width: width, height: height)
+    }
+
+    /// Copy only the rows and columns changed since this buffer was last displayed.
+    func copy(to destination: IOSurface, dirty: CGRect) -> Bool {
+        guard let storage, destination.width == width, destination.height == height,
+              destination.bytesPerElement == 4 else { return false }
+        let region = dirty.intersection(CGRect(x: 0, y: 0, width: width, height: height)).integral
+        guard !region.isEmpty else { return true }
+        guard storage.lock(options: .readOnly, seed: nil) == 0 else { return false }
+        defer { _ = storage.unlock(options: .readOnly, seed: nil) }
+        guard destination.lock(options: [], seed: nil) == 0 else { return false }
+        defer { _ = destination.unlock(options: [], seed: nil) }
+        let left = Int(region.minX) * 4
+        let bytes = Int(region.width) * 4
+        let src = storage.baseAddress + left
+        let dst = destination.baseAddress + left
+        let srcStride = storage.bytesPerRow
+        let dstStride = destination.bytesPerRow
+        for row in Int(region.minY)..<Int(region.maxY) {
+            memcpy(dst + row * dstStride, src + row * srcStride, bytes)
+        }
+        return true
     }
 
     /// Copies `region.width * region.height` BGRA pixels into `region`. Returns false when

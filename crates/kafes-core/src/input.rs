@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ironrdp::client::rdp::{RdpInputEvent, RdpInputSender};
-use ironrdp::input::{Database, Operation};
+use ironrdp::input::{Database, Operation, WheelRotations};
 use tokio::sync::{Notify, mpsc::error::TrySendError};
 
 const LIMIT: usize = 4096;
@@ -105,6 +105,24 @@ impl InputQueue {
         }
     }
 
+    pub(crate) fn wheel(&self, vertical: bool, mut units: i16) {
+        if units == 0 {
+            return;
+        }
+        // RDP carries a signed 9-bit delta. Keep whole notches together and
+        // send the entire swipe sample in one FastPath batch (at most 137 events).
+        let mut ops = Vec::with_capacity(usize::from(units.unsigned_abs()).div_ceil(240));
+        while units != 0 {
+            let step = units.clamp(-240, 240);
+            ops.push(Operation::WheelRotations(WheelRotations {
+                is_vertical: vertical,
+                rotation_units: step,
+            }));
+            units -= step;
+        }
+        self.push(Input::Operations(ops));
+    }
+
     pub(crate) fn text(&self, text: &str) {
         // Keep press/release pairs together, including both units of a surrogate pair.
         let mut chars = text.chars().peekable();
@@ -135,6 +153,42 @@ mod tests {
     use super::*;
     use ironrdp::input::{MousePosition, Scancode};
     use ironrdp::pdu::input::fast_path::FastPathInputEvent;
+    use ironrdp::pdu::input::mouse::PointerFlags;
+
+    #[tokio::test]
+    async fn wheel_sample_arrives_in_one_batch_without_spilling_into_a_reversal() {
+        let (tx, mut rx) = RdpInputSender::channel(1);
+        let input = InputQueue::new(tx);
+        input.wheel(true, 0);
+        for (vertical, units) in [
+            (true, 720),
+            (true, -8),
+            (false, i16::MIN),
+            (false, i16::MAX),
+        ] {
+            input.wheel(vertical, units);
+            let Some(RdpInputEvent::FastPath(events)) = rx.recv().await else {
+                panic!("missing wheel input")
+            };
+            assert!(events.len() <= 137);
+            let mut total = 0;
+            for event in events {
+                let FastPathInputEvent::MouseEvent(mouse) = event else {
+                    panic!("expected wheel event")
+                };
+                assert_eq!(mouse.flags.contains(PointerFlags::VERTICAL_WHEEL), vertical);
+                assert_eq!(
+                    mouse.flags.contains(PointerFlags::HORIZONTAL_WHEEL),
+                    !vertical
+                );
+                let step = mouse.number_of_wheel_rotation_units;
+                assert!((-255..=255).contains(&step));
+                assert_eq!(step.signum(), units.signum());
+                total += i32::from(step);
+            }
+            assert_eq!(total, i32::from(units));
+        }
+    }
 
     #[tokio::test]
     async fn stalled_release_precedes_newer_input_and_motion_coalesces() {

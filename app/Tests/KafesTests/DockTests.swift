@@ -1,5 +1,6 @@
 import AppKit
 import CKafes
+import IOSurface
 import XCTest
 
 @testable import Kafes
@@ -174,6 +175,71 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(control.calls.last, "text 漢")
         local.handle(.textInputArea(nil))
         XCTAssertNil(local.textInputFrame)
+    }
+
+    func testScrollingKeepsFractionsButNeverQueuesWholeStepsBehindAReversal() {
+        var scroll = ScrollDelta()
+        XCTAssertEqual(scroll.units(0.125, precise: true), 0)
+        XCTAssertEqual(scroll.units(0.125, precise: true), 1)
+        XCTAssertEqual(scroll.units(180.125, precise: true), 720)
+        XCTAssertEqual(scroll.units(-2, precise: true), -8)
+        XCTAssertEqual(scroll.units(3, precise: false), 360)
+        XCTAssertEqual(scroll.units(-1, precise: false), -120)
+        XCTAssertEqual(scroll.units(.nan, precise: true), 0)
+        XCTAssertEqual(scroll.units(100_000, precise: true), .max)
+        XCTAssertEqual(scroll.units(-1, precise: true), -4)
+    }
+
+    func testScrollingPresentsCompleteFramesWithoutWritingTheCurrentBuffer() throws {
+        local.handle(window(1))
+        let view = try XCTUnwrap(local.remoteWindows.first?.remoteView)
+        let display = try XCTUnwrap(view.subviews.compactMap { $0 as? SurfaceView }.first)
+        func paint(_ x: Int32, _ y: Int32, _ value: UInt8) {
+            view.paint(contentWidth: 201, contentHeight: 101, region: KafesRect(x: x, y: y, width: 1, height: 1),
+                       bgra: Data([value, 0, 0, 255]))
+        }
+        func pixel(_ buffer: IOSurface, _ x: Int, _ y: Int) -> UInt8 {
+            XCTAssertEqual(buffer.lock(options: .readOnly, seed: nil), 0)
+            defer { _ = buffer.unlock(options: .readOnly, seed: nil) }
+            return buffer.baseAddress.load(fromByteOffset: y * buffer.bytesPerRow + 4 * x, as: UInt8.self)
+        }
+        paint(0, 0, 11)
+        display.updateLayer()
+        let first = try XCTUnwrap(display.layer?.contents as? IOSurface)
+        XCTAssertEqual(pixel(first, 0, 0), 11)
+        paint(0, 0, 22)
+        paint(200, 100, 33)
+        display.updateLayer()
+        let second = try XCTUnwrap(display.layer?.contents as? IOSurface)
+        XCTAssertFalse(first === second)
+        XCTAssertEqual(pixel(first, 0, 0), 11)
+        XCTAssertEqual(pixel(second, 0, 0), 22)
+        XCTAssertEqual(pixel(second, 200, 100), 33)
+        paint(103, 55, 44)
+        display.updateLayer()
+        let third = try XCTUnwrap(display.layer?.contents as? IOSurface)
+        XCTAssertEqual(pixel(third, 0, 0), 22)
+        XCTAssertEqual(pixel(third, 200, 100), 33)
+        XCTAssertEqual(pixel(third, 103, 55), 44)
+        XCTAssertEqual(pixel(second, 103, 55), 0)
+        // Both buffers are busy. The snapshot must include the newest change.
+        first.incrementUseCount()
+        second.incrementUseCount()
+        defer { first.decrementUseCount(); second.decrementUseCount() }
+        paint(0, 0, 55)
+        display.updateLayer()
+        let snapshot = try XCTUnwrap(display.layer?.contents as! CGImage?)
+        let bytes = try XCTUnwrap(snapshot.dataProvider?.data) as Data
+        XCTAssertEqual(bytes.first, 55)
+        view.install(WindowSurface(width: 9, height: 7))
+        display.updateLayer()
+        let resized = try XCTUnwrap(display.layer?.contents as? IOSurface)
+        XCTAssertEqual(resized.width, 9)
+        XCTAssertEqual(resized.height, 7)
+        XCTAssertEqual(pixel(resized, 0, 0), 0)
+        view.install(nil)
+        display.updateLayer()
+        XCTAssertNil(display.layer?.contents)
     }
 
     func testMovingAScaledWindowPreservesItsRightAndBottomControls() throws {

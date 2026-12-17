@@ -14,7 +14,7 @@ use ironrdp::client::output_channel::{OutputEventReceiver, output_channel};
 use ironrdp::client::rail::{RailControlEvent, RailInputEvent};
 use ironrdp::client::rdp::{AutoReconnectDecision, RdpClient, RdpInputEvent, RdpOutputEvent};
 
-use ironrdp::input::{MouseButton, MousePosition, Operation, WheelRotations};
+use ironrdp::input::{MouseButton, MousePosition, Operation};
 use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp::session::GracefulDisconnectReason;
@@ -310,12 +310,7 @@ impl Session {
 
     /// Scrolls by `units`, where 120 is one wheel notch. Positive is up or right.
     pub fn mouse_wheel(&self, vertical: bool, units: i16) {
-        if units != 0 {
-            self.apply([Operation::WheelRotations(WheelRotations {
-                is_vertical: vertical,
-                rotation_units: units,
-            })]);
-        }
+        self.input.wheel(vertical, units);
     }
 
     /// Presses or releases a key by its macOS virtual key code.
