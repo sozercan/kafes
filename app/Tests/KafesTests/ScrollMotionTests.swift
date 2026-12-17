@@ -152,6 +152,30 @@ final class ScrollMotionTests: XCTestCase {
         }
     }
 
+    func testSteadyScrollDoesNotJumpAtEachServerFrame() throws {
+        // A 30 Hz Edge scroll on a 120 Hz display should keep moving through
+        // the four refreshes between confirmations, including the boundary.
+        let move = WindowScroll(contentWidth: 1200, contentHeight: 1800,
+                                region: KafesRect(x: 0, y: 0, width: 1200, height: 1690))
+        let rows = (110..<1800).map { UInt16($0) }.withUnsafeBytes { Data($0) }
+        var motion = ScrollMotion()
+        var advances: [Int] = []
+        for tick in 0..<24 {
+            let time = Double(tick) / 120
+            if tick.isMultiple(of: 4) {
+                motion.wheel(-32, at: time)
+                motion.received(move, rows: rows, at: time)
+            }
+            let step = try XCTUnwrap(motion.step(at: time))
+            advances.append(step.advance)
+            XCTAssertEqual(advances.reduce(0, +) + step.remaining, (tick / 4 + 1) * 110)
+        }
+        XCTAssertGreaterThanOrEqual(advances[0], 10)
+        let jumps = zip(advances, advances.dropFirst()).map { abs($1 - $0) }
+        XCTAssertLessThanOrEqual(try XCTUnwrap(jumps.max()), 5)
+        XCTAssertNil(motion.step(at: 0.251))
+    }
+
     func testBusyDisplayBuffersAreNeverOverwrittenAndCancelShowsExactBitmap() throws {
         _ = NSApplication.shared
         try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)

@@ -15,7 +15,7 @@ struct ScrollMotion {
     private var viewport = CGRect.zero
     private var pending = 0
     private var paintedPixels: CGFloat = 0
-    private var moves: [(pixels: Int, end: TimeInterval, duration: TimeInterval)] = []
+    private var moves: [(pixels: Int, end: TimeInterval, duration: TimeInterval, easeIn: Bool)] = []
 
     var isMoving: Bool { pending != 0 }
 
@@ -88,8 +88,10 @@ struct ScrollMotion {
         }
         // Cover five 60 Hz refreshes during sustained input. Once
         // the wheel goes quiet, catch up to late replies in one refresh.
-        let duration = time - lastWheel < 0.050 ? 5.0 / 60 : 1.0 / 60
-        moves.append((offset, time + duration, duration))
+        let sustained = time - lastWheel < 0.050
+        let duration = sustained ? 5.0 / 60 : 1.0 / 60
+        let easeIn = sustained && hasWork(at: time)
+        moves.append((offset, time + duration, duration, easeIn))
     }
 
     mutating func step(at time: TimeInterval) -> Step? {
@@ -98,10 +100,11 @@ struct ScrollMotion {
         // older ones. Show some motion even on the first refresh.
         moves.removeAll { time >= $0.end }
         let distance = moves.reduce(0.0) { sum, move in
-            // Begin at speed, then ease to a stop across a late frame.
-            // The short head start avoids a stationary first refresh.
+            // Start the gesture promptly. While the page is moving, ramp in
+            // each new delta so a server frame doesn't cause a speed spike.
             let t = (move.end - time) / (move.duration + 1.0 / 120)
-            return sum + Double(move.pixels) * t * t * (2 - t)
+            let fraction = t * t * (move.easeIn ? 3 - 2 * t : 2 - t)
+            return sum + Double(move.pixels) * fraction
         }
         let remaining = Int(distance.rounded())
         guard remaining != 0 else {
