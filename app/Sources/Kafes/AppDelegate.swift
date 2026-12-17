@@ -4,6 +4,7 @@ import CKafes
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let connectWindow = ConnectWindowController()
     private var session: RemoteSession?
+    private var connected = false
     /// Kafes' own windows: those whose Windows app is unknown, or all of them when Dock
     /// apps are off.
     private var windows: WindowManager?
@@ -59,13 +60,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let batch = ProgramLaunchers.batch(for: urls, session: session == nil ? nil : settings)
-        if session != nil {
+        let batch = ProgramLaunchers.batch(
+            for: urls, session: session == nil ? nil : settings, pending: connectWindow.pendingLauncher
+        )
+        if connected {
             for target in batch.matching { launch(target.program) }
-        } else if let target = batch.matching.first {
+        } else if !batch.matching.isEmpty {
             pendingRetry?.cancel()
             pendingRetry = nil
-            connectWindow.prepareLauncher(target, additional: Array(batch.matching.dropFirst()))
+            connectWindow.prepareLaunchers(batch.matching, connecting: session != nil)
         }
         if !batch.other.isEmpty {
             let alert = NSAlert()
@@ -157,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func endSession() {
+        connected = false
         pendingRetry?.cancel()
         pendingRetry = nil
         clipboardTimer?.invalidate()
@@ -173,11 +177,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func handle(_ event: SessionEvent) {
         switch event {
         case .connected:
+            connected = true
             let additional = settings.map { connectWindow.takeAdditionalPrograms(for: $0) } ?? []
             connectWindow.show(status: "")
             connectWindow.close()
             for program in additional { launch(program) }
         case let .reconnecting(detail):
+            connected = false
             session?.releaseAll()
             NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", host, detail)
         case let .ended(detail):

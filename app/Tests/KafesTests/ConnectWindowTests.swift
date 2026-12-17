@@ -229,17 +229,59 @@ final class ConnectWindowTests: XCTestCase {
         defer { controller.close() }
         let first = ProgramLaunchers.Target(host: "pc", username: "me", domain: "Work", program: "one.exe")
         let second = ProgramLaunchers.Target(host: "pc", username: "me", domain: "Work", program: "two.exe")
-        controller.prepareLauncher(first, additional: [second])
+        controller.prepareLaunchers([first, second])
         var attempts: [ConnectionSettings] = []
         controller.onConnect = { attempts.append($0) }
         controller.connectClicked()
+        func launcherFields(in view: NSView) -> [NSTextField] {
+            if let field = view as? NSTextField,
+               [first.host, first.username, first.domain, first.program].contains(field.stringValue) {
+                return [field]
+            }
+            return view.subviews.flatMap { launcherFields(in: $0) }
+        }
+        let fields = launcherFields(in: try XCTUnwrap(controller.window?.contentView))
+        XCTAssertEqual(fields.count, 4)
+        controller.show(status: "Connecting", busy: true)
+        XCTAssertTrue(fields.allSatisfy { !$0.isEnabled })
         controller.show(status: "Sign-in failed")
+        XCTAssertTrue(fields.allSatisfy(\.isEnabled))
         controller.fill(host: "pc", username: "me", password: "corrected")
         controller.connectClicked()
         XCTAssertEqual(attempts.map(\.program), ["one.exe", "one.exe"])
         let connected = try XCTUnwrap(attempts.last)
         XCTAssertEqual(controller.takeAdditionalPrograms(for: connected), ["two.exe"])
         XCTAssertTrue(controller.takeAdditionalPrograms(for: connected).isEmpty)
+    }
+
+    func testSeparateLauncherEventsKeepTheFirstProgramAndTypedPassword() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "savePassword")
+        let controller = ConnectWindowController(
+            defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound })
+        )
+        defer { controller.close() }
+        let first = ProgramLaunchers.Target(host: "pc", username: "me", domain: "Work", program: "one.exe")
+        let second = ProgramLaunchers.Target(host: "PC", username: "ME", domain: "work", program: "two.exe")
+        let third = ProgramLaunchers.Target(host: "pc", username: "me", domain: "Work", program: "three.exe")
+        controller.prepareLaunchers([first])
+        controller.fill(host: "pc", username: "me", password: "typed")
+        controller.prepareLaunchers([second, third])
+        XCTAssertEqual(controller.pendingLauncher, first)
+        var attempt: ConnectionSettings?
+        controller.onConnect = { attempt = $0 }
+        controller.connectClicked()
+        let settings = try XCTUnwrap(attempt)
+        XCTAssertEqual(settings.program, first.program)
+        XCTAssertEqual(settings.password, "typed")
+        controller.show(status: "Connecting", busy: true)
+        let fourth = ProgramLaunchers.Target(host: "pc", username: "me", domain: "Work", program: "four.exe")
+        controller.prepareLaunchers([fourth], connecting: true)
+        XCTAssertEqual(controller.takeAdditionalPrograms(for: settings), ["two.exe", "three.exe", "four.exe"])
+        XCTAssertNil(controller.pendingLauncher)
+        XCTAssertTrue(controller.takeAdditionalPrograms(for: settings).isEmpty)
     }
 
     func testNonDomainAccountIsNeverMigratedAfterChangingDomain() throws {

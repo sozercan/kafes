@@ -21,6 +21,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private let defaults: UserDefaults
     private let keychain: Keychain.Operations
     private var retryPasswordLookup: String?
+    private(set) var pendingLauncher: ProgramLaunchers.Target?
     private var additionalLaunchers: [ProgramLaunchers.Target] = []
 
     init(defaults: UserDefaults = .standard, keychain: Keychain.Operations = .init()) {
@@ -157,7 +158,23 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         passwordField.stringValue = password
     }
 
-    func prepareLauncher(_ target: ProgramLaunchers.Target, additional: [ProgramLaunchers.Target]) {
+    /// A separate open event can arrive while the user is typing or while
+    /// Windows is signing in. Only the first request may populate the form.
+    func prepareLaunchers(_ targets: [ProgramLaunchers.Target], connecting: Bool = false) {
+        guard let target = targets.first else { return }
+        if pendingLauncher == nil, !connecting {
+            fillLauncher(target)
+            additionalLaunchers = Array(targets.dropFirst())
+        } else {
+            additionalLaunchers.append(contentsOf: targets)
+        }
+        pendingLauncher = pendingLauncher ?? target
+        guard !connecting else { return }
+        show(status: "")
+        showWindow(nil)
+    }
+
+    private func fillLauncher(_ target: ProgramLaunchers.Target) {
         if hostField.stringValue != target.host || usernameField.stringValue != target.username
             || domainField.stringValue != target.domain {
             retryPasswordLookup = nil
@@ -167,16 +184,16 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         usernameField.stringValue = target.username
         domainField.stringValue = target.domain
         programField.stringValue = target.program
-        additionalLaunchers = additional
         loadClipboardMode()
         loadSavedPassword()
-        show(status: "")
-        showWindow(nil)
     }
 
     /// Keep the selection across failed connections and consume it only once.
     func takeAdditionalPrograms(for session: ConnectionSettings) -> [String] {
-        defer { additionalLaunchers = [] }
+        defer {
+            pendingLauncher = nil
+            additionalLaunchers = []
+        }
         return additionalLaunchers.filter { $0.matches(session) }.map(\.program)
     }
 
@@ -188,7 +205,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             passwordField.stringValue = ""
         }
         if field === passwordField { retryPasswordLookup = nil }
-        if field !== passwordField, !additionalLaunchers.isEmpty {
+        if field !== passwordField, connectButton.isEnabled, pendingLauncher != nil {
+            pendingLauncher = nil
             additionalLaunchers = []
             show(status: "")
         }
@@ -270,6 +288,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         statusLabel.stringValue = message
         statusRow?.isHidden = message.isEmpty && !busy
         connectButton.isEnabled = !busy
+        // Editing these fields would cancel launchers attached to the submitted account.
+        for field in [hostField, usernameField, domainField, programField] {
+            field.isEnabled = !busy
+        }
         if busy {
             spinner.startAnimation(nil)
         } else {

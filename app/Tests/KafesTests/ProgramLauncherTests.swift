@@ -104,6 +104,12 @@ final class ProgramLauncherTests: XCTestCase {
         let disconnected = ProgramLaunchers.batch(for: documents, session: nil, defaults: preferences)
         XCTAssertEqual(disconnected.matching.map(\.program), ["one.exe", "three.exe"])
         XCTAssertEqual(disconnected.other.map(\.program), ["two.exe"])
+        // The next event starts with another account, followed by a matching request.
+        let next = ProgramLaunchers.batch(
+            for: Array(documents.suffix(2)), session: nil, pending: disconnected.matching.first, defaults: preferences
+        )
+        XCTAssertEqual(next.matching.map(\.program), ["three.exe"])
+        XCTAssertEqual(next.other.map(\.program), ["two.exe"])
         let connected = ProgramLaunchers.batch(for: documents, session: other, defaults: preferences)
         XCTAssertEqual(connected.matching.map(\.program), ["two.exe"])
         XCTAssertEqual(connected.other.map(\.program), ["one.exe", "three.exe"])

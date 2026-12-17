@@ -73,12 +73,13 @@ struct ProgramLaunchers {
     }
 
     /// Kafes can open one Windows session at a time. Without an active session,
-    /// the first recognized launcher determines which connection to confirm.
+    /// the first recognized launcher across open events determines the account.
     static func batch(
-        for documents: [URL], session: ConnectionSettings?, defaults: UserDefaults = .standard
+        for documents: [URL], session: ConnectionSettings?, pending: Target? = nil,
+        defaults: UserDefaults = .standard
     ) -> (matching: [Target], other: [Target]) {
         let targets = documents.compactMap { target(for: $0, defaults: defaults) }
-        guard let first = targets.first else { return ([], []) }
+        guard let first = pending ?? targets.first else { return ([], []) }
         var matching: [Target] = []
         var other: [Target] = []
         for target in targets {
