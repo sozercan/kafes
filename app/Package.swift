@@ -20,6 +20,12 @@ let package = Package(
                 .linkedFramework("SystemConfiguration"),
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("AppKit"),
+                .linkedFramework("VideoToolbox"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreVideo"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("AudioUnit"),
+                .linkedFramework("AudioToolbox"),
             ]
         ),
         .executableTarget(

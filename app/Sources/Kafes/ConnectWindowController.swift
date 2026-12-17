@@ -10,14 +10,18 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private let domainField = NSTextField()
     private let programField = NSTextField()
     private let savePasswordBox = NSButton(checkboxWithTitle: "Save password in Keychain", target: nil, action: nil)
+    private let clipboardMenu = NSPopUpButton()
+    private let audioBox = NSButton(checkboxWithTitle: "Play Windows audio on this Mac", target: nil, action: nil)
+    private let videoBox = NSButton(checkboxWithTitle: "Use hardware H.264 decoding", target: nil, action: nil)
     private let commandBox = NSButton(checkboxWithTitle: "Send ⌘ as Ctrl", target: nil, action: nil)
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
     private let connectButton = NSButton(title: "Connect", target: nil, action: nil)
     private var statusRow: NSView?
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 440, height: 10),
             styleMask: [.titled, .closable, .miniaturizable],
@@ -38,7 +42,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     private func buildContent() {
-        hostField.placeholderString = "PC name or address, such as my-pc or 192.168.1.20"
+        hostField.placeholderString = "PC name or address, such as my-pc"
         usernameField.placeholderString = "Windows user name or Microsoft account email"
         domainField.placeholderString = "Optional"
         programField.placeholderString = #"Such as notepad.exe or C:\Program Files\App\app.exe"#
@@ -51,6 +55,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             label.alignment = .right
             return label
         }
+        clipboardMenu.addItems(withTitles: ClipboardMode.allCases.map(\.title))
+        clipboardMenu.toolTip = "Choose what can be copied between this Mac and Windows in either direction."
         let grid = NSGridView(views: [
             [label("PC:"), hostField],
             [label("User name:"), usernameField],
@@ -58,7 +64,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             [label("Domain:"), domainField],
             [label("Program:"), programField],
             [NSGridCell.emptyContentView, savePasswordBox],
+            [label("Clipboard:"), clipboardMenu],
             [NSGridCell.emptyContentView, commandBox],
+            [NSGridCell.emptyContentView, audioBox],
+            [NSGridCell.emptyContentView, videoBox],
         ])
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
@@ -106,8 +115,17 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         ])
     }
 
-    private func account(host: String, username: String) -> String {
-        "\(username)@\(host)"
+    private func account(host: String, username: String, domain: String) -> String {
+        let user = domain.isEmpty ? username : "\(domain)\\\(username)"
+        return "\(user)@\(host)"
+    }
+
+    // File sharing is an opt-in for one PC. Don't carry it into a new
+    // connection when a launcher or an edit changes the destination.
+    private func loadClipboardMode() {
+        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mode = ClipboardMode.saved(for: host, defaults: defaults)
+        clipboardMenu.selectItem(at: Int(mode.rawValue))
     }
 
     private func loadSavedSettings() {
@@ -115,22 +133,48 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         usernameField.stringValue = defaults.string(forKey: "username") ?? ""
         domainField.stringValue = defaults.string(forKey: "domain") ?? ""
         programField.stringValue = defaults.string(forKey: "program") ?? "notepad.exe"
+        loadClipboardMode()
+        audioBox.state = defaults.object(forKey: "audio") as? Bool ?? true ? .on : .off
+        videoBox.state = defaults.object(forKey: "video") as? Bool ?? true ? .on : .off
         commandBox.state = defaults.object(forKey: "commandAsControl") as? Bool ?? true ? .on : .off
         savePasswordBox.state = defaults.object(forKey: "savePassword") as? Bool ?? true ? .on : .off
         loadSavedPassword()
     }
 
     private func loadSavedPassword() {
-        guard !hostField.stringValue.isEmpty, !usernameField.stringValue.isEmpty, passwordField.stringValue.isEmpty else {
+        guard savePasswordBox.state == .on, !hostField.stringValue.isEmpty,
+              !usernameField.stringValue.isEmpty, passwordField.stringValue.isEmpty else {
             return
         }
-        let account = account(host: hostField.stringValue, username: usernameField.stringValue)
+        let account = account(host: hostField.stringValue, username: usernameField.stringValue, domain: domainField.stringValue)
         passwordField.stringValue = Keychain.password(account: account) ?? ""
+    }
+
+    func prepareLauncher(host: String, username: String, domain: String, program: String) {
+        if hostField.stringValue != host || usernameField.stringValue != username || domainField.stringValue != domain {
+            passwordField.stringValue = ""
+        }
+        hostField.stringValue = host
+        usernameField.stringValue = username
+        domainField.stringValue = domain
+        programField.stringValue = program
+        loadClipboardMode()
+        loadSavedPassword()
+        show(status: "")
+        showWindow(nil)
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        let field = notification.object as? NSTextField
+        if field === hostField { loadClipboardMode() }
+        if field === hostField || field === usernameField || field === domainField {
+            passwordField.stringValue = ""
+        }
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
         let field = notification.object as? NSTextField
-        if field === hostField || field === usernameField {
+        if field === hostField || field === usernameField || field === domainField {
             loadSavedPassword()
         }
     }
@@ -142,6 +186,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
 
     func fill(host: String, username: String, password: String) {
         hostField.stringValue = host
+        loadClipboardMode()
         usernameField.stringValue = username
         passwordField.stringValue = password
     }
@@ -155,7 +200,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             domain: trimmed(domainField),
             program: trimmed(programField),
             commandAsControl: commandBox.state == .on,
-            insecure: false
+            insecure: false,
+            clipboard: ClipboardMode(rawValue: UInt32(clamping: clipboardMenu.indexOfSelectedItem)) ?? .text,
+            audio: audioBox.state == .on,
+            video: videoBox.state == .on
         )
         guard !settings.host.isEmpty, !settings.username.isEmpty, !settings.program.isEmpty else {
             show(status: "Enter the PC, the user name and a program to start.")
@@ -165,9 +213,12 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         defaults.set(settings.username, forKey: "username")
         defaults.set(settings.domain, forKey: "domain")
         defaults.set(settings.program, forKey: "program")
+        settings.clipboard.save(for: settings.host, defaults: defaults)
+        defaults.set(settings.audio, forKey: "audio")
+        defaults.set(settings.video, forKey: "video")
         defaults.set(settings.commandAsControl, forKey: "commandAsControl")
         defaults.set(savePasswordBox.state == .on, forKey: "savePassword")
-        let account = account(host: settings.host, username: settings.username)
+        let account = account(host: settings.host, username: settings.username, domain: settings.domain)
         if savePasswordBox.state == .on {
             Keychain.save(password: settings.password, account: account)
         } else {

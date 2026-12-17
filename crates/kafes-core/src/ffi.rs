@@ -8,7 +8,9 @@ use std::ffi::CString;
 use ironrdp_rail::pdu::SystemCommand;
 
 use crate::keymap::CommandKey;
-use crate::session::{Cursor, Launch, MoveSize, Session, SessionState, Settings, Sink};
+use crate::session::{
+    ClipboardMode, Cursor, Launch, MoveSize, Session, SessionState, Settings, Sink,
+};
 use crate::trust::ServerTrust;
 use crate::windows::{Icon, Rect, Window};
 
@@ -54,7 +56,10 @@ pub struct KafesConfig {
     scale_percent: u32,
     work_area: KafesRect,
     command_as_control: bool,
-    share_clipboard: bool,
+    clipboard_mode: u32,
+    audio: bool,
+    video: bool,
+    keyboard_layout: u32,
     insecure: bool,
     server_trust: u32,
     server_certificate_sha256: *const c_char,
@@ -111,6 +116,7 @@ pub struct KafesCallbacks {
     window_icon: Option<unsafe extern "C" fn(*mut c_void, u32, bool, u32, u32, *const u8, usize)>,
     active_window: Option<unsafe extern "C" fn(*mut c_void, u32)>,
     z_order: Option<unsafe extern "C" fn(*mut c_void, *const u32, usize)>,
+    text_input_area: Option<unsafe extern "C" fn(*mut c_void, bool, KafesRect)>,
     cursor: Option<unsafe extern "C" fn(*mut c_void, *const KafesCursor)>,
     application_id: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     launch_result: Option<unsafe extern "C" fn(*mut c_void, *const c_char, bool, *const c_char)>,
@@ -219,6 +225,19 @@ impl Sink for KafesCallbacks {
         let Some(callback) = self.z_order else { return };
         // SAFETY: the slice is valid for the call.
         unsafe { callback(self.context, ids.as_ptr(), ids.len()) }
+    }
+
+    fn text_input_area(&mut self, area: Option<Rect>) {
+        if let Some(callback) = self.text_input_area {
+            // SAFETY: passed by value to a live callback.
+            unsafe {
+                callback(
+                    self.context,
+                    area.is_some(),
+                    area.unwrap_or_default().into(),
+                )
+            }
+        }
     }
 
     fn cursor(&mut self, cursor: Cursor<'_>) {
@@ -417,7 +436,14 @@ pub unsafe extern "C" fn kafes_session_new(
             } else {
                 CommandKey::Windows
             },
-            share_clipboard: config.share_clipboard,
+            clipboard: match config.clipboard_mode {
+                1 => ClipboardMode::Text,
+                2 => ClipboardMode::Full,
+                _ => ClipboardMode::Off,
+            },
+            audio: config.audio,
+            video: config.video,
+            keyboard_layout: config.keyboard_layout,
             insecure: config.insecure,
             server_trust,
         }
@@ -618,6 +644,17 @@ pub unsafe extern "C" fn kafes_set_work_area(session: *mut KafesSession, work_ar
     // SAFETY: guaranteed by the caller.
     if let Some(session) = unsafe { live(session) } {
         session.set_work_area(work_area.into());
+    }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_keyboard_layout(session: *mut KafesSession, layout: u32) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(session) = unsafe { live(session) } {
+        session.keyboard_layout(layout);
     }
 }
 

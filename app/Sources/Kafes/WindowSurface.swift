@@ -1,25 +1,32 @@
 import CKafes
 import CoreGraphics
 import Foundation
+import IOSurface
 
-/// The pixels of one remote window: an opaque BGRA bitmap, top row first.
+/// The pixels of one remote window: premultiplied BGRA, top row first.
 final class WindowSurface {
     let width: Int
     let height: Int
     private let context: CGContext
+    let storage: IOSurface?
+    var allocationSize: Int { storage?.allocationSize ?? context.bytesPerRow * height }
 
     init?(width: Int, height: Int) {
         guard width > 0, height > 0, width <= 16384, height <= 16384 else {
             return nil
         }
-        // Little-endian XRGB is B, G, R, X in memory, the order the session delivers.
-        let format = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        // Use the actual IOSurface stride, including any driver padding. Core
+        // Graphics allocates its own bitmap if the driver declines this size.
+        let storage = IOSurface(properties: [
+            .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: UInt32(0x42475241),
+        ])
+        let format = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let context = CGContext(
-            data: nil,
+            data: storage?.baseAddress,
             width: width,
             height: height,
             bitsPerComponent: 8,
-            bytesPerRow: 0,
+            bytesPerRow: storage?.bytesPerRow ?? 0,
             space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: format
         ), context.data != nil else {
@@ -27,6 +34,7 @@ final class WindowSurface {
         }
         self.width = width
         self.height = height
+        self.storage = storage
         self.context = context
     }
 
@@ -43,6 +51,8 @@ final class WindowSurface {
         else {
             return false
         }
+        if let storage, storage.lock(options: [], seed: nil) != 0 { return false }
+        defer { _ = storage?.unlock(options: [], seed: nil) }
         let rowBytes = context.bytesPerRow
         bgra.withUnsafeBytes { source in
             guard let sourceBase = source.baseAddress else { return }
@@ -62,6 +72,8 @@ final class WindowSurface {
         let rows = rows.clamped(to: 0..<height)
         guard let base = context.data, !rows.isEmpty else { return Data() }
         let rowBytes = context.bytesPerRow
+        if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return Data() }
+        defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
         var data = Data(count: rows.count * width * 4)
         data.withUnsafeMutableBytes { target in
             guard let targetBase = target.baseAddress else { return }
@@ -74,7 +86,9 @@ final class WindowSurface {
 
     /// A snapshot of the pixels. Later writes do not change it.
     func makeImage() -> CGImage? {
-        context.makeImage()
+        if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return nil }
+        defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
+        return context.makeImage()
     }
 
     /// The pixel at (`x`, `y`) as `0x00RRGGBB`.
@@ -82,6 +96,8 @@ final class WindowSurface {
         guard (0..<width).contains(x), (0..<height).contains(y), let base = context.data else {
             return nil
         }
+        if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return nil }
+        defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
         return base.load(fromByteOffset: y * context.bytesPerRow + x * 4, as: UInt32.self) & 0x00FF_FFFF
     }
 }

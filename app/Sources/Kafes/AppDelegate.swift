@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var router: DockRouter?
     /// Made when the first Dock app starts.
     private var hub: DockHub?
+    private var launchers: ProgramLaunchers?
     private var clipboardTimer: Timer?
     private var host = ""
     /// The settings of the last connection, to connect again with.
@@ -57,6 +58,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return true
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first, let target = ProgramLaunchers.target(for: url) else { return }
+        guard session != nil else {
+            pendingRetry?.cancel()
+            pendingRetry = nil
+            connectWindow.prepareLauncher(
+                host: target.host, username: target.username, domain: target.domain, program: target.program
+            )
+            return
+        }
+        guard let settings, target.matches(settings) else {
+            let alert = NSAlert()
+            alert.messageText = "Another Windows session is open."
+            alert.informativeText = "Disconnect before opening \(target.program) as \(target.username) on \(target.host)."
+            alert.runModal()
+            return
+        }
+        launch(target.program)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         session?.close()
         hub?.removeSocketFile()
@@ -87,6 +108,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.windows = windows
             host = settings.host
             if UserDefaults.standard.object(forKey: "dockIconPerApp") as? Bool ?? true {
+                if !settings.insecure {
+                    launchers = ProgramLaunchers()
+                    launchers?.requested(settings.program)
+                }
                 router = DockRouter(
                     local: windows,
                     requestApplicationID: { [weak session] id in session?.requestApplicationID(id) },
@@ -96,8 +121,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     }
                 )
             }
-            clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak session] _ in
-                session?.pollClipboard()
+            if settings.clipboard != .off, !settings.insecure {
+                clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak session] _ in
+                    session?.pollClipboard()
+                }
             }
             connectWindow.show(status: "Connecting to \(settings.host)…", busy: true)
         } catch {
@@ -111,9 +138,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         guard let hub else { return nil }
         do {
-            let app = try hub.start(host: host, appID: appID, name: name, geometry: geometry, control: session)
-            app.onFailure = { [weak self, bundleID = app.bundleID] unsent in
-                self?.router?.dockAppFailed(bundleID: bundleID, unsent: unsent)
+            // Two distinct application IDs must never share one running proxy.
+            let launcher = launchers?.bundle(for: appID).flatMap {
+                router?.appBundleIDs.contains($0.bundleID) == true ? nil : $0
+            }
+            let app = try hub.start(
+                host: host, appID: appID, name: name, geometry: geometry, control: session, bundle: launcher
+            )
+            app.onFailure = { [weak self, bundleID = app.bundleID] in
+                self?.router?.dockAppFailed(bundleID: bundleID)
             }
             app.onYielded = { [weak self] bundleID in
                 self?.router?.yielded(to: bundleID)
@@ -132,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         clipboardTimer = nil
         router?.closeAll()
         router = nil
+        launchers = nil
         windows?.closeAll()
         windows = nil
         session?.close()
@@ -144,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             connectWindow.show(status: "")
             connectWindow.close()
         case let .reconnecting(detail):
+            session?.releaseAll()
             NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", host, detail)
         case let .ended(detail):
             let reason = Self.readable(detail)
@@ -159,6 +194,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case let .certificateRefused(sha256):
             certificateRefused(sha256)
         case let .launchResult(program, ok, detail):
+            if let settings {
+                do {
+                    try launchers?.completed(program, ok: ok, settings: settings)
+                } catch {
+                    NSLog("Kafes: could not save a launcher: %@", error.localizedDescription)
+                }
+            }
             if !ok {
                 let alert = NSAlert()
                 alert.messageText = "Windows could not start “\(program)”."
@@ -166,7 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 alert.runModal()
             }
         case .windowUpserted, .windowDeleted, .windowPixels, .activeWindow, .zOrder, .cursor,
-             .applicationID, .windowIcon, .moveSize:
+             .applicationID, .windowIcon, .moveSize, .textInputArea:
             if case let .windowUpserted(info) = event, info.visible != nil {
                 sawWindow = true
             }
@@ -336,7 +378,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let program = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !program.isEmpty {
-            session?.launch(program: program)
+            launch(program)
         }
+    }
+
+    private func launch(_ program: String) {
+        guard session?.launch(program: program) == true else {
+            let alert = NSAlert()
+            alert.messageText = "Could not send the program request."
+            alert.informativeText = "Check that the session is connected and try again."
+            alert.runModal()
+            return
+        }
+        launchers?.requested(program)
     }
 }

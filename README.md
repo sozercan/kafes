@@ -28,7 +28,9 @@ a borderless Mac window that moves, resizes, minimizes and closes like any other
 - **One Dock icon per Windows app.** Notepad, Excel or anything else gets its own icon,
   app menu and place in ⌘-Tab.
 - **Mac shortcuts carry over.** ⌘C, ⌘V, ⌘S and the rest arrive in Windows as Ctrl.
-- **Shared text clipboard.** Copy on one side, paste on the other.
+- **Clipboard controls.** Share text, opt into images and files, or turn sharing off.
+- **Windows audio.** Play remote sound through your Mac. Microphone input stays off.
+- **VideoToolbox.** Decode H.264 on supported Macs when Windows offers it.
 - **Network Level Authentication.** Kafes sends your credentials to the Windows host
   over an encrypted connection instead of typing them into a remote login screen.
   Saving your password in your Mac's Keychain is optional and enabled by default.
@@ -80,6 +82,13 @@ Open Kafes and enter:
 2. Your Windows user name and password.
 3. The program to start, such as `notepad.exe` or a full path.
 
+**Clipboard** starts at **Text only** for each PC. **Text, images and files** lets
+either computer request those items from the other clipboard. Choose **Off** to keep
+both clipboards private. Kafes remembers the setting for that PC, including its port.
+
+Windows audio playback and H.264 decoding start enabled. If video looks wrong, turn
+off H.264 decoding in the connection window and reconnect to use the other RDP codecs.
+
 The first time you connect, Kafes remembers the certificate the PC presents (Windows
 signs its own). If a later connection presents a different one, Kafes stops **before
 sending your password**, shows both fingerprints and asks whether to trust the new one.
@@ -96,10 +105,20 @@ always accepted.
 | ⌥⌘Q | Quits Kafes. The Windows apps keep running on the PC. |
 | ⌘M · ⌘H · ⌘` | Minimize, hide and switch windows, as in any Mac app |
 
-## Dock icons
+Kafes asks Windows to use the corresponding keyboard layout for common Mac input
+sources. Mac input methods compose locally. The candidate window follows the caret
+when Windows reports it.
 
-While a Windows app has windows open, Kafes gives it a small Mac app of its own, named
-after it and showing its icon. These live in
+## Dock icons and Spotlight
+
+With per-app Dock icons enabled, Kafes saves a launcher under
+`~/Applications/Kafes/<PC>/` for each program you request that Windows confirms
+it started. Find it in Spotlight or drag it to the Dock. When you are connected as
+the same user on the same PC, opening the launcher starts the program. Otherwise,
+Kafes fills in the connection window for confirmation or asks you to disconnect
+from a different session first. The launcher contains no password.
+
+Windows apps Kafes cannot match to a launcher get a separate Dock bundle under
 `~/Library/Application Support/Kafes/Apps/<PC>/`.
 
 Quitting one of them (⌘Q, or Quit in the Dock) closes that app's windows on Windows, so it
@@ -116,9 +135,9 @@ defaults write dev.kafes.Kafes dockIconPerApp -bool false
 
 - **One display.** The Windows session uses your main display at the size it had when
   you connected.
-- **No audio, file sharing or drag and drop** yet.
-- **Dock icons are not launchers yet.** Opening one while its Windows app is not running
-  just opens Kafes.
+- **File transfers use the clipboard.** Drive sharing and drag and drop are unavailable.
+- **Server support varies.** Windows policies can disable clipboard transfer or audio.
+  Some Windows app IDs cannot be matched to a pinned launcher.
 - **Keychain prompts after rebuilding.** The app is signed ad hoc, so macOS may ask for
   Keychain access again after each build.
 

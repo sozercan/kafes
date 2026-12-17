@@ -43,8 +43,11 @@ typedef struct {
     KafesRect work_area;
     /* Send the Command keys as Ctrl (true) or as the Windows key (false). */
     bool command_as_control;
-    /* Share the clipboard with the Mac pasteboard. */
-    bool share_clipboard;
+    /* 0 disables redirection, 1 shares Unicode text, 2 also shares images and files. */
+    uint32_t clipboard_mode;
+    bool audio;
+    bool video;
+    uint32_t keyboard_layout;
     /* Connect without Network Level Authentication. Only for the mock host. */
     bool insecure;
     /* The server certificates to accept: a KAFES_TRUST_* value. */
@@ -149,7 +152,7 @@ typedef struct {
     /*
      * New pixels for `region` of a window's content. The content is content_width by
      * content_height and starts at the window frame's top-left corner; `region` is
-     * relative to it. `bgra` holds region.width * region.height BGRA8888 pixels,
+     * relative to it. `bgra` holds region.width * region.height premultiplied BGRA8888 pixels,
      * row-major, top-down.
      */
     void (*window_pixels)(void *context, uint32_t window_id, uint32_t content_width, uint32_t content_height,
@@ -161,6 +164,8 @@ typedef struct {
     void (*active_window)(void *context, uint32_t window_id);
     /* The server's window order, topmost first. */
     void (*z_order)(void *context, const uint32_t *window_ids, size_t count);
+    /* Desktop coordinates of the focused text control or caret. */
+    void (*text_input_area)(void *context, bool valid, KafesRect area);
     void (*cursor)(void *context, const KafesCursor *cursor);
     void (*application_id)(void *context, uint32_t window_id, const char *application_id);
     void (*launch_result)(void *context, const char *program, bool ok, const char *detail);
@@ -241,6 +246,7 @@ void kafes_mouse_wheel(KafesSession *session, bool vertical, int16_t units);
  * keyboard. macOS reports two keys of ISO keyboards the other way round: pass
  * kVK_ANSI_Grave for the key left of 1 and kVK_ISO_Section for the key next to left Shift.
  */
+void kafes_keyboard_layout(KafesSession *session, uint32_t layout);
 void kafes_key(KafesSession *session, uint16_t mac_key_code, bool pressed);
 /* Types UTF-8 text composed on the Mac, such as input method output. */
 void kafes_text(KafesSession *session, const char *utf8);

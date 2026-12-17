@@ -10,6 +10,7 @@ private final class RecordingControl: RemoteControl {
     func mouseMove(x: UInt16, y: UInt16) { calls.append("move \(x),\(y)") }
     func mouseButton(x: UInt16, y: UInt16, button: UInt8, pressed: Bool) { calls.append("button") }
     func mouseWheel(vertical: Bool, units: Int16) { calls.append("wheel") }
+    func keyboardLayout(_ layout: UInt32) { calls.append("layout \(layout)") }
     func key(macKeyCode: UInt16, pressed: Bool) { calls.append("key \(macKeyCode) \(pressed)") }
     func text(_ text: String) { calls.append("text \(text)") }
     func releaseAll() { calls.append("release") }
@@ -51,6 +52,7 @@ final class DockRouterTests: XCTestCase {
     private var yielded: [String] = []
 
     override func setUp() {
+        _ = NSApplication.shared
         control = RecordingControl()
         local = WindowManager(control: control, geometry: geometry)
         router = DockRouter(
@@ -121,6 +123,57 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(links.map(\.name), ["Notepad", "Calculator"])
         XCTAssertEqual(links[1].windowIDs, [4])
         XCTAssertFalse(local.remoteWindows.contains { $0.info.id == 4 })
+    }
+
+    func testLateAppIDReplaysFocusAndLatestPaintWithOwnedDialog() throws {
+        front = "dev.kafes.Kafes"
+        router.handle(window(1))
+        router.handle(window(2, owner: 1))
+        for _ in 0..<50 { router.handle(pixels(1)) }
+        router.handle(.activeWindow(2))
+        router.handle(.zOrder([2, 1]))
+        router.handle(.cursor(.hidden))
+        let area = KafesRect(x: 13, y: 15, width: 2, height: 14)
+        router.handle(.textInputArea(area))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        let link = try XCTUnwrap(links.first)
+        XCTAssertEqual(requested, [1])
+        XCTAssertEqual(link.windowIDs, [1, 2])
+        XCTAssertTrue(link.received.contains(.active(2)))
+        XCTAssertTrue(link.received.contains(.activate))
+        XCTAssertTrue(link.received.contains(.zOrder([2, 1])))
+        XCTAssertTrue(link.received.contains(.hiddenCursor))
+        XCTAssertTrue(link.received.contains(.textInputArea(area)))
+        XCTAssertEqual(link.received.filter { if case .pixels = $0 { return true }; return false }.count, 1)
+    }
+
+    func testOldTimeoutCannotClaimAReusedWindowID() throws {
+        router.resolveTimeout = 0.01
+        router.handle(window(1))
+        router.handle(.activeWindow(1))
+        router.handle(.windowDeleted(1))
+        router.resolveTimeout = 1
+        router.handle(window(1))
+        wait(0.07)
+        router.handle(.applicationID(window: 1, id: "paint"))
+        let link = try XCTUnwrap(links.first)
+        XCTAssertEqual(link.windowIDs, [1])
+        XCTAssertFalse(link.received.contains(.active(1)))
+        XCTAssertTrue(local.remoteWindows.isEmpty)
+    }
+
+    func testRemoteInputAreaPositionsTheIMEInScreenCoordinates() throws {
+        local.handle(window(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        let area = KafesRect(x: 40, y: 50, width: 1, height: 18)
+        local.handle(.textInputArea(area))
+        let range = NSRange(location: 0, length: 0)
+        window.remoteView.setMarkedText("漢", selectedRange: range, replacementRange: range)
+        XCTAssertEqual(window.remoteView.firstRect(forCharacterRange: range, actualRange: nil), geometry.screenRect(for: area))
+        window.remoteView.insertText("漢", replacementRange: range)
+        XCTAssertEqual(control.calls.last, "text 漢")
+        local.handle(.textInputArea(nil))
+        XCTAssertNil(local.textInputFrame)
     }
 
     func testHiddenWindowStartsNoDockAppUntilShown() throws {
@@ -252,19 +305,59 @@ final class DockRouterTests: XCTestCase {
         let paint = try XCTUnwrap(links.first)
         XCTAssertTrue(local.remoteWindows.isEmpty)
 
-        // The app got window 1, but window 2's pixels were still waiting for it.
-        router.dockAppFailed(
-            bundleID: paint.bundleID,
-            unsent: [(.pixels(id: 2, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1)), Data([1, 2, 3, 255]))]
-        )
-        XCTAssertEqual(Set(local.remoteWindows.map(\.info.id)), [1, 2])
-        XCTAssertEqual(local.remoteWindows.first { $0.info.id == 2 }?.hasPixels, true)
-        XCTAssertEqual(local.remoteWindows.first { $0.info.id == 1 }?.hasPixels, false)
-
-        // Later events for those windows stay in Kafes.
+        // Both initial frames were already sent. Only window 2 gets another
+        // dirty rectangle before the proxy fails.
         router.handle(pixels(1))
-        XCTAssertEqual(local.remoteWindows.first { $0.info.id == 1 }?.hasPixels, true)
+        let full = KafesRect(x: 0, y: 0, width: 2, height: 1)
+        let right = KafesRect(x: 1, y: 0, width: 1, height: 1)
+        router.handle(.windowPixels(id: 2, contentWidth: 2, contentHeight: 1, region: full,
+                                    bgra: Data([4, 5, 6, 255, 7, 8, 9, 255])))
+        router.handle(.windowPixels(id: 2, contentWidth: 2, contentHeight: 1, region: right,
+                                    bgra: Data([10, 11, 12, 255])))
+        router.dockAppFailed(bundleID: paint.bundleID)
+        XCTAssertEqual(Set(local.remoteWindows.map(\.info.id)), [1, 2])
+        let first = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 1 }?.remoteView.surface)
+        let second = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 2 }?.remoteView.surface)
+        XCTAssertEqual(first.pixel(x: 0, y: 0), 0x030201)
+        XCTAssertEqual(second.pixel(x: 0, y: 0), 0x060504)
+        XCTAssertEqual(second.pixel(x: 1, y: 0), 0x0C0B0A)
+        XCTAssertTrue(paint.ended)
+        XCTAssertTrue(control.calls.contains("release"))
+
+        router.handle(.windowPixels(id: 2, contentWidth: 2, contentHeight: 1, region: right,
+                                    bgra: Data([7, 8, 9, 255])))
+        XCTAssertEqual(second.pixel(x: 1, y: 0), 0x090807)
         XCTAssertEqual(links.count, 1)
+    }
+
+    func testStalledProxyFallsBackWithAllPixels() throws {
+        let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
+        let host = DockAppHost(bundle: bundle, geometry: geometry, control: control)
+        router = DockRouter(local: local, requestApplicationID: { _ in }, makeApp: { _, _ in host })
+        host.onFailure = { [weak router] in router?.dockAppFailed(bundleID: "test") }
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        router.handle(pixels(1))
+        // No socket attaches. Saturating the actual startup queue must
+        // recover the window even if the server sends no further frames.
+        for _ in 0..<4096 { router.handle(.zOrder([1])) }
+        let restored = try XCTUnwrap(local.remoteWindows.first)
+        XCTAssertEqual(restored.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
+        XCTAssertTrue(router.appBundleIDs.isEmpty)
+    }
+
+    func testRecoveryBudgetTransfersPendingSurfaceAndOwnedDialogToLocal() throws {
+        router.recoveryLimit = 0
+        router.handle(window(1))
+        router.handle(window(2, owner: 1))
+        router.handle(pixels(1))
+        router.handle(pixels(2))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        XCTAssertTrue(try XCTUnwrap(links.first).ended)
+        XCTAssertEqual(Set(local.remoteWindows.map(\.info.id)), [1, 2])
+        for window in local.remoteWindows {
+            XCTAssertEqual(window.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
+        }
     }
 
     func testFirstBigIconBecomesTheDockIcon() throws {
@@ -368,5 +461,62 @@ final class DockAppBundleTests: XCTestCase {
 
         let other = try prepare("PC", "App!Two", "Paint")
         XCTAssertNotEqual(other.bundleID, first.bundleID)
+    }
+}
+
+final class DeliveryTests: XCTestCase {
+    func testCancellationReleasesBlockedProducerBeforeJoining() {
+        let budget = DeliveryBudget(limit: 16384)
+        XCTAssertTrue(budget.reserve(32768))
+        let completed = expectation(description: "producer cancelled")
+        DispatchQueue.global().async {
+            XCTAssertFalse(budget.reserve(1))
+            completed.fulfill()
+        }
+        budget.cancel()
+        wait(for: [completed], timeout: 1)
+    }
+
+    func testSlowDockLaunchMergesOnlySupersededPaints() throws {
+        let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
+        let geometry = DesktopGeometry(screenFrame: .zero, scale: 1)
+        let control = RecordingControl()
+        let host = DockAppHost(bundle: bundle, geometry: geometry, control: control)
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        let kafes = DockChannel<DockRequest>(fd: fds[0])
+        let app = DockChannel<DockCommand>(fd: fds[1])
+        defer {
+            host.end()
+            app.close()
+        }
+        let flushed = expectation(description: "backlog received")
+        var paints: [UInt8] = []
+        app.onMessage = { command, payload in
+            if let byte = payload.first { paints.append(byte) }
+            if command == .standardCursor { flushed.fulfill() }
+        }
+        app.start()
+        kafes.start()
+        for i in 0..<100 {
+            let x: Int32 = i < 50 ? 0 : 1
+            let region = KafesRect(x: x, y: 0, width: 1, height: 1)
+            host.send(.pixels(id: 1, contentWidth: 2, contentHeight: 1, region: region), payload: Data(repeating: UInt8(i), count: 4))
+        }
+        host.send(.standardCursor, payload: Data())
+        host.attach(kafes)
+        wait(for: [flushed], timeout: 2)
+        XCTAssertEqual(paints, [49, 99])
+    }
+
+    func testKeyboardLayoutMappingAndUnknownSource() {
+        XCTAssertEqual(KeyboardLayout.windowsID(for: "com.apple.keylayout.ABC"), 0x0409)
+        XCTAssertEqual(KeyboardLayout.windowsID(for: "com.apple.keylayout.German"), 0x0407)
+        XCTAssertEqual(KeyboardLayout.windowsID(for: "com.apple.keylayout.German-DIN-2137"), 0x0407)
+        XCTAssertEqual(KeyboardLayout.windowsID(for: "com.apple.keylayout.Turkish-Standard"), 0x1041F)
+        XCTAssertEqual(KeyboardLayout.windowsID(for: "com.apple.keylayout.Turkish"), 0x1041F)
+        XCTAssertEqual(KeyboardLayout.windowsID(for: "com.apple.keylayout.Turkish-QWERTY-PC"), 0x041F)
+        XCTAssertEqual(KeyboardLayout.windowsID(for: "com.apple.keylayout.Turkish-QWERTY"), 0x041F)
+        XCTAssertEqual(KeyboardLayout.windowsID(for: "custom.keylayout.ABC"), 0)
     }
 }

@@ -13,12 +13,16 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMainMenu()
+        // Only a proxy launched by the hub has a pending socket handshake. A user
+        // opening this same bundle in Spotlight or the Dock is asking to run it.
+        guard CommandLine.arguments.contains(DockAppBundle.proxyArgument) else {
+            openKafes(quitAfterOpening: true)
+            return
+        }
         guard let path = try? DockAppBundle.socketPath(),
               let key = Bundle.main.bundleIdentifier,
               let channel = DockChannel<DockCommand>.connect(path: path)
         else {
-            // Kafes is not running, as when a pinned Dock icon is clicked: open it instead.
-            openKafes()
             disconnected = true
             NSApp.terminate(nil)
             return
@@ -61,6 +65,16 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
         false
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        // A proxy can outlive its last window during the Dock icon grace period.
+        if let windows, !hasVisibleWindows, windows.remoteWindows.allSatisfy({ $0.info.visible == nil && !$0.isMiniaturized }),
+           Bundle.main.bundleIdentifier?.hasPrefix(DockAppBundle.launcherPrefix) == true {
+            openKafes(quitAfterOpening: false)
+            return false
+        }
+        return true
+    }
+
     private func handle(_ command: DockCommand, payload: Data) {
         switch command {
         case let .setup(name, screenFrame, scale):
@@ -90,9 +104,33 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
         }
     }
 
-    private func openKafes() {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "dev.kafes.Kafes") else { return }
-        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    private func openKafes(quitAfterOpening: Bool) {
+        let workspace = NSWorkspace.shared
+        let mainID = "dev.kafes.Kafes"
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: mainID).first
+        let finish = { (_: NSRunningApplication?, error: Error?) in
+            DispatchQueue.main.async {
+                if let error { NSApp.presentError(error) }
+                if quitAfterOpening { NSApp.terminate(nil) }
+            }
+        }
+        guard let url = running?.bundleURL ?? workspace.urlForApplication(withBundleIdentifier: mainID) else {
+            let alert = NSAlert()
+            alert.messageText = "Open Kafes once to register it on this Mac."
+            alert.runModal()
+            if quitAfterOpening { NSApp.terminate(nil) }
+            return
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.addsToRecentItems = false
+        // This app and Kafes share an executable. Don't reactivate this launcher.
+        configuration.createsNewApplicationInstance = running == nil
+        if Bundle.main.bundleIdentifier?.hasPrefix(DockAppBundle.launcherPrefix) == true {
+            let document = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
+            workspace.open([document], withApplicationAt: url, configuration: configuration, completionHandler: finish)
+        } else {
+            workspace.openApplication(at: url, configuration: configuration, completionHandler: finish)
+        }
     }
 
     // MARK: RemoteControl
@@ -115,6 +153,10 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
 
     func key(macKeyCode: UInt16, pressed: Bool) {
         send(.key(code: macKeyCode, pressed: pressed))
+    }
+
+    func keyboardLayout(_ layout: UInt32) {
+        send(.keyboardLayout(layout))
     }
 
     func text(_ text: String) {

@@ -19,11 +19,17 @@ ironrdp = { workspace = true, features = [
     "cliprdr",
     "rustls",
     "client-clipboard",
+    "client-sound",
 ] }
 ironrdp-rail.workspace = true
+ironrdp-egfx.workspace = true
+ironrdp-client.workspace = true
 ironrdp-cliprdr-native.workspace = true
 anyhow.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[build-dependencies]
+cc = "1"

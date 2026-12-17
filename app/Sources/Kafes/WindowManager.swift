@@ -14,6 +14,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     private var windows: [UInt32: RemoteWindow] = [:]
     /// The window the server last reported, or was last asked to make, active.
     private var serverActive: UInt32?
+    private var stacking: [UInt32] = []
+    private(set) var textInputFrame: CGRect?
     /// Whether the server was told that no window is active, when the app went to the background.
     private var deactivated = false
     private var observers: [NSObjectProtocol] = []
@@ -60,7 +62,16 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         case let .activeWindow(id):
             activeWindowChanged(id)
         case let .zOrder(ids):
+            stacking = ids
             zOrderChanged(ids)
+        case let .textInputArea(area):
+            textInputFrame = area.map { area in
+                var frame = geometry.screenRect(for: area)
+                frame.size.width = max(frame.width, 1)
+                frame.size.height = max(frame.height, 1)
+                return frame
+            }
+            keyWindow?.remoteView.inputAreaChanged()
         case let .cursor(cursor):
             cursorChanged(cursor)
         case let .moveSize(id, request):
@@ -69,6 +80,15 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
              .launchResult, .applicationID, .windowIcon:
             break
         }
+    }
+
+    /// Take ownership of an existing bitmap when a window moves out of a Dock app.
+    func restore(_ info: RemoteWindowInfo, surface: WindowSurface?) {
+        windowUpserted(info)
+        guard let surface, let window = windows[info.id] else { return }
+        window.remoteView.install(surface)
+        window.hasPixels = true
+        if info.visible != nil, !window.isMiniaturized { show(window) }
     }
 
     private func windowUpserted(_ info: RemoteWindowInfo) {
@@ -112,6 +132,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     private func windowDeleted(_ id: UInt32) {
         guard let window = windows.removeValue(forKey: id) else { return }
+        stacking.removeAll { $0 == id }
         if serverActive == id {
             serverActive = nil
         }
@@ -255,6 +276,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             window.close()
         }
         windows.removeAll()
+        stacking = []
+        textInputFrame = nil
         serverActive = nil
     }
 
@@ -266,10 +289,12 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         } else {
             window.orderFront(nil)
         }
+        if !stacking.isEmpty { zOrderChanged(stacking) }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? RemoteWindow else { return }
+        readInputSource()
         if serverActive != window.info.id || deactivated {
             deactivated = false
             serverActive = window.info.id
@@ -329,6 +354,9 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         }
         let type = Unmanaged<CFString>.fromOpaque(property).takeUnretainedValue()
         usesInputMethod = type != kTISTypeKeyboardLayout
+        if let window = keyWindow, windows[window.info.id] === window {
+            control.keyboardLayout(KeyboardLayout.currentWindowsID)
+        }
     }
 
     /// An image from straight-alpha RGBA rows, `scale` pixels per point.

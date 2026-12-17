@@ -259,6 +259,9 @@ impl WindowModel {
     pub fn clear(&mut self) -> Vec<Change> {
         let ids: Vec<u32> = self.windows.keys().copied().collect();
         self.windows.clear();
+        self.cloaked.clear();
+        self.icon_cache.clear();
+        self.icon_cache_bytes = 0;
         ids.into_iter().map(Change::Deleted).collect()
     }
 
@@ -503,6 +506,18 @@ mod tests {
                 height: 600
             }
         );
+    }
+
+    #[test]
+    fn desktop_reset_forgets_cloaked_ids() {
+        let mut model = WindowModel::default();
+        model.apply(vec![state_order(42, true, placed(0, 0, 10, 10))]);
+        model.set_cloaked(42, true);
+        model.apply(vec![
+            WindowingOrder::Desktop(DesktopOrder::NonMonitored),
+            state_order(42, true, placed(0, 0, 10, 10)),
+        ]);
+        assert!(!model.get(42).unwrap().cloaked);
     }
 
     #[test]

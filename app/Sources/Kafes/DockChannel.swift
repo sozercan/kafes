@@ -12,6 +12,7 @@ enum DockCommand: Codable, Equatable {
     case pixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect)
     case active(UInt32?)
     case zOrder([UInt32])
+    case textInputArea(KafesRect?)
     case standardCursor
     case hiddenCursor
     /// Payload: straight-alpha RGBA rows.
@@ -33,6 +34,7 @@ enum DockRequest: Codable, Equatable {
     case mouseMove(x: UInt16, y: UInt16)
     case mouseButton(x: UInt16, y: UInt16, button: UInt8, pressed: Bool)
     case mouseWheel(vertical: Bool, units: Int16)
+    case keyboardLayout(UInt32)
     case key(code: UInt16, pressed: Bool)
     case text(String)
     case releaseAll
@@ -72,6 +74,7 @@ final class DockChannel<Incoming: Decodable> {
     private let fd: Int32
     private let writes = DispatchQueue(label: "dev.kafes.dock.write")
     private let lock = NSLock()
+    private let deliveries = DeliveryBudget()
     private var closed = false
     private var started = false
 
@@ -132,15 +135,26 @@ final class DockChannel<Incoming: Decodable> {
     }
 
     func send<Message: Encodable>(_ message: Message, payload: Data = Data()) {
-        guard let header = try? JSONEncoder().encode(message) else { return }
-        var frame = Data(capacity: 8 + header.count + payload.count)
+        guard let header = try? JSONEncoder().encode(message),
+              header.count <= Self.maxMessage, payload.count <= Self.maxPayload else {
+            shutDown()
+            return
+        }
+        var frame = Data(capacity: 8 + header.count)
         withUnsafeBytes(of: UInt32(header.count).littleEndian) { frame.append(contentsOf: $0) }
         withUnsafeBytes(of: UInt32(payload.count).littleEndian) { frame.append(contentsOf: $0) }
         frame.append(header)
-        frame.append(payload)
         writes.async { [self] in
-            guard !isClosed, !writeAll(frame) else { return }
+            guard !isClosed, !writeAll(frame) || !writeAll(payload) else { return }
             shutDown()
+        }
+    }
+
+    /// Called on the main queue after previously submitted writes finish.
+    func afterWrites(_ completion: @escaping () -> Void) {
+        writes.async { [self] in
+            guard !isClosed else { return }
+            DispatchQueue.main.async(execute: completion)
         }
     }
 
@@ -162,6 +176,7 @@ final class DockChannel<Incoming: Decodable> {
         defer { lock.unlock() }
         guard !closed else { return }
         closed = true
+        deliveries.cancel()
         Darwin.shutdown(fd, SHUT_RDWR)
     }
 
@@ -178,7 +193,12 @@ final class DockChannel<Incoming: Decodable> {
             else {
                 break
             }
-            DispatchQueue.main.async { [weak self] in self?.onMessage?(message, payload) }
+            let bytes = messageLength + payloadLength
+            guard deliveries.reserve(bytes) else { break }
+            DispatchQueue.main.async { [weak self, deliveries] in
+                defer { deliveries.release(bytes) }
+                self?.onMessage?(message, payload)
+            }
         }
         shutDown()
         // Pending writes fail fast on the shut-down socket; then nothing uses it any more.

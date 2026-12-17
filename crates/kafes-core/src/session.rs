@@ -1,26 +1,29 @@
 //! One RemoteApp session: runs the IronRDP client and turns its output into window events.
 
+pub use crate::clipboard::ClipboardMode;
+use crate::input::{Input, InputQueue};
 use core::num::NonZeroU16;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+#[cfg(test)]
 use std::sync::Mutex;
 
 use anyhow::Context as _;
 use ironrdp::client::config::{ClipboardType, Config, ConfigBuilder, Destination};
 use ironrdp::client::output_channel::{OutputEventReceiver, output_channel};
 use ironrdp::client::rail::{RailControlEvent, RailInputEvent};
-use ironrdp::client::rdp::{
-    AutoReconnectDecision, RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent,
-};
-use ironrdp::cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy};
-use ironrdp::input::{Database, MouseButton, MousePosition, Operation, WheelRotations};
-use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp::client::rdp::{AutoReconnectDecision, RdpClient, RdpInputEvent, RdpOutputEvent};
+
+use ironrdp::input::{MouseButton, MousePosition, Operation, WheelRotations};
+use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp::session::GracefulDisconnectReason;
 use ironrdp_cliprdr_native::MacClipboard;
 use ironrdp_rail::pdu::{
     ActivatePdu, ClientStatusPdu, ClientSystemParameter, ExecutePdu, ExecuteResult,
-    GetApplicationIdRequestPdu, LocalMoveSizePdu, MinMaxInfoPdu, Rectangle, SystemCommand,
-    SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
+    GetApplicationIdRequestPdu, LanguageImeInfoPdu, LanguageProfileType, LocalMoveSizePdu,
+    MinMaxInfoPdu, RailGuid, Rectangle, SystemCommand, SystemCommandPdu, SystemParameterRectangle,
+    WindowMovePdu,
 };
 use tracing::{debug, info, warn};
 
@@ -51,7 +54,11 @@ pub struct Settings {
     pub command_key: CommandKey,
     /// Share the clipboard with the Mac pasteboard. The session must then be started on the
     /// main thread, where the pasteboard lives.
-    pub share_clipboard: bool,
+    pub clipboard: ClipboardMode,
+    pub audio: bool,
+    pub video: bool,
+    /// Windows keyboard layout or 0 to keep the server's choice.
+    pub keyboard_layout: u32,
     /// Connect without NLA. Only for the mock host.
     pub insecure: bool,
     /// The server certificates to accept.
@@ -165,12 +172,13 @@ pub trait Sink: Send + 'static {
     fn window_deleted(&mut self, id: u32);
     /// New pixels for `region` of a window's content. `content` is the size of the whole
     /// content, which starts at the window frame's top-left corner; `region` is relative to
-    /// it. `bgra` holds `region.width * region.height` BGRA8888 pixels, row-major.
+    /// it. `bgra` holds premultiplied BGRA8888 pixels, row-major.
     fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]);
     fn window_icon(&mut self, id: u32, big: bool, icon: &Icon);
     fn active_window(&mut self, id: Option<u32>);
     fn z_order(&mut self, ids: &[u32]);
     fn cursor(&mut self, cursor: Cursor<'_>);
+    fn text_input_area(&mut self, _area: Option<Rect>) {}
     fn application_id(&mut self, window_id: u32, application_id: &str);
     fn launch_result(&mut self, program: &str, ok: bool, detail: &str);
     /// The user started moving or resizing a window, which the Mac now does locally.
@@ -182,8 +190,7 @@ pub trait Sink: Send + 'static {
 
 /// The handle the embedding app keeps. Dropping it ends the session.
 pub struct Session {
-    input: RdpInputSender,
-    database: Mutex<Database>,
+    input: Arc<InputQueue>,
     command_key: CommandKey,
     clipboard: Option<MacClipboard>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -206,22 +213,20 @@ impl Session {
         let trust = TrustGuard::new(settings.server_trust.clone());
         let config = build_config(&settings, &trust)?;
 
-        let (output_sender, output_receiver) = output_channel(64);
+        // A single graphics event can contain a full Retina frame. IronRDP
+        // backpressures incremental updates, so keep only a few in flight.
+        let (output_sender, output_receiver) = output_channel(4);
         let client = RdpClient::new(config, output_sender)
             .with_auto_reconnect(MAX_RECONNECT_ATTEMPTS)
             .with_desktop_updates();
         let input = client.input_sender();
 
-        let clipboard = if settings.share_clipboard {
-            MacClipboard::new(ClipboardProxy(input.clone()))
-                .inspect_err(|error| warn!(%error, "Clipboard sharing is off for this session"))
-                .ok()
-        } else {
-            None
-        };
-        let client = match &clipboard {
-            Some(clipboard) => client.with_cliprdr_backend_factory(clipboard.backend_factory()),
-            None => client,
+        let (client, clipboard) = match crate::clipboard::open(settings.clipboard, input.clone()) {
+            Some((clipboard, factory)) => (
+                client.with_cliprdr_backend_factory(factory),
+                Some(clipboard),
+            ),
+            None => (client, None),
         };
 
         if let Some(launch) = launch {
@@ -237,6 +242,8 @@ impl Session {
             .enable_all()
             .build()
             .context("unable to start the session runtime")?;
+        let input = Arc::new(InputQueue::new(input));
+        runtime.spawn(input.clone().run());
         let thread = std::thread::Builder::new()
             .name("kafes-session".to_owned())
             .spawn(move || {
@@ -251,7 +258,7 @@ impl Session {
 
         Ok(Self {
             input,
-            database: Mutex::new(Database::new()),
+
             command_key,
             clipboard,
             thread: Some(thread),
@@ -260,8 +267,9 @@ impl Session {
 
     pub fn launch(&self, launch: &Launch) -> bool {
         self.input
-            .try_send_rail_execute(execute_pdu(launch))
-            .is_ok()
+            .push(Input::Event(RdpInputEvent::RailExecute(execute_pdu(
+                launch,
+            ))))
     }
 
     /// Moves the pointer to a desktop position, in pixels.
@@ -313,22 +321,24 @@ impl Session {
 
     /// Types text that was composed on the Mac, such as input method output.
     pub fn text(&self, text: &str) {
-        for character in text.chars() {
-            self.apply([Operation::UnicodeKeyPressed(character)]);
-            self.apply([Operation::UnicodeKeyReleased(character)]);
+        self.input.text(text);
+    }
+
+    pub fn keyboard_layout(&self, layout: u32) {
+        if layout != 0 {
+            self.rail(RailInputEvent::LanguageImeInfo(LanguageImeInfoPdu {
+                profile_type: LanguageProfileType::KeyboardLayout,
+                language_id: layout as u16,
+                language_profile_clsid: RailGuid::NULL,
+                profile_guid: RailGuid::NULL,
+                keyboard_layout: layout,
+            }));
         }
     }
 
     /// Releases every key and button the server still thinks is held.
     pub fn release_all(&self) {
-        let events = self
-            .database
-            .lock()
-            .expect("input database lock")
-            .release_all();
-        if !events.is_empty() {
-            let _ = self.input.try_send(RdpInputEvent::FastPath(events));
-        }
+        self.input.push(Input::Release);
     }
 
     pub fn activate_window(&self, id: u32, active: bool) {
@@ -377,11 +387,10 @@ impl Session {
 
     /// Tells the server which part of the desktop maximized windows may cover.
     pub fn set_work_area(&self, work_area: Rect) {
-        let _ = self
-            .input
-            .try_send(RdpInputEvent::RailSystemParameters(vec![
+        self.input
+            .push(Input::Event(RdpInputEvent::RailSystemParameters(vec![
                 work_area_parameter(&work_area),
-            ]));
+            ])));
     }
 
     /// Exchanges clipboard changes with the Mac pasteboard. Call on the main thread, a few
@@ -393,43 +402,20 @@ impl Session {
     }
 
     fn rail(&self, event: RailInputEvent) {
-        if self.input.try_send_rail_input(event).is_err() {
-            debug!(
-                ?event,
-                "Dropped a window control: the session input queue is full or closed"
-            );
-        }
+        self.input.push(Input::Event(RdpInputEvent::Rail(event)));
     }
 
     fn apply<const N: usize>(&self, operations: [Operation; N]) {
-        let events = self
-            .database
-            .lock()
-            .expect("input database lock")
-            .apply(operations);
-        if !events.is_empty() {
-            let _ = self.input.try_send(RdpInputEvent::FastPath(events));
-        }
+        self.input.push(Input::Operations(operations.into()));
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.input.request_close();
+        self.input.close();
         if let Some(thread) = self.thread.take() {
             // No event reaches the sink after this returns.
             let _ = thread.join();
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct ClipboardProxy(RdpInputSender);
-
-impl ClipboardMessageProxy for ClipboardProxy {
-    fn send_clipboard_message(&self, message: ClipboardMessage) {
-        if self.0.send_clipboard(message).is_err() {
-            debug!("Dropped a clipboard message: the session is closed");
         }
     }
 }
@@ -516,7 +502,19 @@ fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Confi
         )
         // Windows 11 ends RemoteApp sessions that do not use the graphics pipeline.
         .with_graphics_pipeline(true)
-        .with_clipboard(if settings.share_clipboard {
+        .with_h264_decoder(if settings.video {
+            crate::video::decoder_factory()
+        } else {
+            None
+        })
+        .with_sound(settings.audio)
+        .with_audio_capture(false)
+        .with_keyboard_layout(settings.keyboard_layout)
+        .with_rail_support_level(
+            RailSupportLevel::SUPPORTED | RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED,
+        )
+        .with_text_input(true)
+        .with_clipboard(if settings.clipboard != ClipboardMode::Off {
             ClipboardType::Enable
         } else {
             ClipboardType::Disable
@@ -717,7 +715,7 @@ impl<S: Sink> Router<S> {
         left: u16,
         top: u16,
         right: u16,
-        rgba: &[u8],
+        rgba: &mut [u8],
     ) {
         let Ok(id) = u32::try_from(window_id) else {
             return;
@@ -729,25 +727,32 @@ impl<S: Sink> Router<S> {
         self.painted.remove(&id);
         let width = usize::from(right - left);
         let rows = rgba.len() / (width * 4);
-        self.scratch.clear();
-        self.scratch.reserve(rows * width * 4);
-        for pixel in rgba[..rows * width * 4].chunks_exact(4) {
-            // Window surfaces are treated as opaque until alpha is verified against a real server.
-            self.scratch
-                .extend_from_slice(&[pixel[2], pixel[1], pixel[0], 0xFF]);
-        }
+        // Reuse the owned IronRDP update instead of allocating a second
+        // frame. The callback copies just this dirty rectangle into AppKit.
+        let bgra = &mut rgba[..rows * width * 4];
+        premultiply_bgra(bgra);
         let region = Rect {
             x: i32::from(left),
             y: i32::from(top),
             width: u32::try_from(width).unwrap_or(0),
             height: u32::try_from(rows).unwrap_or(0),
         };
-        self.sink.window_pixels(
-            id,
-            (u32::from(size.0), u32::from(size.1)),
-            region,
-            &self.scratch,
-        );
+        self.sink
+            .window_pixels(id, (u32::from(size.0), u32::from(size.1)), region, bgra);
+    }
+}
+
+/// IronRDP supplies straight RGBA. Core Graphics expects premultiplied BGRA.
+fn premultiply_bgra(rgba: &mut [u8]) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let [r, g, b, a] = *pixel;
+        // Exact rounded division by 255, expressed as shifts so LLVM can
+        // vectorize this loop over the interleaved channels on arm64.
+        let premultiply = |v: u8| {
+            let t = u16::from(v) * u16::from(a) + 128;
+            ((t + (t >> 8)) >> 8) as u8
+        };
+        *pixel = [premultiply(b), premultiply(g), premultiply(r), a];
     }
 }
 
@@ -822,6 +827,16 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                     let _ = response.send(AutoReconnectDecision::Stop);
                     continue;
                 }
+                if attempt == 1 {
+                    local_moves = LocalMoves::default();
+                    let changes = router.model.clear();
+                    router.apply_changes(changes);
+                    router.frame.clear();
+                    router.sink.active_window(None);
+                    router.sink.z_order(&[]);
+                    router.sink.cursor(Cursor::Default);
+                    router.sink.text_input_area(None);
+                }
                 router.sink.state(
                     SessionState::Reconnecting,
                     &format!("attempt {attempt} of {maximum_attempts}"),
@@ -858,14 +873,14 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                 router.apply_changes(changes);
             }
             RdpOutputEvent::WindowSurfaceUpdates(updates) => {
-                for update in updates {
+                for mut update in updates {
                     router.surface_update(
                         update.window_id,
                         (update.width, update.height),
                         update.region.left,
                         update.region.top,
                         update.region.right,
-                        &update.data,
+                        &mut update.data,
                     );
                 }
             }
@@ -878,6 +893,14 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                     height: u32::from(region.bottom - region.top) + 1,
                 };
                 router.desktop_update(&buffer, width, height, region);
+            }
+            RdpOutputEvent::TextInputArea(area) => {
+                router.sink.text_input_area(area.map(|area| Rect {
+                    x: area.x,
+                    y: area.y,
+                    width: area.width,
+                    height: area.height,
+                }))
             }
             RdpOutputEvent::PointerDefault => router.sink.cursor(Cursor::Default),
             RdpOutputEvent::PointerHidden => router.sink.cursor(Cursor::Hidden),
@@ -938,6 +961,49 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn connection_options_select_playback_layout_and_clipboard_channels() {
+        let mut settings = Settings {
+            host: "example.test".into(),
+            username: "user".into(),
+            password: String::new(),
+            domain: None,
+            desktop_width: 1600,
+            desktop_height: 1000,
+            scale_percent: 200,
+            work_area: rect(0, 0, 1600, 1000),
+            command_key: CommandKey::Control,
+            clipboard: ClipboardMode::Text,
+            audio: true,
+            video: false,
+            keyboard_layout: 0x0407,
+            insecure: false,
+            server_trust: ServerTrust::FirstUse,
+        };
+        let trust = TrustGuard::new(ServerTrust::FirstUse);
+        let config = build_config(&settings, &trust).unwrap();
+        assert!(config.channels().sound);
+        assert!(!config.channels().audio_capture);
+        assert!(config.channels().text_input);
+        assert!(matches!(config.channels().clipboard, ClipboardType::Enable));
+        assert_eq!(config.connector().keyboard_layout, 0x0407);
+        assert!(
+            config
+                .connector()
+                .rail_support_level
+                .contains(RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED)
+        );
+        settings.audio = false;
+        settings.clipboard = ClipboardMode::Off;
+        let config = build_config(&settings, &trust).unwrap();
+        assert!(!config.channels().sound);
+        assert!(!config.channels().audio_capture);
+        assert!(matches!(
+            config.channels().clipboard,
+            ClipboardType::Disable
+        ));
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     enum Seen {
@@ -1149,14 +1215,14 @@ mod tests {
         router.apply_changes(changes);
         recorder.take();
 
-        router.surface_update(1, (2, 2), 1, 0, 2, &[10, 20, 30, 0, 40, 50, 60, 0]);
+        router.surface_update(1, (2, 2), 1, 0, 2, &mut [10, 20, 30, 255, 40, 50, 60, 128]);
         assert_eq!(
             recorder.take(),
             [Seen::Pixels {
                 id: 1,
                 content: (2, 2),
                 region: rect(1, 0, 1, 2),
-                bgra: vec![30, 20, 10, 0xFF, 60, 50, 40, 0xFF],
+                bgra: vec![30, 20, 10, 0xFF, 30, 25, 20, 128],
             }]
         );
 
@@ -1165,9 +1231,43 @@ mod tests {
     }
 
     #[test]
+    fn premultiplication_rounds_each_channel_for_every_alpha() {
+        for alpha in 0..=255_u8 {
+            for channel in 0..=255_u8 {
+                let mut pixel = [channel, 255, 0, alpha];
+                premultiply_bgra(&mut pixel);
+                let expected = ((u16::from(channel) * u16::from(alpha) + 127) / 255) as u8;
+                assert_eq!(pixel, [0, alpha, expected, alpha]);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "run with --release --ignored --nocapture to measure the EGFX conversion alone"]
+    fn measure_surface_conversion() {
+        use std::{hint::black_box, time::Instant};
+
+        for (width, height) in [(1600, 1000), (2880, 1800), (3840, 2160)] {
+            let mut rgba = [12_u8, 24, 36, 255].repeat(width * height);
+            let mut samples = Vec::new();
+            for _ in 0..31 {
+                let start = Instant::now();
+                premultiply_bgra(black_box(&mut rgba));
+                samples.push(start.elapsed());
+            }
+            samples.sort();
+            eprintln!(
+                "{width}x{height} RGBA to premultiplied BGRA, median {:?}",
+                samples[15]
+            );
+            assert_eq!(rgba[..4], [36, 24, 12, 255]);
+        }
+    }
+
+    #[test]
     fn surface_update_for_unknown_window_is_dropped() {
         let (mut router, recorder) = router();
-        router.surface_update(9, (1, 1), 0, 0, 1, &[1, 2, 3, 4]);
+        router.surface_update(9, (1, 1), 0, 0, 1, &mut [1, 2, 3, 4]);
         assert!(recorder.take().is_empty());
     }
 

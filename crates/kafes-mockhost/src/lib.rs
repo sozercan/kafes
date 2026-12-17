@@ -5,6 +5,8 @@
 //! red box, recolored with a click, and counts key presses. A right click opens a small
 //! owned popup, like a context menu. Nothing here is secure: it accepts any login.
 
+mod graphics;
+
 use core::num::{NonZeroU16, NonZeroUsize};
 use std::sync::{Arc, Mutex};
 
@@ -24,15 +26,17 @@ use ironrdp_rail::pdu::{
     SystemCommand,
 };
 use ironrdp_server::{
-    BitmapUpdate, DesktopSize, DisplayContext, DisplayUpdate, KeyboardEvent, MouseButton,
-    MouseEvent, PixelFormat, RdpServer, RdpServerDisplay, RdpServerDisplayUpdates,
-    RdpServerInputHandler, ServerEvent, ServerResult, StaticChannelFactory, WindowingOrders,
+    BitmapUpdate, ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext, DisplayUpdate,
+    KeyboardEvent, MouseButton, MouseEvent, PixelFormat, RdpServer, RdpServerDisplay,
+    RdpServerDisplayUpdates, RdpServerInputHandler, ServerEvent, ServerResult,
+    StaticChannelFactory, WindowingOrders,
 };
 use ironrdp_svc::{SvcMessage, SvcProcessor, SvcServerProcessor};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tracing::{debug, info};
 
 const TITLE_BAR_HEIGHT: i32 = 28;
+const MAX_DIMENSION: u16 = 8192;
 const CLOSE_BOX_SIZE: i32 = 28;
 const POPUP_SIZE: (u32, u32) = (180, 120);
 const MIN_SIZE: (u32, u32) = (200, 120);
@@ -112,6 +116,8 @@ struct Desk {
     /// The window being dragged and where the pointer grabbed it.
     drag: Option<(u32, i32, i32)>,
     display: Option<mpsc::UnboundedSender<DisplayUpdate>>,
+    graphics: Arc<Notify>,
+    announced: bool,
     events: mpsc::UnboundedSender<ServerEvent>,
 }
 
@@ -124,9 +130,11 @@ impl Desk {
         let (request, completion) = WindowingOrders::new(orders);
         let _ = self.events.send(ServerEvent::WindowingOrders(request));
         // The server cancels a batch whose completion receiver is gone, so keep it until
-        // the batch is written. A failed write ends the connection anyway.
+        // the batch is written. Encoding failures leave the session open.
         tokio::spawn(async move {
-            let _ = completion.await;
+            if let Ok(Err(error)) = completion.await {
+                tracing::warn!(?error, "Failed to send window orders");
+            }
         });
     }
 
@@ -344,7 +352,10 @@ impl Desk {
         let before = window.rect();
         (window.x, window.y) = (x, y);
         // Like Windows, the host has the last word on the size.
-        (window.width, window.height) = (width.max(MIN_SIZE.0), height.max(MIN_SIZE.1));
+        (window.width, window.height) = (
+            width.clamp(MIN_SIZE.0, MAX_DIMENSION.into()),
+            height.clamp(MIN_SIZE.1, MAX_DIMENSION.into()),
+        );
         let window = window.clone();
         self.send_orders(vec![self.state_order(&window, false)]);
         self.repaint(before);
@@ -430,6 +441,7 @@ impl Desk {
     /// Draws the desktop and sends the part inside `dirty`.
     fn repaint(&self, (x, y, width, height): (i32, i32, u32, u32)) {
         let Some(display) = &self.display else {
+            self.graphics.notify_one();
             return;
         };
         let (desk_width, desk_height) = (i32::from(self.size.0), i32::from(self.size.1));
@@ -472,15 +484,24 @@ impl Desk {
         else {
             return BACKGROUND;
         };
-        let (local_x, local_y) = (x - window.x, y - window.y);
+        window.pixel(x - window.x, y - window.y, self.active == Some(window.id))
+    }
+}
+
+impl MockWindow {
+    fn columns(&self) -> u32 {
+        (self.width.saturating_sub(24) / 16).max(1)
+    }
+
+    fn pixel(&self, local_x: i32, local_y: i32, active: bool) -> u32 {
         let on_edge = local_x == 0
             || local_y == 0
-            || local_x == window.width as i32 - 1
-            || local_y == window.height as i32 - 1;
+            || local_x == self.width as i32 - 1
+            || local_y == self.height as i32 - 1;
         if on_edge {
             return 0x0040_4040;
         }
-        if window.is_popup() {
+        if self.is_popup() {
             // Three "menu items".
             return if local_y % 40 == 39 {
                 0x00C8_C8C8
@@ -489,10 +510,10 @@ impl Desk {
             };
         }
         if local_y < TITLE_BAR_HEIGHT {
-            if window.width as i32 - CLOSE_BOX_SIZE <= local_x {
+            if self.width as i32 - CLOSE_BOX_SIZE <= local_x {
                 return CLOSE_BOX;
             }
-            return if self.active == Some(window.id) {
+            return if active {
                 ACTIVE_TITLE_BAR
             } else {
                 0x008A_8F98
@@ -500,16 +521,16 @@ impl Desk {
         }
         // One dark square per key press, wrapping at the window edge.
         let (cell_x, cell_y) = ((local_x - 12) / 16, (local_y - TITLE_BAR_HEIGHT - 12) / 16);
-        let columns = ((window.width as i32 - 24) / 16).max(1);
+        let columns = self.columns() as i32;
         let in_square = local_x >= 12
             && local_y >= TITLE_BAR_HEIGHT + 12
             && cell_x < columns
             && (local_x - 12) % 16 < 12
             && (local_y - TITLE_BAR_HEIGHT - 12) % 16 < 12;
-        if in_square && ((cell_y * columns + cell_x) as u32) < window.key_presses {
+        if in_square && ((cell_y * columns + cell_x) as u32) < self.key_presses {
             return KEY_SQUARE;
         }
-        BODY_COLORS[window.color]
+        BODY_COLORS[self.color]
     }
 }
 
@@ -550,6 +571,23 @@ impl RdpServerInputHandler for Input {
 
 struct Display(SharedDesk);
 
+impl ConnectionHandler for Display {
+    fn on_connection_info(&mut self, info: &ConnectionInfo) {
+        let mut desk = self.0.lock().expect("desk lock");
+        debug!(
+            reconnect = info.auto_reconnect,
+            windows = desk.windows.len(),
+            "Mock connection"
+        );
+        if !info.auto_reconnect {
+            desk.windows.clear();
+            desk.active = None;
+        }
+        desk.drag = None;
+        desk.announced = false;
+    }
+}
+
 #[async_trait::async_trait]
 impl RdpServerDisplay for Display {
     async fn size(&mut self) -> DesktopSize {
@@ -564,14 +602,18 @@ impl RdpServerDisplay for Display {
 
     async fn updates(
         &mut self,
-        _: DisplayContext,
+        context: DisplayContext,
     ) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
-        // A new connection starts with an empty desktop.
-        let (sender, receiver) = mpsc::unbounded_channel();
         let mut desk = self.0.lock().expect("desk lock");
-        desk.windows.clear();
-        desk.active = None;
-        desk.drag = None;
+        if let Some(handle) = context.gfx_handle {
+            desk.display = None;
+            return Ok(Box::new(graphics::Updates::new(
+                self.0.clone(),
+                desk.graphics.clone(),
+                handle,
+            )));
+        }
+        let (sender, receiver) = mpsc::unbounded_channel();
         desk.display = Some(sender);
         Ok(Box::new(Updates(receiver)))
     }
@@ -614,16 +656,33 @@ impl SvcProcessor for RailChannel {
         match pdu {
             RailPdu::Handshake(_) => {
                 // Like Windows: announce the monitored desktop, then that its window list is complete.
-                let desktop = |arc_began, arc_completed| {
+                let desktop = |begin: bool| {
                     WindowingOrder::Desktop(DesktopOrder::ActivelyMonitored(MonitoredDesktop {
-                        hooked: true,
-                        arc_began,
-                        arc_completed,
+                        // The completion order must carry only ARC_COMPLETED.
+                        hooked: begin,
+                        arc_began: begin,
+                        arc_completed: !begin,
                         active_window_id: None,
                         z_order: None,
                     }))
                 };
-                desk.send_orders(vec![desktop(true, false), desktop(false, true)]);
+                debug!(windows = desk.windows.len(), "Announcing mock desktop");
+                // A verified reconnect gets the same windows, without re-executing the app.
+                let mut orders = vec![desktop(true)];
+                orders.extend(
+                    desk.windows
+                        .iter()
+                        .map(|window| desk.state_order(window, true)),
+                );
+                if !desk.windows.is_empty() {
+                    orders.push(desk.stacking_order());
+                }
+                orders.push(desktop(false));
+                desk.send_orders(orders);
+                desk.announced = true;
+                for window in &desk.windows {
+                    desk.repaint(window.rect());
+                }
             }
             RailPdu::Execute(execute) => {
                 info!(program = %execute.executable, arguments = %execute.arguments, "Launch requested");
@@ -701,15 +760,28 @@ fn tls_acceptor() -> anyhow::Result<tokio_rustls::TlsAcceptor> {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         certified.signing_key.serialize_der(),
     ));
-    let config = tokio_rustls::rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![certified.cert.der().clone()], key)
-        .context("TLS configuration")?;
+    let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(vec![certified.cert.der().clone()], key)
+    .context("TLS configuration")?;
     Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
 }
 
 /// Builds the mock host listening on `127.0.0.1:port`; port 0 picks a free one.
 pub fn build(port: u16) -> anyhow::Result<RdpServer> {
+    build_server(port, false)
+}
+
+/// Offers the graphics pipeline, with one alpha-capable surface per RemoteApp window.
+pub fn build_with_graphics(port: u16) -> anyhow::Result<RdpServer> {
+    build_server(port, true)
+}
+
+fn build_server(port: u16, graphics: bool) -> anyhow::Result<RdpServer> {
+    let wake = Arc::new(Notify::new());
     // The desk needs the server's event sender, which exists only once the server is built.
     let (placeholder, _) = mpsc::unbounded_channel();
     let desk: SharedDesk = Arc::new(Mutex::new(Desk {
@@ -719,6 +791,8 @@ pub fn build(port: u16) -> anyhow::Result<RdpServer> {
         active: None,
         drag: None,
         display: None,
+        graphics: wake.clone(),
+        announced: false,
         events: placeholder,
     }));
 
@@ -727,6 +801,12 @@ pub fn build(port: u16) -> anyhow::Result<RdpServer> {
         .with_tls(tls_acceptor()?)
         .with_input_handler(Input(Arc::clone(&desk)))
         .with_display_handler(Display(Arc::clone(&desk)))
+        .with_connection_handler(Some(Box::new(Display(Arc::clone(&desk)))))
+        .with_gfx_factory(if graphics {
+            Some(Box::new(graphics::Factory(wake)))
+        } else {
+            None
+        })
         .with_remote_app(Some(RemoteAppCapabilities {
             rail: Rail {
                 support_level: RailSupportLevel::SUPPORTED,
@@ -739,8 +819,8 @@ pub fn build(port: u16) -> anyhow::Result<RdpServer> {
         }))
         .with_static_channel_factory(Box::new(RailFactory(Arc::clone(&desk))))
         .with_honor_client_desktop_size(Some(DesktopSize {
-            width: 8192,
-            height: 8192,
+            width: MAX_DIMENSION,
+            height: MAX_DIMENSION,
         }))
         .build();
     desk.lock().expect("desk lock").events = server.event_sender().clone();

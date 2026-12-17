@@ -59,6 +59,20 @@ final class DesktopGeometryTests: XCTestCase {
 }
 
 final class WindowSurfaceTests: XCTestCase {
+    func testIOSurfacePreservesPremultipliedAlphaAndSnapshot() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 2, height: 1))
+        XCTAssertNotNil(surface.storage)
+        let region = KafesRect(x: 0, y: 0, width: 2, height: 1)
+        let bytes = Data([0, 64, 128, 128, 0, 0, 0, 0])
+        XCTAssertTrue(surface.write(region: region, bgra: bytes))
+        let image = try XCTUnwrap(surface.makeImage())
+        XCTAssertEqual(image.alphaInfo, .premultipliedFirst)
+        XCTAssertTrue(surface.write(region: region, bgra: Data(repeating: 255, count: 8)))
+        let snapshot = try XCTUnwrap(image.dataProvider?.data) as Data
+        XCTAssertEqual(snapshot.prefix(8), bytes)
+        XCTAssertEqual(surface.bgra(rows: 0..<1), Data(repeating: 255, count: 8))
+    }
+
     func testRegionIsWrittenAtItsOffset() throws {
         let surface = try XCTUnwrap(WindowSurface(width: 4, height: 3))
         let bgra = Data([0x33, 0x22, 0x11, 0xFF, 0x66, 0x55, 0x44, 0xFF])

@@ -1,6 +1,27 @@
 import CKafes
 import Foundation
 
+enum ClipboardMode: UInt32, CaseIterable {
+    case off, text, full
+
+    static func saved(for host: String, defaults: UserDefaults) -> ClipboardMode {
+        guard let stored = defaults.object(forKey: "clipboardMode." + host.lowercased()) as? UInt32 else { return .text }
+        return ClipboardMode(rawValue: stored) ?? .text
+    }
+
+    func save(for host: String, defaults: UserDefaults) {
+        defaults.set(Int(rawValue), forKey: "clipboardMode." + host.lowercased())
+    }
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .text: return "Text only"
+        case .full: return "Text, images and files"
+        }
+    }
+}
+
 struct ConnectionSettings {
     var host: String
     var username: String
@@ -12,6 +33,9 @@ struct ConnectionSettings {
     var insecure: Bool
     /// The server certificates to accept.
     var serverTrust: ServerTrust = .firstUse
+    var clipboard: ClipboardMode = .text
+    var audio = true
+    var video = true
 }
 
 struct RemoteWindowInfo: Codable {
@@ -69,6 +93,7 @@ enum SessionEvent {
     case activeWindow(UInt32?)
     case zOrder([UInt32])
     case cursor(RemoteCursor)
+    case textInputArea(KafesRect?)
     case launchResult(program: String, ok: Bool, detail: String)
     /// The application that owns a window, in answer to `requestApplicationID`.
     case applicationID(window: UInt32, id: String)
@@ -86,6 +111,7 @@ protocol RemoteControl: AnyObject {
     func mouseButton(x: UInt16, y: UInt16, button: UInt8, pressed: Bool)
     func mouseWheel(vertical: Bool, units: Int16)
     func key(macKeyCode: UInt16, pressed: Bool)
+    func keyboardLayout(_ layout: UInt32)
     func text(_ text: String)
     func releaseAll()
     func activateWindow(_ id: UInt32, active: Bool)
@@ -127,8 +153,22 @@ final class RemoteSession: RemoteControl {
         /// Read and written on the main thread only.
         var handler: ((SessionEvent) -> Void)?
 
+        let budget = DeliveryBudget()
+
         func post(_ event: SessionEvent) {
-            DispatchQueue.main.async { self.handler?(event) }
+            let bytes: Int
+            switch event {
+            case let .windowPixels(_, _, _, _, data), let .windowIcon(_, _, _, _, data),
+                 let .cursor(.bitmap(_, _, _, _, data)):
+                bytes = data.count
+            default:
+                bytes = 0
+            }
+            guard budget.reserve(bytes) else { return }
+            DispatchQueue.main.async {
+                defer { self.budget.release(bytes) }
+                self.handler?(event)
+            }
         }
     }
 
@@ -189,6 +229,9 @@ final class RemoteSession: RemoteControl {
         callbacks.z_order = { context, ids, count in
             let ids = ids.map { Array(UnsafeBufferPointer(start: $0, count: count)) } ?? []
             RemoteSession.relay(context).post(.zOrder(ids))
+        }
+        callbacks.text_input_area = { context, valid, area in
+            RemoteSession.relay(context).post(.textInputArea(valid ? area : nil))
         }
         callbacks.cursor = { context, cursor in
             guard let cursor = cursor?.pointee else { return }
@@ -265,7 +308,10 @@ final class RemoteSession: RemoteControl {
                                     scale_percent: geometry.scalePercent,
                                     work_area: workArea,
                                     command_as_control: settings.commandAsControl,
-                                    share_clipboard: true,
+                                    clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
+                                    audio: settings.audio && !settings.insecure,
+                                    video: settings.video,
+                                    keyboard_layout: KeyboardLayout.currentWindowsID,
                                     insecure: settings.insecure,
                                     server_trust: settings.serverTrust.kind,
                                     server_certificate_sha256: sha256
@@ -302,6 +348,8 @@ final class RemoteSession: RemoteControl {
     /// Ends the session. No event is delivered afterwards.
     func close() {
         relay.handler = nil
+        // Wake a producer waiting for AppKit before joining its thread.
+        relay.budget.cancel()
         if let handle {
             self.handle = nil
             kafes_session_free(handle)
@@ -335,6 +383,10 @@ final class RemoteSession: RemoteControl {
 
     func key(macKeyCode: UInt16, pressed: Bool) {
         kafes_key(handle, macKeyCode, pressed)
+    }
+
+    func keyboardLayout(_ layout: UInt32) {
+        kafes_keyboard_layout(handle, layout)
     }
 
     func text(_ text: String) {

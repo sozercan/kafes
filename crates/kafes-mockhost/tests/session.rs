@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use ironrdp_server::{RdpServerHandle, ServerAutoReconnect};
 use kafes_core::keymap::CommandKey;
 use kafes_core::session::{Cursor, Launch, MoveSize, Session, SessionState, Settings, Sink};
 use kafes_core::trust::ServerTrust;
@@ -78,6 +79,8 @@ struct Screen {
     windows: BTreeMap<u32, (Window, Option<Rect>)>,
     canvases: BTreeMap<u32, Canvas>,
     connected: bool,
+    reconnects: usize,
+    graphics: bool,
     launched: Vec<(String, bool)>,
     active: Option<u32>,
     application_ids: BTreeMap<u32, String>,
@@ -86,7 +89,8 @@ struct Screen {
 #[derive(Default)]
 struct Canvas {
     size: (u32, u32),
-    /// `0x00RRGGBB` per pixel; `None` where nothing was painted yet.
+    last_region: Option<Rect>,
+    /// Premultiplied `0xAARRGGBB` per pixel; `None` where nothing was painted yet.
     pixels: Vec<Option<u32>>,
 }
 
@@ -96,13 +100,13 @@ impl Canvas {
             self.size = content;
             self.pixels = vec![None; (content.0 * content.1) as usize];
         }
+        self.last_region = Some(region);
         assert_eq!(bgra.len(), (region.width * region.height * 4) as usize);
         for (index, pixel) in bgra.chunks_exact(4).enumerate() {
             let x = region.x as u32 + index as u32 % region.width;
             let y = region.y as u32 + index as u32 / region.width;
-            assert_eq!(pixel[3], 0xFF, "window pixels are opaque");
             self.pixels[(y * content.0 + x) as usize] =
-                Some(u32::from(pixel[2]) << 16 | u32::from(pixel[1]) << 8 | u32::from(pixel[0]));
+                Some(u32::from_le_bytes(pixel.try_into().unwrap()));
         }
     }
 
@@ -118,6 +122,13 @@ impl Screen {
     fn apply(&mut self, event: Event) {
         match event {
             Event::State(SessionState::Connected, _) => self.connected = true,
+            Event::State(SessionState::Reconnecting, _) => {
+                assert!(self.windows.is_empty(), "stale windows during reconnect");
+                assert!(self.canvases.is_empty(), "stale surfaces during reconnect");
+                assert_eq!(self.active, None);
+                self.connected = false;
+                self.reconnects += 1;
+            }
             Event::State(state, message) => panic!("unexpected session state {state:?}: {message}"),
             Event::Trusted(_) => {}
             Event::Upserted(window, visible) => {
@@ -132,11 +143,18 @@ impl Screen {
                 content,
                 region,
                 bgra,
-            } => self
-                .canvases
-                .entry(id)
-                .or_default()
-                .paint(content, region, &bgra),
+            } => {
+                if !self.graphics {
+                    assert!(
+                        bgra.chunks_exact(4).all(|pixel| pixel[3] == 255),
+                        "bitmap pixels are opaque"
+                    );
+                }
+                self.canvases
+                    .entry(id)
+                    .or_default()
+                    .paint(content, region, &bgra);
+            }
             Event::Active(id) => self.active = id,
             Event::ApplicationId(id, application_id) => {
                 self.application_ids.insert(id, application_id);
@@ -186,28 +204,60 @@ fn wait_until(
     }
 }
 
-fn start_mock_host() -> u16 {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+struct MockHost {
+    port: u16,
+    handle: RdpServerHandle,
+}
+
+impl Drop for MockHost {
+    fn drop(&mut self) {
+        let _ = self.handle.shutdown("test finished");
+    }
+}
+
+fn start_mock_host(graphics: bool) -> MockHost {
+    // `KAFES_LOG=debug cargo test -- --nocapture` shows both sides of the connection.
+    if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_env("KAFES_LOG") {
+        use tracing_subscriber::prelude::*;
+        let _ = tracing_subscriber::registry()
+            .with(filter)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_test_writer()
+                    .compact(),
+            )
+            .try_init();
+    }
+    let (ready, running) = channel();
     std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         runtime.block_on(async {
-            let mut server = kafes_mockhost::build(port).unwrap();
-            server.run().await.unwrap();
+            let mut server = if graphics {
+                kafes_mockhost::build_with_graphics(0)
+            } else {
+                kafes_mockhost::build(0)
+            }
+            .unwrap();
+            // IronRDP generates fresh random bits at logon.
+            server.set_auto_reconnect_cookie(Some(ServerAutoReconnect {
+                logon_id: 1,
+                random_bits: [0; 16],
+            }));
+            let handle = server.handle().clone();
+            // Query the bound socket, avoiding a probe connection or a race for a free port.
+            let (result, ()) = tokio::join!(server.run(), async {
+                let port = handle.local_addr().await.unwrap().unwrap().port();
+                ready.send(MockHost { port, handle }).unwrap();
+            });
+            result.unwrap();
         });
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < deadline, "the mock host did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    port
+    running
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the mock host did not start")
 }
 
 fn settings(port: u16, server_trust: ServerTrust) -> Settings {
@@ -227,7 +277,10 @@ fn settings(port: u16, server_trust: ServerTrust) -> Settings {
         },
         command_key: CommandKey::Control,
         // The pasteboard needs the main thread, which a test does not run on.
-        share_clipboard: false,
+        clipboard: kafes_core::session::ClipboardMode::Off,
+        audio: false,
+        video: false,
+        keyboard_layout: 0,
         insecure: true,
         server_trust,
     }
@@ -254,7 +307,8 @@ fn connect_with(
 
 #[test]
 fn server_certificate_is_trusted_on_first_use_and_then_only_that_one() {
-    let port = start_mock_host();
+    let host = start_mock_host(false);
+    let port = host.port;
 
     // The mock host's self-signed certificate is accepted the first time and reported.
     let (trusted, state, _) = connect_with(port, ServerTrust::FirstUse);
@@ -288,19 +342,8 @@ fn point(value: i32) -> u16 {
 
 #[test]
 fn window_lifecycle_against_the_mock_host() {
-    // `KAFES_LOG=debug cargo test -- --nocapture` shows both sides of the connection.
-    if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_env("KAFES_LOG") {
-        use tracing_subscriber::prelude::*;
-        let _ = tracing_subscriber::registry()
-            .with(filter)
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .with_test_writer()
-                    .compact(),
-            )
-            .try_init();
-    }
-    let port = start_mock_host();
+    let host = start_mock_host(false);
+    let port = host.port;
     let (sender, events) = channel();
     let session = Session::start(
         settings(port, ServerTrust::FirstUse),
@@ -467,16 +510,20 @@ fn window_lifecycle_against_the_mock_host() {
     drop(session);
 }
 
-#[test]
-fn closing_a_window_in_the_background_activates_it_first() {
-    let port = start_mock_host();
-    let (sender, events) = channel();
-    let launch = |program: &str| Launch {
+fn launch(program: &str) -> Launch {
+    Launch {
         program: program.to_owned(),
         arguments: String::new(),
         working_directory: String::new(),
         is_app_user_model_id: false,
-    };
+    }
+}
+
+#[test]
+fn closing_a_window_in_the_background_activates_it_first() {
+    let host = start_mock_host(false);
+    let port = host.port;
+    let (sender, events) = channel();
     let session = Session::start(
         settings(port, ServerTrust::FirstUse),
         Some(launch("first.exe")),
@@ -515,4 +562,129 @@ fn closing_a_window_in_the_background_activates_it_first() {
     }
     assert!(activated, "the window was activated before it closed");
     drop(session);
+}
+
+#[test]
+fn graphics_surfaces_preserve_alpha_and_partial_updates_across_a_reset() {
+    let host = start_mock_host(true);
+    let (sender, events) = channel();
+    let session = Session::start(
+        settings(host.port, ServerTrust::FirstUse),
+        Some(launch("first.exe")),
+        ChannelSink(sender),
+    )
+    .unwrap();
+    let mut screen = Screen {
+        graphics: true,
+        ..Screen::default()
+    };
+    // A 50% opaque border of RGB (64,64,64) becomes (32,32,32) after premultiplication.
+    let border = Some(0x8020_2020);
+    wait_until(&events, &mut screen, "per-window alpha", |screen| {
+        screen
+            .active
+            .is_some_and(|id| screen.pixel(id, 0, 0) == border)
+    });
+    let first = screen.active.unwrap();
+    assert_eq!(
+        screen.pixel(first, 10, 10),
+        Some(0xFF00_0000 | layout::ACTIVE_TITLE_BAR)
+    );
+
+    session.key(0x00, true);
+    session.key(0x00, false);
+    wait_until(
+        &events,
+        &mut screen,
+        "the partial square update",
+        |screen| screen.pixel(first, 14, 42) == Some(0xFF00_0000 | layout::KEY_SQUARE),
+    );
+    assert_eq!(
+        screen.canvases[&first].last_region,
+        Some(Rect {
+            x: 12,
+            y: 40,
+            width: 12,
+            height: 12
+        })
+    );
+    assert_eq!(screen.pixel(first, 0, 0), border);
+
+    // Overlapping windows must have distinct content, even at the same desktop point.
+    assert!(session.launch(&launch("second.exe")));
+    wait_until(&events, &mut screen, "second surface", |screen| {
+        screen
+            .active
+            .is_some_and(|id| id != first && screen.pixel(id, 0, 0) == border)
+    });
+    let second = screen.active.unwrap();
+    assert_ne!(screen.pixel(first, 50, 50), screen.pixel(second, 10, 10));
+    // A resize triggers ResetGraphics. Discard the old second canvas so only new
+    // updates can prove that the host recreated both mappings.
+    screen.canvases.remove(&second);
+    let resized = Rect {
+        x: 130,
+        y: 150,
+        width: 1200,
+        height: 720,
+    };
+    session.move_window(first, resized);
+    wait_until(
+        &events,
+        &mut screen,
+        "both surfaces after reset",
+        |screen| {
+            screen.windows[&first].0.frame == resized
+                && screen.pixel(first, 1199, 719) == border
+                && screen.pixel(second, 0, 0) == border
+        },
+    );
+    assert_eq!(
+        screen.pixel(first, 14, 42),
+        Some(0xFF00_0000 | layout::KEY_SQUARE)
+    );
+    assert_eq!(
+        screen.pixel(second, 10, 10),
+        Some(0xFF00_0000 | layout::ACTIVE_TITLE_BAR)
+    );
+}
+
+#[test]
+fn reconnect_recreates_the_same_window_without_relaunching() {
+    let host = start_mock_host(true);
+    let (sender, events) = channel();
+    let session = Session::start(
+        settings(host.port, ServerTrust::FirstUse),
+        Some(launch("resume.exe")),
+        ChannelSink(sender),
+    )
+    .unwrap();
+    let mut screen = Screen {
+        graphics: true,
+        ..Screen::default()
+    };
+    wait_until(&events, &mut screen, "first connection", |screen| {
+        screen
+            .active
+            .is_some_and(|id| screen.pixel(id, 0, 0) == Some(0x8020_2020))
+    });
+    let id = screen.active.unwrap();
+    session.text("a");
+    wait_until(&events, &mut screen, "known window contents", |screen| {
+        screen.shows(id, (14, 42), layout::KEY_SQUARE)
+    });
+    host.handle.quit("interrupt transport").unwrap();
+    wait_until(&events, &mut screen, "the same window restored", |screen| {
+        screen.reconnects > 0
+            && screen.connected
+            && screen.active == Some(id)
+            && screen.shows(id, (14, 42), layout::KEY_SQUARE)
+            && screen.pixel(id, 0, 0) == Some(0x8020_2020)
+    });
+    assert_eq!(screen.windows.len(), 1);
+    assert_eq!(screen.launched, [("resume.exe".into(), true)]);
+    session.text("b");
+    wait_until(&events, &mut screen, "input after reconnect", |screen| {
+        screen.shows(id, (30, 42), layout::KEY_SQUARE)
+    });
 }

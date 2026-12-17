@@ -6,6 +6,7 @@ protocol RemoteInputTarget: AnyObject {
     var control: RemoteControl { get }
     var geometry: DesktopGeometry { get }
     var cursor: NSCursor { get }
+    var textInputFrame: CGRect? { get }
     /// Whether the selected keyboard input source composes text (an input method).
     var usesInputMethod: Bool { get }
     /// The pointer moved with the left button down. `true` when the window follows it on
@@ -35,8 +36,8 @@ final class RemoteWindow: NSWindow {
         let style: NSWindow.StyleMask = info.isTransient ? [.borderless] : [.borderless, .miniaturizable, .resizable]
         super.init(contentRect: .zero, styleMask: style, backing: .buffered, defer: true)
         isReleasedWhenClosed = false
-        isOpaque = true
-        backgroundColor = .black
+        isOpaque = false
+        backgroundColor = .clear
         hasShadow = true
         animationBehavior = .none
         acceptsMouseMovedEvents = true
@@ -78,10 +79,6 @@ private final class SurfaceView: NSView {
         didSet { needsDisplay = true }
     }
 
-    override var isOpaque: Bool {
-        true
-    }
-
     /// Marks `region` of the surface, in its pixels from the top-left corner, as changed.
     func surfaceChanged(in region: KafesRect) {
         guard let surface, surface.width > 0, surface.height > 0 else { return }
@@ -98,11 +95,11 @@ private final class SurfaceView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         guard let image = surface?.makeImage() else {
-            context.setFillColor(.black)
-            context.fill(dirtyRect)
+            context.clear(dirtyRect)
             return
         }
         // Surface pixels map one to one onto screen pixels; there is nothing to smooth.
+        context.setBlendMode(.copy)
         context.interpolationQuality = .none
         context.draw(image, in: bounds)
     }
@@ -156,16 +153,6 @@ final class RemoteContentView: NSView {
         true
     }
 
-    override var isOpaque: Bool {
-        true
-    }
-
-    /// Black wherever the surface does not reach, such as while an edge is being dragged.
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.setFill()
-        dirtyRect.fill()
-    }
-
     override var acceptsFirstResponder: Bool {
         true
     }
@@ -179,13 +166,17 @@ final class RemoteContentView: NSView {
     /// Stores new pixels for `region` of content that is `contentWidth` by `contentHeight`.
     func paint(contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
         if surface?.width != contentWidth || surface?.height != contentHeight {
-            surface = WindowSurface(width: contentWidth, height: contentHeight)
-            surfaceView.surface = surface
-            layoutSurface()
+            install(WindowSurface(width: contentWidth, height: contentHeight))
         }
         if surface?.write(region: region, bgra: bgra) == true {
             surfaceView.surfaceChanged(in: region)
         }
+    }
+
+    func install(_ bitmap: WindowSurface?) {
+        surface = bitmap
+        surfaceView.surface = bitmap
+        layoutSurface()
     }
 
     /// Places the content so that the visible part of the window fills the view.
@@ -391,13 +382,34 @@ final class RemoteContentView: NSView {
         compositionLabel.stringValue = text
         compositionLabel.isHidden = text.isEmpty
         compositionLabel.sizeToFit()
-        compositionLabel.setFrameOrigin(CGPoint(x: 8, y: bounds.height - compositionLabel.frame.height - 8))
+        positionComposition()
+    }
+
+    private var inputFrame: CGRect? {
+        guard let frame = target?.textInputFrame, let window, window.frame.intersects(frame) else { return nil }
+        return frame
+    }
+
+    func inputAreaChanged() {
+        if !markedText.isEmpty { positionComposition() }
+        inputContext?.invalidateCharacterCoordinates()
+    }
+
+    private func positionComposition() {
+        let size = compositionLabel.frame.size
+        var origin = CGPoint(x: 8, y: bounds.height - size.height - 8)
+        if let window, let inputFrame {
+            origin = convert(window.convertFromScreen(inputFrame), from: nil).origin
+        }
+        compositionLabel.setFrameOrigin(CGPoint(
+            x: max(0, min(origin.x, bounds.width - size.width)),
+            y: max(0, min(origin.y, bounds.height - size.height))
+        ))
     }
 }
 
-// Text composed by a Mac input method is typed into Windows as Unicode characters. The
-// text being composed is shown in a label at the bottom of the window, because the Mac
-// cannot know where the Windows caret is.
+// The local input method handles composition. Use the Windows input area when
+// available, otherwise keep the preedit text near the bottom of the window.
 extension RemoteContentView: NSTextInputClient {
     private func plainText(_ string: Any) -> String {
         (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
@@ -438,6 +450,8 @@ extension RemoteContentView: NSTextInputClient {
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         guard let window else { return .zero }
+        if let inputFrame { return inputFrame }
+        positionComposition()
         return window.convertToScreen(convert(compositionLabel.frame, to: nil))
     }
 

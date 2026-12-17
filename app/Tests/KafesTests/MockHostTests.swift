@@ -14,7 +14,7 @@ final class MockHostTests: XCTestCase {
         host = nil
     }
 
-    private func startMockHost() throws -> String {
+    private func startMockHost(graphics: Bool) throws -> String {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -31,6 +31,9 @@ final class MockHostTests: XCTestCase {
         let process = Process()
         process.executableURL = binary
         process.arguments = [String(port)]
+        var environment = ProcessInfo.processInfo.environment
+        environment["KAFES_MOCK_GFX"] = graphics ? "1" : nil
+        process.environment = environment
         try process.run()
         host = process
         return "127.0.0.1:\(port)"
@@ -56,8 +59,16 @@ final class MockHostTests: XCTestCase {
     }
 
     func testWindowLifecycleAgainstTheMockHost() throws {
+        try exerciseWindow(graphics: false)
+    }
+
+    func testPerWindowGraphicsAgainstTheMockHost() throws {
+        try exerciseWindow(graphics: true)
+    }
+
+    private func exerciseWindow(graphics: Bool) throws {
         _ = NSApplication.shared
-        let address = try startMockHost()
+        let address = try startMockHost(graphics: graphics)
         // The mock host needs a moment to listen; the session retries nothing on its first connection.
         Thread.sleep(forTimeInterval: 1)
 
@@ -97,6 +108,13 @@ final class MockHostTests: XCTestCase {
             shows(window, x: 10, y: 10, color: 0x2662D9) && shows(window, x: 630, y: 10, color: 0xD93025)
         }
 
+        if graphics {
+            XCTAssertFalse(window.isOpaque)
+            wait(for: "the translucent border") {
+                window.remoteView.surface?.bgra(rows: 0..<1).prefix(4) == Data([32, 32, 32, 128])
+            }
+        }
+
         // What the view draws: the title bar along the top, the close box at its right end.
         let view = window.remoteView
         view.displayIfNeeded()
@@ -106,6 +124,10 @@ final class MockHostTests: XCTestCase {
         func drawnColor(x: CGFloat, y: CGFloat) -> [Int] {
             let color = drawn.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB)
             return [color?.redComponent, color?.greenComponent, color?.blueComponent].map { Int((($0 ?? -1) * 255).rounded()) }
+        }
+        if graphics {
+            let alpha = try XCTUnwrap(drawn.colorAt(x: 0, y: 0)?.alphaComponent)
+            XCTAssertEqual(alpha, 0.5, accuracy: 0.05)
         }
         // The display's color profile shifts the values, so compare which channel leads.
         let (titleBar, closeBox, body) = (drawnColor(x: 20, y: 6), drawnColor(x: 312, y: 6), drawnColor(x: 20, y: 200))

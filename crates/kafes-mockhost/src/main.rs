@@ -17,8 +17,13 @@ async fn main() -> anyhow::Result<()> {
         Some(port) => port.parse().context("the port must be a number")?,
         None => 3390,
     };
-    let mut server = kafes_mockhost::build(port)?;
-    info!(port, "Kafes mock host listening on 127.0.0.1");
+    let graphics = std::env::var("KAFES_MOCK_GFX").as_deref() == Ok("1");
+    let mut server = if graphics {
+        kafes_mockhost::build_with_graphics(port)?
+    } else {
+        kafes_mockhost::build(port)?
+    };
+    info!(port, graphics, "Kafes mock host listening on 127.0.0.1");
     server.run().await.context("server")?;
     Ok(())
 }

@@ -24,22 +24,32 @@ The build is signed ad hoc, so macOS may ask again for Keychain access after eac
 ## Try it without Windows
 
 ```sh
-scripts/run-mock.sh
+scripts/run-mock.sh                       # desktop bitmap updates
+KAFES_MOCK_GFX=1 scripts/run-mock.sh      # separate RemoteApp surfaces
 ```
 
 This starts the mock host, a fake PC that serves toy windows, and connects Kafes to it.
 Drag a window by its title bar, click its body to recolor it, right-click for a popup,
-type to draw squares, and click the red box to close it.
+type to draw squares, and click the red box to close it. Graphics mode uses a translucent
+border, small dirty rectangles and a graphics reset on resize. Mock sessions disable
+clipboard sharing, audio playback and persistent launchers.
 
 ## Tests
 
 ```sh
-cargo test                                          # core, and core against the mock host
-cargo build --release -p kafes-mockhost
+cargo test --workspace --locked                     # core and mock sessions
+cargo build --release --locked -p kafes-mockhost
 scripts/build.sh && swift test --package-path app   # the app against the mock host
 ```
 
-The app test opens a real window for a moment.
+The app tests open real windows briefly. To measure the median time to convert a
+full RemoteApp frame to premultiplied BGRA at three resolutions, run
+
+```sh
+cargo test --release --locked -p kafes-core measure_surface_conversion -- --ignored --nocapture
+```
+
+The measurement excludes decoding, socket delivery and drawing.
 
 ## Layout
 
@@ -58,10 +68,12 @@ split, and [docs/design.md](docs/design.md) covers the design and what is planne
 
 ### Dock apps
 
-Each Windows app gets its own Dock icon through a small app bundle in
-`~/Library/Application Support/Kafes/Apps/<PC>/`. The bundle runs the Kafes executable
-itself (a hard link, not a copy) and gets its windows from Kafes over a local socket.
-Windows are grouped by the application the server reports.
+Kafes groups windows by the application ID the server reports. Confirmed program
+requests get a persistent launcher under `~/Applications/Kafes/<PC>/`. A matching
+launcher doubles as the Dock app. Other apps use bundles under
+`~/Library/Application Support/Kafes/Apps/<PC>/`. A bundle runs the Kafes executable
+and gets windows over a local socket. Its launch target lives in Kafes preferences
+and is scoped to the PC, domain and user.
 
 ## What is tested
 
@@ -73,6 +85,9 @@ so the lists below describe what those tests cover, not what works.
 - Connect, start a program, and get one borderless Mac window per Windows window, placed
   and drawn where the server put it.
 - Windows follow the server when they move, resize and close.
+- Desktop bitmap updates and per-window graphics, including alpha, overlapping windows,
+  partial paints and graphics resets.
+- A transport interruption, cleanup and restoration of the same window without relaunching.
 - Key presses reach the server, as do mouse clicks, drags and typed Unicode text in the core.
 - Resizing from the Mac side: the server applies the size it accepts.
 - Popups such as menus are recognized, and a second program starts in the same session.
@@ -89,7 +104,7 @@ shows the window where the server put it, and the Dock app quits when Kafes does
   following the server.
 - Moving a window by its title bar, or resizing it by an edge Windows draws, on the Mac
   side. The exchange with the server was checked against Windows 11; the Mac drag was not.
-- Text clipboard sharing, pointer shapes, and typing through a Mac input method.
+- Pointer shapes, switching Mac layouts and typing through a real Mac input method.
 - The key left of 1 and the key next to left Shift on ISO keyboards, which macOS reports
   the other way round.
 - Asking to trust a PC's changed certificate.
@@ -102,7 +117,10 @@ shows the window where the server put it, and the Dock app quits when Kafes does
 - Windows' own graphics path, where each window can arrive as a separate surface.
 - Cropping the invisible resize borders that Windows 10 and 11 put around windows.
 - Real menus, tooltips, dialogs and multi-window apps such as Office.
-- H.264 video, which is not decoded yet, so Windows falls back to its other codecs.
+- H.264 playback with Windows AVC420 and AVC444 streams. The local VideoToolbox tests use
+  generated samples.
+- End-to-end text, image and file clipboard transfer, Windows audio playback and
+  caret positioning in Windows editors.
 
 If you have a real Windows PC or VM, trying any of these and reporting what happens is
 one of the most useful ways to help.
