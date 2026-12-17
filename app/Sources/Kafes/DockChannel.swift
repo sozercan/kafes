@@ -61,10 +61,26 @@ extension KafesRect: @retroactive Equatable {
     }
 }
 
+/// The producer and the proxy take turns owning one large paint at a time.
+/// Keep the mapping alive even if a message outlives its socket.
+private final class DockPixels {
+    static let capacity = Int(KAFES_DOCK_CAPACITY)
+    static let flag: UInt32 = 1 << 31
+    let base: UnsafeMutableRawPointer
+
+    init(_ base: UnsafeMutableRawPointer) {
+        self.base = base
+    }
+
+    deinit { munmap(base, Self.capacity) }
+}
+
 /// One end of a local stream socket between Kafes and a Dock app.
 ///
 /// A frame is two little-endian 32-bit lengths, a JSON message of the first length and a
-/// payload of the second. Reads happen on a thread of their own and are delivered on the
+/// payload of the second. A high payload bit selects shared pixels instead of inline bytes.
+/// The first such payload carries a descriptor. Two zero lengths release the slot.
+/// Reads happen on a thread of their own and are delivered on the
 /// main queue; writes happen in order on a serial queue, so a slow reader never blocks the
 /// main thread.
 final class DockChannel<Incoming: Decodable> {
@@ -77,6 +93,10 @@ final class DockChannel<Incoming: Decodable> {
     private let deliveries = DeliveryBudget()
     private var closed = false
     private var started = false
+    // Confined to the writer queue. A busy slot never blocks subsequent messages.
+    private var outgoing: DockPixels?
+    private var inUse = false
+    private var sharingFailed = false
 
     /// Called on the main queue for each message, with its payload.
     var onMessage: ((Incoming, Data) -> Void)?
@@ -150,13 +170,36 @@ final class DockChannel<Incoming: Decodable> {
             shutDown()
             return
         }
-        var frame = Data(capacity: 8 + header.count)
-        withUnsafeBytes(of: UInt32(header.count).littleEndian) { frame.append(contentsOf: $0) }
-        withUnsafeBytes(of: UInt32(payload.count).littleEndian) { frame.append(contentsOf: $0) }
-        frame.append(header)
+        let pixels: Bool
+        if case .pixels = message as? DockCommand {
+            pixels = payload.count >= 256 << 10 && payload.count <= DockPixels.capacity
+        } else {
+            pixels = false
+        }
         writes.async { [self] in
-            guard !isClosed, !writeAll(frame) || !writeAll(payload) else { return }
-            shutDown()
+            guard !isClosed else { return }
+            var reader: Int32 = -1
+            defer { if reader >= 0 { Darwin.close(reader) } }
+            if pixels, outgoing == nil, !sharingFailed {
+                outgoing = kafes_dock_create(&reader).map(DockPixels.init)
+                sharingFailed = outgoing == nil
+            }
+            var size = UInt32(payload.count)
+            if pixels, !inUse, let outgoing {
+                payload.copyBytes(to: outgoing.base.assumingMemoryBound(to: UInt8.self), count: payload.count)
+                inUse = true
+                size |= DockPixels.flag
+            }
+            var frame = Data(capacity: 8 + header.count)
+            withUnsafeBytes(of: UInt32(header.count).littleEndian) { frame.append(contentsOf: $0) }
+            withUnsafeBytes(of: size.littleEndian) { frame.append(contentsOf: $0) }
+            frame.append(header)
+            guard writeAll(frame),
+                  reader < 0 || kafes_dock_send_reader(fd, reader) != 0,
+                  size & DockPixels.flag != 0 || writeAll(payload) else {
+                shutDown()
+                return
+            }
         }
     }
 
@@ -191,17 +234,38 @@ final class DockChannel<Incoming: Decodable> {
     }
 
     private func readLoop() {
+        var incoming: DockPixels?
         while let lengths = readExactly(8) {
             let messageLength = Int(lengths.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian)
-            let payloadLength = Int(lengths.withUnsafeBytes {
+            let size = lengths.withUnsafeBytes {
                 $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)
-            }.littleEndian)
+            }.littleEndian
+            if messageLength == 0, size == 0, Incoming.self == DockRequest.self {
+                writes.async { [self] in inUse = false }
+                continue
+            }
+            let payloadLength = Int(size & ~DockPixels.flag)
             guard messageLength <= Self.maxMessage, payloadLength <= Self.maxPayload,
                   let header = readExactly(messageLength),
-                  let payload = readExactly(payloadLength),
                   let message = try? JSONDecoder().decode(Incoming.self, from: header)
             else {
                 break
+            }
+            let payload: Data
+            if size & DockPixels.flag != 0 {
+                guard case .pixels = message as? DockCommand,
+                      payloadLength > 0, payloadLength <= DockPixels.capacity else { break }
+                if incoming == nil { incoming = kafes_dock_receive(fd).map(DockPixels.init) }
+                guard let incoming else { break }
+                // Data may mutate its backing storage. The sender won't touch
+                // this slot until the last reference goes away, even after close.
+                payload = Data(bytesNoCopy: incoming.base, count: payloadLength, deallocator: .custom { [weak self, incoming] _, _ in
+                    withExtendedLifetime(incoming) {}
+                    self?.releasePixels()
+                })
+            } else {
+                guard let inline = readExactly(payloadLength) else { break }
+                payload = inline
             }
             let bytes = messageLength + payloadLength
             guard deliveries.reserve(bytes) else { break }
@@ -220,6 +284,12 @@ final class DockChannel<Incoming: Decodable> {
             onClose = nil
             onMessage = nil
             handler?()
+        }
+    }
+
+    private func releasePixels() {
+        writes.async { [self] in
+            if !isClosed, !writeAll(Data(count: 8)) { shutDown() }
         }
     }
 

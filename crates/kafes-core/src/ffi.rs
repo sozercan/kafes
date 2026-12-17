@@ -105,7 +105,7 @@ pub struct KafesCursor {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct KafesCallbacks {
     context: *mut c_void,
     state: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
@@ -122,6 +122,58 @@ pub struct KafesCallbacks {
     launch_result: Option<unsafe extern "C" fn(*mut c_void, *const c_char, bool, *const c_char)>,
     server_trusted: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     move_size: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32, i32, i32)>,
+    window_pixels_owned:
+        Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, KafesRect, *mut u8, usize)>,
+}
+
+/// # Safety
+/// Pass the original allocation from window_pixels_owned exactly once, after its last use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_pixels_free(bgra: *mut u8, len: usize) {
+    // SAFETY: rebuild the exact boxed slice handed to the callback.
+    unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(bgra, len))) }
+}
+
+#[test]
+fn owned_pixels_keep_the_original_allocation_after_callback() {
+    unsafe extern "C" fn receive(
+        context: *mut c_void,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: KafesRect,
+        pixels: *mut u8,
+        len: usize,
+    ) {
+        // SAFETY: context points to the test's result for the duration of the call.
+        unsafe { *context.cast::<(*mut u8, usize)>() = (pixels, len) };
+    }
+    let mut result = (std::ptr::null_mut::<u8>(), 0_usize);
+    let bytes = vec![42_u8; 256 * 256 * 4];
+    let original = bytes.as_ptr();
+    let mut callbacks = KafesCallbacks {
+        context: std::ptr::from_mut(&mut result).cast(),
+        window_pixels_owned: Some(receive),
+        ..Default::default()
+    };
+    callbacks.window_pixels_owned(
+        1,
+        (256, 256),
+        Rect {
+            x: 0,
+            y: 0,
+            width: 256,
+            height: 256,
+        },
+        bytes,
+    );
+    assert_eq!(result.0.cast_const(), original);
+    assert_eq!(result.1, 256 * 256 * 4);
+    // SAFETY: the sole owner reads the last byte then releases the original allocation.
+    unsafe {
+        assert_eq!(*result.0.add(result.1 - 1), 42);
+        kafes_pixels_free(result.0, result.1);
+    }
 }
 
 // SAFETY: the header requires callbacks, and the context they receive, to be usable from
@@ -191,6 +243,26 @@ impl Sink for KafesCallbacks {
                 region.into(),
                 bgra.as_ptr(),
                 bgra.len(),
+            )
+        }
+    }
+
+    fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
+        let Some(callback) = self.window_pixels_owned else {
+            return self.window_pixels(id, content, region, &bgra);
+        };
+        let len = bgra.len();
+        let pixels = Box::into_raw(bgra.into_boxed_slice()).cast::<u8>();
+        // SAFETY: the receiver owns this independent allocation until kafes_pixels_free.
+        unsafe {
+            callback(
+                self.context,
+                id,
+                content.0,
+                content.1,
+                region.into(),
+                pixels,
+                len,
             )
         }
     }

@@ -481,6 +481,60 @@ final class DockRouterTests: XCTestCase {
 }
 
 final class DockChannelTests: XCTestCase {
+    func testLargePaintWaitsForLastReferenceBeforeReusingSharedStorage() throws {
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        let host = DockChannel<DockRequest>(fd: fds[0])
+        let app = DockChannel<DockCommand>(fd: fds[1])
+        defer { host.close(); app.close() }
+        let region = KafesRect(x: 0, y: 0, width: 512, height: 512)
+        let paint = DockCommand.pixels(id: 1, contentWidth: 512, contentHeight: 512, region: region)
+        let count = 512 * 512 * 4
+        let pair = expectation(description: "second paint delivered while first is held")
+        let reused = expectation(description: "third paint reuses released storage")
+        let closed = expectation(description: "writer closed with outstanding data")
+        var held: Data?
+        var address: UInt?
+        app.onClose = { closed.fulfill() }
+        app.onMessage = { command, payload in
+            XCTAssertEqual(command, paint)
+            let base = payload.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
+            switch payload.first {
+            case 1:
+                address = base
+                held = payload
+            case 2:
+                XCTAssertNotEqual(base, address)
+                XCTAssertEqual(payload, Data(repeating: 2, count: count))
+                pair.fulfill()
+            case 3:
+                XCTAssertEqual(base, address)
+                held = payload
+                reused.fulfill()
+            default: XCTFail("Unexpected paint")
+            }
+        }
+        // The request follows the release on the same ordered stream.
+        host.onMessage = { [weak host] request, _ in
+            XCTAssertEqual(request, .releaseAll)
+            host?.send(paint, payload: Data(repeating: 3, count: count))
+        }
+        host.start()
+        app.start()
+        host.send(paint, payload: Data(repeating: 1, count: count))
+        host.send(paint, payload: Data(repeating: 2, count: count))
+        wait(for: [pair], timeout: 5)
+        XCTAssertEqual(held, Data(repeating: 1, count: count))
+        held = nil
+        app.send(DockRequest.releaseAll)
+        wait(for: [reused], timeout: 5)
+        host.close()
+        wait(for: [closed], timeout: 5)
+        XCTAssertEqual(held, Data(repeating: 3, count: count))
+        held?[0] = 4
+        XCTAssertEqual(held?.first, 4)
+    }
+
     func testMessagesAndPayloadsCrossTheSocket() throws {
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)

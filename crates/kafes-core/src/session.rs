@@ -182,6 +182,10 @@ pub trait Sink: Send + 'static {
     /// to fit to the whole window frame. `region` is in bitmap pixels, and `bgra` holds
     /// premultiplied BGRA8888 pixels, row-major.
     fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]);
+    /// A large standalone update. Asynchronous sinks can keep the allocation.
+    fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
+        self.window_pixels(id, content, region, &bgra);
+    }
     fn window_icon(&mut self, id: u32, big: bool, icon: &Icon);
     fn active_window(&mut self, id: Option<u32>);
     fn z_order(&mut self, ids: &[u32]);
@@ -558,9 +562,8 @@ struct Router<S> {
     sink: S,
     model: WindowModel,
     desktop: Rect,
-    /// The composited desktop, `0x00RRGGBB` per pixel. Windows the server has not given
-    /// their own surface are cut out of it.
-    frame: Vec<u32>,
+    /// Opaque BGRA for windows the server has not given their own surface.
+    frame: Vec<[u8; 4]>,
     /// Windows painted from their own graphics pipeline surface.
     surfaced: BTreeSet<u32>,
     /// The visible frame each window was last painted from the desktop at.
@@ -653,16 +656,19 @@ impl<S: Sink> Router<S> {
             usize::try_from(area.width).unwrap_or(0),
             usize::try_from(area.height).unwrap_or(0),
         );
-        self.scratch.clear();
-        self.scratch.reserve(width * height * 4);
-        for row in top..top + height {
-            let start = row * frame_width + left;
-            for pixel in &self.frame[start..start + width] {
-                // `0x00RRGGBB` is B, G, R, 0 in memory; the desktop is opaque.
+        let pixels = if width == frame_width || height == 1 {
+            let start = top * frame_width + left;
+            self.frame[start..start + width * height].as_flattened()
+        } else {
+            self.scratch.clear();
+            self.scratch.reserve(width * height * 4);
+            for row in top..top + height {
+                let start = row * frame_width + left;
                 self.scratch
-                    .extend_from_slice(&(pixel | 0xFF00_0000).to_le_bytes());
+                    .extend_from_slice(self.frame[start..start + width].as_flattened());
             }
-        }
+            &self.scratch
+        };
         let region = Rect {
             x: area.x - window.frame.x,
             y: area.y - window.frame.y,
@@ -673,7 +679,7 @@ impl<S: Sink> Router<S> {
             id,
             (window.frame.width, window.frame.height),
             region,
-            &self.scratch,
+            pixels,
         );
     }
 
@@ -689,7 +695,7 @@ impl<S: Sink> Router<S> {
         if (self.desktop.width, self.desktop.height) != size || self.frame.len() != pixel_count {
             self.desktop.width = size.0;
             self.desktop.height = size.1;
-            self.frame = vec![0; pixel_count];
+            self.frame = vec![[0, 0, 0, 255]; pixel_count];
         }
         let frame_width = usize::from(width.get());
         let (left, top) = (
@@ -702,7 +708,10 @@ impl<S: Sink> Router<S> {
             let Some(target) = self.frame.get_mut(start..start + region_width) else {
                 break;
             };
-            target.copy_from_slice(source);
+            // Convert 0x00RRGGBB once even if several windows overlap.
+            for (dst, pixel) in target.iter_mut().zip(source) {
+                *dst = (pixel | 0xFF00_0000).to_le_bytes();
+            }
         }
 
         let targets: Vec<(u32, Rect)> = self
@@ -766,7 +775,12 @@ impl<S: Sink> Router<S> {
                 self.scratch.as_mut_slice()
             };
             premultiply_bgra(bgra);
-            self.sink.window_pixels(id, size, region, bgra);
+            if count == 1 && bgra.len() >= 64 << 10 {
+                self.sink
+                    .window_pixels_owned(id, size, region, std::mem::take(&mut tiles[0].data));
+            } else {
+                self.sink.window_pixels(id, size, region, bgra);
+            }
         }
     }
 }
@@ -1280,6 +1294,56 @@ mod tests {
             },
             data.to_vec(),
         )
+    }
+
+    #[test]
+    fn desktop_rows_remain_opaque_across_partial_updates() {
+        let (mut router, recorder) = router();
+        let four = NonZeroU16::new(4).unwrap();
+        router.desktop_update(&[0x8033_2211], four, four, rect(3, 2, 1, 1));
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(0, 1, 4, 2))]);
+        router.apply_changes(changes);
+        let mut expected = [0, 0, 0, 255].repeat(7);
+        expected.extend([0x11, 0x22, 0x33, 255]);
+        assert_eq!(
+            recorder.take(),
+            [
+                Seen::Upserted(1, Some(rect(0, 1, 4, 2))),
+                Seen::Pixels {
+                    id: 1,
+                    content: (4, 2),
+                    region: rect(0, 0, 4, 2),
+                    bgra: expected
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn large_standalone_update_transfers_pixels_and_preserves_borrowing_sinks() {
+        let (mut router, recorder) = router();
+        let changes = router.model.apply(vec![window_order(1, true, DESKTOP)]);
+        router.apply_changes(changes);
+        recorder.take();
+        let mut updates = [tile(
+            1,
+            (128, 128),
+            (0, 0, 128, 128),
+            &[10, 20, 30, 255].repeat(128 * 128),
+        )];
+        router.surface_updates(&mut updates);
+        assert!(updates[0].data.is_empty());
+        assert_eq!(
+            recorder.take(),
+            [Seen::Pixels {
+                id: 1,
+                content: (128, 128),
+                region: rect(0, 0, 128, 128),
+                bgra: [30, 20, 10, 255].repeat(128 * 128),
+            }]
+        );
     }
 
     #[test]

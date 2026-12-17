@@ -12,6 +12,7 @@ const LIMIT: usize = 4096;
 
 pub(crate) enum Input {
     Operations(Vec<Operation>),
+    Wheel { vertical: bool, units: i16 },
     Release,
     Event(RdpInputEvent),
 }
@@ -45,9 +46,25 @@ impl InputQueue {
         }
     }
 
-    pub(crate) fn push(&self, item: Input) -> bool {
+    pub(crate) fn push(&self, mut item: Input) -> bool {
         let mut state = self.state.lock().expect("input lock");
         if item.is_motion() && state.pending.back().is_some_and(Input::is_motion) {
+            state.pending.pop_back();
+        }
+        // Only combine unsent samples. Never delay live input or merge across
+        // direction changes, axis changes, pointer moves or key/button events.
+        if let (
+            Some(Input::Wheel {
+                vertical: axis,
+                units: previous,
+            }),
+            Input::Wheel { vertical, units },
+        ) = (state.pending.back(), &mut item)
+            && *axis == *vertical
+            && previous.signum() == units.signum()
+            && let Some(total) = previous.checked_add(*units)
+        {
+            *units = total;
             state.pending.pop_back();
         }
         // A disconnected transport must not accumulate input indefinitely. If even
@@ -82,6 +99,24 @@ impl InputQueue {
                 }
                 Input::Release => state.database.release_all(),
                 Input::Operations(ops) => state.database.apply(ops),
+                Input::Wheel {
+                    vertical,
+                    mut units,
+                } => {
+                    // RDP carries a signed 9-bit delta. Keep whole notches
+                    // together, with at most 137 events per FastPath batch.
+                    state.database.apply(std::iter::from_fn(|| {
+                        if units == 0 {
+                            return None;
+                        }
+                        let step = units.clamp(-240, 240);
+                        units -= step;
+                        Some(Operation::WheelRotations(WheelRotations {
+                            is_vertical: vertical,
+                            rotation_units: step,
+                        }))
+                    }))
+                }
             };
             if !events.is_empty() {
                 permit.send(RdpInputEvent::FastPath(events));
@@ -105,22 +140,10 @@ impl InputQueue {
         }
     }
 
-    pub(crate) fn wheel(&self, vertical: bool, mut units: i16) {
-        if units == 0 {
-            return;
+    pub(crate) fn wheel(&self, vertical: bool, units: i16) {
+        if units != 0 {
+            self.push(Input::Wheel { vertical, units });
         }
-        // RDP carries a signed 9-bit delta. Keep whole notches together and
-        // send the entire swipe sample in one FastPath batch (at most 137 events).
-        let mut ops = Vec::with_capacity(usize::from(units.unsigned_abs()).div_ceil(240));
-        while units != 0 {
-            let step = units.clamp(-240, 240);
-            ops.push(Operation::WheelRotations(WheelRotations {
-                is_vertical: vertical,
-                rotation_units: step,
-            }));
-            units -= step;
-        }
-        self.push(Input::Operations(ops));
     }
 
     pub(crate) fn text(&self, text: &str) {
@@ -188,6 +211,49 @@ mod tests {
             }
             assert_eq!(total, i32::from(units));
         }
+    }
+
+    #[tokio::test]
+    async fn stalled_scroll_keeps_distance_and_input_boundaries() {
+        let (tx, mut rx) = RdpInputSender::channel(1);
+        let input = InputQueue::new(tx);
+        input.wheel(true, 1); // Fill the transport.
+        for _ in 0..1000 {
+            input.wheel(true, 4);
+        }
+        input.wheel(true, -10);
+        input.wheel(false, -20);
+        input.push(Input::Release);
+        input.wheel(false, -30);
+        input.wheel(false, i16::MIN);
+        let mut state = input.state.lock().unwrap();
+        assert_eq!(state.pending.len(), 6);
+        for (vertical, expected) in [
+            (true, 1),
+            (true, 4000),
+            (true, -10),
+            (false, -20),
+            (false, -30),
+            (false, -32768),
+        ] {
+            let RdpInputEvent::FastPath(events) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            let mut total = 0;
+            for event in events {
+                let FastPathInputEvent::MouseEvent(mouse) = event else {
+                    panic!()
+                };
+                assert_eq!(mouse.flags.contains(PointerFlags::VERTICAL_WHEEL), vertical);
+                total += i32::from(mouse.number_of_wheel_rotation_units);
+            }
+            assert_eq!(total, expected);
+            assert!(!matches!(
+                input.flush(&mut state),
+                Err(TrySendError::Closed(_))
+            ));
+        }
+        assert!(state.pending.is_empty());
     }
 
     #[tokio::test]

@@ -48,25 +48,42 @@ final class WindowSurface {
     }
 
     /// Copy only the rows and columns changed since this buffer was last displayed.
-    func copy(to destination: IOSurface, dirty: CGRect) -> Bool {
+    func copy(to destination: IOSurface, dirty: [CGRect]) -> Bool {
         guard let storage, destination.width == width, destination.height == height,
               destination.bytesPerElement == 4 else { return false }
-        let region = dirty.intersection(CGRect(x: 0, y: 0, width: width, height: height)).integral
-        guard !region.isEmpty else { return true }
+        guard !dirty.isEmpty else { return true }
         guard storage.lock(options: .readOnly, seed: nil) == 0 else { return false }
         defer { _ = storage.unlock(options: .readOnly, seed: nil) }
         guard destination.lock(options: [], seed: nil) == 0 else { return false }
         defer { _ = destination.unlock(options: [], seed: nil) }
-        let left = Int(region.minX) * 4
-        let bytes = Int(region.width) * 4
-        let src = storage.baseAddress + left
-        let dst = destination.baseAddress + left
+        let src = storage.baseAddress
+        let dst = destination.baseAddress
         let srcStride = storage.bytesPerRow
         let dstStride = destination.bytesPerRow
-        for row in Int(region.minY)..<Int(region.maxY) {
-            memcpy(dst + row * dstStride, src + row * srcStride, bytes)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        for rect in dirty {
+            let region = rect.intersection(bounds).integral
+            guard !region.isEmpty else { continue }
+            let left = Int(region.minX) * 4
+            let top = Int(region.minY)
+            Self.copyRows(from: src + top * srcStride + left, stride: srcStride,
+                          to: dst + top * dstStride + left, stride: dstStride,
+                          bytes: Int(region.width) * 4, rows: Int(region.height))
         }
         return true
+    }
+
+    private static func copyRows(
+        from source: UnsafeRawPointer, stride srcStride: Int,
+        to target: UnsafeMutableRawPointer, stride dstStride: Int, bytes: Int, rows: Int
+    ) {
+        if srcStride == bytes, dstStride == bytes {
+            memcpy(target, source, rows * bytes)
+        } else {
+            for row in 0..<rows {
+                memcpy(target + row * dstStride, source + row * srcStride, bytes)
+            }
+        }
     }
 
     /// Copies `region.width * region.height` BGRA pixels into `region`. Returns false when
@@ -87,13 +104,9 @@ final class WindowSurface {
         let rowBytes = context.bytesPerRow
         bgra.withUnsafeBytes { source in
             guard let sourceBase = source.baseAddress else { return }
-            for row in 0..<regionHeight {
-                memcpy(
-                    base + (top + row) * rowBytes + left * 4,
-                    sourceBase + row * regionWidth * 4,
-                    regionWidth * 4
-                )
-            }
+            Self.copyRows(from: sourceBase, stride: regionWidth * 4,
+                          to: base + top * rowBytes + left * 4, stride: rowBytes,
+                          bytes: regionWidth * 4, rows: regionHeight)
         }
         return true
     }
@@ -110,9 +123,8 @@ final class WindowSurface {
         var data = Data(count: rows.count * packed)
         data.withUnsafeMutableBytes { target in
             guard let targetBase = target.baseAddress else { return }
-            for (index, row) in rows.enumerated() {
-                memcpy(targetBase + index * packed, base + row * rowBytes + columns.lowerBound * 4, packed)
-            }
+            Self.copyRows(from: base + rows.lowerBound * rowBytes + columns.lowerBound * 4, stride: rowBytes,
+                          to: targetBase, stride: packed, bytes: packed, rows: rows.count)
         }
         return data
     }

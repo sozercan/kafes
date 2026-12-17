@@ -223,6 +223,16 @@ final class RemoteSession: RemoteControl {
                 bgra: Data(bytes: bgra, count: length)
             ))
         }
+        callbacks.window_pixels_owned = { context, id, contentWidth, contentHeight, region, bgra, length in
+            guard let bgra else { return }
+            let pixels = Data(bytesNoCopy: bgra, count: length, deallocator: .custom { pointer, size in
+                kafes_pixels_free(pointer.assumingMemoryBound(to: UInt8.self), size)
+            })
+            RemoteSession.relay(context).post(.windowPixels(
+                id: id, contentWidth: Int(contentWidth), contentHeight: Int(contentHeight),
+                region: region, bgra: pixels
+            ))
+        }
         callbacks.active_window = { context, id in
             RemoteSession.relay(context).post(.activeWindow(id == 0 ? nil : id))
         }

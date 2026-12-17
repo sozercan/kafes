@@ -88,7 +88,25 @@ final class SurfaceView: NSView {
     // still be reading. Each spare only needs changes since its last use.
     private struct Buffer {
         let storage: IOSurface
-        var dirty: CGRect
+        var dirty: [CGRect]
+
+        mutating func invalidate(_ rect: CGRect) {
+            // Merge strips and dense paints, but don't copy an entire window
+            // just because the caret and the status bar changed together.
+            for index in dirty.indices {
+                let old = dirty[index]
+                let joined = old.union(rect)
+                if joined.width * joined.height <= old.width * old.height + rect.width * rect.height {
+                    dirty[index] = joined
+                    return
+                }
+            }
+            if dirty.count < 8 {
+                dirty.append(rect)
+            } else {
+                dirty = [dirty.reduce(rect) { $0.union($1) }]
+            }
+        }
     }
     private var buffers: [Buffer] = []
 
@@ -98,7 +116,7 @@ final class SurfaceView: NSView {
     func surfaceChanged(in region: KafesRect) {
         let changed = CGRect(x: Int(region.x), y: Int(region.y), width: Int(region.width), height: Int(region.height))
         for index in buffers.indices {
-            buffers[index].dirty = buffers[index].dirty.union(changed)
+            buffers[index].invalidate(changed)
         }
         needsDisplay = true
     }
@@ -112,15 +130,15 @@ final class SurfaceView: NSView {
         layer.minificationFilter = .nearest
         layer.magnificationFilter = .nearest
         let current = layer.contents as? IOSurface
-        if let current, buffers.contains(where: { $0.storage === current && $0.dirty.isNull }) { return }
+        if let current, buffers.contains(where: { $0.storage === current && $0.dirty.isEmpty }) { return }
         var available = buffers.firstIndex { $0.storage !== current && !$0.storage.isInUse }
         // Never wait on the compositor or allocate an unbounded queue of frames.
         if available == nil, buffers.count < 2, let storage = surface.makeDisplayBuffer() {
             available = buffers.count
-            buffers.append(Buffer(storage: storage, dirty: CGRect(x: 0, y: 0, width: surface.width, height: surface.height)))
+            buffers.append(Buffer(storage: storage, dirty: [CGRect(x: 0, y: 0, width: surface.width, height: surface.height)]))
         }
         if let index = available, surface.copy(to: buffers[index].storage, dirty: buffers[index].dirty) {
-            buffers[index].dirty = .null
+            buffers[index].dirty.removeAll(keepingCapacity: true)
             layer.contents = buffers[index].storage
         } else {
             layer.contents = surface.makeImage()

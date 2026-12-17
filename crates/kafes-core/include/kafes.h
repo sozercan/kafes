@@ -1,8 +1,8 @@
 /*
  * Kafes session core: the interface between the Rust RDP core and the macOS app.
  *
- * Threading: call every function on the main thread. Callbacks run on the session's own
- * thread; pointers passed to a callback are only valid until it returns. No callback
+ * Threading: call session functions on the main thread. Callbacks run on the session's own
+ * thread. Unless ownership is transferred, pointers are only valid until return. No callback
  * runs after kafes_session_free returns, so a callback must not block on the main thread.
  *
  * Coordinates are desktop pixels: (0, 0) is the top-left corner of the session desktop,
@@ -194,7 +194,14 @@ typedef struct {
     void (*move_size)(void *context, uint32_t window_id, uint32_t kind, uint32_t min_width,
                       uint32_t min_height, uint32_t max_width, uint32_t max_height, int32_t grab_x,
                       int32_t grab_y);
+    /* Optional alternative for large paints. Same format as window_pixels, but transfers
+     * ownership. Call kafes_pixels_free exactly once with the original pointer and length. */
+    void (*window_pixels_owned)(void *context, uint32_t window_id, uint32_t content_width,
+                                uint32_t content_height, KafesRect region, uint8_t *bgra, size_t bgra_len);
 } KafesCallbacks;
+
+/* May be called on any thread, including after the session ends. */
+void kafes_pixels_free(uint8_t *bgra, size_t bgra_len);
 
 /* Values of the `kind` argument of the move_size callback (MS-RDPERP RAIL_WMSZ_* values). */
 enum {
