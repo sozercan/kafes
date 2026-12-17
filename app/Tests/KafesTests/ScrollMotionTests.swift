@@ -1,0 +1,228 @@
+import AppKit
+import CKafes
+import IOSurface
+import XCTest
+
+@testable import Kafes
+
+final class ScrollMotionTests: XCTestCase {
+    private let viewport = CGRect(x: 3, y: 8, width: 64, height: 100)
+    private let full = CGRect(x: 0, y: 0, width: 72, height: 116)
+
+    private func scroll(_ distance: Int, origin: Int = 8) -> (WindowScroll, Data) {
+        let top = origin + max(0, -distance)
+        let height = 100 - abs(distance)
+        let rect = KafesRect(x: 3, y: Int32(top), width: 64, height: UInt32(height))
+        let rows = (0..<height).map { UInt16(top + $0 + distance) }
+        return (WindowScroll(contentWidth: 72, contentHeight: 116, region: rect), rows.withUnsafeBytes { Data($0) })
+    }
+
+    func testMovingPaneEdgesNeverPullInPreviouslyFixedRows() throws {
+        for direction in [1, -1] {
+            var motion = ScrollMotion()
+            motion.wheel(Int16(-direction), at: 0)
+            let (first, rows) = scroll(14 * direction)
+            motion.received(first, rows: rows, at: 0)
+            _ = try XCTUnwrap(motion.step(at: 0.010))
+            let shifted = 8 - 4 * direction
+            let (second, nextRows) = scroll(direction, origin: shifted)
+            motion.received(second, rows: nextRows, at: 0.011)
+            let step = try XCTUnwrap(motion.step(at: 0.012))
+            XCTAssertEqual(step.viewport, viewport.intersection(viewport.offsetBy(dx: 0, dy: CGFloat(shifted - 8))))
+            XCTAssertGreaterThan(abs(step.remaining), 1)
+        }
+    }
+
+    func testPresentationsJoinOutgoingAndNewRowsInBothDirections() throws {
+        for distance in [14, -14] {
+            let surface = try XCTUnwrap(WindowSurface(width: 72, height: 116))
+            var front = try XCTUnwrap(surface.makeDisplayBuffer())
+            var back = try XCTUnwrap(surface.makeDisplayBuffer())
+            let all = KafesRect(x: 0, y: 0, width: 72, height: 116)
+            func pixels(_ offset: Int, margin: UInt8) -> Data {
+                var result = Data()
+                for y in 0..<116 {
+                    for x in 0..<72 {
+                        let inside = (3..<67).contains(x) && (8..<108).contains(y)
+                        result.append(contentsOf: [inside ? UInt8(60 + y + offset) : margin, UInt8(x), 0, 255])
+                    }
+                }
+                return result
+            }
+            func read(_ buffer: IOSurface) -> Data {
+                var data = Data()
+                XCTAssertEqual(buffer.lock(options: .readOnly, seed: nil), 0)
+                defer { _ = buffer.unlock(options: .readOnly, seed: nil) }
+                for y in 0..<116 {
+                    data.append(Data(bytes: buffer.baseAddress + y * buffer.bytesPerRow, count: 72 * 4))
+                }
+                return data
+            }
+            XCTAssertTrue(surface.write(region: all, bgra: pixels(0, margin: 0)))
+            XCTAssertTrue(surface.copy(to: front, dirty: [full]))
+            var motion = ScrollMotion()
+            motion.wheel(Int16(-distance), at: 0)
+            let (move, rows) = scroll(distance)
+            var shown = 0
+            var target = 0
+            for time in [0.0, 0.016, 0.032, 0.048, 0.064, 0.083, 0.120] {
+                if time == 0 || time == 0.032 {
+                    target += distance
+                    XCTAssertTrue(surface.scroll(move, rows: rows))
+                    motion.received(move, rows: rows, at: time)
+                    // Supply the exposed strip and update all four fixed margins.
+                    XCTAssertTrue(surface.write(region: all, bgra: pixels(target, margin: 7)))
+                }
+                let step = motion.step(at: time)
+                if let step {
+                    XCTAssertEqual(step.viewport, viewport)
+                    XCTAssertEqual(step.advance.signum(), distance.signum())
+                    shown += step.advance
+                    XCTAssertEqual(shown + step.remaining, target)
+                } else {
+                    XCTAssertEqual(time, 0.120)
+                    shown = target
+                }
+                XCTAssertTrue(surface.copy(to: back, dirty: [full], scroll: step, previous: front))
+                XCTAssertEqual(read(back), pixels(shown, margin: 7))
+                XCTAssertEqual(surface.bgra(rows: 0..<116), pixels(target, margin: 7))
+                swap(&front, &back)
+            }
+            XCTAssertFalse(motion.isMoving)
+        }
+    }
+
+    func testOnlyRecentMatchingWheelMotionIsInterpolated() {
+        var motion = ScrollMotion()
+        let (move, rows) = scroll(14)
+        motion.received(move, rows: rows, at: 0)
+        XCTAssertFalse(motion.isMoving)
+        motion.wheel(-1, at: 1)
+        motion.received(move, rows: rows, at: 1.5)
+        XCTAssertFalse(motion.isMoving)
+        motion.wheel(-1, at: 2)
+        motion.received(move, rows: rows, at: 2.01)
+        motion.painted(CGRect(x: 3, y: 94, width: 64, height: 14))
+        XCTAssertTrue(motion.isMoving)
+        motion.wheel(1, at: 2.02)
+        XCTAssertFalse(motion.isMoving)
+        motion.received(move, rows: rows, at: 2.03)
+        XCTAssertFalse(motion.isMoving)
+        let (reverse, reverseRows) = scroll(-14)
+        motion.received(reverse, rows: reverseRows, at: 2.04)
+        XCTAssertTrue(motion.isMoving)
+        motion.painted(full)
+        XCTAssertFalse(motion.isMoving)
+    }
+
+    func testTiledPageReplacementCancelsMotionWithinOneRefresh() throws {
+        let (move, rows) = scroll(14)
+        var motion = ScrollMotion()
+        motion.wheel(-32, at: 0)
+        motion.received(move, rows: rows, at: 0)
+        let tile = CGRect(x: 3, y: 8, width: 64, height: 25)
+        motion.painted(tile)
+        _ = try XCTUnwrap(motion.step(at: 0.01))
+        motion.painted(tile)
+        XCTAssertTrue(motion.isMoving)
+        for row in 1...3 { motion.painted(tile.offsetBy(dx: 0, dy: CGFloat(row * 25))) }
+        XCTAssertNil(motion.step(at: 0.02))
+    }
+
+    func testDisplayRefreshesBetweenBurstsAndLateRepliesSettleQuickly() throws {
+        let (move, rows) = scroll(14)
+        for rate in [60, 120] {
+            var motion = ScrollMotion()
+            var shown = 0
+            for tick in 0..<rate {
+                let now = Double(tick) / Double(rate)
+                if tick.isMultiple(of: rate / 30) {
+                    motion.wheel(-32, at: now)
+                    motion.received(move, rows: rows, at: now)
+                }
+                let step = try XCTUnwrap(motion.step(at: now))
+                XCTAssertGreaterThan(step.advance, 0)
+                shown += step.advance
+                XCTAssertEqual(shown + step.remaining, (tick / (rate / 30) + 1) * 14)
+            }
+            XCTAssertNil(motion.step(at: 1.055))
+            motion.received(move, rows: rows, at: 1.06)
+            XCTAssertTrue(motion.hasWork(at: 1.06))
+            XCTAssertNil(motion.step(at: 1.08))
+        }
+    }
+
+    func testBusyDisplayBuffersAreNeverOverwrittenAndCancelShowsExactBitmap() throws {
+        _ = NSApplication.shared
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let display = SurfaceView(frame: full)
+        display.wantsLayer = true
+        let surface = try XCTUnwrap(WindowSurface(width: 72, height: 116))
+        display.surface = surface
+        display.updateLayer()
+        let first = try XCTUnwrap(display.layer?.contents as? IOSurface)
+        let marker = KafesRect(x: 3, y: 22, width: 64, height: 1)
+        XCTAssertTrue(surface.write(region: marker, bgra: Data(repeating: 255, count: 64 * 4)))
+        display.surfaceChanged(in: marker)
+        display.updateLayer()
+        let second = try XCTUnwrap(display.layer?.contents as? IOSurface)
+        first.incrementUseCount()
+        second.incrementUseCount()
+        defer { first.decrementUseCount(); second.decrementUseCount() }
+        let (move, rows) = scroll(14)
+        display.wheel(-32)
+        XCTAssertTrue(surface.scroll(move, rows: rows))
+        display.scrolled(move, rows: rows)
+        display.updateLayer()
+        let interim = try XCTUnwrap(display.layer?.contents as? IOSurface)
+        XCTAssertFalse(interim === first || interim === second)
+        display.cancelScroll()
+        display.updateLayer()
+        let snapshot = try XCTUnwrap(display.layer?.contents as! CGImage?)
+        let bytes = try XCTUnwrap(snapshot.dataProvider?.data) as Data
+        XCTAssertEqual(bytes[8 * snapshot.bytesPerRow + 3 * 4], 255)
+    }
+
+    func testStationaryRefreshSkipsCopyButReplacementPaintCannotReuseOldRows() throws {
+        _ = NSApplication.shared
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let display = SurfaceView(frame: full)
+        display.wantsLayer = true
+        let surface = try XCTUnwrap(WindowSurface(width: 72, height: 116))
+        display.surface = surface
+        display.updateLayer()
+        func applyScroll(_ distance: Int) {
+            let (move, rows) = scroll(distance)
+            XCTAssertTrue(surface.scroll(move, rows: rows))
+            display.scrolled(move, rows: rows)
+        }
+        func front() throws -> IOSurface {
+            try XCTUnwrap(display.layer?.contents as? IOSurface)
+        }
+        display.wheel(-32)
+        applyScroll(1)
+        let now = CACurrentMediaTime()
+        display.present(at: now)
+        let initial = try front()
+        display.present(at: now + 0.001)
+        XCTAssertTrue(try front() === initial)
+
+        // A correction still has to be presented, even without any travel.
+        let caret = KafesRect(x: 0, y: 0, width: 1, height: 1)
+        XCTAssertTrue(surface.write(region: caret, bgra: Data(repeating: 255, count: 4)))
+        display.surfaceChanged(in: caret)
+        display.present(at: now + 0.002)
+        XCTAssertFalse(try front() === initial)
+
+        let all = KafesRect(x: 0, y: 0, width: 72, height: 116)
+        XCTAssertTrue(surface.write(region: all, bgra: Data(repeating: 255, count: 72 * 116 * 4)))
+        display.surfaceChanged(in: all)
+        applyScroll(14)
+        display.updateLayer()
+        let replacement = try front()
+        XCTAssertEqual(replacement.lock(options: .readOnly, seed: nil), 0)
+        defer { _ = replacement.unlock(options: .readOnly, seed: nil) }
+        XCTAssertEqual(replacement.baseAddress.load(fromByteOffset: 8 * replacement.bytesPerRow + 12,
+                                                    as: UInt8.self), 255)
+    }
+}

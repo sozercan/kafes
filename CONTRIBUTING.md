@@ -58,6 +58,11 @@ the first returned pixels and the layer update. Layer updates precede physical
 display. During sustained scrolling, compare gaps between events at each stage.
 Windows can combine inputs or return several paints for one input.
 
+During vertical scrolling, Kafes can present intermediate images between confirmed
+Windows updates. Compare the gaps between `Scroll applied` events with those between
+`Layer updated` events. Check the first response and the time to settle after the
+last scroll separately. Enabling Reduce Motion on the Mac bypasses interpolation.
+
 ## Layout
 
 ```

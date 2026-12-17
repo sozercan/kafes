@@ -61,27 +61,57 @@ final class WindowSurface {
     }
 
     /// Copy only the rows and columns changed since this buffer was last displayed.
-    func copy(to destination: IOSurface, dirty: [CGRect]) -> Bool {
+    func copy(to destination: IOSurface, dirty: [CGRect],
+              scroll: ScrollMotion.Step? = nil, previous: IOSurface? = nil) -> Bool {
         guard let storage, destination.width == width, destination.height == height,
               destination.bytesPerElement == 4 else { return false }
-        guard !dirty.isEmpty else { return true }
+        guard !dirty.isEmpty || scroll != nil else { return true }
         guard storage.lock(options: .readOnly, seed: nil) == 0 else { return false }
         defer { _ = storage.unlock(options: .readOnly, seed: nil) }
         guard destination.lock(options: [], seed: nil) == 0 else { return false }
         defer { _ = destination.unlock(options: [], seed: nil) }
-        let src = storage.baseAddress
         let dst = destination.baseAddress
-        let srcStride = storage.bytesPerRow
         let dstStride = destination.bytesPerRow
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        func copyRect(_ region: CGRect, from source: IOSurface, offset: Int = 0) {
+            guard !region.isEmpty else { return }
+            let left = Int(region.minX) * 4
+            let top = Int(region.minY)
+            Self.copyRows(from: source.baseAddress + (top + offset) * source.bytesPerRow + left,
+                          stride: source.bytesPerRow,
+                          to: dst + top * dstStride + left, stride: dstStride,
+                          bytes: Int(region.width) * 4, rows: Int(region.height))
+        }
         for rect in dirty {
             let region = rect.intersection(bounds).integral
             guard !region.isEmpty else { continue }
-            let left = Int(region.minX) * 4
-            let top = Int(region.minY)
-            Self.copyRows(from: src + top * srcStride + left, stride: srcStride,
-                          to: dst + top * dstStride + left, stride: dstStride,
-                          bytes: Int(region.width) * 4, rows: Int(region.height))
+            guard let scroll, region.intersects(scroll.viewport) else {
+                copyRect(region, from: storage)
+                continue
+            }
+            // The moving interior is copied below. Only refresh the margins here.
+            let inner = region.intersection(scroll.viewport)
+            if inner == region { continue }
+            copyRect(region.divided(atDistance: inner.minY - region.minY, from: .minYEdge).slice, from: storage)
+            copyRect(region.divided(atDistance: region.maxY - inner.maxY, from: .maxYEdge).slice, from: storage)
+            let band = CGRect(x: region.minX, y: inner.minY, width: region.width, height: inner.height)
+            copyRect(band.divided(atDistance: inner.minX - band.minX, from: .minXEdge).slice, from: storage)
+            copyRect(band.divided(atDistance: band.maxX - inner.maxX, from: .maxXEdge).slice, from: storage)
+        }
+        if let scroll {
+            // Only the strip that's already scrolled off the server bitmap
+            // needs the previous presentation. No third full-frame snapshot.
+            let area = scroll.viewport
+            guard let previous, previous !== destination, previous.width == width, previous.height == height,
+                  previous.bytesPerElement == 4, bounds.contains(area), area == area.integral,
+                  abs(scroll.advance) + abs(scroll.remaining) <= Int(area.height),
+                  scroll.advance * scroll.remaining >= 0,
+                  previous.lock(options: .readOnly, seed: nil) == 0 else { return false }
+            defer { _ = previous.unlock(options: .readOnly, seed: nil) }
+            let parts = area.divided(atDistance: CGFloat(abs(scroll.remaining)),
+                                     from: scroll.remaining > 0 ? .minYEdge : .maxYEdge)
+            copyRect(parts.slice, from: previous, offset: scroll.advance)
+            copyRect(parts.remainder, from: storage, offset: -scroll.remaining)
         }
         return true
     }

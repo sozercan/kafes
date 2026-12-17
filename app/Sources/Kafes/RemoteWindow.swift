@@ -79,6 +79,7 @@ final class RemoteWindow: NSWindow {
 final class SurfaceView: NSView {
     var surface: WindowSurface? {
         didSet {
+            cancelScroll()
             buffers.removeAll()
             needsDisplay = true
         }
@@ -109,19 +110,98 @@ final class SurfaceView: NSView {
         }
     }
     private var buffers: [Buffer] = []
+    private var motion = ScrollMotion()
+    private var stopRefreshing: (() -> Void)?
+    // Intermediate buffers stay dirty until restored to the server image.
+    // Track actual deliveries separately so stationary ticks need no copy.
+    private var receivedUpdate = false
 
     override var wantsUpdateLayer: Bool { true }
 
+    func wheel(_ units: Int16) {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            cancelScroll()
+            return
+        }
+        let moving = motion.isMoving
+        motion.wheel(units, at: CACurrentMediaTime())
+        if moving && !motion.isMoving { needsDisplay = true }
+    }
+
+    func cancelScroll() {
+        if motion.isMoving { needsDisplay = true }
+        motion = ScrollMotion()
+        refreshWhileMoving()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { cancelScroll() }
+    }
+
+    private func refreshWhileMoving() {
+        guard motion.isMoving else {
+            stopRefreshing?()
+            stopRefreshing = nil
+            return
+        }
+        guard stopRefreshing == nil, window != nil else { return }
+        if #available(macOS 14, *) {
+            let link = displayLink(target: self, selector: #selector(refresh(_:)))
+            link.add(to: .main, forMode: .common)
+            stopRefreshing = { link.invalidate() }
+        } else {
+            let timer = Timer(timeInterval: 1.0 / 60, target: self, selector: #selector(refresh(_:)),
+                              userInfo: nil, repeats: true)
+            RunLoop.main.add(timer, forMode: .common)
+            stopRefreshing = { timer.invalidate() }
+        }
+    }
+
+    @objc private func refresh(_ sender: AnyObject) {
+        // Occluded windows may stop receiving updateLayer calls while the
+        // timer is still running. Don't keep waking them indefinitely.
+        if !motion.hasWork(at: CACurrentMediaTime()) {
+            motion.finish()
+            refreshWhileMoving()
+        }
+        needsDisplay = true
+    }
+
+    private func isCurrent(_ image: IOSurface?) -> Bool {
+        buffers.contains { $0.storage === image && $0.dirty.isEmpty }
+    }
+
+    func scrolled(_ move: WindowScroll, rows: Data) {
+        // After a reversal, reset or replacement paint, first present the
+        // exact bitmap. An intermediate frame no longer has a known offset.
+        if motion.isMoving || isCurrent(layer?.contents as? IOSurface) {
+            motion.received(move, rows: rows, at: CACurrentMediaTime())
+        }
+        invalidate(move.region)
+    }
+
     /// Marks `region` of the surface, in its pixels from the top-left corner, as changed.
     func surfaceChanged(in region: KafesRect) {
+        motion.painted(invalidate(region))
+    }
+
+    @discardableResult
+    private func invalidate(_ region: KafesRect) -> CGRect {
+        receivedUpdate = true
         let changed = CGRect(x: Int(region.x), y: Int(region.y), width: Int(region.width), height: Int(region.height))
         for index in buffers.indices {
             buffers[index].invalidate(changed)
         }
         needsDisplay = true
+        return changed
     }
 
     override func updateLayer() {
+        present(at: CACurrentMediaTime())
+    }
+
+    func present(at time: TimeInterval) {
         guard let layer else { return }
         guard let surface else {
             layer.contents = nil
@@ -130,19 +210,37 @@ final class SurfaceView: NSView {
         layer.minificationFilter = .nearest
         layer.magnificationFilter = .nearest
         let current = layer.contents as? IOSurface
-        if let current, buffers.contains(where: { $0.storage === current && $0.dirty.isEmpty }) { return }
+        if motion.isMoving, !buffers.contains(where: { $0.storage === current }) { motion.finish() }
+        let moving = motion.isMoving
+        let step = moving ? motion.step(at: time) : nil
+        defer {
+            if !motion.isMoving, buffers.count > 2 {
+                let front = layer.contents as? IOSurface
+                buffers.remove(at: buffers[0].storage === front ? 1 : 0)
+            }
+            refreshWhileMoving()
+        }
+        if step == nil && isCurrent(current) { return }
+        if step?.advance == 0 && !receivedUpdate { return }
         var available = buffers.firstIndex { $0.storage !== current && !$0.storage.isInUse }
-        // Never wait on the compositor or allocate an unbounded queue of frames.
-        if available == nil, buffers.count < 2, let storage = surface.makeDisplayBuffer() {
+        // During a scroll, Core Animation can still be reading both the
+        // current and previous images. Allow one temporary spare.
+        if available == nil, buffers.count < (moving ? 3 : 2), let storage = surface.makeDisplayBuffer() {
             available = buffers.count
             buffers.append(Buffer(storage: storage, dirty: [CGRect(x: 0, y: 0, width: surface.width, height: surface.height)]))
         }
-        if let index = available, surface.copy(to: buffers[index].storage, dirty: buffers[index].dirty) {
+        if let index = available, surface.copy(to: buffers[index].storage, dirty: buffers[index].dirty,
+                                               scroll: step, previous: current) {
             buffers[index].dirty.removeAll(keepingCapacity: true)
+            // An intermediate presentation is never a valid base for the
+            // next server delta. Also repaint it when the motion ends.
+            if let step { buffers[index].dirty.append(step.viewport) }
             layer.contents = buffers[index].storage
         } else {
+            motion.finish()
             layer.contents = surface.makeImage()
         }
+        receivedUpdate = false
         FrameTrace.mark("Layer updated", windowID: (self.window as? RemoteWindow)?.info.id)
     }
 
@@ -248,7 +346,7 @@ final class RemoteContentView: NSView {
     func scroll(_ move: WindowScroll, rows: Data) {
         if surface?.scroll(move, rows: rows) == true {
             FrameTrace.mark("Scroll applied", windowID: (self.window as? RemoteWindow)?.info.id)
-            surfaceView.surfaceChanged(in: move.region)
+            surfaceView.scrolled(move, rows: rows)
         }
     }
 
@@ -260,12 +358,14 @@ final class RemoteContentView: NSView {
     /// A scaled graphics surface can have more pixels than the window. Fit it to the
     /// whole window so clipping at a desktop edge only changes which part is shown.
     func setContentFrame(_ frame: CGRect) {
+        if surfaceView.frame != frame { surfaceView.cancelScroll() }
         surfaceView.frame = frame
     }
 
     // MARK: Mouse
 
     private func button(_ button: UInt8, pressed: Bool) {
+        surfaceView.cancelScroll()
         guard let target else { return }
         let position = target.geometry.desktopPoint(for: NSEvent.mouseLocation)
         target.control.mouseButton(x: position.x, y: position.y, button: button, pressed: pressed)
@@ -352,7 +452,10 @@ final class RemoteContentView: NSView {
         if event.phase == .began || event.phase == .cancelled || event.momentumPhase == .cancelled {
             horizontalScroll = ScrollDelta()
             verticalScroll = ScrollDelta()
-            if event.phase != .began { return }
+            if event.phase != .began {
+                surfaceView.cancelScroll()
+                return
+            }
             pointerMoved()
         }
         let precise = event.hasPreciseScrollingDeltas
@@ -360,6 +463,11 @@ final class RemoteContentView: NSView {
         let horizontal = horizontalScroll.units(-event.scrollingDeltaX, precise: precise)
         if vertical != 0 || horizontal != 0 {
             FrameTrace.mark("Wheel from AppKit", windowID: (self.window as? RemoteWindow)?.info.id)
+            if vertical != 0, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+                surfaceView.wheel(vertical)
+            } else {
+                surfaceView.cancelScroll()
+            }
         }
         if vertical != 0 {
             target?.control.mouseWheel(vertical: true, units: vertical)
@@ -390,6 +498,7 @@ final class RemoteContentView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        surfaceView.cancelScroll()
         let command = event.modifierFlags.contains(.command)
         if target?.usesInputMethod == true, !command, !pressedKeys.contains(event.keyCode) {
             eventBeingInterpreted = event
