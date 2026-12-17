@@ -1078,6 +1078,8 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
 
 #[cfg(test)]
 mod tests {
+    mod scrolls;
+
     use ironrdp::pdu::geometry::ExclusiveRectangle;
     use ironrdp::pdu::window::{
         WindowOrder, WindowOrderBody, WindowPoint, WindowSize, WindowState, WindowingOrder,
@@ -1138,6 +1140,12 @@ mod tests {
             region: Rect,
             bgra: Vec<u8>,
         },
+        Scroll {
+            id: u32,
+            content: (u32, u32),
+            region: Rect,
+            rows: Vec<u16>,
+        },
         MoveSizeStarted(u32, MoveSize),
         MoveSizeEnded(u32),
     }
@@ -1169,6 +1177,17 @@ mod tests {
                 content,
                 region,
                 bgra: bgra.to_vec(),
+            });
+        }
+        fn accepts_window_scrolls(&self) -> bool {
+            true
+        }
+        fn window_scroll(&mut self, id: u32, content: (u32, u32), region: Rect, rows: &[u16]) {
+            self.0.lock().unwrap().push(Seen::Scroll {
+                id,
+                content,
+                region,
+                rows: rows.to_vec(),
             });
         }
         fn window_icon(&mut self, _: u32, _: bool, _: &Icon) {}

@@ -1507,6 +1507,8 @@ dependencies = [
  "ironrdp-cliprdr",
  "ironrdp-connector",
  "ironrdp-core",
+ "ironrdp-dvc",
+ "ironrdp-graphics",
  "ironrdp-input",
  "ironrdp-mstsgu",
  "ironrdp-pdu",
