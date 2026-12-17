@@ -69,13 +69,12 @@ docs/                   Design and the research behind it
 ```
 
 The part that parses data from the network is written in Rust on
-[IronRDP](https://github.com/Devolutions/IronRDP), pinned to one commit.
-The Cargo patch in `vendor/ironrdp-egfx` uses the same revision. It copies
-adjacent pixels in runs when scaling RemoteApp windows and moves overlapping
-scroll rectangles in place. When updating IronRDP, refresh
-the crate and its dependency pins together and retest both paths.
-The Mac side is
-plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this
+[the Kafes fork of IronRDP](https://github.com/sozercan/IronRDP/tree/kafes/remoteapp-scroll).
+The fork copies adjacent pixels in runs when scaling RemoteApp windows and
+moves overlapping scroll rectangles in place. To update it, test the fork
+first, then pin every IronRDP dependency in `Cargo.toml` to the same full
+commit SHA and refresh `Cargo.lock`.
+The Mac side is plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this
 split, and [docs/design.md](docs/design.md) covers the design and what is planned.
 
 ### Dock apps

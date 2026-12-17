@@ -102,8 +102,9 @@ How Coherence works: Parallels Tools installs a Coherence service (`prl_cc.exe`)
 ## Choosing the RDP engine: IronRDP vs FreeRDP
 
 The original comparison below used IronRDP `9f99614` and FreeRDP `3.34.0` on 2026-11-30.
-Kafes now pins [IronRDP `077d4f2`](https://github.com/Devolutions/IronRDP/commit/077d4f24b10564745980740b3b1dea3cd67942df)
-and supplies its own VideoToolbox decoder through IronRDP's H.264 interface.
+Kafes pins [the IronRDP fork at `9ea6840`](https://github.com/sozercan/IronRDP/commit/9ea684014fcca11d445b2942984de656e10c686e),
+based on [upstream `077d4f2`](https://github.com/Devolutions/IronRDP/commit/077d4f24b10564745980740b3b1dea3cd67942df) with RemoteApp compositor
+optimizations. Kafes supplies its own VideoToolbox decoder through IronRDP's H.264 interface.
 
 | Need | IronRDP | FreeRDP 3 |
 |---|---|---|
