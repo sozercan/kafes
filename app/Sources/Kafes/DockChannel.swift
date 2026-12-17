@@ -10,6 +10,8 @@ enum DockCommand: Codable, Equatable {
     case deleted(UInt32)
     /// Payload: BGRA pixels for `region`.
     case pixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect)
+    /// Payload holds the source rows for this move, never pixel bytes.
+    case scroll(id: UInt32, move: WindowScroll)
     case active(UInt32?)
     case zOrder([UInt32])
     case textInputArea(KafesRect?)
@@ -267,7 +269,13 @@ final class DockChannel<Incoming: Decodable> {
                 guard let inline = readExactly(payloadLength) else { break }
                 payload = inline
             }
-            let bytes = messageLength + payloadLength
+            let bytes: Int
+            if case let .scroll(_, move) = message as? DockCommand {
+                guard payloadLength == Int(move.region.height) * MemoryLayout<UInt16>.size else { break }
+                bytes = messageLength + max(payloadLength, move.paintBytes)
+            } else {
+                bytes = messageLength + payloadLength
+            }
             guard deliveries.reserve(bytes) else { break }
             DispatchQueue.main.async { [weak self, deliveries] in
                 defer { deliveries.release(bytes) }

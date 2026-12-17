@@ -207,7 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 alert.informativeText = detail
                 alert.runModal()
             }
-        case .windowUpserted, .windowDeleted, .windowPixels, .activeWindow, .zOrder, .cursor,
+        case .windowUpserted, .windowDeleted, .windowPixels, .windowScroll, .activeWindow, .zOrder, .cursor,
              .applicationID, .windowIcon, .moveSize, .textInputArea:
             if case let .windowUpserted(info) = event, info.visible != nil {
                 sawWindow = true

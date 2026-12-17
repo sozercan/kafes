@@ -242,6 +242,58 @@ final class DockRouterTests: XCTestCase {
         XCTAssertNil(display.layer?.contents)
     }
 
+    func testScrollCopiesOriginalRowsAtFractionalScaleWithoutTouchingTheMargins() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 5, height: 8))
+        let full = KafesRect(x: 0, y: 0, width: 5, height: 8)
+        let pixels = Data((0..<40).flatMap { [UInt8($0), 1, 2, 128] })
+        let moves: [(Int, [UInt16])] = [(0, [2, 2, 4, 4, 5, 7, 7]), (2, [0, 0, 2, 4, 4, 5])]
+        for (top, rows) in moves {
+            XCTAssertTrue(surface.write(region: full, bgra: pixels))
+            let region = KafesRect(x: 1, y: Int32(top), width: 3, height: UInt32(rows.count))
+            let move = WindowScroll(contentWidth: 5, contentHeight: 8, region: region)
+            var expected = pixels
+            for (index, row) in rows.enumerated() {
+                let source = Int(row) * 20 + 4
+                let target = (top + index) * 20 + 4
+                expected[target..<(target + 12)] = pixels[source..<(source + 12)]
+            }
+            XCTAssertTrue(surface.scroll(move, rows: rows.withUnsafeBytes { Data($0) }))
+            XCTAssertEqual(surface.bgra(rows: 0..<8), expected)
+        }
+    }
+
+    func testScrollRejectsStaleOrInvalidRowsBeforeChangingAnyPixel() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 1, height: 4))
+        let pixels = Data(0..<16)
+        XCTAssertTrue(surface.write(region: KafesRect(x: 0, y: 0, width: 1, height: 4), bgra: pixels))
+        let region = KafesRect(x: 0, y: 1, width: 1, height: 2)
+        let move = WindowScroll(contentWidth: 1, contentHeight: 4, region: region)
+        let stale = WindowScroll(contentWidth: 1, contentHeight: 3, region: region)
+        XCTAssertFalse(surface.scroll(stale, rows: Data([0, 0, 1, 0])))
+        XCTAssertFalse(surface.scroll(move, rows: Data([0, 0])))
+        XCTAssertFalse(surface.scroll(move, rows: Data([2, 0, 4, 0])))
+        XCTAssertFalse(surface.scroll(move, rows: Data([0, 0, 3, 0])))
+        XCTAssertEqual(surface.bgra(rows: 0..<4), pixels)
+    }
+
+    func testPendingAndRecoveredWindowsRetainScrollOrder() throws {
+        router.handle(window(1))
+        router.handle(.windowPixels(id: 1, contentWidth: 1, contentHeight: 3,
+                                    region: KafesRect(x: 0, y: 0, width: 1, height: 3),
+                                    bgra: Data([1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255])))
+        let move = WindowScroll(contentWidth: 1, contentHeight: 3, region: KafesRect(x: 0, y: 0, width: 1, height: 2))
+        let event = SessionEvent.windowScroll(id: 1, move: move, rows: Data([1, 0, 2, 0]))
+        router.handle(event)
+        router.handle(.applicationID(window: 1, id: "paint"))
+        let link = try XCTUnwrap(links.first)
+        router.handle(event)
+        XCTAssertEqual(link.received.last, .scroll(id: 1, move: move))
+        router.dockAppFailed(bundleID: link.bundleID)
+        let surface = try XCTUnwrap(local.remoteWindows.first?.remoteView.surface)
+        XCTAssertEqual(surface.pixel(x: 0, y: 0), 3)
+        XCTAssertEqual(surface.pixel(x: 0, y: 1), 3)
+    }
+
     func testMovingAScaledWindowPreservesItsRightAndBottomControls() throws {
         // Windows can map a 400 by 220 window to a 448 by 256 graphics target.
         // It also leaves 8 invisible pixels on the left, right and bottom.
@@ -637,6 +689,23 @@ final class DeliveryTests: XCTestCase {
         wait(for: [completed], timeout: 1)
     }
 
+    func testDockStartupAllowsOneLargeUpdateAlongsideSetupMessages() {
+        let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
+        let control = RecordingControl()
+        let host = DockAppHost(bundle: bundle, geometry: DesktopGeometry(screenFrame: .zero, scale: 1), control: control)
+        var failed = false
+        host.onFailure = { failed = true }
+        host.send(.zOrder([1]), payload: Data())
+        // Exercise the 8K paint budget without allocating the equivalent bitmap.
+        let region = KafesRect(x: 0, y: 1, width: 7680, height: 4319)
+        let move = WindowScroll(contentWidth: 7680, contentHeight: 4320, region: region)
+        let rows = Array(UInt16(0)..<4319).withUnsafeBytes { Data($0) }
+        host.send(.scroll(id: 1, move: move), payload: rows)
+        XCTAssertFalse(failed)
+        host.send(.scroll(id: 1, move: move), payload: rows)
+        XCTAssertTrue(failed)
+    }
+
     func testSlowDockLaunchMergesOnlySupersededPaints() throws {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let geometry = DesktopGeometry(screenFrame: .zero, scale: 1)
@@ -663,10 +732,15 @@ final class DeliveryTests: XCTestCase {
             let region = KafesRect(x: x, y: 0, width: 1, height: 1)
             host.send(.pixels(id: 1, contentWidth: 2, contentHeight: 1, region: region), payload: Data(repeating: UInt8(i), count: 4))
         }
+        // A second copy of the same rows reads the result of the first one.
+        let move = WindowScroll(contentWidth: 2, contentHeight: 3, region: KafesRect(x: 0, y: 0, width: 2, height: 2))
+        for _ in 0..<2 {
+            host.send(.scroll(id: 1, move: move), payload: Data([1, 0, 2, 0]))
+        }
         host.send(.standardCursor, payload: Data())
         host.attach(kafes)
         wait(for: [flushed], timeout: 2)
-        XCTAssertEqual(paints, [49, 99])
+        XCTAssertEqual(paints, [49, 99, 1, 1])
     }
 
     func testKeyboardLayoutMappingAndUnknownSource() {

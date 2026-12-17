@@ -103,6 +103,7 @@ enum SessionEvent {
     case windowUpserted(RemoteWindowInfo)
     case windowDeleted(UInt32)
     case windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data)
+    case windowScroll(id: UInt32, move: WindowScroll, rows: Data)
     case activeWindow(UInt32?)
     case zOrder([UInt32])
     case cursor(RemoteCursor)
@@ -174,6 +175,9 @@ final class RemoteSession: RemoteControl {
             case let .windowPixels(id, _, _, _, data):
                 FrameTrace.mark("Pixels ready", windowID: id)
                 bytes = data.count
+            case let .windowScroll(id, move, _):
+                FrameTrace.mark("Scroll ready", windowID: id)
+                bytes = move.paintBytes
             case let .windowIcon(_, _, _, _, data), let .cursor(.bitmap(_, _, _, _, data)):
                 bytes = data.count
             default:
@@ -246,6 +250,13 @@ final class RemoteSession: RemoteControl {
             RemoteSession.relay(context).post(.windowPixels(
                 id: id, contentWidth: Int(contentWidth), contentHeight: Int(contentHeight),
                 region: region, bgra: pixels
+            ))
+        }
+        callbacks.window_scroll = { context, id, width, height, region, rows, count in
+            guard let rows, count == Int(region.height) else { return }
+            let move = WindowScroll(contentWidth: Int(width), contentHeight: Int(height), region: region)
+            RemoteSession.relay(context).post(.windowScroll(
+                id: id, move: move, rows: Data(bytes: rows, count: count * MemoryLayout<UInt16>.size)
             ))
         }
         callbacks.active_window = { context, id in

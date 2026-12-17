@@ -198,6 +198,11 @@ typedef struct {
      * ownership. Call kafes_pixels_free exactly once with the original pointer and length. */
     void (*window_pixels_owned)(void *context, uint32_t window_id, uint32_t content_width,
                                 uint32_t content_height, KafesRect region, uint8_t *bgra, size_t bgra_len);
+    /* Optional for clients retaining every window paint in order. Copy each row of
+     * region from the same columns at source_rows[i] in the previous bitmap.
+     * The array contains region.height entries and is borrowed for this call. */
+    void (*window_scroll)(void *context, uint32_t window_id, uint32_t content_width,
+                          uint32_t content_height, KafesRect region, const uint16_t *source_rows, size_t count);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */

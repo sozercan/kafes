@@ -245,6 +245,13 @@ final class RemoteContentView: NSView {
         }
     }
 
+    func scroll(_ move: WindowScroll, rows: Data) {
+        if surface?.scroll(move, rows: rows) == true {
+            FrameTrace.mark("Scroll applied", windowID: (self.window as? RemoteWindow)?.info.id)
+            surfaceView.surfaceChanged(in: move.region)
+        }
+    }
+
     func install(_ bitmap: WindowSurface?) {
         surface = bitmap
         surfaceView.surface = bitmap

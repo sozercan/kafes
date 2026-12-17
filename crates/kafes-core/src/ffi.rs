@@ -124,6 +124,8 @@ pub struct KafesCallbacks {
     move_size: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32, i32, i32)>,
     window_pixels_owned:
         Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, KafesRect, *mut u8, usize)>,
+    window_scroll:
+        Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, KafesRect, *const u16, usize)>,
 }
 
 /// # Safety
@@ -264,6 +266,27 @@ impl Sink for KafesCallbacks {
                 pixels,
                 len,
             )
+        }
+    }
+
+    fn accepts_window_scrolls(&self) -> bool {
+        self.window_scroll.is_some() && self.window_pixels.is_some()
+    }
+
+    fn window_scroll(&mut self, id: u32, content: (u32, u32), region: Rect, rows: &[u16]) {
+        if let Some(callback) = self.window_scroll {
+            // SAFETY: the immutable row list lives for the duration of the call.
+            unsafe {
+                callback(
+                    self.context,
+                    id,
+                    content.0,
+                    content.1,
+                    region.into(),
+                    rows.as_ptr(),
+                    rows.len(),
+                )
+            }
         }
     }
 

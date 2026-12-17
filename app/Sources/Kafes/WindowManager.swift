@@ -59,6 +59,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             windowDeleted(id)
         case let .windowPixels(id, contentWidth, contentHeight, region, bgra):
             windowPixels(id: id, contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: bgra)
+        case let .windowScroll(id, move, rows):
+            windows[id]?.remoteView.scroll(move, rows: rows)
         case let .activeWindow(id):
             activeWindowChanged(id)
         case let .zOrder(ids):

@@ -3,7 +3,7 @@
 pub use crate::clipboard::ClipboardMode;
 use crate::input::{Input, InputQueue};
 use core::num::NonZeroU16;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
@@ -19,7 +19,7 @@ use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp::session::GracefulDisconnectReason;
 use ironrdp_cliprdr_native::MacClipboard;
-use ironrdp_egfx::compositor::WindowUpdate;
+use ironrdp_egfx::compositor::{WindowScrollSubscription, WindowUpdate};
 use ironrdp_rail::pdu::{
     ActivatePdu, ClientStatusPdu, ClientSystemParameter, ExecutePdu, ExecuteResult,
     GetApplicationIdRequestPdu, LanguageImeInfoPdu, LanguageProfileType, LocalMoveSizePdu,
@@ -186,6 +186,13 @@ pub trait Sink: Send + 'static {
     fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
         self.window_pixels(id, content, region, &bgra);
     }
+    /// Opt in only when the sink retains the window bitmap and processes every
+    /// paint and row copy in order.
+    fn accepts_window_scrolls(&self) -> bool {
+        false
+    }
+    /// Copy the original rows at the same x coordinates into the region.
+    fn window_scroll(&mut self, _id: u32, _content: (u32, u32), _region: Rect, _rows: &[u16]) {}
     fn window_icon(&mut self, id: u32, big: bool, icon: &Icon);
     fn active_window(&mut self, id: Option<u32>);
     fn z_order(&mut self, ids: &[u32]);
@@ -565,7 +572,8 @@ struct Router<S> {
     /// Opaque BGRA for windows the server has not given their own surface.
     frame: Vec<[u8; 4]>,
     /// Windows painted from their own graphics pipeline surface.
-    surfaced: BTreeSet<u32>,
+    /// A subscription is valid only for the lifetime of a retained full paint.
+    surfaced: BTreeMap<u32, Option<WindowScrollSubscription>>,
     /// The visible frame each window was last painted from the desktop at.
     painted: BTreeMap<u32, Rect>,
     scratch: Vec<u8>,
@@ -578,7 +586,7 @@ impl<S: Sink> Router<S> {
             model: WindowModel::default(),
             desktop,
             frame: Vec::new(),
-            surfaced: BTreeSet::new(),
+            surfaced: BTreeMap::new(),
             painted: BTreeMap::new(),
             scratch: Vec::new(),
         }
@@ -616,7 +624,7 @@ impl<S: Sink> Router<S> {
     /// A window that only moved keeps its pixels: the server repaints the desktop where
     /// the window now is, and painting earlier would flash whatever was there before.
     fn paint_from_desktop_if_resized(&mut self, id: u32) {
-        if self.surfaced.contains(&id) {
+        if self.surfaced.contains_key(&id) {
             return;
         }
         let Some(visible) = self
@@ -717,7 +725,7 @@ impl<S: Sink> Router<S> {
         let targets: Vec<(u32, Rect)> = self
             .model
             .iter()
-            .filter(|window| !self.surfaced.contains(&window.id))
+            .filter(|window| !self.surfaced.contains_key(&window.id))
             .filter_map(|window| {
                 Some((
                     window.id,
@@ -735,6 +743,26 @@ impl<S: Sink> Router<S> {
     // gap: there are no pixels to fill that gap in a delta update.
     fn surface_updates(&mut self, mut updates: &mut [WindowUpdate]) {
         while let Some(first) = updates.first() {
+            if !first.scroll_rows.is_empty() {
+                if let Ok(id) = u32::try_from(first.window_id)
+                    && let Some(Some(_)) = self.surfaced.get(&id)
+                {
+                    let r = &first.region;
+                    self.sink.window_scroll(
+                        id,
+                        (u32::from(first.width), u32::from(first.height)),
+                        Rect {
+                            x: i32::from(r.left),
+                            y: i32::from(r.top),
+                            width: u32::from(r.right - r.left),
+                            height: u32::from(r.bottom - r.top),
+                        },
+                        &first.scroll_rows,
+                    );
+                }
+                updates = &mut updates[1..];
+                continue;
+            }
             if !valid_tile(first) {
                 updates = &mut updates[1..];
                 continue;
@@ -749,7 +777,7 @@ impl<S: Sink> Router<S> {
             if self.model.get(id).is_none() {
                 continue;
             }
-            self.surfaced.insert(id);
+            let subscription = self.surfaced.entry(id).or_default();
             self.painted.remove(&id);
             let region = Rect {
                 x: i32::from(first.region.left),
@@ -780,6 +808,12 @@ impl<S: Sink> Router<S> {
                     .window_pixels_owned(id, size, region, std::mem::take(&mut tiles[0].data));
             } else {
                 self.sink.window_pixels(id, size, region, bgra);
+            }
+            if region.width == size.0
+                && region.height == size.1
+                && self.sink.accepts_window_scrolls()
+            {
+                *subscription = tiles[0].track_scrolls();
             }
         }
     }

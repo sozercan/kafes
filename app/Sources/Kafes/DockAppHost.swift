@@ -86,10 +86,11 @@ final class DockAppHost: DockAppLink {
             unsentBytes -= unsent.removeLast().1.count
         }
         unsent.append((command, payload))
-        unsentBytes += payload.count
+        let cost = if case let .scroll(_, move) = command { move.paintBytes } else { payload.count }
+        unsentBytes += cost
         // A stalled proxy yields to local rendering. Never discard arbitrary
         // dirty rectangles or block the main thread behind a socket write.
-        if unsent.count > 4096 || (unsentBytes > 96 << 20 && unsentBytes > payload.count) {
+        if unsent.count > 4096 || (unsentBytes > 96 << 20 && unsentBytes > cost) {
             fail()
             return
         }

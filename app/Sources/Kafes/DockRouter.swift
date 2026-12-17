@@ -21,6 +21,8 @@ extension SessionEvent {
             self = .windowPixels(
                 id: id, contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: payload
             )
+        case let .scroll(id, move):
+            self = .windowScroll(id: id, move: move, rows: payload)
         case let .active(id):
             self = .activeWindow(id)
         case let .zOrder(ids):
@@ -51,6 +53,8 @@ extension DockCommand {
             return (.deleted(id), Data())
         case let .windowPixels(id, contentWidth, contentHeight, region, bgra):
             return (.pixels(id: id, contentWidth: contentWidth, contentHeight: contentHeight, region: region), bgra)
+        case let .windowScroll(id, move, rows):
+            return (.scroll(id: id, move: move), rows)
         case let .activeWindow(id):
             return (.active(id), Data())
         case let .zOrder(ids):
@@ -101,6 +105,8 @@ final class DockRouter {
                     surface = WindowSurface(width: contentWidth, height: contentHeight)
                 }
                 surface?.write(region: region, bgra: bgra)
+            case let .windowScroll(_, move, rows):
+                surface?.scroll(move, rows: rows)
             default:
                 break
             }
@@ -248,12 +254,15 @@ final class DockRouter {
                 }
             }
             deliver(event, to: destination, window: id)
-        case let .windowPixels(id, _, _, _, _), let .windowIcon(id, _, _, _, _):
+        case let .windowPixels(id, _, _, _, _), let .windowScroll(id, _, _), let .windowIcon(id, _, _, _, _):
             if parked[id] != nil {
                 parked[id]?.absorb(event)
             } else if pending[id] != nil {
                 pending[id]?.absorb(event)
             } else if let destination = destinations[id] {
+                if case .windowScroll = event, case let .app(app) = destination {
+                    app.windows[id]?.absorb(event)
+                }
                 if case .windowPixels = event, case let .app(app) = destination, let buffer = app.windows[id] {
                     recoveryBytes -= buffer.surface?.allocationSize ?? 0
                     buffer.absorb(event)

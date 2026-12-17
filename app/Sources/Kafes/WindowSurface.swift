@@ -3,6 +3,19 @@ import CoreGraphics
 import Foundation
 import IOSurface
 
+/// Each destination row reads the same columns from a row of the previous bitmap.
+/// The payload is a list of UInt16 source indices in top-to-bottom order.
+struct WindowScroll: Codable, Equatable {
+    let contentWidth: Int
+    let contentHeight: Int
+    let region: KafesRect
+
+    // Bound queued work by the size of the equivalent paint, even for tiny commands.
+    var paintBytes: Int {
+        min(Int(region.width), 16384) * min(Int(region.height), 16384) * 4
+    }
+}
+
 /// The pixels of one remote window: premultiplied BGRA, top row first.
 final class WindowSurface {
     let width: Int
@@ -109,6 +122,37 @@ final class WindowSurface {
                           bytes: regionWidth * 4, rows: regionHeight)
         }
         return true
+    }
+
+    /// Read the original rows in overlap-safe order. Fractional scaling can
+    /// repeat a source row, so a single rectangular memmove is insufficient.
+    @discardableResult
+    func scroll(_ move: WindowScroll, rows: Data) -> Bool {
+        let r = move.region
+        let left = Int(r.x), top = Int(r.y), columns = Int(r.width), count = Int(r.height)
+        guard width == move.contentWidth, height == move.contentHeight,
+              left >= 0, top >= 0, columns > 0, count > 0, left + columns <= width, top + count <= height,
+              rows.count == count * MemoryLayout<UInt16>.size, let base = context.data else { return false }
+        return rows.withUnsafeBytes { bytes in
+            func source(_ i: Int) -> Int {
+                Int(bytes.loadUnaligned(fromByteOffset: i * MemoryLayout<UInt16>.size, as: UInt16.self))
+            }
+            let down = source(0) < top
+            // Validate the whole move before changing a single pixel.
+            for i in 0..<count {
+                let row = source(i)
+                guard row < height, down ? row < top + i : row > top + i else { return false }
+            }
+            if let storage, storage.lock(options: [], seed: nil) != 0 { return false }
+            defer { _ = storage?.unlock(options: [], seed: nil) }
+            let stride = context.bytesPerRow
+            let start = base + left * 4
+            for step in 0..<count {
+                let i = down ? count - 1 - step : step
+                memcpy(start + (top + i) * stride, start + source(i) * stride, columns * 4)
+            }
+            return true
+        }
     }
 
     /// Tightly packed BGRA pixels, top row first, without any IOSurface padding.
