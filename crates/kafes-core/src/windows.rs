@@ -297,14 +297,19 @@ impl WindowModel {
         })
     }
 
-    /// Forgets every window, reporting each as deleted.
+    /// Discard the negotiated icon cache when the connection is reset.
     pub fn clear(&mut self) -> Vec<Change> {
+        self.icon_cache.clear();
+        self.icon_cache_bytes = 0;
+        self.clear_windows()
+    }
+
+    /// A desktop order resets the window list within the same connection.
+    fn clear_windows(&mut self) -> Vec<Change> {
         let ids: Vec<u32> = self.windows.keys().copied().collect();
         self.windows.clear();
         self.resize_margins.entries().clear();
         self.cloaked.clear();
-        self.icon_cache.clear();
-        self.icon_cache_bytes = 0;
         ids.into_iter().map(Change::Deleted).collect()
     }
 
@@ -315,7 +320,7 @@ impl WindowModel {
                 WindowingOrder::Window(order) => self.apply_window_order(order, &mut changes),
                 WindowingOrder::Desktop(desktop) => {
                     if desktop.resets_windows() {
-                        changes.extend(self.clear());
+                        changes.extend(self.clear_windows());
                     }
                     if let DesktopOrder::ActivelyMonitored(desktop) = desktop {
                         if let Some(active) = desktop.active_window_id {
@@ -493,7 +498,7 @@ fn decode_icon(icon: &IconInfo) -> Option<Icon> {
 #[cfg(test)]
 mod tests {
     use ironrdp::pdu::geometry::ExclusiveRectangle;
-    use ironrdp::pdu::window::{WindowPoint, WindowSize, WindowStyle};
+    use ironrdp::pdu::window::{CachedIconInfo, WindowPoint, WindowSize, WindowStyle};
 
     use super::*;
 
@@ -612,6 +617,49 @@ mod tests {
             state_order(42, true, placed(0, 0, 10, 10)),
         ]);
         assert!(!model.get(42).unwrap().cloaked);
+    }
+
+    #[test]
+    fn cached_icons_survive_desktop_orders_but_not_reconnects() {
+        let mut model = WindowModel::default();
+        let icon_order = |window_id, icon| {
+            WindowingOrder::Window(WindowOrder {
+                window_id,
+                is_new: false,
+                body: WindowOrderBody::Icon(WindowIcon {
+                    big: true,
+                    overlay: false,
+                    icon,
+                }),
+            })
+        };
+        let inline = IconSource::Icon(IconInfo {
+            cache_id: 1,
+            cache_entry: 2,
+            bpp: 32,
+            width: 1,
+            height: 1,
+            color_table: Vec::new(),
+            bits_mask: vec![0; 4],
+            bits_color: vec![1, 2, 3, 255],
+        });
+        let cached = IconSource::Cached(CachedIconInfo {
+            cache_id: 1,
+            cache_entry: 2,
+        });
+        model.apply(vec![
+            state_order(1, true, placed(0, 0, 10, 10)),
+            icon_order(1, inline),
+            WindowingOrder::Desktop(DesktopOrder::NonMonitored),
+            state_order(2, true, placed(0, 0, 10, 10)),
+        ]);
+        assert!(matches!(
+            model.apply(vec![icon_order(2, cached.clone())]).as_slice(),
+            [Change::Icon { window_id: 2, icon, .. }] if icon.rgba == [3, 2, 1, 255]
+        ));
+        model.clear();
+        model.apply(vec![state_order(3, true, placed(0, 0, 10, 10))]);
+        assert!(model.apply(vec![icon_order(3, cached)]).is_empty());
     }
 
     #[test]

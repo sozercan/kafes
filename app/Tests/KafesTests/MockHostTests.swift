@@ -118,7 +118,15 @@ final class MockHostTests: XCTestCase {
         // What the view draws: the title bar along the top, the close box at its right end.
         let view = window.remoteView
         view.displayIfNeeded()
-        let drawn = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        // Sample the one-pixel translucent border at the remote resolution.
+        // On a 1x display, a screen-sized snapshot blends it with the opaque interior.
+        let surface = try XCTUnwrap(view.surface)
+        let drawn = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: surface.width, pixelsHigh: surface.height,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        drawn.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: drawn)
         let scale = CGFloat(drawn.pixelsWide) / view.bounds.width
         func drawnColor(x: CGFloat, y: CGFloat) -> [Int] {
