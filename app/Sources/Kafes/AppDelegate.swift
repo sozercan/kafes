@@ -18,10 +18,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// The settings of the last connection, to connect again with.
     private var settings: ConnectionSettings?
     private let trustStore = ServerTrustStore()
-    /// Whether a Windows window showed since the last connection was made.
-    private var sawWindow = false
-    /// Whether the last connection was made again after a sign-out that ended it at once.
-    private var retriedAfterSignOut = false
+    /// Additional requests to replay if Windows signs out before showing a window.
+    /// An empty batch still retries the primary program. Nil means no more retries.
+    private var retryLaunchers: [ProgramLaunchers.Target]?
     /// Connecting once more after such a sign-out; any other connection or disconnection
     /// cancels it.
     private var pendingRetry: DispatchWorkItem?
@@ -60,15 +59,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        // The account stays fixed during the delay before an automatic retry.
+        let connecting = session != nil || pendingRetry != nil
         let batch = ProgramLaunchers.batch(
-            for: urls, session: session == nil ? nil : settings, pending: connectWindow.pendingLauncher
+            for: urls, session: connecting ? settings : nil, pending: connectWindow.pendingLauncher
         )
         if connected {
-            for target in batch.matching { launch(target.program) }
+            launch(batch.matching)
         } else if !batch.matching.isEmpty {
-            pendingRetry?.cancel()
-            pendingRetry = nil
-            connectWindow.prepareLaunchers(batch.matching, connecting: session != nil)
+            connectWindow.prepareLaunchers(batch.matching, connecting: connecting)
         }
         if !batch.other.isEmpty {
             let alert = NSAlert()
@@ -88,8 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func connect(_ settings: ConnectionSettings, afterSignOut: Bool = false) {
         endSession()
-        sawWindow = false
-        retriedAfterSignOut = afterSignOut
+        retryLaunchers = afterSignOut ? nil : []
         var settings = settings
         // The mock host makes a new certificate each time it starts.
         if !settings.insecure {
@@ -161,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func endSession() {
         connected = false
+        retryLaunchers = nil
         pendingRetry?.cancel()
         pendingRetry = nil
         clipboardTimer?.invalidate()
@@ -178,10 +177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         switch event {
         case .connected:
             connected = true
-            let additional = settings.map { connectWindow.takeAdditionalPrograms(for: $0) } ?? []
+            let additional = settings.map { connectWindow.takeAdditionalLaunchers(for: $0) } ?? []
             connectWindow.show(status: "")
             connectWindow.close()
-            for program in additional { launch(program) }
+            launch(additional)
         case let .reconnecting(detail):
             connected = false
             session?.releaseAll()
@@ -216,7 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .windowUpserted, .windowDeleted, .windowPixels, .windowScroll, .activeWindow, .zOrder, .cursor,
              .applicationID, .windowIcon, .moveSize, .textInputArea:
             if case let .windowUpserted(info) = event, info.visible != nil {
-                sawWindow = true
+                retryLaunchers = nil
             }
             if let router {
                 router.handle(event)
@@ -269,12 +268,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// the normal end of a session, so Kafes ends it quietly. A connection made while that
     /// sign-out was still under way ends before any window shows; Kafes connects once more.
     private func signedOut() {
+        let batch = retryLaunchers
         endSession()
-        guard let settings, !sawWindow, !retriedAfterSignOut else {
+        guard let settings, let batch else {
             connectWindow.show(status: "Windows signed out after its last app closed.")
             return
         }
         let retry = DispatchWorkItem { [weak self] in
+            self?.connectWindow.restoreLaunchers(batch)
             self?.connect(settings, afterSignOut: true)
         }
         pendingRetry = retry
@@ -386,6 +387,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if !program.isEmpty {
             launch(program)
         }
+    }
+
+    private func launch(_ targets: [ProgramLaunchers.Target]) {
+        retryLaunchers?.append(contentsOf: targets)
+        for target in targets { launch(target.program) }
     }
 
     private func launch(_ program: String) {

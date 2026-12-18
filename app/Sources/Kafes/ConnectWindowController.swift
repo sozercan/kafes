@@ -188,13 +188,21 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         loadSavedPassword()
     }
 
+    /// A sign-out ends the Windows session. Replay its requests ahead of any
+    /// launchers still waiting for a connection, without changing the form.
+    func restoreLaunchers(_ targets: [ProgramLaunchers.Target]) {
+        guard let first = targets.first else { return }
+        pendingLauncher = first
+        additionalLaunchers.insert(contentsOf: targets, at: 0)
+    }
+
     /// Keep the selection across failed connections and consume it only once.
-    func takeAdditionalPrograms(for session: ConnectionSettings) -> [String] {
+    func takeAdditionalLaunchers(for session: ConnectionSettings) -> [ProgramLaunchers.Target] {
         defer {
             pendingLauncher = nil
             additionalLaunchers = []
         }
-        return additionalLaunchers.filter { $0.matches(session) }.map(\.program)
+        return additionalLaunchers.filter { $0.matches(session) }
     }
 
     func controlTextDidChange(_ notification: Notification) {

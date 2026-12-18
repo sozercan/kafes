@@ -250,8 +250,47 @@ final class ConnectWindowTests: XCTestCase {
         controller.connectClicked()
         XCTAssertEqual(attempts.map(\.program), ["one.exe", "one.exe"])
         let connected = try XCTUnwrap(attempts.last)
-        XCTAssertEqual(controller.takeAdditionalPrograms(for: connected), ["two.exe"])
-        XCTAssertTrue(controller.takeAdditionalPrograms(for: connected).isEmpty)
+        XCTAssertEqual(controller.takeAdditionalLaunchers(for: connected), [second])
+        XCTAssertTrue(controller.takeAdditionalLaunchers(for: connected).isEmpty)
+    }
+
+    func testSignOutBeforeFirstWindowRestoresLaunchersAheadOfNewRequests() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "savePassword")
+        let controller = ConnectWindowController(
+            defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound })
+        )
+        defer { controller.close() }
+        func target(_ program: String) -> ProgramLaunchers.Target {
+            .init(host: "pc", username: "me", domain: "Work", program: program)
+        }
+        controller.prepareLaunchers([target("one.exe"), target("two.exe"), target("three.exe")])
+        var attempt: ConnectionSettings?
+        controller.onConnect = { attempt = $0 }
+        controller.connectClicked()
+        let settings = try XCTUnwrap(attempt)
+        XCTAssertEqual(settings.program, "one.exe")
+        let batch = controller.takeAdditionalLaunchers(for: settings)
+        XCTAssertEqual(batch, [target("two.exe"), target("three.exe")])
+        // A transport reconnect continues the same Windows session.
+        XCTAssertTrue(controller.takeAdditionalLaunchers(for: settings).isEmpty)
+        controller.prepareLaunchers([target("four.exe")], connecting: true)
+        // Windows signs out before a window appears. The retry starts one.exe itself.
+        controller.restoreLaunchers(batch)
+        XCTAssertEqual(controller.program, "one.exe")
+        XCTAssertEqual(controller.takeAdditionalLaunchers(for: settings), [
+            target("two.exe"), target("three.exe"), target("four.exe"),
+        ])
+        XCTAssertTrue(controller.takeAdditionalLaunchers(for: settings).isEmpty)
+
+        // A changed account must never inherit the restored requests.
+        controller.restoreLaunchers(batch)
+        var other = settings
+        other.username = "someone-else"
+        XCTAssertTrue(controller.takeAdditionalLaunchers(for: other).isEmpty)
+        XCTAssertNil(controller.pendingLauncher)
     }
 
     func testSeparateLauncherEventsKeepTheFirstProgramAndTypedPassword() throws {
@@ -279,9 +318,9 @@ final class ConnectWindowTests: XCTestCase {
         controller.show(status: "Connecting", busy: true)
         let fourth = ProgramLaunchers.Target(host: "pc", username: "me", domain: "Work", program: "four.exe")
         controller.prepareLaunchers([fourth], connecting: true)
-        XCTAssertEqual(controller.takeAdditionalPrograms(for: settings), ["two.exe", "three.exe", "four.exe"])
+        XCTAssertEqual(controller.takeAdditionalLaunchers(for: settings), [second, third, fourth])
         XCTAssertNil(controller.pendingLauncher)
-        XCTAssertTrue(controller.takeAdditionalPrograms(for: settings).isEmpty)
+        XCTAssertTrue(controller.takeAdditionalLaunchers(for: settings).isEmpty)
     }
 
     func testNonDomainAccountIsNeverMigratedAfterChangingDomain() throws {
