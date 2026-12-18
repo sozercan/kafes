@@ -1,35 +1,47 @@
 import AppKit
 
-/// The window that asks which PC to connect to and which program to start.
+/// Sign in to a Windows PC, optionally on behalf of Dock or Spotlight launchers.
 final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     var onConnect: ((ConnectionSettings) -> Void)?
+
+    private static let formWidth: CGFloat = 364
+    private static let margin: CGFloat = 24
 
     private let hostField = NSTextField()
     private let usernameField = NSTextField()
     private let passwordField = NSSecureTextField()
     private let domainField = NSTextField()
-    private let programField = NSTextField()
+    private let launcherLabel = NSTextField(labelWithString: "")
+    private let optionsButton = NSButton(title: "Options", target: nil, action: nil)
+    private lazy var domainRow = fieldRow("Domain", symbol: "network", field: domainField, placeholder: "Optional")
+    private let domainLine = NSBox()
     private let savePasswordBox = NSButton(checkboxWithTitle: "Save password in Keychain", target: nil, action: nil)
     private let clipboardMenu = NSPopUpButton()
-    private let audioBox = NSButton(checkboxWithTitle: "Play Windows audio on this Mac", target: nil, action: nil)
-    private let videoBox = NSButton(checkboxWithTitle: "Use hardware H.264 decoding", target: nil, action: nil)
-    private let commandBox = NSButton(checkboxWithTitle: "Send ⌘ as Ctrl", target: nil, action: nil)
+    private let audioSwitch = NSSwitch()
+    private let videoSwitch = NSSwitch()
+    private let commandSwitch = NSSwitch()
+    private lazy var options = group([
+        optionRow("Clipboard", control: clipboardMenu),
+        optionRow("Send ⌘ as Ctrl", control: commandSwitch),
+        optionRow("Play Windows audio on this Mac", control: audioSwitch),
+        optionRow("Hardware H.264 decoding", control: videoSwitch),
+    ])
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
     private let connectButton = NSButton(title: "Connect", target: nil, action: nil)
-    private var statusRow: NSView?
+    private let statusRow = NSStackView()
     private let defaults: UserDefaults
     private let keychain: Keychain.Operations
     private var retryPasswordLookup: String?
-    private(set) var pendingLauncher: ProgramLaunchers.Target?
-    private var additionalLaunchers: [ProgramLaunchers.Target] = []
+    private var launchers: [ProgramLaunchers.Target] = []
+    var pendingLauncher: ProgramLaunchers.Target? { launchers.first }
 
     init(defaults: UserDefaults = .standard, keychain: Keychain.Operations = .init()) {
         self.defaults = defaults
         self.keychain = keychain
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 10),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: Self.formWidth + 2 * Self.margin, height: 10),
+            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
@@ -47,77 +59,151 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     private func buildContent() {
-        hostField.placeholderString = "PC name or address, such as my-pc"
-        usernameField.placeholderString = "Windows user name or Microsoft account email"
-        domainField.placeholderString = "Optional"
-        programField.placeholderString = #"Such as notepad.exe or C:\Program Files\App\app.exe"#
-        for field in [hostField, usernameField, passwordField, domainField, programField] {
-            field.delegate = self
-        }
+        guard let window, let content = window.contentView else { return }
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.initialFirstResponder = hostField
 
-        func label(_ text: String) -> NSTextField {
-            let label = NSTextField(labelWithString: text)
-            label.alignment = .right
-            return label
-        }
+        let title = NSTextField(labelWithString: "Connect to Windows")
+        title.font = .systemFont(ofSize: 20, weight: .semibold)
+        launcherLabel.isHidden = true
+        launcherLabel.font = .systemFont(ofSize: 12)
+        launcherLabel.textColor = .secondaryLabelColor
+        launcherLabel.lineBreakMode = .byTruncatingTail
+        launcherLabel.widthAnchor.constraint(equalToConstant: Self.formWidth - 60).isActive = true
+        let heading = NSStackView(views: [title, launcherLabel])
+        heading.orientation = .vertical
+        heading.alignment = .leading
+        heading.spacing = 3
+        heading.setHuggingPriority(.required, for: .vertical)
+        let header = NSStackView(views: [NSImageView(image: StartMenu.icon(size: 46)), heading])
+        header.spacing = 14
+
+        let credentials = group([
+            fieldRow("PC", symbol: "desktopcomputer", field: hostField, placeholder: "Name or IP address"),
+            domainRow,
+            fieldRow("User name", symbol: "person", field: usernameField, placeholder: "Name or email"),
+            fieldRow("Password", symbol: "key", field: passwordField, placeholder: "Enter password"),
+        ])
+        let account = NSStackView(views: [credentials, savePasswordBox])
+        account.orientation = .vertical
+        account.alignment = .leading
+        account.spacing = 12
+
         clipboardMenu.addItems(withTitles: ClipboardMode.allCases.map(\.title))
         clipboardMenu.toolTip = "Choose what can be copied between this Mac and Windows in either direction."
-        let grid = NSGridView(views: [
-            [label("PC:"), hostField],
-            [label("User name:"), usernameField],
-            [label("Password:"), passwordField],
-            [label("Domain:"), domainField],
-            [label("Program:"), programField],
-            [NSGridCell.emptyContentView, savePasswordBox],
-            [label("Clipboard:"), clipboardMenu],
-            [NSGridCell.emptyContentView, commandBox],
-            [NSGridCell.emptyContentView, audioBox],
-            [NSGridCell.emptyContentView, videoBox],
-        ])
-        grid.column(at: 0).xPlacement = .trailing
-        grid.rowAlignment = .firstBaseline
-        grid.rowSpacing = 10
-
-        commandBox.toolTip = "⌘C, ⌘V, ⌘S and other shortcuts work in Windows apps as they do on a Mac."
-        for field in [hostField, usernameField, passwordField, domainField, programField] {
-            field.widthAnchor.constraint(equalToConstant: 320).isActive = true
-        }
+        commandSwitch.toolTip = "⌘C, ⌘V, ⌘S and other shortcuts work in Windows apps as they do on a Mac."
+        optionsButton.isBordered = false
+        optionsButton.setButtonType(.pushOnPushOff)
+        optionsButton.imagePosition = .imageLeading
+        optionsButton.target = self
+        optionsButton.action = #selector(updateOptions)
+        connectButton.controlSize = .large
+        connectButton.keyEquivalent = "\r"
+        connectButton.target = self
+        connectButton.action = #selector(connectClicked)
+        let actions = NSStackView(views: [optionsButton, NSView(), connectButton])
 
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
         statusLabel.textColor = .secondaryLabelColor
-        // Room for the spinner beside the text.
-        statusLabel.preferredMaxLayoutWidth = grid.fittingSize.width - 24
-        let status = NSStackView(views: [spinner, statusLabel])
-        status.orientation = .horizontal
-        status.alignment = .firstBaseline
-        status.isHidden = true
-        statusRow = status
+        statusLabel.preferredMaxLayoutWidth = Self.formWidth - 24
+        spinner.isHidden = true
+        statusRow.addArrangedSubview(spinner)
+        statusRow.addArrangedSubview(statusLabel)
+        statusRow.isHidden = true
 
-        connectButton.keyEquivalent = "\r"
-        connectButton.target = self
-        connectButton.action = #selector(connectClicked)
-        let buttons = NSStackView(views: [NSView(), connectButton])
-        buttons.orientation = .horizontal
-
-        let stack = NSStackView(views: [grid, status, buttons])
+        let stack = NSStackView(views: [header, account, statusRow, actions, options])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 16
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        stack.spacing = 20
+        stack.edgeInsets = NSEdgeInsets(top: 40, left: Self.margin, bottom: Self.margin, right: Self.margin)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        guard let content = window?.contentView else { return }
         content.addSubview(stack)
-        // The window takes the size of its contents.
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: content.topAnchor),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            status.widthAnchor.constraint(equalTo: grid.widthAnchor),
-            buttons.widthAnchor.constraint(equalTo: grid.widthAnchor),
+            actions.widthAnchor.constraint(equalTo: credentials.widthAnchor),
+            connectButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 100),
         ])
+    }
+
+    private func fieldRow(_ title: String, symbol: String, field: NSTextField, placeholder: String) -> NSStackView {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        icon.contentTintColor = .secondaryLabelColor
+        icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        let label = NSTextField(labelWithString: title)
+        label.textColor = .secondaryLabelColor
+        label.widthAnchor.constraint(equalToConstant: 78).isActive = true
+        field.setAccessibilityLabel(title)
+        field.placeholderAttributedString = NSAttributedString(
+            string: placeholder, attributes: [.foregroundColor: NSColor.tertiaryLabelColor]
+        )
+        field.isBordered = false
+        field.drawsBackground = false
+        field.usesSingleLineMode = true
+        field.lineBreakMode = field === passwordField ? .byClipping : .byTruncatingMiddle
+        field.delegate = self
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [icon, label, field])
+        row.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        return row
+    }
+
+    private func optionRow(_ title: String, control: NSControl) -> NSStackView {
+        control.setAccessibilityLabel(title)
+        if control is NSSwitch { control.controlSize = .small }
+        let row = NSStackView(views: [NSTextField(labelWithString: title), NSView(), control])
+        row.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        return row
+    }
+
+    private func group(_ rows: [NSView]) -> NSBox {
+        let box = NSBox()
+        box.boxType = .custom
+        box.titlePosition = .noTitle
+        box.cornerRadius = 12
+        box.fillColor = .labelColor.withAlphaComponent(0.045)
+        box.borderColor = .separatorColor
+        box.borderWidth = 0.5
+        box.contentViewMargins = NSSize(width: 14, height: 1)
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.spacing = 0
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                let line = row === domainRow ? domainLine : NSBox()
+                line.boxType = .separator
+                stack.addArrangedSubview(line)
+                line.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+            stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        box.contentView = stack
+        box.widthAnchor.constraint(equalToConstant: Self.formWidth).isActive = true
+        return box
+    }
+
+    @objc private func updateOptions() {
+        options.isHidden = optionsButton.state == .off
+        let chevron = options.isHidden ? "chevron.right" : "chevron.down"
+        optionsButton.image = NSImage(systemSymbolName: chevron, accessibilityDescription: nil)
+        // Never hide which account a saved password or launcher belongs to.
+        domainRow.isHidden = options.isHidden && domainField.stringValue.isEmpty
+        domainLine.isHidden = domainRow.isHidden
+        window?.recalculateKeyViewLoop()
+        sizeToFit()
+    }
+
+    private func sizeToFit() {
+        guard let window, let content = window.contentView else { return }
+        window.setContentSize(NSSize(width: content.bounds.width, height: content.fittingSize.height))
     }
 
     // File sharing is an opt-in for one PC. Don't carry it into a new
@@ -133,11 +219,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         hostField.stringValue = defaults.string(forKey: "host") ?? ""
         usernameField.stringValue = defaults.string(forKey: "username") ?? ""
         domainField.stringValue = defaults.string(forKey: "domain") ?? ""
-        programField.stringValue = defaults.string(forKey: "program") ?? "notepad.exe"
+        updateOptions()
         loadClipboardMode()
-        audioBox.state = defaults.object(forKey: "audio") as? Bool ?? true ? .on : .off
-        videoBox.state = defaults.object(forKey: "video") as? Bool ?? true ? .on : .off
-        commandBox.state = defaults.object(forKey: "commandAsControl") as? Bool ?? true ? .on : .off
+        audioSwitch.state = defaults.object(forKey: "audio") as? Bool ?? true ? .on : .off
+        videoSwitch.state = defaults.object(forKey: "video") as? Bool ?? true ? .on : .off
+        commandSwitch.state = defaults.object(forKey: "commandAsControl") as? Bool ?? true ? .on : .off
         savePasswordBox.state = defaults.object(forKey: "savePassword") as? Bool ?? true ? .on : .off
         loadSavedPassword()
     }
@@ -162,13 +248,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     /// Windows is signing in. Only the first request may populate the form.
     func prepareLaunchers(_ targets: [ProgramLaunchers.Target], connecting: Bool = false) {
         guard let target = targets.first else { return }
-        if pendingLauncher == nil, !connecting {
-            fillLauncher(target)
-            additionalLaunchers = Array(targets.dropFirst())
-        } else {
-            additionalLaunchers.append(contentsOf: targets)
-        }
-        pendingLauncher = pendingLauncher ?? target
+        if launchers.isEmpty, !connecting { fillLauncher(target) }
+        launchers.append(contentsOf: targets)
         guard !connecting else { return }
         show(status: "")
         showWindow(nil)
@@ -183,7 +264,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         hostField.stringValue = target.host
         usernameField.stringValue = target.username
         domainField.stringValue = target.domain
-        programField.stringValue = target.program
+        updateOptions()
         loadClipboardMode()
         loadSavedPassword()
     }
@@ -191,18 +272,13 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     /// A sign-out ends the Windows session. Replay its requests ahead of any
     /// launchers still waiting for a connection, without changing the form.
     func restoreLaunchers(_ targets: [ProgramLaunchers.Target]) {
-        guard let first = targets.first else { return }
-        pendingLauncher = first
-        additionalLaunchers.insert(contentsOf: targets, at: 0)
+        launchers.insert(contentsOf: targets, at: 0)
     }
 
     /// Keep the selection across failed connections and consume it only once.
-    func takeAdditionalLaunchers(for session: ConnectionSettings) -> [ProgramLaunchers.Target] {
-        defer {
-            pendingLauncher = nil
-            additionalLaunchers = []
-        }
-        return additionalLaunchers.filter { $0.matches(session) }
+    func takeLaunchers(for session: ConnectionSettings) -> [ProgramLaunchers.Target] {
+        defer { launchers = [] }
+        return launchers.filter { $0.matches(session) }
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -214,8 +290,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         }
         if field === passwordField { retryPasswordLookup = nil }
         if field !== passwordField, connectButton.isEnabled, pendingLauncher != nil {
-            pendingLauncher = nil
-            additionalLaunchers = []
+            launchers = []
             show(status: "")
         }
     }
@@ -225,11 +300,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         if field === hostField || field === usernameField || field === domainField {
             loadSavedPassword()
         }
-    }
-
-    /// The program to start; the "Run Program" command reuses it as its suggestion.
-    var program: String {
-        programField.stringValue
     }
 
     func fill(host: String, username: String, password: String) {
@@ -247,15 +317,14 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             username: trimmed(usernameField),
             password: passwordField.stringValue,
             domain: trimmed(domainField),
-            program: trimmed(programField),
-            commandAsControl: commandBox.state == .on,
+            commandAsControl: commandSwitch.state == .on,
             insecure: false,
             clipboard: ClipboardMode(rawValue: UInt32(clamping: clipboardMenu.indexOfSelectedItem)) ?? .text,
-            audio: audioBox.state == .on,
-            video: videoBox.state == .on
+            audio: audioSwitch.state == .on,
+            video: videoSwitch.state == .on
         )
-        guard !settings.host.isEmpty, !settings.username.isEmpty, !settings.program.isEmpty else {
-            show(status: "Enter the PC, the user name and a program to start.")
+        guard !settings.host.isEmpty, !settings.username.isEmpty else {
+            show(status: "Enter a PC name or address and your Windows user name.")
             return
         }
         let account = Keychain.account(host: settings.host, username: settings.username, domain: settings.domain)
@@ -266,7 +335,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         defaults.set(settings.host, forKey: "host")
         defaults.set(settings.username, forKey: "username")
         defaults.set(settings.domain, forKey: "domain")
-        defaults.set(settings.program, forKey: "program")
         settings.clipboard.save(for: settings.host, defaults: defaults)
         defaults.set(settings.audio, forKey: "audio")
         defaults.set(settings.video, forKey: "video")
@@ -288,22 +356,26 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     func show(status: String, busy: Bool = false) {
-        var message = status
-        if !busy, !additionalLaunchers.isEmpty {
-            if !message.isEmpty { message += "\n" }
-            message += "Also open " + additionalLaunchers.map(\.program).joined(separator: ", ")
+        launcherLabel.isHidden = launchers.isEmpty
+        if !launchers.isEmpty {
+            let names = launchers.map { StartMenuShortcuts.Entry(program: $0.program).name }
+            let prefix = names.count == 1 ? "Open " : "Open \(names.count) apps · "
+            launcherLabel.stringValue = prefix + names.joined(separator: ", ")
+            launcherLabel.toolTip = launchers.map(\.program).joined(separator: "\n")
         }
-        statusLabel.stringValue = message
-        statusRow?.isHidden = message.isEmpty && !busy
-        connectButton.isEnabled = !busy
-        // Editing these fields would cancel launchers attached to the submitted account.
-        for field in [hostField, usernameField, domainField, programField] {
-            field.isEnabled = !busy
-        }
+        statusLabel.stringValue = status
+        statusRow.isHidden = status.isEmpty && !busy
+        let controls: [NSControl] = [
+            hostField, usernameField, domainField, passwordField, savePasswordBox, clipboardMenu,
+            commandSwitch, audioSwitch, videoSwitch, optionsButton, connectButton,
+        ]
+        for control in controls { control.isEnabled = !busy }
+        spinner.isHidden = !busy
         if busy {
             spinner.startAnimation(nil)
         } else {
             spinner.stopAnimation(nil)
         }
+        sizeToFit()
     }
 }

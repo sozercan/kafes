@@ -11,16 +11,20 @@ struct StartMenuShortcuts {
             get { !hidden }
             set { hidden = !newValue }
         }
-        var builtIn: (program: String, title: String, symbol: String)? { builtIns.first { $0.program == program } }
+        var builtIn: (program: String, title: String, symbol: String, color: NSColor)? { builtIns.first { $0.program == program } }
         var name: String { builtIn?.title ?? DockAppBundle.displayName(title: "", appID: program) }
-        var symbol: String { builtIn?.symbol ?? "app" }
+        var icon: NSImage? {
+            guard let builtIn else { return NSImage(systemSymbolName: "app", accessibilityDescription: nil) }
+            return NSImage(systemSymbolName: builtIn.symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(paletteColors: [builtIn.color]))
+        }
     }
 
     static let builtIns = [
-        (program: "explorer.exe", title: "File Explorer", symbol: "folder"),
-        (program: "calc.exe", title: "Calculator", symbol: "plus.forwardslash.minus"),
-        (program: "notepad.exe", title: "Notepad", symbol: "note.text"),
-        (program: "mspaint.exe", title: "Paint", symbol: "paintpalette"),
+        (program: "explorer.exe", title: "File Explorer", symbol: "folder.fill", color: NSColor.systemBlue),
+        (program: "calc.exe", title: "Calculator", symbol: "plus.forwardslash.minus", color: NSColor.systemOrange),
+        (program: "notepad.exe", title: "Notepad", symbol: "note.text", color: NSColor.systemTeal),
+        (program: "mspaint.exe", title: "Paint", symbol: "paintpalette.fill", color: NSColor.systemPurple),
     ]
 
     private let bundles: [String: URL]
@@ -63,7 +67,7 @@ struct StartMenuShortcuts {
             image.size = NSSize(width: 16, height: 16)
             return image
         }
-        return NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil) ?? NSImage()
+        return entry.icon ?? NSImage()
     }
 
     /// Pasting a path copied from Explorer often includes surrounding quotes.

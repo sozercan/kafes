@@ -10,8 +10,9 @@ final class ProgramLauncherTests: XCTestCase {
     private var launchers: ProgramLaunchers!
     private var settings = ConnectionSettings(
         host: "WorkPC:3391", username: "me", password: "not-saved-here", domain: "Work",
-        program: #"C:\Program Files\Paint.exe"#, commandAsControl: true, insecure: false
+        commandAsControl: true, insecure: false
     )
+    private let paint = #"C:\Program Files\Paint.exe"#
 
     override func setUpWithError() throws {
         preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -27,8 +28,8 @@ final class ProgramLauncherTests: XCTestCase {
     }
 
     func testConfirmedLaunchIsAvailableAfterRestartAndBoundToItsSession() throws {
-        launchers.requested(settings.program)
-        try launchers.completed(settings.program, ok: true, settings: settings)
+        launchers.requested(paint)
+        try launchers.completed(paint, ok: true, settings: settings)
         let bundle = try XCTUnwrap(launchers.bundle(for: "paint.exe"))
         XCTAssertTrue(bundle.bundleID.hasPrefix(DockAppBundle.launcherPrefix))
         XCTAssertEqual(bundle.name, "Paint")
@@ -36,7 +37,7 @@ final class ProgramLauncherTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: document.path))
         let saved = try XCTUnwrap(UserDefaults(suiteName: suite))
         let target = try XCTUnwrap(ProgramLaunchers.target(for: document, defaults: saved))
-        XCTAssertEqual(target.program, settings.program)
+        XCTAssertEqual(target.program, paint)
         settings.host = "workpc:3391"
         XCTAssertTrue(target.matches(settings))
         settings.host = "WorkPC"
@@ -55,10 +56,10 @@ final class ProgramLauncherTests: XCTestCase {
     }
 
     func testOnlySuccessfulLocalRequestsProduceLaunchers() throws {
-        launchers.requested(settings.program)
+        launchers.requested(paint)
         try launchers.completed("other.exe", ok: true, settings: settings)
-        try launchers.completed(settings.program, ok: false, settings: settings)
-        try launchers.completed(settings.program, ok: true, settings: settings)
+        try launchers.completed(paint, ok: false, settings: settings)
+        try launchers.completed(paint, ok: true, settings: settings)
         settings.insecure = true
         launchers.requested("mock.exe")
         try launchers.completed("mock.exe", ok: true, settings: settings)
@@ -75,13 +76,13 @@ final class ProgramLauncherTests: XCTestCase {
     }
 
     func testStartMenuListsOnlyExistingLaunchersForThisAccount() throws {
-        launchers.requested(settings.program)
-        try launchers.completed(settings.program, ok: true, settings: settings)
-        let bundle = try XCTUnwrap(launchers.bundle(for: settings.program))
+        launchers.requested(paint)
+        try launchers.completed(paint, ok: true, settings: settings)
+        let bundle = try XCTUnwrap(launchers.bundle(for: paint))
         func saved(_ session: ConnectionSettings) -> [String: URL] {
             ProgramLaunchers.savedPrograms(for: session, defaults: preferences)
         }
-        XCTAssertEqual(saved(settings)[settings.program]?.path, bundle.url.resolvingSymlinksInPath().path)
+        XCTAssertEqual(saved(settings)[paint]?.path, bundle.url.resolvingSymlinksInPath().path)
         var other = settings
         other.username = "different"
         XCTAssertTrue(saved(other).isEmpty)
@@ -99,23 +100,23 @@ final class ProgramLauncherTests: XCTestCase {
     }
 
     func testAccountChangeCreatesAnotherLauncherAndRebuildRefreshesTheOriginal() throws {
-        launchers.requested(settings.program)
-        try launchers.completed(settings.program, ok: true, settings: settings)
-        let original = try XCTUnwrap(launchers.bundle(for: settings.program))
+        launchers.requested(paint)
+        try launchers.completed(paint, ok: true, settings: settings)
+        let original = try XCTUnwrap(launchers.bundle(for: paint))
         let updated = root.appendingPathComponent("new-kafes")
         let bytes = Data("new version".utf8)
         try bytes.write(to: updated)
         var restarted = ProgramLaunchers(defaults: preferences, root: root, executable: updated.path)
-        restarted.requested(settings.program)
-        try restarted.completed(settings.program, ok: true, settings: settings)
-        let refreshed = try XCTUnwrap(restarted.bundle(for: settings.program))
+        restarted.requested(paint)
+        try restarted.completed(paint, ok: true, settings: settings)
+        let refreshed = try XCTUnwrap(restarted.bundle(for: paint))
         XCTAssertEqual(refreshed.url.resolvingSymlinksInPath(), original.url.resolvingSymlinksInPath())
         XCTAssertEqual(try Data(contentsOf: refreshed.url.appendingPathComponent("Contents/MacOS/Kafes")), bytes)
 
         settings.username = "someone-else"
-        restarted.requested(settings.program)
-        try restarted.completed(settings.program, ok: true, settings: settings)
-        let other = try XCTUnwrap(restarted.bundle(for: settings.program))
+        restarted.requested(paint)
+        try restarted.completed(paint, ok: true, settings: settings)
+        let other = try XCTUnwrap(restarted.bundle(for: paint))
         XCTAssertNotEqual(other.bundleID, original.bundleID)
     }
 
@@ -151,25 +152,25 @@ final class ProgramLauncherTests: XCTestCase {
     }
 
     func testBareProgramCannotOverrideAnAmbiguousFilename() throws {
-        for program in ["paint.exe", settings.program] {
+        for program in ["paint.exe", paint] {
             launchers.requested(program)
             try launchers.completed(program, ok: true, settings: settings)
         }
         XCTAssertNil(launchers.bundle(for: "Paint.exe"))
-        let exact = try XCTUnwrap(launchers.bundle(for: settings.program))
+        let exact = try XCTUnwrap(launchers.bundle(for: paint))
         let document = exact.url.appendingPathComponent("Contents/Info.plist")
-        XCTAssertEqual(ProgramLaunchers.target(for: document, defaults: preferences)?.program, settings.program)
+        XCTAssertEqual(ProgramLaunchers.target(for: document, defaults: preferences)?.program, paint)
     }
 
     func testDoNotConfuseProgramsWithSameFilename() throws {
         let other = #"D:\Paint.exe"#
-        launchers.requested(settings.program)
+        launchers.requested(paint)
         launchers.requested(other)
         try launchers.completed(other, ok: true, settings: settings)
-        XCTAssertNil(launchers.bundle(for: settings.program))
-        try launchers.completed(settings.program, ok: true, settings: settings)
+        XCTAssertNil(launchers.bundle(for: paint))
+        try launchers.completed(paint, ok: true, settings: settings)
         XCTAssertNil(launchers.bundle(for: "Paint.exe"))
-        let first = try XCTUnwrap(launchers.bundle(for: settings.program))
+        let first = try XCTUnwrap(launchers.bundle(for: paint))
         let second = try XCTUnwrap(launchers.bundle(for: other))
         XCTAssertNotEqual(first.bundleID, second.bundleID)
     }

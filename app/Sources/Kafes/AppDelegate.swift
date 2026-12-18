@@ -22,8 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// The settings of the last connection, to connect again with.
     private var settings: ConnectionSettings?
     private let trustStore = ServerTrustStore()
-    /// Additional requests to replay if Windows signs out before showing a window.
-    /// An empty batch still retries the primary program. Nil means no more retries.
+    /// Replay pending requests once if Windows signs out before showing a window.
     private var retryLaunchers: [ProgramLaunchers.Target]?
     /// Connecting once more after such a sign-out; any other connection or disconnection
     /// cancels it.
@@ -46,7 +45,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 username: "kafes",
                 password: "kafes",
                 domain: "",
-                program: "notepad.exe",
                 commandAsControl: true,
                 insecure: true
             ))
@@ -93,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func connect(_ settings: ConnectionSettings, afterSignOut: Bool = false) {
         endSession()
-        retryLaunchers = afterSignOut ? nil : []
+        retryLaunchers = afterSignOut || settings.insecure ? nil : []
         var settings = settings
         // The mock host makes a new certificate each time it starts.
         if !settings.insecure {
@@ -117,7 +115,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if UserDefaults.standard.object(forKey: "dockIconPerApp") as? Bool ?? true {
                 if !settings.insecure {
                     launchers = ProgramLaunchers()
-                    launchers?.requested(settings.program)
                 }
                 router = DockRouter(
                     local: windows,
@@ -184,11 +181,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func handle(_ event: SessionEvent) {
         switch event {
         case .connected:
+            let firstConnection = state == .connecting
             state = .connected
-            let additional = settings.map { connectWindow.takeAdditionalLaunchers(for: $0) } ?? []
+            guard let settings else { return }
+            let requests = connectWindow.takeLaunchers(for: settings)
+            let signingIn = firstConnection && connectWindow.window?.isKeyWindow == true
             connectWindow.show(status: "")
             connectWindow.close()
-            launch(additional)
+            if !requests.isEmpty {
+                launch(requests)
+            } else if firstConnection && settings.insecure {
+                // The development mock always opens a sample window.
+                launch("notepad.exe")
+            } else if signingIn {
+                startMenu.open()
+            }
         case let .reconnecting(detail):
             state = .reconnecting
             session?.releaseAll()
@@ -277,9 +284,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// sign-out was still under way ends before any window shows; Kafes connects once more.
     private func signedOut() {
         let batch = retryLaunchers
+        let signingIn = state == .connecting
         endSession()
-        guard let settings, let batch else {
-            connectWindow.show(status: "Windows signed out after its last app closed.")
+        // A plain session can now end without the user ever choosing an app.
+        guard let settings, let batch, signingIn || !batch.isEmpty || connectWindow.pendingLauncher != nil else {
+            connectWindow.show(status: "")
             return
         }
         let retry = DispatchWorkItem { [weak self] in
@@ -428,35 +437,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc private func runProgram(_ sender: Any?) {
         guard state == .connected, let session else { return }
         activateKafes()
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
-        field.stringValue = connectWindow.program
-        let alert = NSAlert()
-        alert.messageText = "Run a Windows program"
-        alert.informativeText = #"A program name or path on the PC, such as calc.exe or C:\Program Files\App\app.exe."#
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Run")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn, state == .connected, self.session === session else { return }
-        let program = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !program.isEmpty {
-            launch(program)
-        }
-    }
-
-    private func launch(_ targets: [ProgramLaunchers.Target]) {
-        retryLaunchers?.append(contentsOf: targets)
-        for target in targets { launch(target.program) }
+        guard let program = RunProgramDialog.prompt(host: host),
+              state == .connected, self.session === session else { return }
+        launch(program)
     }
 
     private func launch(_ program: String, arguments: String = "") {
-        guard session?.launch(program: program, arguments: arguments) == true else {
+        guard let settings else { return }
+        launch([.init(
+            host: settings.host, username: settings.username, domain: settings.domain,
+            program: program, arguments: arguments
+        )])
+    }
+
+    private func launch(_ targets: [ProgramLaunchers.Target]) {
+        guard let session else { return }
+        // The transport can close before AppKit receives the sign-out event.
+        // Retain the whole batch even if the core can no longer queue it.
+        retryLaunchers?.append(contentsOf: targets)
+        var failed = false
+        for target in targets {
+            if session.launch(program: target.program, arguments: target.arguments) {
+                launchers?.requested(target.program, arguments: target.arguments)
+            } else {
+                failed = true
+            }
+        }
+        if failed {
             let alert = NSAlert()
             alert.messageText = "Could not send the program request."
             alert.informativeText = "Check that the session is connected and try again."
             alert.runModal()
-            return
         }
-        launchers?.requested(program, arguments: arguments)
     }
 }
