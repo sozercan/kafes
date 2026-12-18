@@ -4,6 +4,32 @@ import XCTest
 @testable import Kafes
 
 final class StartMenuTests: XCTestCase {
+    func testReuseEndsWhenShortcutsBundlesOrSessionChange() throws {
+        _ = NSApplication.shared
+        let start = StartMenu()
+        let bundle = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let saved = ["writer.exe": bundle]
+        func open() throws -> NSMenuItem {
+            start.update(.connected, host: "WorkPC", programs: saved)
+            return try XCTUnwrap(start.menu.item(withTitle: "Writer"))
+        }
+
+        let writer = try open()
+        XCTAssertTrue(try open() === writer)
+        try Data().write(to: bundle.appendingPathComponent("Icon\r"))
+        let refreshed = try open()
+        XCTAssertFalse(refreshed === writer)
+        start.invalidate()
+        XCTAssertFalse(try open() === refreshed)
+        start.update(.connected, host: "WorkPC", programs: saved, preferences: [.init(program: "writer.exe", hidden: true)])
+        XCTAssertNil(start.menu.item(withTitle: "Writer"))
+        _ = try open()
+        start.update(.connected, host: "WorkPC")
+        XCTAssertNil(start.menu.item(withTitle: "Writer"))
+    }
+
     func testOnlyConnectedSessionsOfferPrograms() throws {
         _ = NSApplication.shared
         let start = StartMenu()

@@ -83,11 +83,10 @@ struct ProgramLaunchers {
             guard let data = value as? Data,
                   let target = try? PropertyListDecoder().decode(Target.self, from: data),
                   target.matches(session) else { continue }
-            let bundle = URL(fileURLWithPath: String(key.dropFirst(keyPrefix.count)))
-            guard FileManager.default.fileExists(atPath: bundle.appendingPathComponent("Contents/Info.plist").path) else {
-                continue
+            let path = String(key.dropFirst(keyPrefix.count))
+            if FileManager.default.fileExists(atPath: path + "/Contents/Info.plist") {
+                programs[target.program] = URL(fileURLWithPath: path, isDirectory: true)
             }
-            programs[target.program] = bundle
         }
         return programs
     }

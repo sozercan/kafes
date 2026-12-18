@@ -2,44 +2,31 @@ import AppKit
 
 enum ConnectionState { case disconnected, connecting, connected, reconnecting }
 
-/// Only the main Kafes process owns a Start button. It stays available when
-/// a Windows app's separate Dock process owns the application menu.
+/// The main Kafes process owns Start even when another app owns the application menu.
 final class StartMenu: NSObject {
     enum Command: Equatable {
-        case connect
+        case connect, runProgram, customize, disconnect, quit
         case launch(String, arguments: String = "")
-        case runProgram
-        case customize
-        case disconnect
-        case quit
     }
 
     let menu = NSMenu(title: "Windows Start")
     var onSelect: ((Command) -> Void)?
     private var statusItem: NSStatusItem?
+    private var displayed: (ConnectionState, String, [String: URL], [StartMenuShortcuts.Entry], [String: Int])?
+    private static let icons = DispatchQueue(label: "dev.kafes.start-icons", qos: .userInitiated)
 
     func install(delegate: NSMenuDelegate) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
-            NSColor.black.setFill()
-            for x in [0, 9] {
-                for y in [0, 9] {
-                    NSRect(x: x, y: y, width: 7, height: 7).fill()
-                }
-            }
-            return true
-        }
-        image.isTemplate = true
-        item.button?.image = image
-        item.button?.toolTip = "Kafes — Windows Start"
+        item.button?.image = NSImage(systemSymbolName: "square.grid.2x2.fill", accessibilityDescription: "Windows Start")
         item.button?.setAccessibilityLabel("Windows Start")
+        item.button?.toolTip = "Kafes — Windows Start"
         menu.delegate = delegate
         item.menu = menu
         statusItem = item
     }
 
-    /// A menu left open across a disconnect must not launch into a new session.
     func invalidate() {
+        displayed = nil
         menu.cancelTracking()
         menu.removeAllItems()
     }
@@ -48,29 +35,57 @@ final class StartMenu: NSObject {
         _ state: ConnectionState, host: String, programs: [String: URL] = [:],
         preferences: [StartMenuShortcuts.Entry] = []
     ) {
+        // Finder and Kafes can replace a launcher's icon without changing its path.
+        let changes = programs.mapValues { url in
+            var info = stat()
+            stat(url.path, &info)
+            return info.st_ctimespec.tv_sec * 1_000_000_000 + info.st_ctimespec.tv_nsec
+        }
+        let inputs = (state, host, programs, preferences, changes)
+        if let displayed, displayed == inputs { return }
+        displayed = inputs
         menu.removeAllItems()
         menu.autoenablesItems = false
         switch state {
         case .disconnected:
-            add("Connect to Windows…", symbol: "desktopcomputer", command: .connect)
+            add("Connect to Windows…", "desktopcomputer", .connect)
         case .connecting:
             header("Connecting to \(host)…")
-            add("Cancel Connection", symbol: "xmark.circle", command: .disconnect)
+            add("Cancel Connection", "xmark.circle", .disconnect)
         case .reconnecting:
             header("Reconnecting to \(host)…")
-            add("Disconnect", symbol: "eject", command: .disconnect)
+            add("Disconnect", "eject", .disconnect)
         case .connected:
             header("Connected to \(host)")
-            add("All Apps…", symbol: "square.grid.3x3", command: .launch("explorer.exe", arguments: "shell:AppsFolder"))
-            add("Run Program…", symbol: "play.rectangle", command: .runProgram)
+            add("All Apps…", "square.grid.3x3", .launch("explorer.exe", arguments: "shell:AppsFolder"))
+            add("Run Program…", "play.rectangle", .runProgram)
             menu.addItem(.separator())
-            addPrograms(StartMenuShortcuts(saved: programs, preferences: preferences))
-            add("Customize Start Menu…", symbol: "slider.horizontal.3", command: .customize)
+            let shortcuts = StartMenuShortcuts(saved: programs, preferences: preferences)
+            let visible = shortcuts.visible
+            let groups = Dictionary(grouping: visible) { $0.name.lowercased() }
+            for (index, entry) in visible.enumerated() {
+                if index == StartMenuShortcuts.builtIns.count, shortcuts.preferences.isEmpty {
+                    menu.addItem(.separator())
+                }
+                let name = entry.name
+                let title = entry.builtIn != nil || groups[name.lowercased()]?.count == 1 ? name : entry.program
+                let item = add(title, entry.symbol, .launch(entry.program))
+                item.toolTip = entry.program
+                guard entry.builtIn == nil, programs[entry.program] != nil else { continue }
+                // Launch Services can take tens of milliseconds per new bundle.
+                Self.icons.async { [weak item] in
+                    guard item != nil else { return }
+                    let image = shortcuts.image(for: entry)
+                    DispatchQueue.main.async { [weak item] in item?.image = image }
+                }
+            }
+            if !visible.isEmpty { menu.addItem(.separator()) }
+            add("Customize Start Menu…", "slider.horizontal.3", .customize)
             menu.addItem(.separator())
-            add("Disconnect", symbol: "eject", command: .disconnect)
+            add("Disconnect", "eject", .disconnect)
         }
         menu.addItem(.separator())
-        add("Quit Kafes", symbol: "power", command: .quit)
+        add("Quit Kafes", "power", .quit)
     }
 
     private func header(_ title: String) {
@@ -81,38 +96,14 @@ final class StartMenu: NSObject {
         }
     }
 
-    private func addPrograms(_ shortcuts: StartMenuShortcuts) {
-        let visible = shortcuts.visible
-        guard !visible.isEmpty else { return }
-        let names = visible.map { StartMenuShortcuts.name($0.program) }
-        let groups = Dictionary(grouping: names) { $0.lowercased() }
-        for (index, entry) in visible.enumerated() {
-            if index == StartMenuShortcuts.builtIns.count, shortcuts.preferences.isEmpty {
-                menu.addItem(.separator())
-            }
-            let name = names[index]
-            let builtIn = StartMenuShortcuts.builtIns.contains { $0.program == entry.program }
-            let title = builtIn || groups[name.lowercased()]?.count == 1 ? name : entry.program
-            let item = add(title, symbol: nil, command: .launch(entry.program))
-            item.toolTip = entry.program
-            item.image = shortcuts.image(for: entry.program)
-        }
-        menu.addItem(.separator())
-    }
-
     @discardableResult
-    private func add(_ title: String, symbol: String?, command: Command) -> NSMenuItem {
+    private func add(_ title: String, _ symbol: String, _ command: Command) -> NSMenuItem {
         let item = menu.addItem(withTitle: title, action: #selector(selectItem(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = command
-        if let symbol {
-            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        }
-        // AppKit hides menu images by default starting with macOS 27.
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         #if compiler(>=6.4)
-        if #available(macOS 27, *) {
-            item.preferredImageVisibility = .visible
-        }
+        if #available(macOS 27, *) { item.preferredImageVisibility = .visible }
         #endif
         return item
     }

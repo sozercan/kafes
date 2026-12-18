@@ -7,6 +7,13 @@ struct StartMenuShortcuts {
         let program: String
         var hidden = false
         var addedManually = false
+        var shown: Bool {
+            get { !hidden }
+            set { hidden = !newValue }
+        }
+        var builtIn: (program: String, title: String, symbol: String)? { builtIns.first { $0.program == program } }
+        var name: String { builtIn?.title ?? DockAppBundle.displayName(title: "", appID: program) }
+        var symbol: String { builtIn?.symbol ?? "app" }
     }
 
     static let builtIns = [
@@ -23,7 +30,7 @@ struct StartMenuShortcuts {
     init(saved: [String: URL], preferences: [Entry] = []) {
         bundles = saved
         let builtIns = Self.builtIns.map(\.program)
-        let savedPrograms = saved.keys.map { (Self.name($0).lowercased(), $0) }.sorted(by: <).map(\.1)
+        let savedPrograms = saved.keys.map { (Entry(program: $0).name.lowercased(), $0) }.sorted(by: <).map(\.1)
         var seen = Set<String>()
         standard = (builtIns + savedPrograms).compactMap {
             seen.insert($0.lowercased()).inserted ? Entry(program: $0) : nil
@@ -50,20 +57,13 @@ struct StartMenuShortcuts {
 
     var visible: [Entry] { entries.filter { !$0.hidden } }
 
-    static func name(_ program: String) -> String {
-        builtIns.first { $0.program == program }?.title ?? DockAppBundle.displayName(title: "", appID: program)
-    }
-
-    func image(for program: String) -> NSImage? {
-        if let shortcut = Self.builtIns.first(where: { $0.program == program }) {
-            return NSImage(systemSymbolName: shortcut.symbol, accessibilityDescription: nil)
-        }
-        if let bundle = bundles[program] {
+    func image(for entry: Entry) -> NSImage {
+        if entry.builtIn == nil, let bundle = bundles[entry.program] {
             let image = NSWorkspace.shared.icon(forFile: bundle.path)
             image.size = NSSize(width: 16, height: 16)
             return image
         }
-        return NSImage(systemSymbolName: "app", accessibilityDescription: nil)
+        return NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil) ?? NSImage()
     }
 
     /// Pasting a path copied from Explorer often includes surrounding quotes.

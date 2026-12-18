@@ -322,11 +322,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 saved: ProgramLaunchers.savedPrograms(for: settings), preferences: startMenuPreferences
             )
             let account = Keychain.account(host: host, username: settings.username, domain: settings.domain)
-            let editor = StartMenuEditor(shortcuts: shortcuts, account: account)
-            guard editor.runModal() else { return }
-            // The original PC may have signed out while the editor was open.
-            editor.shortcuts.save(for: settings)
-            if self.session === session { startMenuPreferences = editor.shortcuts.preferences }
+            guard let updated = StartMenuEditor.edit(shortcuts, account: account) else { return }
+            updated.save(for: settings)
+            if self.session === session { startMenuPreferences = updated.preferences }
         case .disconnect:
             activateKafes()
             disconnect(nil)
