@@ -5,6 +5,12 @@ import XCTest
 @testable import Kafes
 
 final class ConnectWindowTests: XCTestCase {
+    private func visibleControls(in view: NSView) -> [NSControl] {
+        guard !view.isHidden else { return [] }
+        if let control = view as? NSControl { return [control] }
+        return view.subviews.flatMap(visibleControls)
+    }
+
     func testMigrationRetriesOnlyTheOriginalDomainAccount() throws {
         let suite = "KafesTest-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -233,25 +239,21 @@ final class ConnectWindowTests: XCTestCase {
         var attempts: [ConnectionSettings] = []
         controller.onConnect = { attempts.append($0) }
         controller.connectClicked()
-        func launcherFields(in view: NSView) -> [NSTextField] {
-            if let field = view as? NSTextField,
-               [first.host, first.username, first.domain, first.program].contains(field.stringValue) {
-                return [field]
-            }
-            return view.subviews.flatMap { launcherFields(in: $0) }
-        }
-        let fields = launcherFields(in: try XCTUnwrap(controller.window?.contentView))
-        XCTAssertEqual(fields.count, 4)
+        let content = try XCTUnwrap(controller.window?.contentView)
+        let labels = visibleControls(in: content).compactMap { $0 as? NSTextField }
+        XCTAssertTrue(labels.contains { $0.toolTip == "one.exe\ntwo.exe" })
+        let fields = labels.filter(\.isEditable)
+        XCTAssertEqual(Set(fields.map(\.stringValue)), [first.host, first.username, first.domain, ""])
         controller.show(status: "Connecting", busy: true)
         XCTAssertTrue(fields.allSatisfy { !$0.isEnabled })
         controller.show(status: "Sign-in failed")
         XCTAssertTrue(fields.allSatisfy(\.isEnabled))
         controller.fill(host: "pc", username: "me", password: "corrected")
         controller.connectClicked()
-        XCTAssertEqual(attempts.map(\.program), ["one.exe", "one.exe"])
+        XCTAssertEqual(attempts.count, 2)
         let connected = try XCTUnwrap(attempts.last)
-        XCTAssertEqual(controller.takeAdditionalLaunchers(for: connected), [second])
-        XCTAssertTrue(controller.takeAdditionalLaunchers(for: connected).isEmpty)
+        XCTAssertEqual(controller.takeLaunchers(for: connected), [first, second])
+        XCTAssertTrue(controller.takeLaunchers(for: connected).isEmpty)
     }
 
     func testSignOutBeforeFirstWindowRestoresLaunchersAheadOfNewRequests() throws {
@@ -271,25 +273,27 @@ final class ConnectWindowTests: XCTestCase {
         controller.onConnect = { attempt = $0 }
         controller.connectClicked()
         let settings = try XCTUnwrap(attempt)
-        XCTAssertEqual(settings.program, "one.exe")
-        let batch = controller.takeAdditionalLaunchers(for: settings)
-        XCTAssertEqual(batch, [target("two.exe"), target("three.exe")])
+        let batch = controller.takeLaunchers(for: settings)
+        XCTAssertEqual(batch, [target("one.exe"), target("two.exe"), target("three.exe")])
         // A transport reconnect continues the same Windows session.
-        XCTAssertTrue(controller.takeAdditionalLaunchers(for: settings).isEmpty)
+        XCTAssertTrue(controller.takeLaunchers(for: settings).isEmpty)
+        // The user chooses All Apps from Start before Windows displays a window.
+        var allApps = target("explorer.exe")
+        allApps.arguments = "shell:AppsFolder"
         controller.prepareLaunchers([target("four.exe")], connecting: true)
-        // Windows signs out before a window appears. The retry starts one.exe itself.
-        controller.restoreLaunchers(batch)
-        XCTAssertEqual(controller.program, "one.exe")
-        XCTAssertEqual(controller.takeAdditionalLaunchers(for: settings), [
-            target("two.exe"), target("three.exe"), target("four.exe"),
+        // Windows signs out before a window appears. The retry replays the full batch.
+        controller.restoreLaunchers(batch + [allApps])
+        XCTAssertEqual(controller.pendingLauncher, target("one.exe"))
+        XCTAssertEqual(controller.takeLaunchers(for: settings), [
+            target("one.exe"), target("two.exe"), target("three.exe"), allApps, target("four.exe"),
         ])
-        XCTAssertTrue(controller.takeAdditionalLaunchers(for: settings).isEmpty)
+        XCTAssertTrue(controller.takeLaunchers(for: settings).isEmpty)
 
         // A changed account must never inherit the restored requests.
         controller.restoreLaunchers(batch)
         var other = settings
         other.username = "someone-else"
-        XCTAssertTrue(controller.takeAdditionalLaunchers(for: other).isEmpty)
+        XCTAssertTrue(controller.takeLaunchers(for: other).isEmpty)
         XCTAssertNil(controller.pendingLauncher)
     }
 
@@ -313,14 +317,13 @@ final class ConnectWindowTests: XCTestCase {
         controller.onConnect = { attempt = $0 }
         controller.connectClicked()
         let settings = try XCTUnwrap(attempt)
-        XCTAssertEqual(settings.program, first.program)
         XCTAssertEqual(settings.password, "typed")
         controller.show(status: "Connecting", busy: true)
         let fourth = ProgramLaunchers.Target(host: "pc", username: "me", domain: "Work", program: "four.exe")
         controller.prepareLaunchers([fourth], connecting: true)
-        XCTAssertEqual(controller.takeAdditionalLaunchers(for: settings), [second, third, fourth])
+        XCTAssertEqual(controller.takeLaunchers(for: settings), [first, second, third, fourth])
         XCTAssertNil(controller.pendingLauncher)
-        XCTAssertTrue(controller.takeAdditionalLaunchers(for: settings).isEmpty)
+        XCTAssertTrue(controller.takeLaunchers(for: settings).isEmpty)
     }
 
     func testNonDomainAccountIsNeverMigratedAfterChangingDomain() throws {
@@ -350,6 +353,65 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(ClipboardMode.saved(for: "office", defaults: defaults), .off)
     }
 
+    func testPlainSignInIgnoresTheOldProgramAndKeepsCollapsedSettings() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("old.exe", forKey: "program")
+        defaults.set(false, forKey: "audio")
+        defaults.set(false, forKey: "savePassword")
+        ClipboardMode.off.save(for: "pc", defaults: defaults)
+        let controller = ConnectWindowController(
+            defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound })
+        )
+        defer { controller.close() }
+        let content = try XCTUnwrap(controller.window?.contentView)
+        let controls = visibleControls(in: content)
+        XCTAssertEqual(controls.compactMap { $0 as? NSTextField }.filter(\.isEditable).count, 3)
+        XCTAssertFalse(controls.contains { $0 is NSSwitch || $0 is NSPopUpButton })
+        var attempt: ConnectionSettings?
+        controller.onConnect = { attempt = $0 }
+        controller.connectClicked()
+        XCTAssertNil(attempt)
+        controller.fill(host: "pc", username: "me", password: "typed")
+        controller.connectClicked()
+        let settings = try XCTUnwrap(attempt)
+        XCTAssertTrue(controller.takeLaunchers(for: settings).isEmpty)
+        XCTAssertEqual(settings.clipboard, .off)
+        XCTAssertFalse(settings.audio)
+        XCTAssertTrue(settings.commandAsControl)
+        XCTAssertTrue(settings.video)
+    }
+
+    func testOptionsCollapseToFitAndKeepAConfiguredDomainVisible() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = ConnectWindowController(defaults: defaults)
+        defer { controller.close() }
+        let content = try XCTUnwrap(controller.window?.contentView)
+        let options = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Options"
+        })
+        let compact = content.bounds.size
+        options.performClick(nil)
+        XCTAssertGreaterThan(content.bounds.height, compact.height)
+        XCTAssertEqual(content.bounds.width, compact.width)
+        let expanded = visibleControls(in: content)
+        XCTAssertEqual(expanded.filter { $0 is NSSwitch }.count, 3)
+        XCTAssertTrue(expanded.contains { $0 is NSPopUpButton })
+        let domain = try XCTUnwrap(expanded.compactMap { $0 as? NSTextField }.first {
+            $0.isEditable && $0.accessibilityLabel() == "Domain"
+        })
+        options.performClick(nil)
+        XCTAssertEqual(content.bounds.size, compact)
+        options.performClick(nil)
+        domain.stringValue = "Work"
+        options.performClick(nil)
+        XCTAssertTrue(visibleControls(in: content).contains(domain))
+        XCTAssertGreaterThan(content.bounds.height, compact.height)
+    }
+
     /// Every control stays inside the window, even with a long error message.
     func testControlsFitInsideTheWindow() throws {
         let suite = "KafesTest-\(UUID().uuidString)"
@@ -361,14 +423,9 @@ final class ConnectWindowTests: XCTestCase {
         controller.show(status: String(repeating: "The disconnection was initiated by the server. ", count: 3))
         content.layoutSubtreeIfNeeded()
 
-        var controls: [NSView] = []
-        func collect(_ view: NSView) {
-            if view is NSControl { controls.append(view) }
-            view.subviews.forEach(collect)
-        }
-        collect(content)
+        let controls = visibleControls(in: content)
         XCTAssertGreaterThan(controls.count, 8)
-        for control in controls where !control.isHiddenOrHasHiddenAncestor {
+        for control in controls {
             // Alignment rects, not frames: a push button's frame includes bezel
             // padding whose size depends on the macOS version.
             let superview = try XCTUnwrap(control.superview)

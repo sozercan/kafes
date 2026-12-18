@@ -75,16 +75,18 @@ final class MockHostTests: XCTestCase {
         // A 1600 by 1000 pixel desktop on an 800 by 500 point display.
         let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2)
         var manager: WindowManager?
+        var connected = false
         var failure: String?
         let session = try RemoteSession(
             settings: ConnectionSettings(
                 host: address, username: "kafes", password: "kafes", domain: "",
-                program: "notepad.exe", commandAsControl: true, insecure: true
+                commandAsControl: true, insecure: true
             ),
             geometry: geometry,
             workArea: KafesRect(x: 0, y: 0, width: 1600, height: 1000)
         ) { event in
             switch event {
+            case .connected: connected = true
             case let .failed(detail), let .ended(detail): failure = detail
             default: manager?.handle(event)
             }
@@ -93,6 +95,12 @@ final class MockHostTests: XCTestCase {
         let windows = WindowManager(control: session, geometry: geometry)
         manager = windows
         defer { windows.closeAll() }
+
+        // A plain sign-in waits for the user's choice in Start.
+        wait(for: "sign-in") { connected || failure != nil }
+        XCTAssertTrue(connected, failure ?? "")
+        XCTAssertTrue(windows.remoteWindows.isEmpty)
+        XCTAssertTrue(session.launch(program: "notepad.exe"))
 
         // The launched program's window appears where the server put it, with its pixels.
         wait(for: "the first window") { failure != nil || windows.remoteWindows.first?.isVisible == true }

@@ -9,6 +9,10 @@ struct ProgramLaunchers {
         let username: String
         let domain: String
         let program: String
+        // Only an in-memory retry (e.g. Start > All Apps) can supply arguments.
+        // Saved launchers still represent a program alone.
+        var arguments = ""
+        private enum CodingKeys: String, CodingKey { case host, username, domain, program }
 
         func matches(_ session: ConnectionSettings) -> Bool {
             !session.insecure && matches(host: session.host, username: session.username, domain: session.domain)

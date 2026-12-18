@@ -76,18 +76,20 @@ Desktop app.
 
 ## Connect
 
-Open Kafes and enter:
+Enter your PC's name or address and your Windows user name and password.
+If you use a Windows domain, expand **Options** to enter it. A saved domain
+stays visible the next time you connect.
 
-1. The PC's name or address.
-2. Your Windows user name and password.
-3. The program to start, such as `notepad.exe` or a full path.
+Click **Connect**, then choose an app from [Start](#start-menu) in the Mac
+menu bar. Kafes waits for your choice before starting a program.
 
-**Clipboard** starts at **Text only** for each PC. **Text, images and files** lets
-either computer request those items from the other clipboard. Choose **Off** to keep
-both clipboards private. Kafes remembers the setting for that PC, including its port.
+Under **Options**, **Clipboard** starts at **Text only** for each PC. **Text,
+images and files** lets either computer request those items from the other
+clipboard. Choose **Off** to keep both clipboards private. Kafes remembers
+the setting for that PC, including its port.
 
-Windows audio playback and H.264 decoding start enabled. If video looks wrong, turn
-off H.264 decoding in the connection window and reconnect to use the other RDP codecs.
+Windows audio playback and hardware H.264 decoding start enabled. If video looks
+wrong, turn off **Hardware H.264 decoding** in **Options** and reconnect.
 
 The first time you connect, Kafes remembers the certificate the PC presents (Windows
 signs its own). If a later connection presents a different one, Kafes stops **before

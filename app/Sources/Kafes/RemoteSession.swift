@@ -40,7 +40,6 @@ struct ConnectionSettings {
     var username: String
     var password: String
     var domain: String
-    var program: String
     var commandAsControl: Bool
     /// No Network Level Authentication. Only for the mock host.
     var insecure: Bool
@@ -332,34 +331,26 @@ final class RemoteSession: RemoteControl {
             settings.username.withCString { username in
                 settings.password.withCString { password in
                     settings.domain.withCString { domain in
-                        settings.program.withCString { program in
-                            (settings.serverTrust.sha256 ?? "").withCString { sha256 in
-                                var config = KafesConfig(
-                                    host: host,
-                                    username: username,
-                                    password: password,
-                                    domain: settings.domain.isEmpty ? nil : domain,
-                                    desktop_width: size.width,
-                                    desktop_height: size.height,
-                                    scale_percent: geometry.scalePercent,
-                                    work_area: workArea,
-                                    command_as_control: settings.commandAsControl,
-                                    clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
-                                    audio: settings.audio && !settings.insecure,
-                                    video: settings.video,
-                                    keyboard_layout: KeyboardLayout.currentWindowsID,
-                                    insecure: settings.insecure,
-                                    server_trust: settings.serverTrust.kind,
-                                    server_certificate_sha256: sha256
-                                )
-                                var launch = KafesLaunch(
-                                    program: program,
-                                    arguments: nil,
-                                    working_directory: nil,
-                                    is_app_user_model_id: false
-                                )
-                                return kafes_session_new(&config, &launch, &callbacks, &errorBuffer, errorCapacity)
-                            }
+                        (settings.serverTrust.sha256 ?? "").withCString { sha256 in
+                            var config = KafesConfig(
+                                host: host,
+                                username: username,
+                                password: password,
+                                domain: settings.domain.isEmpty ? nil : domain,
+                                desktop_width: size.width,
+                                desktop_height: size.height,
+                                scale_percent: geometry.scalePercent,
+                                work_area: workArea,
+                                command_as_control: settings.commandAsControl,
+                                clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
+                                audio: settings.audio && !settings.insecure,
+                                video: settings.video,
+                                keyboard_layout: KeyboardLayout.currentWindowsID,
+                                insecure: settings.insecure,
+                                server_trust: settings.serverTrust.kind,
+                                server_certificate_sha256: sha256
+                            )
+                            return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
                         }
                     }
                 }

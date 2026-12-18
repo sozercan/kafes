@@ -83,7 +83,7 @@ final class StartMenuTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let session = ConnectionSettings(
             host: "PC:3391", username: "me", password: "", domain: "Work",
-            program: "notepad.exe", commandAsControl: true, insecure: false
+            commandAsControl: true, insecure: false
         )
         let path = #"C:\Program Files\Writer.exe"#
         var shortcuts = StartMenuShortcuts(saved: [:])

@@ -25,6 +25,10 @@ final class StartMenu: NSObject {
         statusItem = item
     }
 
+    func open() {
+        statusItem?.button?.performClick(nil)
+    }
+
     func invalidate() {
         displayed = nil
         menu.cancelTracking()
