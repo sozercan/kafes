@@ -5,7 +5,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
-cargo build --release -p kafes-core
+cargo build --release --locked -p kafes-core
 swift build --package-path app -c release
 
 app=build/Kafes.app

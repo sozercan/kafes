@@ -1,8 +1,8 @@
 /*
  * Kafes session core: the interface between the Rust RDP core and the macOS app.
  *
- * Threading: call every function on the main thread. Callbacks run on the session's own
- * thread; pointers passed to a callback are only valid until it returns. No callback
+ * Threading: call session functions on the main thread. Callbacks run on the session's own
+ * thread. Unless ownership is transferred, pointers are only valid until return. No callback
  * runs after kafes_session_free returns, so a callback must not block on the main thread.
  *
  * Coordinates are desktop pixels: (0, 0) is the top-left corner of the session desktop,
@@ -43,8 +43,11 @@ typedef struct {
     KafesRect work_area;
     /* Send the Command keys as Ctrl (true) or as the Windows key (false). */
     bool command_as_control;
-    /* Share the clipboard with the Mac pasteboard. */
-    bool share_clipboard;
+    /* 0 disables redirection, 1 shares Unicode text, 2 also shares images and files. */
+    uint32_t clipboard_mode;
+    bool audio;
+    bool video;
+    uint32_t keyboard_layout;
     /* Connect without Network Level Authentication. Only for the mock host. */
     bool insecure;
     /* The server certificates to accept: a KAFES_TRUST_* value. */
@@ -117,7 +120,7 @@ typedef struct {
     uint32_t show_state;
     /* UTF-8. */
     const char *title;
-    /* The whole window, invisible resize borders included. Pixel content starts here. */
+    /* The window before visibility clipping, excluding separately reported resize margins. */
     KafesRect frame;
     /* The part to show, clipped to the desktop. Only meaningful when is_visible. */
     KafesRect visible;
@@ -148,8 +151,8 @@ typedef struct {
     void (*window_deleted)(void *context, uint32_t window_id);
     /*
      * New pixels for `region` of a window's content. The content is content_width by
-     * content_height and starts at the window frame's top-left corner; `region` is
-     * relative to it. `bgra` holds region.width * region.height BGRA8888 pixels,
+     * content_height. Fit it to the whole window frame before clipping to the visible part.
+     * `region` is in content pixels. `bgra` holds region.width * region.height premultiplied BGRA8888 pixels,
      * row-major, top-down.
      */
     void (*window_pixels)(void *context, uint32_t window_id, uint32_t content_width, uint32_t content_height,
@@ -161,6 +164,8 @@ typedef struct {
     void (*active_window)(void *context, uint32_t window_id);
     /* The server's window order, topmost first. */
     void (*z_order)(void *context, const uint32_t *window_ids, size_t count);
+    /* Desktop coordinates of the focused text control or caret. */
+    void (*text_input_area)(void *context, bool valid, KafesRect area);
     void (*cursor)(void *context, const KafesCursor *cursor);
     void (*application_id)(void *context, uint32_t window_id, const char *application_id);
     void (*launch_result)(void *context, const char *program, bool ok, const char *detail);
@@ -189,7 +194,19 @@ typedef struct {
     void (*move_size)(void *context, uint32_t window_id, uint32_t kind, uint32_t min_width,
                       uint32_t min_height, uint32_t max_width, uint32_t max_height, int32_t grab_x,
                       int32_t grab_y);
+    /* Optional alternative for large paints. Same format as window_pixels, but transfers
+     * ownership. Call kafes_pixels_free exactly once with the original pointer and length. */
+    void (*window_pixels_owned)(void *context, uint32_t window_id, uint32_t content_width,
+                                uint32_t content_height, KafesRect region, uint8_t *bgra, size_t bgra_len);
+    /* Optional for clients retaining every window paint in order. Copy each row of
+     * region from the same columns at source_rows[i] in the previous bitmap.
+     * The array contains region.height entries and is borrowed for this call. */
+    void (*window_scroll)(void *context, uint32_t window_id, uint32_t content_width,
+                          uint32_t content_height, KafesRect region, const uint16_t *source_rows, size_t count);
 } KafesCallbacks;
+
+/* May be called on any thread, including after the session ends. */
+void kafes_pixels_free(uint8_t *bgra, size_t bgra_len);
 
 /* Values of the `kind` argument of the move_size callback (MS-RDPERP RAIL_WMSZ_* values). */
 enum {
@@ -241,6 +258,7 @@ void kafes_mouse_wheel(KafesSession *session, bool vertical, int16_t units);
  * keyboard. macOS reports two keys of ISO keyboards the other way round: pass
  * kVK_ANSI_Grave for the key left of 1 and kVK_ISO_Section for the key next to left Shift.
  */
+void kafes_keyboard_layout(KafesSession *session, uint32_t layout);
 void kafes_key(KafesSession *session, uint16_t mac_key_code, bool pressed);
 /* Types UTF-8 text composed on the Mac, such as input method output. */
 void kafes_text(KafesSession *session, const char *utf8);

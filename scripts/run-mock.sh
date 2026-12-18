@@ -7,7 +7,7 @@ cd "$root"
 port=${KAFES_MOCK_PORT:-3390}
 
 [ -x build/Kafes.app/Contents/MacOS/Kafes ] || scripts/build.sh
-cargo build --release -p kafes-mockhost
+cargo build --release --locked -p kafes-mockhost
 target/release/kafes-mockhost "$port" &
 mock=$!
 trap 'kill "$mock" 2>/dev/null || true' EXIT INT TERM

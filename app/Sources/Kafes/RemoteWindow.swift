@@ -1,11 +1,13 @@
 import AppKit
 import CKafes
+import IOSurface
 
 /// What a remote window's view needs from its owner.
 protocol RemoteInputTarget: AnyObject {
     var control: RemoteControl { get }
     var geometry: DesktopGeometry { get }
     var cursor: NSCursor { get }
+    var textInputFrame: CGRect? { get }
     /// Whether the selected keyboard input source composes text (an input method).
     var usesInputMethod: Bool { get }
     /// The pointer moved with the left button down. `true` when the window follows it on
@@ -35,8 +37,8 @@ final class RemoteWindow: NSWindow {
         let style: NSWindow.StyleMask = info.isTransient ? [.borderless] : [.borderless, .miniaturizable, .resizable]
         super.init(contentRect: .zero, styleMask: style, backing: .buffered, defer: true)
         isReleasedWhenClosed = false
-        isOpaque = true
-        backgroundColor = .black
+        isOpaque = false
+        backgroundColor = .clear
         hasShadow = true
         animationBehavior = .none
         acceptsMouseMovedEvents = true
@@ -72,44 +74,206 @@ final class RemoteWindow: NSWindow {
     }
 }
 
-/// Draws a surface scaled to the view, repainting only the parts that changed.
-private final class SurfaceView: NSView {
+/// Present at the surface's native resolution. Core Animation fits the image
+/// to the whole window, including the portions clipped by the desktop.
+final class SurfaceView: NSView {
     var surface: WindowSurface? {
-        didSet { needsDisplay = true }
+        didSet {
+            cancelScroll()
+            buffers.removeAll()
+            needsDisplay = true
+        }
     }
 
-    override var isOpaque: Bool {
-        true
+    // Keep the writable bitmap separate from the layers the compositor may
+    // still be reading. Each spare only needs changes since its last use.
+    private struct Buffer {
+        let storage: IOSurface
+        var dirty: [CGRect]
+
+        mutating func invalidate(_ rect: CGRect) {
+            // Merge strips and dense paints, but don't copy an entire window
+            // just because the caret and the status bar changed together.
+            for index in dirty.indices {
+                let old = dirty[index]
+                let joined = old.union(rect)
+                if joined.width * joined.height <= old.width * old.height + rect.width * rect.height {
+                    dirty[index] = joined
+                    return
+                }
+            }
+            if dirty.count < 8 {
+                dirty.append(rect)
+            } else {
+                dirty = [dirty.reduce(rect) { $0.union($1) }]
+            }
+        }
+    }
+    private var buffers: [Buffer] = []
+    private var motion = ScrollMotion()
+    private var stopRefreshing: (() -> Void)?
+    // Intermediate buffers stay dirty until restored to the server image.
+    // Track actual deliveries separately so stationary ticks need no copy.
+    private var receivedUpdate = false
+
+    override var wantsUpdateLayer: Bool { true }
+
+    func wheel(_ units: Int16) {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            cancelScroll()
+            return
+        }
+        let moving = motion.isMoving
+        motion.wheel(units, at: CACurrentMediaTime())
+        if moving && !motion.isMoving { needsDisplay = true }
+    }
+
+    func cancelScroll() {
+        if motion.isMoving { needsDisplay = true }
+        motion = ScrollMotion()
+        refreshWhileMoving()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { cancelScroll() }
+    }
+
+    private func refreshWhileMoving() {
+        guard motion.isMoving else {
+            stopRefreshing?()
+            stopRefreshing = nil
+            return
+        }
+        guard stopRefreshing == nil, window != nil else { return }
+        if #available(macOS 14, *) {
+            let link = displayLink(target: self, selector: #selector(refresh(_:)))
+            link.add(to: .main, forMode: .common)
+            stopRefreshing = { link.invalidate() }
+        } else {
+            let timer = Timer(timeInterval: 1.0 / 60, target: self, selector: #selector(refresh(_:)),
+                              userInfo: nil, repeats: true)
+            RunLoop.main.add(timer, forMode: .common)
+            stopRefreshing = { timer.invalidate() }
+        }
+    }
+
+    @objc private func refresh(_ sender: AnyObject) {
+        // Occluded windows may stop receiving updateLayer calls while the
+        // timer is still running. Don't keep waking them indefinitely.
+        if !motion.hasWork(at: CACurrentMediaTime()) {
+            motion.finish()
+            refreshWhileMoving()
+        }
+        needsDisplay = true
+    }
+
+    private func isCurrent(_ image: IOSurface?) -> Bool {
+        buffers.contains { $0.storage === image && $0.dirty.isEmpty }
+    }
+
+    func scrolled(_ move: WindowScroll, rows: Data) {
+        // After a reversal, reset or replacement paint, first present the
+        // exact bitmap. An intermediate frame no longer has a known offset.
+        if motion.isMoving || isCurrent(layer?.contents as? IOSurface) {
+            motion.received(move, rows: rows, at: CACurrentMediaTime())
+        }
+        invalidate(move.region)
     }
 
     /// Marks `region` of the surface, in its pixels from the top-left corner, as changed.
     func surfaceChanged(in region: KafesRect) {
-        guard let surface, surface.width > 0, surface.height > 0 else { return }
-        let (scaleX, scaleY) = (bounds.width / CGFloat(surface.width), bounds.height / CGFloat(surface.height))
-        let changed = CGRect(
-            x: CGFloat(region.x) * scaleX,
-            y: bounds.height - CGFloat(Int(region.y) + Int(region.height)) * scaleY,
-            width: CGFloat(region.width) * scaleX,
-            height: CGFloat(region.height) * scaleY
-        )
-        setNeedsDisplay(changed.insetBy(dx: -1, dy: -1))
+        motion.painted(invalidate(region))
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        guard let image = surface?.makeImage() else {
-            context.setFillColor(.black)
-            context.fill(dirtyRect)
+    @discardableResult
+    private func invalidate(_ region: KafesRect) -> CGRect {
+        receivedUpdate = true
+        let changed = CGRect(x: Int(region.x), y: Int(region.y), width: Int(region.width), height: Int(region.height))
+        for index in buffers.indices {
+            buffers[index].invalidate(changed)
+        }
+        needsDisplay = true
+        return changed
+    }
+
+    override func updateLayer() {
+        present(at: CACurrentMediaTime())
+    }
+
+    func present(at time: TimeInterval) {
+        guard let layer else { return }
+        guard let surface else {
+            layer.contents = nil
             return
         }
-        // Surface pixels map one to one onto screen pixels; there is nothing to smooth.
-        context.interpolationQuality = .none
-        context.draw(image, in: bounds)
+        layer.minificationFilter = .nearest
+        layer.magnificationFilter = .nearest
+        let current = layer.contents as? IOSurface
+        if motion.isMoving, !buffers.contains(where: { $0.storage === current }) { motion.finish() }
+        let moving = motion.isMoving
+        let step = moving ? motion.step(at: time) : nil
+        defer {
+            if !motion.isMoving, buffers.count > 2 {
+                let front = layer.contents as? IOSurface
+                buffers.remove(at: buffers[0].storage === front ? 1 : 0)
+            }
+            refreshWhileMoving()
+        }
+        if step == nil && isCurrent(current) { return }
+        if step?.advance == 0 && !receivedUpdate { return }
+        var available = buffers.firstIndex { $0.storage !== current && !$0.storage.isInUse }
+        // During a scroll, Core Animation can still be reading both the
+        // current and previous images. Allow one temporary spare.
+        if available == nil, buffers.count < (moving ? 3 : 2), let storage = surface.makeDisplayBuffer() {
+            available = buffers.count
+            buffers.append(Buffer(storage: storage, dirty: [CGRect(x: 0, y: 0, width: surface.width, height: surface.height)]))
+        }
+        if let index = available, surface.copy(to: buffers[index].storage, dirty: buffers[index].dirty,
+                                               scroll: step, previous: current) {
+            buffers[index].dirty.removeAll(keepingCapacity: true)
+            // An intermediate presentation is never a valid base for the
+            // next server delta. Also repaint it when the motion ends.
+            if let step { buffers[index].dirty.append(step.viewport) }
+            layer.contents = buffers[index].storage
+        } else {
+            motion.finish()
+            layer.contents = surface.makeImage()
+        }
+        receivedUpdate = false
+        FrameTrace.mark("Layer updated", windowID: (self.window as? RemoteWindow)?.info.id)
+    }
+
+    // AppKit also draws into offscreen contexts for printing and snapshots.
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        guard let surface else {
+            context.clear(dirtyRect)
+            return
+        }
+        surface.draw(in: context, bounds: bounds, dirtyRect: dirtyRect)
     }
 
     /// Mouse events belong to the window's content view.
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+}
+
+/// Only sub-unit motion carries over. The core splits large samples into
+/// wire-sized events in one packet, so a reversal never drains an old swipe.
+struct ScrollDelta {
+    private var remainder: CGFloat = 0
+
+    mutating func units(_ delta: CGFloat, precise: Bool) -> Int16 {
+        // A trackpad reports points. A wheel reports lines, at 120 units per notch.
+        let motion = delta * (precise ? 4 : 120)
+        guard motion.isFinite, motion != 0 else { return 0 }
+        if motion.sign != remainder.sign { remainder = 0 }
+        let total = motion + remainder
+        let whole = total.rounded(.towardZero)
+        remainder = total - whole
+        return Int16(max(CGFloat(Int16.min), min(CGFloat(Int16.max), whole)))
     }
 }
 
@@ -120,17 +284,19 @@ final class RemoteContentView: NSView {
     private let surfaceView = SurfaceView()
     private let compositionLabel = NSTextField(labelWithString: "")
     private(set) var surface: WindowSurface?
-    /// Where the content's top-left corner sits relative to the view's, in points.
-    private var contentOrigin = CGPoint.zero
     /// Keys whose press went out as a scancode, so their release does too.
     private var pressedKeys = Set<UInt16>()
     private var markedText = ""
     private var eventBeingInterpreted: NSEvent?
-    private var scrollRemainder = CGPoint.zero
+    private var horizontalScroll = ScrollDelta()
+    private var verticalScroll = ScrollDelta()
 
     init(target: RemoteInputTarget) {
         self.target = target
         super.init(frame: .zero)
+        surfaceView.wantsLayer = true
+        surfaceView.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        surfaceView.layerContentsPlacement = .scaleAxesIndependently
         addSubview(surfaceView)
 
         compositionLabel.isHidden = true
@@ -156,16 +322,6 @@ final class RemoteContentView: NSView {
         true
     }
 
-    override var isOpaque: Bool {
-        true
-    }
-
-    /// Black wherever the surface does not reach, such as while an edge is being dragged.
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.setFill()
-        dirtyRect.fill()
-    }
-
     override var acceptsFirstResponder: Bool {
         true
     }
@@ -179,34 +335,37 @@ final class RemoteContentView: NSView {
     /// Stores new pixels for `region` of content that is `contentWidth` by `contentHeight`.
     func paint(contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
         if surface?.width != contentWidth || surface?.height != contentHeight {
-            surface = WindowSurface(width: contentWidth, height: contentHeight)
-            surfaceView.surface = surface
-            layoutSurface()
+            install(WindowSurface(width: contentWidth, height: contentHeight))
         }
         if surface?.write(region: region, bgra: bgra) == true {
+            FrameTrace.mark("Pixels applied", windowID: (self.window as? RemoteWindow)?.info.id)
             surfaceView.surfaceChanged(in: region)
         }
     }
 
-    /// Places the content so that the visible part of the window fills the view.
-    func setContentOrigin(_ origin: CGPoint) {
-        contentOrigin = origin
-        layoutSurface()
+    func scroll(_ move: WindowScroll, rows: Data) {
+        if surface?.scroll(move, rows: rows) == true {
+            FrameTrace.mark("Scroll applied", windowID: (self.window as? RemoteWindow)?.info.id)
+            surfaceView.scrolled(move, rows: rows)
+        }
     }
 
-    private func layoutSurface() {
-        guard let surface, let scale = target?.geometry.scale else { return }
-        surfaceView.frame = CGRect(
-            x: contentOrigin.x,
-            y: contentOrigin.y,
-            width: CGFloat(surface.width) / scale,
-            height: CGFloat(surface.height) / scale
-        )
+    func install(_ bitmap: WindowSurface?) {
+        surface = bitmap
+        surfaceView.surface = bitmap
+    }
+
+    /// A scaled graphics surface can have more pixels than the window. Fit it to the
+    /// whole window so clipping at a desktop edge only changes which part is shown.
+    func setContentFrame(_ frame: CGRect) {
+        if surfaceView.frame != frame { surfaceView.cancelScroll() }
+        surfaceView.frame = frame
     }
 
     // MARK: Mouse
 
     private func button(_ button: UInt8, pressed: Bool) {
+        surfaceView.cancelScroll()
         guard let target else { return }
         let position = target.geometry.desktopPoint(for: NSEvent.mouseLocation)
         target.control.mouseButton(x: position.x, y: position.y, button: button, pressed: pressed)
@@ -290,23 +449,35 @@ final class RemoteContentView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // 120 units are one wheel notch. A trackpad reports points; a wheel reports lines.
-        let unitsPerStep: CGFloat = event.hasPreciseScrollingDeltas ? 4 : 120
-        scrollRemainder.x += -event.scrollingDeltaX * unitsPerStep
-        scrollRemainder.y += event.scrollingDeltaY * unitsPerStep
-        // One wheel event carries at most 255 units.
-        let horizontal = max(-255, min(255, scrollRemainder.x.rounded(.towardZero)))
-        let vertical = max(-255, min(255, scrollRemainder.y.rounded(.towardZero)))
-        scrollRemainder.x -= horizontal
-        scrollRemainder.y -= vertical
+        if event.phase == .began || event.phase == .cancelled || event.momentumPhase == .cancelled {
+            horizontalScroll = ScrollDelta()
+            verticalScroll = ScrollDelta()
+            if event.phase != .began {
+                surfaceView.cancelScroll()
+                return
+            }
+            pointerMoved()
+        }
+        let precise = event.hasPreciseScrollingDeltas
+        let vertical = verticalScroll.units(event.scrollingDeltaY, precise: precise)
+        let horizontal = horizontalScroll.units(-event.scrollingDeltaX, precise: precise)
+        if vertical != 0 || horizontal != 0 {
+            FrameTrace.mark("Wheel from AppKit", windowID: (self.window as? RemoteWindow)?.info.id)
+            if vertical != 0, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+                surfaceView.wheel(vertical)
+            } else {
+                surfaceView.cancelScroll()
+            }
+        }
         if vertical != 0 {
-            target?.control.mouseWheel(vertical: true, units: Int16(vertical))
+            target?.control.mouseWheel(vertical: true, units: vertical)
         }
         if horizontal != 0 {
-            target?.control.mouseWheel(vertical: false, units: Int16(horizontal))
+            target?.control.mouseWheel(vertical: false, units: horizontal)
         }
         if event.phase == .ended || event.momentumPhase == .ended {
-            scrollRemainder = .zero
+            horizontalScroll = ScrollDelta()
+            verticalScroll = ScrollDelta()
         }
     }
 
@@ -327,6 +498,7 @@ final class RemoteContentView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        surfaceView.cancelScroll()
         let command = event.modifierFlags.contains(.command)
         if target?.usesInputMethod == true, !command, !pressedKeys.contains(event.keyCode) {
             eventBeingInterpreted = event
@@ -391,13 +563,34 @@ final class RemoteContentView: NSView {
         compositionLabel.stringValue = text
         compositionLabel.isHidden = text.isEmpty
         compositionLabel.sizeToFit()
-        compositionLabel.setFrameOrigin(CGPoint(x: 8, y: bounds.height - compositionLabel.frame.height - 8))
+        positionComposition()
+    }
+
+    private var inputFrame: CGRect? {
+        guard let frame = target?.textInputFrame, let window, window.frame.intersects(frame) else { return nil }
+        return frame
+    }
+
+    func inputAreaChanged() {
+        if !markedText.isEmpty { positionComposition() }
+        inputContext?.invalidateCharacterCoordinates()
+    }
+
+    private func positionComposition() {
+        let size = compositionLabel.frame.size
+        var origin = CGPoint(x: 8, y: bounds.height - size.height - 8)
+        if let window, let inputFrame {
+            origin = convert(window.convertFromScreen(inputFrame), from: nil).origin
+        }
+        compositionLabel.setFrameOrigin(CGPoint(
+            x: max(0, min(origin.x, bounds.width - size.width)),
+            y: max(0, min(origin.y, bounds.height - size.height))
+        ))
     }
 }
 
-// Text composed by a Mac input method is typed into Windows as Unicode characters. The
-// text being composed is shown in a label at the bottom of the window, because the Mac
-// cannot know where the Windows caret is.
+// The local input method handles composition. Use the Windows input area when
+// available, otherwise keep the preedit text near the bottom of the window.
 extension RemoteContentView: NSTextInputClient {
     private func plainText(_ string: Any) -> String {
         (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
@@ -438,6 +631,8 @@ extension RemoteContentView: NSTextInputClient {
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         guard let window else { return .zero }
+        if let inputFrame { return inputFrame }
+        positionComposition()
         return window.convertToScreen(convert(compositionLabel.frame, to: nil))
     }
 

@@ -1,25 +1,43 @@
 import CKafes
 import CoreGraphics
 import Foundation
+import IOSurface
 
-/// The pixels of one remote window: an opaque BGRA bitmap, top row first.
+/// Each destination row reads the same columns from a row of the previous bitmap.
+/// The payload is a list of UInt16 source indices in top-to-bottom order.
+struct WindowScroll: Codable, Equatable {
+    let contentWidth: Int
+    let contentHeight: Int
+    let region: KafesRect
+
+    // Bound queued work by the size of the equivalent paint, even for tiny commands.
+    var paintBytes: Int {
+        min(Int(region.width), 16384) * min(Int(region.height), 16384) * 4
+    }
+}
+
+/// The pixels of one remote window: premultiplied BGRA, top row first.
 final class WindowSurface {
     let width: Int
     let height: Int
     private let context: CGContext
+    let storage: IOSurface?
+    var allocationSize: Int { storage?.allocationSize ?? context.bytesPerRow * height }
 
     init?(width: Int, height: Int) {
         guard width > 0, height > 0, width <= 16384, height <= 16384 else {
             return nil
         }
-        // Little-endian XRGB is B, G, R, X in memory, the order the session delivers.
-        let format = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        // Use the actual IOSurface stride, including any driver padding. Core
+        // Graphics allocates its own bitmap if the driver declines this size.
+        let storage = Self.allocate(width: width, height: height)
+        let format = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let context = CGContext(
-            data: nil,
+            data: storage?.baseAddress,
             width: width,
             height: height,
             bitsPerComponent: 8,
-            bytesPerRow: 0,
+            bytesPerRow: storage?.bytesPerRow ?? 0,
             space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: format
         ), context.data != nil else {
@@ -27,7 +45,88 @@ final class WindowSurface {
         }
         self.width = width
         self.height = height
+        self.storage = storage
         self.context = context
+    }
+
+    private static func allocate(width: Int, height: Int) -> IOSurface? {
+        IOSurface(properties: [
+            .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: UInt32(0x42475241),
+        ])
+    }
+
+    func makeDisplayBuffer() -> IOSurface? {
+        guard storage != nil else { return nil }
+        return Self.allocate(width: width, height: height)
+    }
+
+    /// Copy only the rows and columns changed since this buffer was last displayed.
+    func copy(to destination: IOSurface, dirty: [CGRect],
+              scroll: ScrollMotion.Step? = nil, previous: IOSurface? = nil) -> Bool {
+        guard let storage, destination.width == width, destination.height == height,
+              destination.bytesPerElement == 4 else { return false }
+        guard !dirty.isEmpty || scroll != nil else { return true }
+        guard storage.lock(options: .readOnly, seed: nil) == 0 else { return false }
+        defer { _ = storage.unlock(options: .readOnly, seed: nil) }
+        guard destination.lock(options: [], seed: nil) == 0 else { return false }
+        defer { _ = destination.unlock(options: [], seed: nil) }
+        let dst = destination.baseAddress
+        let dstStride = destination.bytesPerRow
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        func copyRect(_ region: CGRect, from source: IOSurface, offset: Int = 0) {
+            guard !region.isEmpty else { return }
+            let left = Int(region.minX) * 4
+            let top = Int(region.minY)
+            Self.copyRows(from: source.baseAddress + (top + offset) * source.bytesPerRow + left,
+                          stride: source.bytesPerRow,
+                          to: dst + top * dstStride + left, stride: dstStride,
+                          bytes: Int(region.width) * 4, rows: Int(region.height))
+        }
+        for rect in dirty {
+            let region = rect.intersection(bounds).integral
+            guard !region.isEmpty else { continue }
+            guard let scroll, region.intersects(scroll.viewport) else {
+                copyRect(region, from: storage)
+                continue
+            }
+            // The moving interior is copied below. Only refresh the margins here.
+            let inner = region.intersection(scroll.viewport)
+            if inner == region { continue }
+            copyRect(region.divided(atDistance: inner.minY - region.minY, from: .minYEdge).slice, from: storage)
+            copyRect(region.divided(atDistance: region.maxY - inner.maxY, from: .maxYEdge).slice, from: storage)
+            let band = CGRect(x: region.minX, y: inner.minY, width: region.width, height: inner.height)
+            copyRect(band.divided(atDistance: inner.minX - band.minX, from: .minXEdge).slice, from: storage)
+            copyRect(band.divided(atDistance: band.maxX - inner.maxX, from: .maxXEdge).slice, from: storage)
+        }
+        if let scroll {
+            // Only the strip that's already scrolled off the server bitmap
+            // needs the previous presentation. No third full-frame snapshot.
+            let area = scroll.viewport
+            guard let previous, previous !== destination, previous.width == width, previous.height == height,
+                  previous.bytesPerElement == 4, bounds.contains(area), area == area.integral,
+                  abs(scroll.advance) + abs(scroll.remaining) <= Int(area.height),
+                  scroll.advance * scroll.remaining >= 0,
+                  previous.lock(options: .readOnly, seed: nil) == 0 else { return false }
+            defer { _ = previous.unlock(options: .readOnly, seed: nil) }
+            let parts = area.divided(atDistance: CGFloat(abs(scroll.remaining)),
+                                     from: scroll.remaining > 0 ? .minYEdge : .maxYEdge)
+            copyRect(parts.slice, from: previous, offset: scroll.advance)
+            copyRect(parts.remainder, from: storage, offset: -scroll.remaining)
+        }
+        return true
+    }
+
+    private static func copyRows(
+        from source: UnsafeRawPointer, stride srcStride: Int,
+        to target: UnsafeMutableRawPointer, stride dstStride: Int, bytes: Int, rows: Int
+    ) {
+        if srcStride == bytes, dstStride == bytes {
+            memcpy(target, source, rows * bytes)
+        } else {
+            for row in 0..<rows {
+                memcpy(target + row * dstStride, source + row * srcStride, bytes)
+            }
+        }
     }
 
     /// Copies `region.width * region.height` BGRA pixels into `region`. Returns false when
@@ -43,38 +142,115 @@ final class WindowSurface {
         else {
             return false
         }
+        if let storage, storage.lock(options: [], seed: nil) != 0 { return false }
+        defer { _ = storage?.unlock(options: [], seed: nil) }
         let rowBytes = context.bytesPerRow
         bgra.withUnsafeBytes { source in
             guard let sourceBase = source.baseAddress else { return }
-            for row in 0..<regionHeight {
-                memcpy(
-                    base + (top + row) * rowBytes + left * 4,
-                    sourceBase + row * regionWidth * 4,
-                    regionWidth * 4
-                )
-            }
+            Self.copyRows(from: sourceBase, stride: regionWidth * 4,
+                          to: base + top * rowBytes + left * 4, stride: rowBytes,
+                          bytes: regionWidth * 4, rows: regionHeight)
         }
         return true
     }
 
-    /// The pixels of `rows` as BGRA rows, top row first.
-    func bgra(rows: Range<Int>) -> Data {
+    /// Read the original rows in overlap-safe order. Fractional scaling can
+    /// repeat a source row, so a single rectangular memmove is insufficient.
+    @discardableResult
+    func scroll(_ move: WindowScroll, rows: Data) -> Bool {
+        let r = move.region
+        let left = Int(r.x), top = Int(r.y), columns = Int(r.width), count = Int(r.height)
+        guard width == move.contentWidth, height == move.contentHeight,
+              left >= 0, top >= 0, columns > 0, count > 0, left + columns <= width, top + count <= height,
+              rows.count == count * MemoryLayout<UInt16>.size, let base = context.data else { return false }
+        return rows.withUnsafeBytes { bytes in
+            func source(_ i: Int) -> Int {
+                Int(bytes.loadUnaligned(fromByteOffset: i * MemoryLayout<UInt16>.size, as: UInt16.self))
+            }
+            let down = source(0) < top
+            // Validate the whole move before changing a single pixel.
+            for i in 0..<count {
+                let row = source(i)
+                guard row < height, down ? row < top + i : row > top + i else { return false }
+            }
+            if let storage, storage.lock(options: [], seed: nil) != 0 { return false }
+            defer { _ = storage?.unlock(options: [], seed: nil) }
+            let stride = context.bytesPerRow
+            let start = base + left * 4
+            for step in 0..<count {
+                let i = down ? count - 1 - step : step
+                memcpy(start + (top + i) * stride, start + source(i) * stride, columns * 4)
+            }
+            return true
+        }
+    }
+
+    /// Tightly packed BGRA pixels, top row first, without any IOSurface padding.
+    func bgra(rows: Range<Int>, columns: Range<Int>? = nil) -> Data {
         let rows = rows.clamped(to: 0..<height)
-        guard let base = context.data, !rows.isEmpty else { return Data() }
+        let columns = (columns ?? 0..<width).clamped(to: 0..<width)
+        guard let base = context.data, !rows.isEmpty, !columns.isEmpty else { return Data() }
         let rowBytes = context.bytesPerRow
-        var data = Data(count: rows.count * width * 4)
+        let packed = columns.count * 4
+        if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return Data() }
+        defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
+        var data = Data(count: rows.count * packed)
         data.withUnsafeMutableBytes { target in
             guard let targetBase = target.baseAddress else { return }
-            for (index, row) in rows.enumerated() {
-                memcpy(targetBase + index * width * 4, base + row * rowBytes, width * 4)
-            }
+            Self.copyRows(from: base + rows.lowerBound * rowBytes + columns.lowerBound * 4, stride: rowBytes,
+                          to: targetBase, stride: packed, bytes: packed, rows: rows.count)
         }
         return data
     }
 
+    /// Draw into an unflipped view. AppKit clips the destination, but taking a
+    /// snapshot of the full bitmap would still copy every pixel for a caret.
+    func draw(in target: CGContext, bounds: CGRect, dirtyRect: CGRect) {
+        let dirty = bounds.intersection(dirtyRect)
+        guard !dirty.isEmpty else { return }
+        target.setBlendMode(.copy)
+        target.interpolationQuality = .none
+        let sx = CGFloat(width) / bounds.width
+        let sy = CGFloat(height) / bounds.height
+        // Round out in surface pixels, then map those exact edges back into
+        // view coordinates. The bitmap's first row is at the top of the view.
+        let left = Int(floor((dirty.minX - bounds.minX) * sx))
+        let top = Int(floor((bounds.maxY - dirty.maxY) * sy))
+        let columns = left..<min(width, Int(ceil((dirty.maxX - bounds.minX) * sx)))
+        let rows = top..<min(height, Int(ceil((bounds.maxY - dirty.minY) * sy)))
+        // For large repaints, use Core Graphics' full snapshot directly
+        // instead of packing most of the bitmap into another buffer.
+        if columns.count * rows.count < width * height / 2,
+           let image = makeImage(rows: rows, columns: columns) {
+            target.draw(image, in: CGRect(
+                x: bounds.minX + CGFloat(columns.lowerBound) / sx,
+                y: bounds.maxY - CGFloat(rows.upperBound) / sy,
+                width: CGFloat(columns.count) / sx,
+                height: CGFloat(rows.count) / sy
+            ))
+        } else if let image = makeImage() {
+            target.draw(image, in: bounds)
+        } else {
+            target.clear(dirty)
+        }
+    }
+
+    private func makeImage(rows: Range<Int>, columns: Range<Int>) -> CGImage? {
+        let data = bgra(rows: rows, columns: columns)
+        guard !data.isEmpty, let provider = CGDataProvider(data: data as CFData),
+              let space = context.colorSpace else { return nil }
+        return CGImage(
+            width: columns.count, height: rows.count, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: columns.count * 4, space: space, bitmapInfo: context.bitmapInfo,
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )
+    }
+
     /// A snapshot of the pixels. Later writes do not change it.
     func makeImage() -> CGImage? {
-        context.makeImage()
+        if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return nil }
+        defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
+        return context.makeImage()
     }
 
     /// The pixel at (`x`, `y`) as `0x00RRGGBB`.
@@ -82,6 +258,8 @@ final class WindowSurface {
         guard (0..<width).contains(x), (0..<height).contains(y), let base = context.data else {
             return nil
         }
+        if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return nil }
+        defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
         return base.load(fromByteOffset: y * context.bytesPerRow + x * 4, as: UInt32.self) & 0x00FF_FFFF
     }
 }

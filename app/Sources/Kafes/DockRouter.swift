@@ -21,10 +21,14 @@ extension SessionEvent {
             self = .windowPixels(
                 id: id, contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: payload
             )
+        case let .scroll(id, move):
+            self = .windowScroll(id: id, move: move, rows: payload)
         case let .active(id):
             self = .activeWindow(id)
         case let .zOrder(ids):
             self = .zOrder(ids)
+        case let .textInputArea(area):
+            self = .textInputArea(area)
         case .standardCursor:
             self = .cursor(.standard)
         case .hiddenCursor:
@@ -49,10 +53,14 @@ extension DockCommand {
             return (.deleted(id), Data())
         case let .windowPixels(id, contentWidth, contentHeight, region, bgra):
             return (.pixels(id: id, contentWidth: contentWidth, contentHeight: contentHeight, region: region), bgra)
+        case let .windowScroll(id, move, rows):
+            return (.scroll(id: id, move: move), rows)
         case let .activeWindow(id):
             return (.active(id), Data())
         case let .zOrder(ids):
             return (.zOrder(ids), Data())
+        case let .textInputArea(area):
+            return (.textInputArea(area), Data())
         case .cursor(.standard):
             return (.standardCursor, Data())
         case .cursor(.hidden):
@@ -81,15 +89,16 @@ final class DockRouter {
         case app(DockApp)
     }
 
-    /// A hidden window waiting to be shown before it starts a Dock app. It holds at most
-    /// one window's pixels and two icons, however long it waits; its latest state is in
-    /// `infos`.
-    private struct ParkedWindow {
-        let appID: String
+    /// Accumulate one bitmap while waiting for an app. Once attached, keep the
+    /// same bitmap current so the window can move back to Kafes without a repaint.
+    private final class BufferedWindow {
+        var appID = ""
         var icons: [Bool: SessionEvent] = [:]
         var surface: WindowSurface?
+        // A minimized window can report an offscreen sentinel instead of its restore frame.
+        var lastPlacement: (frame: KafesRect, visible: KafesRect)?
 
-        mutating func absorb(_ event: SessionEvent) {
+        func absorb(_ event: SessionEvent) {
             switch event {
             case let .windowIcon(_, big, _, _, _):
                 icons[big] = event
@@ -98,6 +107,8 @@ final class DockRouter {
                     surface = WindowSurface(width: contentWidth, height: contentHeight)
                 }
                 surface?.write(region: region, bgra: bgra)
+            case let .windowScroll(_, move, rows):
+                surface?.scroll(move, rows: rows)
             default:
                 break
             }
@@ -133,7 +144,7 @@ final class DockRouter {
     private final class DockApp {
         let appID: String
         let link: DockAppLink
-        var windows: Set<UInt32> = []
+        var windows: [UInt32: BufferedWindow] = [:]
         var hasIcon = false
         var hasBigIcon = false
         /// Bumped whenever the app gains a window, so a pending shutdown can tell.
@@ -149,6 +160,9 @@ final class DockRouter {
     var resolveTimeout: TimeInterval = 1
     /// How long an app with no windows left keeps its Dock icon, in case another opens.
     var emptyAppGrace: TimeInterval = 3
+    /// Total bitmap memory retained for recovery across all running Dock apps.
+    var recoveryLimit = 256 << 20
+    private var recoveryBytes = 0
 
     private let local: WindowManager
     private let requestApplicationID: (UInt32) -> Void
@@ -158,12 +172,16 @@ final class DockRouter {
     private let ownBundleID: String
 
     private var destinations: [UInt32: Destination] = [:]
-    private var pending: [UInt32: [SessionEvent]] = [:]
+    private var pending: [UInt32: BufferedWindow] = [:]
+    private var activeID: UInt32?
+    private var stacking: [UInt32] = []
+    private var cursor: RemoteCursor?
+    private var inputArea: KafesRect?
     /// Windows whose application is known but has no Dock app, and that are not shown,
     /// such as the hidden windows of the RemoteApp shell. Each goes to its application's
     /// Dock app once shown or once that app starts, so a hidden window never adds an icon
     /// to the Dock.
-    private var parked: [UInt32: ParkedWindow] = [:]
+    private var parked: [UInt32: BufferedWindow] = [:]
     /// The last state of every window, to name new apps and to recover from a lost one.
     private var infos: [UInt32: RemoteWindowInfo] = [:]
     private var apps: [String: DockApp] = [:]
@@ -193,46 +211,72 @@ final class DockRouter {
     func handle(_ event: SessionEvent) {
         switch event {
         case let .windowUpserted(info):
-            infos[info.id] = info
+            let previous = infos.updateValue(info, forKey: info.id)
             if parked[info.id] != nil {
                 if info.visible != nil {
                     unpark(info.id)
                 }
-            } else if pending[info.id] != nil {
-                pending[info.id]?.append(event)
+            } else if let window = pending[info.id] {
+                // A minimize can replace the only visible placement before replay.
+                if let previous, let visible = previous.visible {
+                    window.lastPlacement = (previous.frame, visible)
+                }
+                return
             } else if let destination = destinations[info.id] {
                 deliver(event, to: destination, window: info.id)
             } else if info.ownerID != 0, let destination = destinations[info.ownerID] {
                 // Dialogs and menus belong with the window that owns them.
-                destinations[info.id] = destination
-                deliver(event, to: destination, window: info.id)
+                route(info.id, BufferedWindow(), owner: destination)
             } else {
-                pending[info.id] = [event]
-                requestApplicationID(info.id)
-                DispatchQueue.main.asyncAfter(deadline: .now() + resolveTimeout) { [weak self] in
-                    self?.resolve(info.id, appID: nil)
+                let window = BufferedWindow()
+                let id = info.id
+                pending[id] = window
+                if info.ownerID != 0, let owner = parked[info.ownerID] {
+                    resolve(id, appID: owner.appID)
+                    return
+                }
+                if info.ownerID == 0 || pending[info.ownerID] == nil {
+                    requestApplicationID(id)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + resolveTimeout) { [weak self, weak window] in
+                    guard let self, let window, self.pending[id] === window else { return }
+                    self.resolve(id, appID: nil)
                 }
             }
         case let .applicationID(window, appID):
             resolve(window, appID: appID)
         case let .windowDeleted(id):
             infos[id] = nil
+            if activeID == id { activeID = nil }
+            stacking.removeAll { $0 == id }
             if parked.removeValue(forKey: id) != nil { return }
             if pending.removeValue(forKey: id) != nil { return }
             guard let destination = destinations.removeValue(forKey: id) else { return }
-            deliver(event, to: destination, window: id)
             if case let .app(app) = destination {
-                app.windows.remove(id)
+                recoveryBytes -= app.windows.removeValue(forKey: id)?.surface?.allocationSize ?? 0
                 if app.windows.isEmpty {
                     endWhenStillEmpty(app)
                 }
             }
-        case let .windowPixels(id, _, _, _, _), let .windowIcon(id, _, _, _, _):
+            deliver(event, to: destination, window: id)
+        case let .windowPixels(id, _, _, _, _), let .windowScroll(id, _, _), let .windowIcon(id, _, _, _, _):
             if parked[id] != nil {
                 parked[id]?.absorb(event)
             } else if pending[id] != nil {
-                pending[id]?.append(event)
+                pending[id]?.absorb(event)
             } else if let destination = destinations[id] {
+                if case .windowScroll = event, case let .app(app) = destination {
+                    app.windows[id]?.absorb(event)
+                }
+                if case .windowPixels = event, case let .app(app) = destination, let buffer = app.windows[id] {
+                    recoveryBytes -= buffer.surface?.allocationSize ?? 0
+                    buffer.absorb(event)
+                    recoveryBytes += buffer.surface?.allocationSize ?? 0
+                    if recoveryBytes > recoveryLimit {
+                        dockAppFailed(bundleID: app.link.bundleID)
+                        return
+                    }
+                }
                 deliver(event, to: destination, window: id)
             }
         case let .moveSize(id, _):
@@ -241,11 +285,19 @@ final class DockRouter {
                 deliver(event, to: destination, window: id)
             }
         case let .activeWindow(id):
+            activeID = id
             broadcast(event)
             if let id, case let .app(app)? = destinations[id] {
                 bringForward(app)
             }
-        case .zOrder, .cursor:
+        case let .zOrder(ids):
+            stacking = ids
+            broadcast(event)
+        case let .cursor(shape):
+            cursor = shape
+            broadcast(event)
+        case let .textInputArea(area):
+            inputArea = area
             broadcast(event)
         case .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
              .launchResult:
@@ -257,6 +309,11 @@ final class DockRouter {
     func closeAll() {
         apps.values.forEach { $0.link.end() }
         apps.removeAll()
+        recoveryBytes = 0
+        activeID = nil
+        stacking = []
+        cursor = nil
+        inputArea = nil
         destinations.removeAll()
         pending.removeAll()
         parked.removeAll()
@@ -264,24 +321,21 @@ final class DockRouter {
         local.closeAll()
     }
 
-    /// Shows a Dock app's windows in Kafes instead, for when the app could not start or
-    /// went away. `unsent` are the commands it never got. A window appears once Kafes has
-    /// its pixels: from `unsent`, or when the server next paints it.
-    func dockAppFailed(bundleID: String, unsent: [(DockCommand, Data)]) {
+    /// Recover the complete contents, including pixels sent long before the
+    /// proxy fell behind. The server may never repaint a static window.
+    func dockAppFailed(bundleID: String) {
         guard let (key, app) = apps.first(where: { $0.value.link.bundleID == bundleID }) else { return }
         apps[key] = nil
-        for id in app.windows.sorted() {
-            destinations[id] = .local
-            if let info = infos[id] {
-                local.handle(.windowUpserted(info))
+        app.link.end()
+        local.control.releaseAll()
+        local.recover(activeID: activeID) {
+            for (id, buffer) in app.windows {
+                recoveryBytes -= buffer.surface?.allocationSize ?? 0
+                // A budget failure can interrupt attachment before the owner's
+                // dialogs are routed. Include them before recovery restores focus.
+                attach(id, buffer, to: .local)
             }
-        }
-        // Window states above are the latest; replay everything else in order.
-        for (command, payload) in unsent {
-            if case .window = command { continue }
-            if let event = SessionEvent(command, payload: payload) {
-                local.handle(event)
-            }
+            attachParkedWindows(for: key, to: .local)
         }
     }
 
@@ -293,40 +347,92 @@ final class DockRouter {
     // MARK: Routing
 
     private func resolve(_ id: UInt32, appID: String?) {
-        guard let events = pending.removeValue(forKey: id) else { return }
-        if let appID, !Self.key(appID).isEmpty, apps[Self.key(appID)] == nil, infos[id]?.visible == nil {
-            var window = ParkedWindow(appID: appID)
-            events.forEach { window.absorb($0) }
-            parked[id] = window
+        guard let window = pending.removeValue(forKey: id), let info = infos[id] else { return }
+        if info.ownerID != 0, let owner = destinations[info.ownerID] {
+            route(id, window, owner: owner)
             return
         }
-        route(id, appID: appID, events: events)
+        window.appID = appID ?? ""
+        let key = Self.key(window.appID)
+        if !key.isEmpty, apps[key] == nil, info.visible == nil {
+            parked[id] = window
+            // A visible dialog can be the first visible window of a hidden app.
+            for child in waitingChildren(of: id) {
+                resolve(child, appID: appID)
+            }
+            return
+        }
+        route(id, window)
+    }
+
+    private func waitingChildren(of id: UInt32) -> [UInt32] {
+        pending.keys.filter { infos[$0]?.ownerID == id }
     }
 
     private func unpark(_ id: UInt32) {
         guard let window = parked.removeValue(forKey: id) else { return }
-        route(id, appID: window.appID) { deliver in
-            window.replay(id: id, info: infos[id], to: deliver)
+        route(id, window)
+    }
+
+    private func route(_ id: UInt32, _ window: BufferedWindow, owner: Destination? = nil) {
+        // Only replay focus if this group supplies the missing active window.
+        let waitingForFocus = activeID.flatMap { destinations[$0] == nil ? $0 : nil }
+        let destination = owner ?? destination(appID: window.appID, title: infos[id]?.title ?? "")
+        attach(id, window, to: destination)
+        if owner == nil, case .app = destinations[id] {
+            attachParkedWindows(for: Self.key(window.appID), to: destination)
+        }
+
+        // Any attachment or send can synchronously move the group back to Kafes.
+        // Only hand off activation after every dialog and parked window is ready.
+        guard let focus = waitingForFocus, activeID == focus,
+              case let .app(app) = destinations[focus] else { return }
+        deliver(.activeWindow(focus), to: .app(app), window: focus)
+        if case let .app(current) = destinations[focus], current === app {
+            bringForward(app)
         }
     }
 
-    private func route(_ id: UInt32, appID: String?, events: [SessionEvent]) {
-        route(id, appID: appID) { deliver in events.forEach(deliver) }
+    private func attachParkedWindows(for key: String, to destination: Destination) {
+        let ids = parked.compactMap { Self.key($0.value.appID) == key ? $0.key : nil }
+        for id in ids {
+            // Attaching one window can trigger recovery and drain the rest.
+            if let buffer = parked.removeValue(forKey: id) {
+                attach(id, buffer, to: destination)
+            }
+        }
     }
 
-    /// Sends a window, whose events `replay` hands over, to its application's destination.
-    private func route(_ id: UInt32, appID: String?, replay: ((SessionEvent) -> Void) -> Void) {
-        let destination = destination(appID: appID, title: infos[id]?.title ?? "")
-        destinations[id] = destination
-        replay { deliver($0, to: destination, window: id) }
-        // Hidden windows of an application that has its Dock app go to it too.
-        guard case .app = destination, let appID else { return }
-        let key = Self.key(appID)
-        let joining = parked.filter { Self.key($0.value.appID) == key }
-        for (other, window) in joining {
-            parked[other] = nil
-            destinations[other] = destination
-            window.replay(id: other, info: infos[other]) { deliver($0, to: destination, window: other) }
+    private func attach(_ id: UInt32, _ window: BufferedWindow, to destination: Destination) {
+        if case let .app(app) = destination, apps[Self.key(app.appID)] === app {
+            destinations[id] = destination
+            app.windows[id] = window
+            app.generation += 1
+            recoveryBytes += window.surface?.allocationSize ?? 0
+            if recoveryBytes > recoveryLimit {
+                dockAppFailed(bundleID: app.link.bundleID)
+                return
+            }
+            window.replay(id: id, info: infos[id]) { event in
+                if case .app = destinations[id] { deliver(event, to: destination, window: id) }
+            }
+            window.icons.removeAll()
+        } else {
+            destinations[id] = .local
+            if let info = infos[id] {
+                local.restore(info, surface: window.surface, lastPlacement: window.lastPlacement)
+            }
+        }
+        // State may have arrived before the proxy existed.
+        if case .app = destinations[id] {
+            if let cursor { deliver(.cursor(cursor), to: destination, window: id) }
+            if let inputArea { deliver(.textInputArea(inputArea), to: destination, window: id) }
+            if !stacking.isEmpty { deliver(.zOrder(stacking), to: destination, window: id) }
+        }
+        for child in waitingChildren(of: id) {
+            if let buffer = pending.removeValue(forKey: child) {
+                attach(child, buffer, to: destinations[id] ?? .local)
+            }
         }
     }
 
@@ -354,8 +460,8 @@ final class DockRouter {
         case .local:
             local.handle(event)
         case let .app(app):
-            if case .windowUpserted = event, app.windows.insert(id).inserted {
-                app.generation += 1
+            if case let .windowUpserted(info) = event, let visible = info.visible {
+                app.windows[id]?.lastPlacement = (info.frame, visible)
             }
             if case let .windowIcon(_, big, _, _, _) = event {
                 // The first icon, then the first big one, is the app's Dock icon.

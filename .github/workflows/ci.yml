@@ -32,7 +32,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Rust tests
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --workspace --locked
+          cargo test --locked -p ironrdp-egfx --lib
 
       - name: Build the mock host
         run: cargo build --release --locked -p kafes-mockhost

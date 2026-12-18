@@ -53,7 +53,27 @@ People on Apple Silicon Macs who need a few Windows apps every day (Office, line
 - **VM lifecycle:** start or resume the VM when an app launches, pause it when idle, and resync its clock after the Mac wakes. This works through UTM, `prlctl` or `vmrun`.
 - **File drag and drop**, the hardest item, using an agent that performs the OLE drop inside Windows.
 
-## Architecture sketch
+## Current implementation
+
+The session uses IronRDP for RemoteApp, playback-only audio and the native Mac clipboard.
+Text-only mode restricts offers and requests to Unicode text. File and image sharing
+requires opting in for the selected host. Keyboard layout changes use RAIL when
+negotiated. The text input channel supplies the location for Mac composition.
+
+VideoToolbox supplies YUV planes to the IronRDP graphics compositor. Kafes converts
+changed regions to premultiplied BGRA in place. Each AppKit process draws its own
+IOSurface-backed bitmap with a Core Graphics fallback. The Dock socket still carries
+pixel bytes. No cross-process shared surface is required.
+
+The session and Dock reader each bound queued deliveries to 64 MiB, admitting larger
+updates individually. An unresolved window holds its latest state and one accumulated
+bitmap. A slow Dock app gets one batch of writes at a time. Kafes merges successive
+paints of the same region. It retains each proxy window's complete bitmap so local
+rendering can resume even if the server never repaints the window. If the write
+backlog grows too large or the combined recovery bitmaps exceed 256 MiB, Kafes
+takes over the affected app's windows and reuses those bitmaps.
+
+## Architecture sketch (including planned features)
 
 ```
 ┌──────────────── macOS ─────────────────────────────────────┐
@@ -100,10 +120,10 @@ Why this split:
 ## Spike plan (retire risks in this order)
 
 1. **Test IronRDP's RemoteApp** with `ironrdp-viewer --remote-app` against Windows 11 25H2, using Notepad, Explorer, VS Code and Office: menus, tooltips, multiple windows, reconnect. **This decides IronRDP vs FreeRDP.**
-2. **Video decoding:** a VideoToolbox H.264 decoder behind IronRDP's `H264Decoder` trait. Measure CPU and latency.
-3. **C interface plus one Swift window:** surfaces drawn into a CALayer via IOSurface, `NSTextInputClient`, local move and resize.
+2. Measure VideoToolbox H.264 CPU use and end-to-end latency against Windows.
+3. Check IME positioning, local move and resize, and transparent windows against Windows.
 4. **Guest bootstrap:** app list and icons, keep-alive, our own channel round-trip.
-5. **Dock proxy:** confirm what ⌘-Tab and Mission Control look like with a proxy, and decide between a single process and one process per app.
+5. Test Dock focus, ⌘-Tab, Spotlight launchers and Mission Control with real Windows application IDs.
 
 ## Open questions
 

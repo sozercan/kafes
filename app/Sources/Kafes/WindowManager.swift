@@ -14,6 +14,9 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     private var windows: [UInt32: RemoteWindow] = [:]
     /// The window the server last reported, or was last asked to make, active.
     private var serverActive: UInt32?
+    private var stacking: [UInt32] = []
+    private var recovering = false
+    private(set) var textInputFrame: CGRect?
     /// Whether the server was told that no window is active, when the app went to the background.
     private var deactivated = false
     private var observers: [NSObjectProtocol] = []
@@ -57,10 +60,21 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             windowDeleted(id)
         case let .windowPixels(id, contentWidth, contentHeight, region, bgra):
             windowPixels(id: id, contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: bgra)
+        case let .windowScroll(id, move, rows):
+            windows[id]?.remoteView.scroll(move, rows: rows)
         case let .activeWindow(id):
             activeWindowChanged(id)
         case let .zOrder(ids):
+            stacking = ids
             zOrderChanged(ids)
+        case let .textInputArea(area):
+            textInputFrame = area.map { area in
+                var frame = geometry.screenRect(for: area)
+                frame.size.width = max(frame.width, 1)
+                frame.size.height = max(frame.height, 1)
+                return frame
+            }
+            keyWindow?.remoteView.inputAreaChanged()
         case let .cursor(cursor):
             cursorChanged(cursor)
         case let .moveSize(id, request):
@@ -68,6 +82,46 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         case .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
              .launchResult, .applicationID, .windowIcon:
             break
+        }
+    }
+
+    /// AppKit can change the key window while we rebuild the group. Only apply
+    /// the server's focus and stacking once every replacement exists.
+    func recover(activeID: UInt32?, _ restoreWindows: () -> Void) {
+        recovering = true
+        defer { recovering = false }
+        restoreWindows()
+        activeWindowChanged(activeID)
+        zOrderChanged(stacking)
+    }
+
+    /// Take ownership of an existing bitmap when a window moves out of a Dock app.
+    func restore(
+        _ info: RemoteWindowInfo, surface: WindowSurface?,
+        lastPlacement: (frame: KafesRect, visible: KafesRect)? = nil
+    ) {
+        windowUpserted(info)
+        guard let window = windows[info.id] else { return }
+        if let surface {
+            window.remoteView.install(surface)
+            window.hasPixels = true
+        }
+        if info.visible != nil, window.hasPixels, !window.isMiniaturized {
+            show(window)
+        } else if recovering, info.showState == RemoteWindowInfo.showMinimized,
+                  !info.isTransient, !window.isMiniaturized {
+            if let lastPlacement {
+                place(window, frame: lastPlacement.frame, visible: lastPlacement.visible)
+            } else {
+                // The proxy may have received the window already minimized.
+                let frame = geometry.screenRect(for: info.frame)
+                let visible = frame.intersection(geometry.screenFrame)
+                window.setFrame(visible.isEmpty ? geometry.screenFrame.insetBy(
+                    dx: geometry.screenFrame.width / 4, dy: geometry.screenFrame.height / 4
+                ) : visible, display: false)
+            }
+            window.orderFront(nil)
+            window.miniaturize(nil)
         }
     }
 
@@ -112,6 +166,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     private func windowDeleted(_ id: UInt32) {
         guard let window = windows.removeValue(forKey: id) else { return }
+        stacking.removeAll { $0 == id }
         if serverActive == id {
             serverActive = nil
         }
@@ -222,9 +277,11 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         if !window.inLiveResize {
             window.setFrame(geometry.screenRect(for: visible), display: true)
         }
-        window.remoteView.setContentOrigin(CGPoint(
-            x: CGFloat(frame.x - visible.x) / geometry.scale,
-            y: CGFloat(frame.y - visible.y) / geometry.scale
+        window.remoteView.setContentFrame(CGRect(
+            x: (CGFloat(frame.x) - CGFloat(visible.x)) / geometry.scale,
+            y: (CGFloat(frame.y) - CGFloat(visible.y)) / geometry.scale,
+            width: CGFloat(frame.width) / geometry.scale,
+            height: CGFloat(frame.height) / geometry.scale
         ))
     }
 
@@ -255,21 +312,30 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             window.close()
         }
         windows.removeAll()
+        stacking = []
+        textInputFrame = nil
         serverActive = nil
     }
 
     // MARK: Mac to server
 
     private func show(_ window: RemoteWindow) {
+        if recovering {
+            window.orderFront(nil)
+            return
+        }
         if window.canBecomeKey, NSApp.isActive, serverActive == window.info.id || keyWindow == nil {
             window.makeKeyAndOrderFront(nil)
         } else {
             window.orderFront(nil)
         }
+        if !stacking.isEmpty { zOrderChanged(stacking) }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? RemoteWindow else { return }
+        readInputSource()
+        guard !recovering else { return }
         if serverActive != window.info.id || deactivated {
             deactivated = false
             serverActive = window.info.id
@@ -329,6 +395,9 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         }
         let type = Unmanaged<CFString>.fromOpaque(property).takeUnretainedValue()
         usesInputMethod = type != kTISTypeKeyboardLayout
+        if let window = keyWindow, windows[window.info.id] === window {
+            control.keyboardLayout(KeyboardLayout.currentWindowsID)
+        }
     }
 
     /// An image from straight-alpha RGBA rows, `scale` pixels per point.

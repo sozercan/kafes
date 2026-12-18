@@ -14,6 +14,7 @@ final class LocalMoveSizeTests: XCTestCase {
         _ kind: Int,
         frame: KafesRect? = nil,
         visible: KafesRect? = nil,
+        press: CGPoint = CGPoint(x: 500, y: 600),
         min: (UInt32, UInt32) = (0, 0),
         max: (UInt32, UInt32) = (.max, .max),
         grab: (Int32, Int32) = (800, 464)
@@ -24,7 +25,7 @@ final class LocalMoveSizeTests: XCTestCase {
                 kind: UInt32(kind), minWidth: min.0, minHeight: min.1, maxWidth: max.0, maxHeight: max.1,
                 grabX: grab.0, grabY: grab.1
             ),
-            startPointer: CGPoint(x: 500, y: 600),
+            startPointer: press,
             startFrame: frame,
             visible: visible ?? frame,
             geometry: geometry
@@ -37,6 +38,15 @@ final class LocalMoveSizeTests: XCTestCase {
         let frames = move.frames(pointer: CGPoint(x: 530, y: 620), frame: window, visible: window)
         let moved = KafesRect(x: 260, y: 260, width: 1600, height: 1000)
         XCTAssertEqual(frames, LocalMoveSize.Frames(frame: moved, visible: moved))
+    }
+
+    func testDelayedMoveStartDoesNotClipAWindowAtTheDesktopEdge() throws {
+        // The pointer moved 22 px left and 12 px up before Windows began the drag.
+        // At release the right and bottom edges should just fit the desktop.
+        let move = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_MOVE, grab: (778, 452)))
+        let frames = move.frames(pointer: CGPoint(x: 1112, y: 268), frame: window, visible: window)
+        let expected = KafesRect(x: 1424, y: 964, width: 1600, height: 1000)
+        XCTAssertEqual(frames, LocalMoveSize.Frames(frame: expected, visible: expected))
     }
 
     func testAMoveTakesTheSizeWindowsGaveTheWindow() throws {
@@ -82,7 +92,9 @@ final class LocalMoveSizeTests: XCTestCase {
         // The bottom 336 pixels are below the desktop until the window moves up.
         let low = KafesRect(x: 200, y: 1300, width: 1600, height: 1000)
         let shown = KafesRect(x: 200, y: 1300, width: 1600, height: 664)
-        let move = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_MOVE, frame: low, visible: shown, grab: (800, 0)))
+        let move = try XCTUnwrap(tracking(
+            KAFES_MOVE_SIZE_MOVE, frame: low, visible: shown, press: CGPoint(x: 500, y: 332), grab: (800, 0)
+        ))
         // The pointer at 1000 pixels from the top.
         let frames = move.frames(pointer: CGPoint(x: 500, y: 482), frame: low, visible: shown)
         XCTAssertEqual(frames.frame, KafesRect(x: 200, y: 1000, width: 1600, height: 1000))

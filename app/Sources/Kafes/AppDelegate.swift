@@ -4,6 +4,7 @@ import CKafes
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let connectWindow = ConnectWindowController()
     private var session: RemoteSession?
+    private var connected = false
     /// Kafes' own windows: those whose Windows app is unknown, or all of them when Dock
     /// apps are off.
     private var windows: WindowManager?
@@ -11,15 +12,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var router: DockRouter?
     /// Made when the first Dock app starts.
     private var hub: DockHub?
+    private var launchers: ProgramLaunchers?
     private var clipboardTimer: Timer?
     private var host = ""
     /// The settings of the last connection, to connect again with.
     private var settings: ConnectionSettings?
     private let trustStore = ServerTrustStore()
-    /// Whether a Windows window showed since the last connection was made.
-    private var sawWindow = false
-    /// Whether the last connection was made again after a sign-out that ended it at once.
-    private var retriedAfterSignOut = false
+    /// Additional requests to replay if Windows signs out before showing a window.
+    /// An empty batch still retries the primary program. Nil means no more retries.
+    private var retryLaunchers: [ProgramLaunchers.Target]?
     /// Connecting once more after such a sign-out; any other connection or disconnection
     /// cancels it.
     private var pendingRetry: DispatchWorkItem?
@@ -57,6 +58,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return true
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        // The account stays fixed during the delay before an automatic retry.
+        let connecting = session != nil || pendingRetry != nil
+        let batch = ProgramLaunchers.batch(
+            for: urls, session: connecting ? settings : nil, pending: connectWindow.pendingLauncher
+        )
+        if connected {
+            launch(batch.matching)
+        } else if !batch.matching.isEmpty {
+            connectWindow.prepareLaunchers(batch.matching, connecting: connecting)
+        }
+        if !batch.other.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Some programs require another Windows session."
+            let programs = batch.other.map { "\($0.program) as \($0.username) on \($0.host)" }
+            alert.informativeText = "Open these separately after disconnecting.\n" + programs.joined(separator: "\n")
+            alert.runModal()
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         session?.close()
         hub?.removeSocketFile()
@@ -66,8 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func connect(_ settings: ConnectionSettings, afterSignOut: Bool = false) {
         endSession()
-        sawWindow = false
-        retriedAfterSignOut = afterSignOut
+        retryLaunchers = afterSignOut ? nil : []
         var settings = settings
         // The mock host makes a new certificate each time it starts.
         if !settings.insecure {
@@ -87,6 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.windows = windows
             host = settings.host
             if UserDefaults.standard.object(forKey: "dockIconPerApp") as? Bool ?? true {
+                if !settings.insecure {
+                    launchers = ProgramLaunchers()
+                    launchers?.requested(settings.program)
+                }
                 router = DockRouter(
                     local: windows,
                     requestApplicationID: { [weak session] id in session?.requestApplicationID(id) },
@@ -96,8 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     }
                 )
             }
-            clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak session] _ in
-                session?.pollClipboard()
+            if settings.clipboard != .off, !settings.insecure {
+                clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak session] _ in
+                    session?.pollClipboard()
+                }
             }
             connectWindow.show(status: "Connecting to \(settings.host)…", busy: true)
         } catch {
@@ -111,9 +137,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         guard let hub else { return nil }
         do {
-            let app = try hub.start(host: host, appID: appID, name: name, geometry: geometry, control: session)
-            app.onFailure = { [weak self, bundleID = app.bundleID] unsent in
-                self?.router?.dockAppFailed(bundleID: bundleID, unsent: unsent)
+            // Two distinct application IDs must never share one running proxy.
+            let launcher = launchers?.bundle(for: appID).flatMap {
+                router?.appBundleIDs.contains($0.bundleID) == true ? nil : $0
+            }
+            let app = try hub.start(
+                host: host, appID: appID, name: name, geometry: geometry, control: session, bundle: launcher
+            )
+            app.onFailure = { [weak self, bundleID = app.bundleID] in
+                self?.router?.dockAppFailed(bundleID: bundleID)
             }
             app.onYielded = { [weak self] bundleID in
                 self?.router?.yielded(to: bundleID)
@@ -126,12 +158,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func endSession() {
+        connected = false
+        retryLaunchers = nil
         pendingRetry?.cancel()
         pendingRetry = nil
         clipboardTimer?.invalidate()
         clipboardTimer = nil
         router?.closeAll()
         router = nil
+        launchers = nil
         windows?.closeAll()
         windows = nil
         session?.close()
@@ -141,9 +176,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func handle(_ event: SessionEvent) {
         switch event {
         case .connected:
+            connected = true
+            let additional = settings.map { connectWindow.takeAdditionalLaunchers(for: $0) } ?? []
             connectWindow.show(status: "")
             connectWindow.close()
+            launch(additional)
         case let .reconnecting(detail):
+            connected = false
+            session?.releaseAll()
             NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", host, detail)
         case let .ended(detail):
             let reason = Self.readable(detail)
@@ -159,16 +199,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case let .certificateRefused(sha256):
             certificateRefused(sha256)
         case let .launchResult(program, ok, detail):
+            if let settings {
+                do {
+                    try launchers?.completed(program, ok: ok, settings: settings)
+                } catch {
+                    NSLog("Kafes: could not save a launcher: %@", error.localizedDescription)
+                }
+            }
             if !ok {
                 let alert = NSAlert()
                 alert.messageText = "Windows could not start “\(program)”."
                 alert.informativeText = detail
                 alert.runModal()
             }
-        case .windowUpserted, .windowDeleted, .windowPixels, .activeWindow, .zOrder, .cursor,
-             .applicationID, .windowIcon, .moveSize:
+        case .windowUpserted, .windowDeleted, .windowPixels, .windowScroll, .activeWindow, .zOrder, .cursor,
+             .applicationID, .windowIcon, .moveSize, .textInputArea:
             if case let .windowUpserted(info) = event, info.visible != nil {
-                sawWindow = true
+                retryLaunchers = nil
             }
             if let router {
                 router.handle(event)
@@ -221,12 +268,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// the normal end of a session, so Kafes ends it quietly. A connection made while that
     /// sign-out was still under way ends before any window shows; Kafes connects once more.
     private func signedOut() {
+        let batch = retryLaunchers
         endSession()
-        guard let settings, !sawWindow, !retriedAfterSignOut else {
+        guard let settings, let batch else {
             connectWindow.show(status: "Windows signed out after its last app closed.")
             return
         }
         let retry = DispatchWorkItem { [weak self] in
+            self?.connectWindow.restoreLaunchers(batch)
             self?.connect(settings, afterSignOut: true)
         }
         pendingRetry = retry
@@ -336,7 +385,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let program = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !program.isEmpty {
-            session?.launch(program: program)
+            launch(program)
         }
+    }
+
+    private func launch(_ targets: [ProgramLaunchers.Target]) {
+        retryLaunchers?.append(contentsOf: targets)
+        for target in targets { launch(target.program) }
+    }
+
+    private func launch(_ program: String) {
+        guard session?.launch(program: program) == true else {
+            let alert = NSAlert()
+            alert.messageText = "Could not send the program request."
+            alert.informativeText = "Check that the session is connected and try again."
+            alert.runModal()
+            return
+        }
+        launchers?.requested(program)
     }
 }

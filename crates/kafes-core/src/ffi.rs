@@ -8,7 +8,9 @@ use std::ffi::CString;
 use ironrdp_rail::pdu::SystemCommand;
 
 use crate::keymap::CommandKey;
-use crate::session::{Cursor, Launch, MoveSize, Session, SessionState, Settings, Sink};
+use crate::session::{
+    ClipboardMode, Cursor, Launch, MoveSize, Session, SessionState, Settings, Sink,
+};
 use crate::trust::ServerTrust;
 use crate::windows::{Icon, Rect, Window};
 
@@ -54,7 +56,10 @@ pub struct KafesConfig {
     scale_percent: u32,
     work_area: KafesRect,
     command_as_control: bool,
-    share_clipboard: bool,
+    clipboard_mode: u32,
+    audio: bool,
+    video: bool,
+    keyboard_layout: u32,
     insecure: bool,
     server_trust: u32,
     server_certificate_sha256: *const c_char,
@@ -100,7 +105,7 @@ pub struct KafesCursor {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct KafesCallbacks {
     context: *mut c_void,
     state: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
@@ -111,11 +116,66 @@ pub struct KafesCallbacks {
     window_icon: Option<unsafe extern "C" fn(*mut c_void, u32, bool, u32, u32, *const u8, usize)>,
     active_window: Option<unsafe extern "C" fn(*mut c_void, u32)>,
     z_order: Option<unsafe extern "C" fn(*mut c_void, *const u32, usize)>,
+    text_input_area: Option<unsafe extern "C" fn(*mut c_void, bool, KafesRect)>,
     cursor: Option<unsafe extern "C" fn(*mut c_void, *const KafesCursor)>,
     application_id: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     launch_result: Option<unsafe extern "C" fn(*mut c_void, *const c_char, bool, *const c_char)>,
     server_trusted: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     move_size: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32, i32, i32)>,
+    window_pixels_owned:
+        Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, KafesRect, *mut u8, usize)>,
+    window_scroll:
+        Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, KafesRect, *const u16, usize)>,
+}
+
+/// # Safety
+/// Pass the original allocation from window_pixels_owned exactly once, after its last use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_pixels_free(bgra: *mut u8, len: usize) {
+    // SAFETY: rebuild the exact boxed slice handed to the callback.
+    unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(bgra, len))) }
+}
+
+#[test]
+fn owned_pixels_keep_the_original_allocation_after_callback() {
+    unsafe extern "C" fn receive(
+        context: *mut c_void,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: KafesRect,
+        pixels: *mut u8,
+        len: usize,
+    ) {
+        // SAFETY: context points to the test's result for the duration of the call.
+        unsafe { *context.cast::<(*mut u8, usize)>() = (pixels, len) };
+    }
+    let mut result = (std::ptr::null_mut::<u8>(), 0_usize);
+    let bytes = vec![42_u8; 256 * 256 * 4];
+    let original = bytes.as_ptr();
+    let mut callbacks = KafesCallbacks {
+        context: std::ptr::from_mut(&mut result).cast(),
+        window_pixels_owned: Some(receive),
+        ..Default::default()
+    };
+    callbacks.window_pixels_owned(
+        1,
+        (256, 256),
+        Rect {
+            x: 0,
+            y: 0,
+            width: 256,
+            height: 256,
+        },
+        bytes,
+    );
+    assert_eq!(result.0.cast_const(), original);
+    assert_eq!(result.1, 256 * 256 * 4);
+    // SAFETY: the sole owner reads the last byte then releases the original allocation.
+    unsafe {
+        assert_eq!(*result.0.add(result.1 - 1), 42);
+        kafes_pixels_free(result.0, result.1);
+    }
 }
 
 // SAFETY: the header requires callbacks, and the context they receive, to be usable from
@@ -189,6 +249,47 @@ impl Sink for KafesCallbacks {
         }
     }
 
+    fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
+        let Some(callback) = self.window_pixels_owned else {
+            return self.window_pixels(id, content, region, &bgra);
+        };
+        let len = bgra.len();
+        let pixels = Box::into_raw(bgra.into_boxed_slice()).cast::<u8>();
+        // SAFETY: the receiver owns this independent allocation until kafes_pixels_free.
+        unsafe {
+            callback(
+                self.context,
+                id,
+                content.0,
+                content.1,
+                region.into(),
+                pixels,
+                len,
+            )
+        }
+    }
+
+    fn accepts_window_scrolls(&self) -> bool {
+        self.window_scroll.is_some() && self.window_pixels.is_some()
+    }
+
+    fn window_scroll(&mut self, id: u32, content: (u32, u32), region: Rect, rows: &[u16]) {
+        if let Some(callback) = self.window_scroll {
+            // SAFETY: the immutable row list lives for the duration of the call.
+            unsafe {
+                callback(
+                    self.context,
+                    id,
+                    content.0,
+                    content.1,
+                    region.into(),
+                    rows.as_ptr(),
+                    rows.len(),
+                )
+            }
+        }
+    }
+
     fn window_icon(&mut self, id: u32, big: bool, icon: &Icon) {
         let Some(callback) = self.window_icon else {
             return;
@@ -219,6 +320,19 @@ impl Sink for KafesCallbacks {
         let Some(callback) = self.z_order else { return };
         // SAFETY: the slice is valid for the call.
         unsafe { callback(self.context, ids.as_ptr(), ids.len()) }
+    }
+
+    fn text_input_area(&mut self, area: Option<Rect>) {
+        if let Some(callback) = self.text_input_area {
+            // SAFETY: passed by value to a live callback.
+            unsafe {
+                callback(
+                    self.context,
+                    area.is_some(),
+                    area.unwrap_or_default().into(),
+                )
+            }
+        }
     }
 
     fn cursor(&mut self, cursor: Cursor<'_>) {
@@ -417,7 +531,14 @@ pub unsafe extern "C" fn kafes_session_new(
             } else {
                 CommandKey::Windows
             },
-            share_clipboard: config.share_clipboard,
+            clipboard: match config.clipboard_mode {
+                1 => ClipboardMode::Text,
+                2 => ClipboardMode::Full,
+                _ => ClipboardMode::Off,
+            },
+            audio: config.audio,
+            video: config.video,
+            keyboard_layout: config.keyboard_layout,
             insecure: config.insecure,
             server_trust,
         }
@@ -618,6 +739,17 @@ pub unsafe extern "C" fn kafes_set_work_area(session: *mut KafesSession, work_ar
     // SAFETY: guaranteed by the caller.
     if let Some(session) = unsafe { live(session) } {
         session.set_work_area(work_area.into());
+    }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_keyboard_layout(session: *mut KafesSession, layout: u32) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(session) = unsafe { live(session) } {
+        session.keyboard_layout(layout);
     }
 }
 

@@ -1,26 +1,30 @@
 //! One RemoteApp session: runs the IronRDP client and turns its output into window events.
 
+pub use crate::clipboard::ClipboardMode;
+use crate::input::{Input, InputQueue};
 use core::num::NonZeroU16;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+#[cfg(test)]
 use std::sync::Mutex;
 
 use anyhow::Context as _;
 use ironrdp::client::config::{ClipboardType, Config, ConfigBuilder, Destination};
 use ironrdp::client::output_channel::{OutputEventReceiver, output_channel};
 use ironrdp::client::rail::{RailControlEvent, RailInputEvent};
-use ironrdp::client::rdp::{
-    AutoReconnectDecision, RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent,
-};
-use ironrdp::cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy};
-use ironrdp::input::{Database, MouseButton, MousePosition, Operation, WheelRotations};
-use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp::client::rdp::{AutoReconnectDecision, RdpClient, RdpInputEvent, RdpOutputEvent};
+
+use ironrdp::input::{MouseButton, MousePosition, Operation};
+use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp::session::GracefulDisconnectReason;
 use ironrdp_cliprdr_native::MacClipboard;
+use ironrdp_egfx::compositor::{WindowScrollSubscription, WindowUpdate};
 use ironrdp_rail::pdu::{
     ActivatePdu, ClientStatusPdu, ClientSystemParameter, ExecutePdu, ExecuteResult,
-    GetApplicationIdRequestPdu, LocalMoveSizePdu, MinMaxInfoPdu, Rectangle, SystemCommand,
-    SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
+    GetApplicationIdRequestPdu, LanguageImeInfoPdu, LanguageProfileType, LocalMoveSizePdu,
+    MinMaxInfoPdu, RailGuid, Rectangle, SystemCommand, SystemCommandPdu, SystemParameterRectangle,
+    WindowMovePdu,
 };
 use tracing::{debug, info, warn};
 
@@ -28,7 +32,7 @@ pub use ironrdp_rail::pdu::MoveSizeType;
 
 use crate::keymap::{self, CommandKey};
 use crate::trust::{ServerTrust, TrustGuard};
-use crate::windows::{Change, Icon, Rect, Window, WindowModel};
+use crate::windows::{Change, Icon, Margins, Rect, ResizeMargins, Window, WindowModel};
 
 /// How many times an interrupted session reconnects before giving up.
 const MAX_RECONNECT_ATTEMPTS: u32 = 5;
@@ -51,7 +55,11 @@ pub struct Settings {
     pub command_key: CommandKey,
     /// Share the clipboard with the Mac pasteboard. The session must then be started on the
     /// main thread, where the pasteboard lives.
-    pub share_clipboard: bool,
+    pub clipboard: ClipboardMode,
+    pub audio: bool,
+    pub video: bool,
+    /// Windows keyboard layout or 0 to keep the server's choice.
+    pub keyboard_layout: u32,
     /// Connect without NLA. Only for the mock host.
     pub insecure: bool,
     /// The server certificates to accept.
@@ -123,11 +131,18 @@ pub struct MoveSize {
 impl MoveSize {
     /// The move or resize a Move/Size Start PDU begins, with the sizes in the Min Max
     /// Info PDU Windows sends just before it.
-    fn new(start: &LocalMoveSizePdu, limits: Option<&MinMaxInfoPdu>) -> Self {
-        let size = |width: i16, height: i16| {
+    fn new(start: &LocalMoveSizePdu, limits: Option<&MinMaxInfoPdu>, margins: Margins) -> Self {
+        // The Mac tracks the window order's frame. Windows counts the resize
+        // margins in both track sizes, even when they have no pixels.
+        let length = |limit: i16, start: u32, end: u32| {
+            u32::try_from(limit)
+                .unwrap_or(0)
+                .saturating_sub(start.saturating_add(end))
+        };
+        let size = |width, height| {
             (
-                u32::try_from(width).unwrap_or(0),
-                u32::try_from(height).unwrap_or(0),
+                length(width, margins.left, margins.right),
+                length(height, margins.top, margins.bottom),
             )
         };
         let (min_size, max_size) = match limits {
@@ -163,14 +178,26 @@ pub trait Sink: Send + 'static {
     /// `None` means the window is hidden or minimized.
     fn window_upserted(&mut self, window: &Window, visible: Option<Rect>);
     fn window_deleted(&mut self, id: u32);
-    /// New pixels for `region` of a window's content. `content` is the size of the whole
-    /// content, which starts at the window frame's top-left corner; `region` is relative to
-    /// it. `bgra` holds `region.width * region.height` BGRA8888 pixels, row-major.
+    /// New pixels for `region` of a window's content. `content` is the size of the bitmap
+    /// to fit to the whole window frame. `region` is in bitmap pixels, and `bgra` holds
+    /// premultiplied BGRA8888 pixels, row-major.
     fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]);
+    /// A large standalone update. Asynchronous sinks can keep the allocation.
+    fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
+        self.window_pixels(id, content, region, &bgra);
+    }
+    /// Opt in only when the sink retains the window bitmap and processes every
+    /// paint and row copy in order.
+    fn accepts_window_scrolls(&self) -> bool {
+        false
+    }
+    /// Copy the original rows at the same x coordinates into the region.
+    fn window_scroll(&mut self, _id: u32, _content: (u32, u32), _region: Rect, _rows: &[u16]) {}
     fn window_icon(&mut self, id: u32, big: bool, icon: &Icon);
     fn active_window(&mut self, id: Option<u32>);
     fn z_order(&mut self, ids: &[u32]);
     fn cursor(&mut self, cursor: Cursor<'_>);
+    fn text_input_area(&mut self, _area: Option<Rect>) {}
     fn application_id(&mut self, window_id: u32, application_id: &str);
     fn launch_result(&mut self, program: &str, ok: bool, detail: &str);
     /// The user started moving or resizing a window, which the Mac now does locally.
@@ -182,8 +209,8 @@ pub trait Sink: Send + 'static {
 
 /// The handle the embedding app keeps. Dropping it ends the session.
 pub struct Session {
-    input: RdpInputSender,
-    database: Mutex<Database>,
+    input: Arc<InputQueue>,
+    resize_margins: ResizeMargins,
     command_key: CommandKey,
     clipboard: Option<MacClipboard>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -206,22 +233,20 @@ impl Session {
         let trust = TrustGuard::new(settings.server_trust.clone());
         let config = build_config(&settings, &trust)?;
 
-        let (output_sender, output_receiver) = output_channel(64);
+        // A single graphics event can contain a full Retina frame. IronRDP
+        // backpressures incremental updates, so keep only a few in flight.
+        let (output_sender, output_receiver) = output_channel(4);
         let client = RdpClient::new(config, output_sender)
             .with_auto_reconnect(MAX_RECONNECT_ATTEMPTS)
             .with_desktop_updates();
         let input = client.input_sender();
 
-        let clipboard = if settings.share_clipboard {
-            MacClipboard::new(ClipboardProxy(input.clone()))
-                .inspect_err(|error| warn!(%error, "Clipboard sharing is off for this session"))
-                .ok()
-        } else {
-            None
-        };
-        let client = match &clipboard {
-            Some(clipboard) => client.with_cliprdr_backend_factory(clipboard.backend_factory()),
-            None => client,
+        let (client, clipboard) = match crate::clipboard::open(settings.clipboard, input.clone()) {
+            Some((clipboard, factory)) => (
+                client.with_cliprdr_backend_factory(factory),
+                Some(clipboard),
+            ),
+            None => (client, None),
         };
 
         if let Some(launch) = launch {
@@ -237,10 +262,14 @@ impl Session {
             .enable_all()
             .build()
             .context("unable to start the session runtime")?;
+        let input = Arc::new(InputQueue::new(input));
+        runtime.spawn(input.clone().run());
+        let router = Router::new(desktop, sink);
+        let resize_margins = router.model.resize_margins.clone();
         let thread = std::thread::Builder::new()
             .name("kafes-session".to_owned())
             .spawn(move || {
-                let pump = runtime.spawn(pump(output_receiver, Router::new(desktop, sink), trust));
+                let pump = runtime.spawn(pump(output_receiver, router, trust));
                 runtime.block_on(client.run());
                 // The pump ends once it has delivered the final event.
                 if let Err(error) = runtime.block_on(pump) {
@@ -251,7 +280,7 @@ impl Session {
 
         Ok(Self {
             input,
-            database: Mutex::new(Database::new()),
+            resize_margins,
             command_key,
             clipboard,
             thread: Some(thread),
@@ -260,8 +289,9 @@ impl Session {
 
     pub fn launch(&self, launch: &Launch) -> bool {
         self.input
-            .try_send_rail_execute(execute_pdu(launch))
-            .is_ok()
+            .push(Input::Event(RdpInputEvent::RailExecute(execute_pdu(
+                launch,
+            ))))
     }
 
     /// Moves the pointer to a desktop position, in pixels.
@@ -291,12 +321,7 @@ impl Session {
 
     /// Scrolls by `units`, where 120 is one wheel notch. Positive is up or right.
     pub fn mouse_wheel(&self, vertical: bool, units: i16) {
-        if units != 0 {
-            self.apply([Operation::WheelRotations(WheelRotations {
-                is_vertical: vertical,
-                rotation_units: units,
-            })]);
-        }
+        self.input.wheel(vertical, units);
     }
 
     /// Presses or releases a key by its macOS virtual key code.
@@ -313,22 +338,24 @@ impl Session {
 
     /// Types text that was composed on the Mac, such as input method output.
     pub fn text(&self, text: &str) {
-        for character in text.chars() {
-            self.apply([Operation::UnicodeKeyPressed(character)]);
-            self.apply([Operation::UnicodeKeyReleased(character)]);
+        self.input.text(text);
+    }
+
+    pub fn keyboard_layout(&self, layout: u32) {
+        if layout != 0 {
+            self.rail(RailInputEvent::LanguageImeInfo(LanguageImeInfoPdu {
+                profile_type: LanguageProfileType::KeyboardLayout,
+                language_id: layout as u16,
+                language_profile_clsid: RailGuid::NULL,
+                profile_guid: RailGuid::NULL,
+                keyboard_layout: layout,
+            }));
         }
     }
 
     /// Releases every key and button the server still thinks is held.
     pub fn release_all(&self) {
-        let events = self
-            .database
-            .lock()
-            .expect("input database lock")
-            .release_all();
-        if !events.is_empty() {
-            let _ = self.input.try_send(RdpInputEvent::FastPath(events));
-        }
+        self.input.push(Input::Release);
     }
 
     pub fn activate_window(&self, id: u32, active: bool) {
@@ -353,17 +380,9 @@ impl Session {
     /// Asks the server to move and resize a window to `frame`, in desktop pixels. The
     /// server answers with the frame it actually applied.
     pub fn move_window(&self, id: u32, frame: Rect) {
-        let clamp = |value: i64| {
-            i16::try_from(value.clamp(i64::from(i16::MIN), i64::from(i16::MAX))).unwrap_or(0)
-        };
         self.rail(RailInputEvent::WindowMove(WindowMovePdu {
             window_id: id,
-            rectangle: Rectangle {
-                left: clamp(i64::from(frame.x)),
-                top: clamp(i64::from(frame.y)),
-                right: clamp(frame.right()),
-                bottom: clamp(frame.bottom()),
-            },
+            rectangle: move_rectangle(frame, self.resize_margins.get(id)),
         }));
     }
 
@@ -377,11 +396,10 @@ impl Session {
 
     /// Tells the server which part of the desktop maximized windows may cover.
     pub fn set_work_area(&self, work_area: Rect) {
-        let _ = self
-            .input
-            .try_send(RdpInputEvent::RailSystemParameters(vec![
+        self.input
+            .push(Input::Event(RdpInputEvent::RailSystemParameters(vec![
                 work_area_parameter(&work_area),
-            ]));
+            ])));
     }
 
     /// Exchanges clipboard changes with the Mac pasteboard. Call on the main thread, a few
@@ -393,43 +411,20 @@ impl Session {
     }
 
     fn rail(&self, event: RailInputEvent) {
-        if self.input.try_send_rail_input(event).is_err() {
-            debug!(
-                ?event,
-                "Dropped a window control: the session input queue is full or closed"
-            );
-        }
+        self.input.push(Input::Event(RdpInputEvent::Rail(event)));
     }
 
     fn apply<const N: usize>(&self, operations: [Operation; N]) {
-        let events = self
-            .database
-            .lock()
-            .expect("input database lock")
-            .apply(operations);
-        if !events.is_empty() {
-            let _ = self.input.try_send(RdpInputEvent::FastPath(events));
-        }
+        self.input.push(Input::Operations(operations.into()));
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.input.request_close();
+        self.input.close();
         if let Some(thread) = self.thread.take() {
             // No event reaches the sink after this returns.
             let _ = thread.join();
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct ClipboardProxy(RdpInputSender);
-
-impl ClipboardMessageProxy for ClipboardProxy {
-    fn send_clipboard_message(&self, message: ClipboardMessage) {
-        if self.0.send_clipboard(message).is_err() {
-            debug!("Dropped a clipboard message: the session is closed");
         }
     }
 }
@@ -476,6 +471,20 @@ fn is_sign_out(reason: &GracefulDisconnectReason, windows_shown: bool) -> bool {
         || (!windows_shown && is(ProtocolIndependentCode::RpcInitiatedDisconnectByuser))
 }
 
+/// Client Window Move includes the resize margins omitted from the server's frame.
+/// Sending the frame unchanged would shrink the window on every title bar drag.
+fn move_rectangle(frame: Rect, margins: Margins) -> Rectangle {
+    let clamp = |value: i64| {
+        i16::try_from(value.clamp(i64::from(i16::MIN), i64::from(i16::MAX))).unwrap_or(0)
+    };
+    Rectangle {
+        left: clamp(i64::from(frame.x) - i64::from(margins.left)),
+        top: clamp(i64::from(frame.y) - i64::from(margins.top)),
+        right: clamp(frame.right() + i64::from(margins.right)),
+        bottom: clamp(frame.bottom() + i64::from(margins.bottom)),
+    }
+}
+
 fn work_area_parameter(work_area: &Rect) -> ClientSystemParameter {
     let clamp = |value: i64| u16::try_from(value.clamp(0, i64::from(u16::MAX))).unwrap_or(u16::MAX);
     ClientSystemParameter::WorkArea(SystemParameterRectangle {
@@ -510,13 +519,31 @@ fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Confi
         // pointer without a round trip to the server for every step.
         .with_rail_client_status_flags(
             ClientStatusPdu::ALLOW_LOCAL_MOVE_SIZE
+                | ClientStatusPdu::WINDOW_RESIZE_MARGIN
                 | ClientStatusPdu::Z_ORDER_SYNC
                 | ClientStatusPdu::POWER_DISPLAY_REQUEST
                 | ClientStatusPdu::BIDIRECTIONAL_CLOAK,
         )
         // Windows 11 ends RemoteApp sessions that do not use the graphics pipeline.
         .with_graphics_pipeline(true)
-        .with_clipboard(if settings.share_clipboard {
+        .with_h264_decoder(if settings.video {
+            crate::video::decoder_factory()
+        } else {
+            None
+        })
+        .with_sound(settings.audio)
+        .with_audio_capture(false)
+        // Windows needs RDPDR to create the Remote Audio device. IronRDP's
+        // no-op backend completes the handshake without sharing Mac devices.
+        .with_rdpdr(settings.audio)
+        .with_ports(false)
+        .with_printers(false)
+        .with_keyboard_layout(settings.keyboard_layout)
+        .with_rail_support_level(
+            RailSupportLevel::SUPPORTED | RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED,
+        )
+        .with_text_input(true)
+        .with_clipboard(if settings.clipboard != ClipboardMode::Off {
             ClipboardType::Enable
         } else {
             ClipboardType::Disable
@@ -547,11 +574,11 @@ struct Router<S> {
     sink: S,
     model: WindowModel,
     desktop: Rect,
-    /// The composited desktop, `0x00RRGGBB` per pixel. Windows the server has not given
-    /// their own surface are cut out of it.
-    frame: Vec<u32>,
+    /// Opaque BGRA for windows the server has not given their own surface.
+    frame: Vec<[u8; 4]>,
     /// Windows painted from their own graphics pipeline surface.
-    surfaced: BTreeSet<u32>,
+    /// A subscription is valid only for the lifetime of a retained full paint.
+    surfaced: BTreeMap<u32, Option<WindowScrollSubscription>>,
     /// The visible frame each window was last painted from the desktop at.
     painted: BTreeMap<u32, Rect>,
     scratch: Vec<u8>,
@@ -564,7 +591,7 @@ impl<S: Sink> Router<S> {
             model: WindowModel::default(),
             desktop,
             frame: Vec::new(),
-            surfaced: BTreeSet::new(),
+            surfaced: BTreeMap::new(),
             painted: BTreeMap::new(),
             scratch: Vec::new(),
         }
@@ -602,7 +629,7 @@ impl<S: Sink> Router<S> {
     /// A window that only moved keeps its pixels: the server repaints the desktop where
     /// the window now is, and painting earlier would flash whatever was there before.
     fn paint_from_desktop_if_resized(&mut self, id: u32) {
-        if self.surfaced.contains(&id) {
+        if self.surfaced.contains_key(&id) {
             return;
         }
         let Some(visible) = self
@@ -642,16 +669,19 @@ impl<S: Sink> Router<S> {
             usize::try_from(area.width).unwrap_or(0),
             usize::try_from(area.height).unwrap_or(0),
         );
-        self.scratch.clear();
-        self.scratch.reserve(width * height * 4);
-        for row in top..top + height {
-            let start = row * frame_width + left;
-            for pixel in &self.frame[start..start + width] {
-                // `0x00RRGGBB` is B, G, R, 0 in memory; the desktop is opaque.
+        let pixels = if width == frame_width || height == 1 {
+            let start = top * frame_width + left;
+            self.frame[start..start + width * height].as_flattened()
+        } else {
+            self.scratch.clear();
+            self.scratch.reserve(width * height * 4);
+            for row in top..top + height {
+                let start = row * frame_width + left;
                 self.scratch
-                    .extend_from_slice(&(pixel | 0xFF00_0000).to_le_bytes());
+                    .extend_from_slice(self.frame[start..start + width].as_flattened());
             }
-        }
+            &self.scratch
+        };
         let region = Rect {
             x: area.x - window.frame.x,
             y: area.y - window.frame.y,
@@ -662,7 +692,7 @@ impl<S: Sink> Router<S> {
             id,
             (window.frame.width, window.frame.height),
             region,
-            &self.scratch,
+            pixels,
         );
     }
 
@@ -678,7 +708,7 @@ impl<S: Sink> Router<S> {
         if (self.desktop.width, self.desktop.height) != size || self.frame.len() != pixel_count {
             self.desktop.width = size.0;
             self.desktop.height = size.1;
-            self.frame = vec![0; pixel_count];
+            self.frame = vec![[0, 0, 0, 255]; pixel_count];
         }
         let frame_width = usize::from(width.get());
         let (left, top) = (
@@ -691,13 +721,16 @@ impl<S: Sink> Router<S> {
             let Some(target) = self.frame.get_mut(start..start + region_width) else {
                 break;
             };
-            target.copy_from_slice(source);
+            // Convert 0x00RRGGBB once even if several windows overlap.
+            for (dst, pixel) in target.iter_mut().zip(source) {
+                *dst = (pixel | 0xFF00_0000).to_le_bytes();
+            }
         }
 
         let targets: Vec<(u32, Rect)> = self
             .model
             .iter()
-            .filter(|window| !self.surfaced.contains(&window.id))
+            .filter(|window| !self.surfaced.contains_key(&window.id))
             .filter_map(|window| {
                 Some((
                     window.id,
@@ -710,44 +743,150 @@ impl<S: Sink> Router<S> {
         }
     }
 
-    fn surface_update(
-        &mut self,
-        window_id: u64,
-        size: (u16, u16),
-        left: u16,
-        top: u16,
-        right: u16,
-        rgba: &[u8],
-    ) {
-        let Ok(id) = u32::try_from(window_id) else {
-            return;
-        };
-        if self.model.get(id).is_none() || right <= left {
-            return;
+    // IronRDP often delivers a frame as thousands of adjacent ~64px tiles.
+    // Join only touching tiles in delivery order, never across frames or a
+    // gap: there are no pixels to fill that gap in a delta update.
+    fn surface_updates(&mut self, mut updates: &mut [WindowUpdate]) {
+        while let Some(first) = updates.first() {
+            if !first.scroll_rows.is_empty() {
+                if let Ok(id) = u32::try_from(first.window_id)
+                    && let Some(Some(_)) = self.surfaced.get(&id)
+                {
+                    let r = &first.region;
+                    self.sink.window_scroll(
+                        id,
+                        (u32::from(first.width), u32::from(first.height)),
+                        Rect {
+                            x: i32::from(r.left),
+                            y: i32::from(r.top),
+                            width: u32::from(r.right - r.left),
+                            height: u32::from(r.bottom - r.top),
+                        },
+                        &first.scroll_rows,
+                    );
+                }
+                updates = &mut updates[1..];
+                continue;
+            }
+            if !valid_tile(first) {
+                updates = &mut updates[1..];
+                continue;
+            }
+            let count = strip_length(updates);
+            let (tiles, remaining) = updates.split_at_mut(count);
+            updates = remaining;
+            let first = &tiles[0];
+            let Ok(id) = u32::try_from(first.window_id) else {
+                continue;
+            };
+            if self.model.get(id).is_none() {
+                continue;
+            }
+            let subscription = self.surfaced.entry(id).or_default();
+            self.painted.remove(&id);
+            let region = Rect {
+                x: i32::from(first.region.left),
+                y: i32::from(first.region.top),
+                width: u32::from(tiles[count - 1].region.right - first.region.left),
+                height: u32::from(first.region.bottom - first.region.top),
+            };
+            let size = (u32::from(first.width), u32::from(first.height));
+            let bgra = if count == 1 {
+                // Keep the common single-rectangle path in place.
+                tiles[0].data.as_mut_slice()
+            } else {
+                let height = usize::from(first.region.bottom - first.region.top);
+                self.scratch.clear();
+                self.scratch.reserve(region.width as usize * height * 4);
+                for row in 0..height {
+                    for tile in tiles.iter() {
+                        let stride = usize::from(tile.region.right - tile.region.left) * 4;
+                        self.scratch
+                            .extend_from_slice(&tile.data[row * stride..(row + 1) * stride]);
+                    }
+                }
+                self.scratch.as_mut_slice()
+            };
+            premultiply_bgra(bgra);
+            if count == 1 && bgra.len() >= 64 << 10 {
+                self.sink
+                    .window_pixels_owned(id, size, region, std::mem::take(&mut tiles[0].data));
+            } else {
+                self.sink.window_pixels(id, size, region, bgra);
+            }
+            if region.width == size.0
+                && region.height == size.1
+                && self.sink.accepts_window_scrolls()
+            {
+                *subscription = tiles[0].track_scrolls();
+            }
         }
-        self.surfaced.insert(id);
-        self.painted.remove(&id);
-        let width = usize::from(right - left);
-        let rows = rgba.len() / (width * 4);
-        self.scratch.clear();
-        self.scratch.reserve(rows * width * 4);
-        for pixel in rgba[..rows * width * 4].chunks_exact(4) {
-            // Window surfaces are treated as opaque until alpha is verified against a real server.
-            self.scratch
-                .extend_from_slice(&[pixel[2], pixel[1], pixel[0], 0xFF]);
+    }
+}
+
+fn valid_tile(tile: &WindowUpdate) -> bool {
+    let r = &tile.region;
+    r.left < r.right
+        && r.right <= tile.width
+        && r.top < r.bottom
+        && r.bottom <= tile.height
+        && tile.data.len() == usize::from(r.right - r.left) * usize::from(r.bottom - r.top) * 4
+}
+
+/// Count the horizontal run starting at a valid tile. Bound the scratch
+/// allocation even for very tall or wide updates.
+fn strip_length(updates: &[WindowUpdate]) -> usize {
+    let first = &updates[0];
+    let mut right = first.region.right;
+    let mut bytes = first.data.len();
+    for (index, tile) in updates.iter().enumerate().skip(1) {
+        if tile.window_id != first.window_id
+            || tile.width != first.width
+            || tile.height != first.height
+            || tile.region.top != first.region.top
+            || tile.region.bottom != first.region.bottom
+            || tile.region.left != right
+            || bytes + tile.data.len() > 2 << 20
+            || !valid_tile(tile)
+        {
+            return index;
         }
-        let region = Rect {
-            x: i32::from(left),
-            y: i32::from(top),
-            width: u32::try_from(width).unwrap_or(0),
-            height: u32::try_from(rows).unwrap_or(0),
-        };
-        self.sink.window_pixels(
-            id,
-            (u32::from(size.0), u32::from(size.1)),
-            region,
-            &self.scratch,
-        );
+        right = tile.region.right;
+        bytes += tile.data.len();
+    }
+    updates.len()
+}
+
+/// IronRDP supplies straight RGBA. Core Graphics expects premultiplied BGRA.
+fn premultiply_bgra(rgba: &mut [u8]) {
+    // Most window content is opaque. Check alpha in cache-sized blocks so
+    // translucent edges don't force a multiply on every pixel in a window.
+    for block in rgba.as_chunks_mut::<4>().0.chunks_mut(4096) {
+        if block[0][3] == 255
+            && block
+                .iter()
+                .fold(u32::MAX, |bits, &p| bits & u32::from_le_bytes(p))
+                >= 0xff00_0000
+        {
+            for pixel in block {
+                // Reverse RGBA to ABGR, then move the alpha byte back to the end.
+                *pixel = u32::from_le_bytes(*pixel)
+                    .swap_bytes()
+                    .rotate_right(8)
+                    .to_le_bytes();
+            }
+            continue;
+        }
+        for pixel in block {
+            let [r, g, b, a] = *pixel;
+            // Exact rounded division by 255, expressed as shifts so LLVM can
+            // vectorize this loop over the interleaved channels on arm64.
+            let premultiply = |v: u8| {
+                let t = u16::from(v) * u16::from(a) + 128;
+                ((t + (t >> 8)) >> 8) as u8
+            };
+            *pixel = [premultiply(b), premultiply(g), premultiply(r), a];
+        }
     }
 }
 
@@ -764,7 +903,8 @@ struct LocalMoves {
 }
 
 impl LocalMoves {
-    fn apply(&mut self, pdu: &LocalMoveSizePdu, sink: &mut impl Sink) {
+    fn apply(&mut self, pdu: &LocalMoveSizePdu, router: &mut Router<impl Sink>) {
+        let sink = &mut router.sink;
         let id = pdu.window_id;
         if !pdu.is_start {
             if self.active == Some(id) {
@@ -786,7 +926,8 @@ impl LocalMoves {
             sink.move_size_ended(previous);
         }
         let limits = self.limits.as_ref().filter(|limits| limits.window_id == id);
-        sink.move_size_started(id, MoveSize::new(pdu, limits));
+        let margins = router.model.resize_margins.get(id);
+        sink.move_size_started(id, MoveSize::new(pdu, limits, margins));
     }
 }
 
@@ -821,6 +962,16 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                 if trust.refused().is_some() {
                     let _ = response.send(AutoReconnectDecision::Stop);
                     continue;
+                }
+                if attempt == 1 {
+                    local_moves = LocalMoves::default();
+                    let changes = router.model.clear();
+                    router.apply_changes(changes);
+                    router.frame.clear();
+                    router.sink.active_window(None);
+                    router.sink.z_order(&[]);
+                    router.sink.cursor(Cursor::Default);
+                    router.sink.text_input_area(None);
                 }
                 router.sink.state(
                     SessionState::Reconnecting,
@@ -857,17 +1008,8 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                 let changes = router.model.apply(orders);
                 router.apply_changes(changes);
             }
-            RdpOutputEvent::WindowSurfaceUpdates(updates) => {
-                for update in updates {
-                    router.surface_update(
-                        update.window_id,
-                        (update.width, update.height),
-                        update.region.left,
-                        update.region.top,
-                        update.region.right,
-                        &update.data,
-                    );
-                }
+            RdpOutputEvent::WindowSurfaceUpdates(mut updates) => {
+                router.surface_updates(&mut updates)
             }
             RdpOutputEvent::DesktopUpdate(update) => {
                 let (buffer, width, height, region) = update.into_parts();
@@ -878,6 +1020,14 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                     height: u32::from(region.bottom - region.top) + 1,
                 };
                 router.desktop_update(&buffer, width, height, region);
+            }
+            RdpOutputEvent::TextInputArea(area) => {
+                router.sink.text_input_area(area.map(|area| Rect {
+                    x: area.x,
+                    y: area.y,
+                    width: area.width,
+                    height: area.height,
+                }))
             }
             RdpOutputEvent::PointerDefault => router.sink.cursor(Cursor::Default),
             RdpOutputEvent::PointerHidden => router.sink.cursor(Cursor::Hidden),
@@ -923,7 +1073,7 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
             }
             RdpOutputEvent::RailControl(RailControlEvent::LocalMoveSize(pdu)) => {
                 debug!(?pdu, "Local move or resize");
-                local_moves.apply(&pdu, &mut router.sink);
+                local_moves.apply(&pdu, &mut router);
             }
             RdpOutputEvent::LogonError(errors) => debug!(?errors, "Server logon notification"),
             other => debug!(event = ?core::mem::discriminant(&other), "Unhandled session event"),
@@ -933,11 +1083,64 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
 
 #[cfg(test)]
 mod tests {
+    mod scrolls;
+
+    use ironrdp::pdu::geometry::ExclusiveRectangle;
     use ironrdp::pdu::window::{
         WindowOrder, WindowOrderBody, WindowPoint, WindowSize, WindowState, WindowingOrder,
     };
 
     use super::*;
+
+    #[test]
+    fn connection_options_select_playback_layout_and_clipboard_channels() {
+        let mut settings = Settings {
+            host: "example.test".into(),
+            username: "user".into(),
+            password: String::new(),
+            domain: None,
+            desktop_width: 1600,
+            desktop_height: 1000,
+            scale_percent: 200,
+            work_area: rect(0, 0, 1600, 1000),
+            command_key: CommandKey::Control,
+            clipboard: ClipboardMode::Text,
+            audio: true,
+            video: false,
+            keyboard_layout: 0x0407,
+            insecure: false,
+            server_trust: ServerTrust::FirstUse,
+        };
+        let trust = TrustGuard::new(ServerTrust::FirstUse);
+        let config = build_config(&settings, &trust).unwrap();
+        assert!(config.channels().sound);
+        let devices = &config.channels().rdpdr;
+        assert!(devices.enabled);
+        assert_eq!(devices.drives, Default::default());
+        assert!(!devices.ports && !devices.printers);
+        assert!(!config.channels().audio_capture);
+        assert!(config.channels().text_input);
+        assert!(matches!(config.channels().clipboard, ClipboardType::Enable));
+        assert_eq!(config.connector().keyboard_layout, 0x0407);
+        assert!(
+            config
+                .connector()
+                .rail_support_level
+                .contains(RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED)
+        );
+        settings.audio = false;
+        let config = build_config(&settings, &trust).unwrap();
+        assert!(!config.channels().rdpdr.enabled);
+        assert!(matches!(config.channels().clipboard, ClipboardType::Enable));
+        settings.clipboard = ClipboardMode::Off;
+        let config = build_config(&settings, &trust).unwrap();
+        assert!(!config.channels().sound);
+        assert!(!config.channels().audio_capture);
+        assert!(matches!(
+            config.channels().clipboard,
+            ClipboardType::Disable
+        ));
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     enum Seen {
@@ -948,6 +1151,12 @@ mod tests {
             content: (u32, u32),
             region: Rect,
             bgra: Vec<u8>,
+        },
+        Scroll {
+            id: u32,
+            content: (u32, u32),
+            region: Rect,
+            rows: Vec<u16>,
         },
         MoveSizeStarted(u32, MoveSize),
         MoveSizeEnded(u32),
@@ -980,6 +1189,17 @@ mod tests {
                 content,
                 region,
                 bgra: bgra.to_vec(),
+            });
+        }
+        fn accepts_window_scrolls(&self) -> bool {
+            true
+        }
+        fn window_scroll(&mut self, id: u32, content: (u32, u32), region: Rect, rows: &[u16]) {
+            self.0.lock().unwrap().push(Seen::Scroll {
+                id,
+                content,
+                region,
+                rows: rows.to_vec(),
             });
         }
         fn window_icon(&mut self, _: u32, _: bool, _: &Icon) {}
@@ -1140,6 +1360,76 @@ mod tests {
         ));
     }
 
+    fn tile(
+        id: u64,
+        (width, height): (u16, u16),
+        (left, top, right, bottom): (u16, u16, u16, u16),
+        data: &[u8],
+    ) -> WindowUpdate {
+        WindowUpdate::new(
+            id,
+            width,
+            height,
+            ExclusiveRectangle {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            data.to_vec(),
+        )
+    }
+
+    #[test]
+    fn desktop_rows_remain_opaque_across_partial_updates() {
+        let (mut router, recorder) = router();
+        let four = NonZeroU16::new(4).unwrap();
+        router.desktop_update(&[0x8033_2211], four, four, rect(3, 2, 1, 1));
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(0, 1, 4, 2))]);
+        router.apply_changes(changes);
+        let mut expected = [0, 0, 0, 255].repeat(7);
+        expected.extend([0x11, 0x22, 0x33, 255]);
+        assert_eq!(
+            recorder.take(),
+            [
+                Seen::Upserted(1, Some(rect(0, 1, 4, 2))),
+                Seen::Pixels {
+                    id: 1,
+                    content: (4, 2),
+                    region: rect(0, 0, 4, 2),
+                    bgra: expected
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn large_standalone_update_transfers_pixels_and_preserves_borrowing_sinks() {
+        let (mut router, recorder) = router();
+        let changes = router.model.apply(vec![window_order(1, true, DESKTOP)]);
+        router.apply_changes(changes);
+        recorder.take();
+        let mut updates = [tile(
+            1,
+            (128, 128),
+            (0, 0, 128, 128),
+            &[10, 20, 30, 255].repeat(128 * 128),
+        )];
+        router.surface_updates(&mut updates);
+        assert!(updates[0].data.is_empty());
+        assert_eq!(
+            recorder.take(),
+            [Seen::Pixels {
+                id: 1,
+                content: (128, 128),
+                region: rect(0, 0, 128, 128),
+                bgra: [30, 20, 10, 255].repeat(128 * 128),
+            }]
+        );
+    }
+
     #[test]
     fn surfaced_window_ignores_the_desktop_and_converts_rgba_to_bgra() {
         let (mut router, recorder) = router();
@@ -1149,14 +1439,19 @@ mod tests {
         router.apply_changes(changes);
         recorder.take();
 
-        router.surface_update(1, (2, 2), 1, 0, 2, &[10, 20, 30, 0, 40, 50, 60, 0]);
+        router.surface_updates(&mut [tile(
+            1,
+            (2, 2),
+            (1, 0, 2, 2),
+            &[10, 20, 30, 255, 40, 50, 60, 128],
+        )]);
         assert_eq!(
             recorder.take(),
             [Seen::Pixels {
                 id: 1,
                 content: (2, 2),
                 region: rect(1, 0, 1, 2),
-                bgra: vec![30, 20, 10, 0xFF, 60, 50, 40, 0xFF],
+                bgra: vec![30, 20, 10, 0xFF, 30, 25, 20, 128],
             }]
         );
 
@@ -1165,9 +1460,134 @@ mod tests {
     }
 
     #[test]
+    fn surface_tiles_are_interleaved_by_row_and_keep_alpha() {
+        let (mut router, recorder) = router();
+        let changes = router.model.apply(vec![window_order(1, true, DESKTOP)]);
+        router.apply_changes(changes);
+        recorder.take();
+
+        router.surface_updates(&mut [
+            tile(1, (4, 4), (1, 1, 2, 3), &[10, 20, 30, 255, 40, 50, 60, 128]),
+            tile(
+                1,
+                (4, 4),
+                (2, 1, 4, 3),
+                &[1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255, 4, 0, 0, 255],
+            ),
+        ]);
+        assert_eq!(
+            recorder.take(),
+            [Seen::Pixels {
+                id: 1,
+                content: (4, 4),
+                region: rect(1, 1, 3, 2),
+                bgra: vec![
+                    30, 20, 10, 255, 0, 0, 1, 255, 0, 0, 2, 255, 30, 25, 20, 128, 0, 0, 3, 255, 0,
+                    0, 4, 255,
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn surface_tiles_keep_order_and_stop_at_gaps_resizes_and_other_windows() {
+        let (mut router, recorder) = router();
+        let changes = router.model.apply(vec![
+            window_order(1, true, DESKTOP),
+            window_order(2, true, DESKTOP),
+        ]);
+        router.apply_changes(changes);
+        recorder.take();
+        let pixel = |id, width, x, y| tile(id, (width, 4), (x, y, x + 1, y + 1), &[0, 0, 0, 255]);
+        let mut short = pixel(1, 4, 0, 0);
+        short.data.pop();
+        router.surface_updates(&mut [
+            short,
+            pixel(1, 4, 1, 0),
+            pixel(1, 4, 3, 0),
+            pixel(1, 4, 3, 0),
+            pixel(1, 4, 0, 0),
+            pixel(1, 4, 1, 1),
+            pixel(1, 5, 2, 1),
+            pixel(2, 5, 3, 1),
+        ]);
+        let actual: Vec<_> = recorder
+            .take()
+            .into_iter()
+            .map(|event| match event {
+                Seen::Pixels {
+                    id,
+                    content,
+                    region,
+                    ..
+                } => (id, content.0, region.x, region.y, region.width),
+                _ => panic!("expected pixels"),
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (1, 4, 1, 0, 1),
+                (1, 4, 3, 0, 1),
+                (1, 4, 3, 0, 1),
+                (1, 4, 0, 0, 1),
+                (1, 4, 1, 1, 1),
+                (1, 5, 2, 1, 1),
+                (2, 5, 3, 1, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn opaque_and_translucent_blocks_match_per_pixel_conversion() {
+        let mut rgba = [10, 20, 30, 255].repeat(4096 * 3 + 1);
+        let mut expected = [30, 20, 10, 255].repeat(4096 * 3 + 1);
+        for index in [4096 * 2 - 1, 4096 * 2] {
+            rgba[index * 4 + 3] = 128;
+            expected[index * 4..index * 4 + 4].copy_from_slice(&[15, 10, 5, 128]);
+        }
+        premultiply_bgra(&mut rgba);
+        assert_eq!(rgba, expected);
+    }
+
+    #[test]
+    fn premultiplication_rounds_each_channel_for_every_alpha() {
+        for alpha in 0..=255_u8 {
+            for channel in 0..=255_u8 {
+                let mut pixel = [channel, 255, 0, alpha];
+                premultiply_bgra(&mut pixel);
+                let expected = ((u16::from(channel) * u16::from(alpha) + 127) / 255) as u8;
+                assert_eq!(pixel, [0, alpha, expected, alpha]);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "run with --release --ignored --nocapture to measure the EGFX conversion alone"]
+    fn measure_surface_conversion() {
+        use std::{hint::black_box, time::Instant};
+
+        for (width, height) in [(1600, 1000), (2880, 1800), (3840, 2160)] {
+            let mut rgba = [12_u8, 24, 36, 255].repeat(width * height);
+            let mut samples = Vec::new();
+            for _ in 0..31 {
+                let start = Instant::now();
+                premultiply_bgra(black_box(&mut rgba));
+                samples.push(start.elapsed());
+            }
+            samples.sort();
+            eprintln!(
+                "{width}x{height} RGBA to premultiplied BGRA, median {:?}",
+                samples[15]
+            );
+            assert_eq!(rgba[..4], [36, 24, 12, 255]);
+        }
+    }
+
+    #[test]
     fn surface_update_for_unknown_window_is_dropped() {
         let (mut router, recorder) = router();
-        router.surface_update(9, (1, 1), 0, 0, 1, &[1, 2, 3, 4]);
+        router.surface_updates(&mut [tile(9, (1, 1), (0, 0, 1, 1), &[1, 2, 3, 4])]);
         assert!(recorder.take().is_empty());
     }
 
@@ -1253,6 +1673,40 @@ mod tests {
     }
 
     #[test]
+    fn move_and_tracking_sizes_account_for_resize_margins_once() {
+        let margins = Margins {
+            left: 10,
+            top: 0,
+            right: 10,
+            bottom: 10,
+        };
+        let frame = rect(0, 40, 2512, 1500);
+        assert_eq!(
+            move_rectangle(frame, margins),
+            Rectangle {
+                left: -10,
+                top: 40,
+                right: 2522,
+                bottom: 1550,
+            }
+        );
+        let limits = MinMaxInfoPdu {
+            window_id: 7,
+            values: [0, 0, 0, 0, 664, 404, 2532, 1510],
+        };
+        let start = LocalMoveSizePdu {
+            window_id: 7,
+            is_start: true,
+            move_size_type: MoveSizeType::BottomRight,
+            x: 0,
+            y: 0,
+        };
+        let resize = MoveSize::new(&start, Some(&limits), margins);
+        assert_eq!(resize.min_size, (644, 394));
+        assert_eq!(resize.max_size, (frame.width, frame.height));
+    }
+
+    #[test]
     fn the_mac_moves_windows_unless_the_keyboard_does() {
         let pdu = |kind, is_start| LocalMoveSizePdu {
             window_id: 7,
@@ -1262,11 +1716,11 @@ mod tests {
             y: 12,
         };
         let mut moves = LocalMoves::default();
-        let mut sink = Recorder::default();
+        let (mut router, sink) = router();
 
         // Without size limits, any size goes.
-        moves.apply(&pdu(MoveSizeType::Move, true), &mut sink);
-        moves.apply(&pdu(MoveSizeType::Move, false), &mut sink);
+        moves.apply(&pdu(MoveSizeType::Move, true), &mut router);
+        moves.apply(&pdu(MoveSizeType::Move, false), &mut router);
         // A move says where the pointer holds the window.
         let unlimited = MoveSize {
             kind: MoveSizeType::Move,
@@ -1284,8 +1738,8 @@ mod tests {
             window_id: 7,
             values: [2586, 1562, 0, 0, 664, 404, 2590, 1630],
         });
-        moves.apply(&pdu(MoveSizeType::BottomRight, true), &mut sink);
-        moves.apply(&pdu(MoveSizeType::BottomRight, false), &mut sink);
+        moves.apply(&pdu(MoveSizeType::BottomRight, true), &mut router);
+        moves.apply(&pdu(MoveSizeType::BottomRight, false), &mut router);
         // A resize's start holds the pointer position, which the Mac does not need.
         let limited = MoveSize {
             kind: MoveSizeType::BottomRight,
@@ -1301,9 +1755,9 @@ mod tests {
         // Limits for another window do not apply, and a start ends a move whose end never came.
         let mut other = pdu(MoveSizeType::Move, true);
         other.window_id = 8;
-        moves.apply(&pdu(MoveSizeType::Move, true), &mut sink);
-        moves.apply(&other, &mut sink);
-        moves.apply(&pdu(MoveSizeType::Move, false), &mut sink);
+        moves.apply(&pdu(MoveSizeType::Move, true), &mut router);
+        moves.apply(&other, &mut router);
+        moves.apply(&pdu(MoveSizeType::Move, false), &mut router);
         assert_eq!(
             sink.take(),
             [
@@ -1321,14 +1775,14 @@ mod tests {
         );
         let mut other_end = pdu(MoveSizeType::Move, false);
         other_end.window_id = 8;
-        moves.apply(&other_end, &mut sink);
+        moves.apply(&other_end, &mut router);
         assert_eq!(sink.take(), [Seen::MoveSizeEnded(8)]);
 
         // Windows itself moves a window with the keyboard, and the Mac hears of neither end.
-        moves.apply(&pdu(MoveSizeType::KeyMove, true), &mut sink);
-        moves.apply(&pdu(MoveSizeType::KeyMove, false), &mut sink);
-        moves.apply(&pdu(MoveSizeType::KeySize, true), &mut sink);
-        moves.apply(&pdu(MoveSizeType::KeySize, false), &mut sink);
+        moves.apply(&pdu(MoveSizeType::KeyMove, true), &mut router);
+        moves.apply(&pdu(MoveSizeType::KeyMove, false), &mut router);
+        moves.apply(&pdu(MoveSizeType::KeySize, true), &mut router);
+        moves.apply(&pdu(MoveSizeType::KeySize, false), &mut router);
         assert_eq!(sink.take(), []);
     }
 }

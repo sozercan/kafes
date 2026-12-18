@@ -1,5 +1,39 @@
 import CKafes
 import Foundation
+import os
+
+/// Local Instruments events across the session and Dock processes. A scroll
+/// can produce many paints, so don't pair each input with an arbitrary frame.
+enum FrameTrace {
+    private static let log = OSSignposter(subsystem: "dev.kafes.Kafes", category: "Frame pacing")
+
+    static func mark(_ name: StaticString, windowID: @autoclosure () -> UInt32? = nil) {
+        guard log.isEnabled else { return }
+        let id = windowID() ?? 0
+        log.emitEvent(name, "window \(id, privacy: .public)")
+    }
+}
+
+enum ClipboardMode: UInt32, CaseIterable {
+    case off, text, full
+
+    static func saved(for host: String, defaults: UserDefaults) -> ClipboardMode {
+        guard let stored = defaults.object(forKey: "clipboardMode." + host.lowercased()) as? UInt32 else { return .text }
+        return ClipboardMode(rawValue: stored) ?? .text
+    }
+
+    func save(for host: String, defaults: UserDefaults) {
+        defaults.set(Int(rawValue), forKey: "clipboardMode." + host.lowercased())
+    }
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .text: return "Text only"
+        case .full: return "Text, images and files"
+        }
+    }
+}
 
 struct ConnectionSettings {
     var host: String
@@ -12,6 +46,9 @@ struct ConnectionSettings {
     var insecure: Bool
     /// The server certificates to accept.
     var serverTrust: ServerTrust = .firstUse
+    var clipboard: ClipboardMode = .text
+    var audio = true
+    var video = true
 }
 
 struct RemoteWindowInfo: Codable {
@@ -66,9 +103,11 @@ enum SessionEvent {
     case windowUpserted(RemoteWindowInfo)
     case windowDeleted(UInt32)
     case windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data)
+    case windowScroll(id: UInt32, move: WindowScroll, rows: Data)
     case activeWindow(UInt32?)
     case zOrder([UInt32])
     case cursor(RemoteCursor)
+    case textInputArea(KafesRect?)
     case launchResult(program: String, ok: Bool, detail: String)
     /// The application that owns a window, in answer to `requestApplicationID`.
     case applicationID(window: UInt32, id: String)
@@ -86,6 +125,7 @@ protocol RemoteControl: AnyObject {
     func mouseButton(x: UInt16, y: UInt16, button: UInt8, pressed: Bool)
     func mouseWheel(vertical: Bool, units: Int16)
     func key(macKeyCode: UInt16, pressed: Bool)
+    func keyboardLayout(_ layout: UInt32)
     func text(_ text: String)
     func releaseAll()
     func activateWindow(_ id: UInt32, active: Bool)
@@ -127,8 +167,27 @@ final class RemoteSession: RemoteControl {
         /// Read and written on the main thread only.
         var handler: ((SessionEvent) -> Void)?
 
+        let budget = DeliveryBudget()
+
         func post(_ event: SessionEvent) {
-            DispatchQueue.main.async { self.handler?(event) }
+            let bytes: Int
+            switch event {
+            case let .windowPixels(id, _, _, _, data):
+                FrameTrace.mark("Pixels ready", windowID: id)
+                bytes = data.count
+            case let .windowScroll(id, move, _):
+                FrameTrace.mark("Scroll ready", windowID: id)
+                bytes = move.paintBytes
+            case let .windowIcon(_, _, _, _, data), let .cursor(.bitmap(_, _, _, _, data)):
+                bytes = data.count
+            default:
+                bytes = 0
+            }
+            guard budget.reserve(bytes) else { return }
+            DispatchQueue.main.async {
+                defer { self.budget.release(bytes) }
+                self.handler?(event)
+            }
         }
     }
 
@@ -183,12 +242,32 @@ final class RemoteSession: RemoteControl {
                 bgra: Data(bytes: bgra, count: length)
             ))
         }
+        callbacks.window_pixels_owned = { context, id, contentWidth, contentHeight, region, bgra, length in
+            guard let bgra else { return }
+            let pixels = Data(bytesNoCopy: bgra, count: length, deallocator: .custom { pointer, size in
+                kafes_pixels_free(pointer.assumingMemoryBound(to: UInt8.self), size)
+            })
+            RemoteSession.relay(context).post(.windowPixels(
+                id: id, contentWidth: Int(contentWidth), contentHeight: Int(contentHeight),
+                region: region, bgra: pixels
+            ))
+        }
+        callbacks.window_scroll = { context, id, width, height, region, rows, count in
+            guard let rows, count == Int(region.height) else { return }
+            let move = WindowScroll(contentWidth: Int(width), contentHeight: Int(height), region: region)
+            RemoteSession.relay(context).post(.windowScroll(
+                id: id, move: move, rows: Data(bytes: rows, count: count * MemoryLayout<UInt16>.size)
+            ))
+        }
         callbacks.active_window = { context, id in
             RemoteSession.relay(context).post(.activeWindow(id == 0 ? nil : id))
         }
         callbacks.z_order = { context, ids, count in
             let ids = ids.map { Array(UnsafeBufferPointer(start: $0, count: count)) } ?? []
             RemoteSession.relay(context).post(.zOrder(ids))
+        }
+        callbacks.text_input_area = { context, valid, area in
+            RemoteSession.relay(context).post(.textInputArea(valid ? area : nil))
         }
         callbacks.cursor = { context, cursor in
             guard let cursor = cursor?.pointee else { return }
@@ -265,7 +344,10 @@ final class RemoteSession: RemoteControl {
                                     scale_percent: geometry.scalePercent,
                                     work_area: workArea,
                                     command_as_control: settings.commandAsControl,
-                                    share_clipboard: true,
+                                    clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
+                                    audio: settings.audio && !settings.insecure,
+                                    video: settings.video,
+                                    keyboard_layout: KeyboardLayout.currentWindowsID,
                                     insecure: settings.insecure,
                                     server_trust: settings.serverTrust.kind,
                                     server_certificate_sha256: sha256
@@ -302,6 +384,8 @@ final class RemoteSession: RemoteControl {
     /// Ends the session. No event is delivered afterwards.
     func close() {
         relay.handler = nil
+        // Wake a producer waiting for AppKit before joining its thread.
+        relay.budget.cancel()
         if let handle {
             self.handle = nil
             kafes_session_free(handle)
@@ -330,11 +414,16 @@ final class RemoteSession: RemoteControl {
     }
 
     func mouseWheel(vertical: Bool, units: Int16) {
+        FrameTrace.mark("Wheel to session")
         kafes_mouse_wheel(handle, vertical, units)
     }
 
     func key(macKeyCode: UInt16, pressed: Bool) {
         kafes_key(handle, macKeyCode, pressed)
+    }
+
+    func keyboardLayout(_ layout: UInt32) {
+        kafes_keyboard_layout(handle, layout)
     }
 
     func text(_ text: String) {

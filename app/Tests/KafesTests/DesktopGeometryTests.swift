@@ -59,6 +59,67 @@ final class DesktopGeometryTests: XCTestCase {
 }
 
 final class WindowSurfaceTests: XCTestCase {
+    func testDirtyDrawMatchesFullSnapshotAtBothDisplayScales() throws {
+        // Odd dimensions exercise padded rows. Every pixel is different,
+        // including translucent pixels above and below the dirty rectangle.
+        let width = 13, height = 9
+        let surface = try XCTUnwrap(WindowSurface(width: width, height: height))
+        var data = Data()
+        for i in 0..<(width * height) {
+            data.append(contentsOf: [UInt8(i), 20, 30, 128])
+        }
+        XCTAssertTrue(surface.write(
+            region: KafesRect(x: 0, y: 0, width: UInt32(width), height: UInt32(height)), bgra: data
+        ))
+        let full = try XCTUnwrap(surface.makeImage())
+        for scale: CGFloat in [1, 2] {
+            let bounds = CGRect(x: 3, y: 5, width: CGFloat(width) / scale, height: CGFloat(height) / scale)
+            for pixels in [
+                CGRect(x: 2.25, y: 1.25, width: 3.5, height: 2.5),
+                CGRect(x: -1, y: 6, width: 4, height: 5),
+                CGRect(x: 11, y: -1, width: 4, height: 3),
+                CGRect(x: 15, y: 6, width: 2, height: 2),
+                CGRect(x: 0, y: 0, width: width, height: height),
+            ] {
+                let dirty = pixels.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+                    .offsetBy(dx: bounds.minX, dy: bounds.minY)
+                func render(optimized: Bool) throws -> Data {
+                    let context = try XCTUnwrap(CGContext(
+                        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: full.bitmapInfo.rawValue
+                    ))
+                    context.scaleBy(x: scale, y: scale)
+                    context.translateBy(x: -bounds.minX, y: -bounds.minY)
+                    context.clip(to: dirty)
+                    if optimized {
+                        surface.draw(in: context, bounds: bounds, dirtyRect: dirty)
+                    } else {
+                        context.setBlendMode(.copy)
+                        context.interpolationQuality = .none
+                        context.draw(full, in: bounds)
+                    }
+                    context.flush()
+                    return Data(bytes: try XCTUnwrap(context.data), count: height * width * 4)
+                }
+                XCTAssertEqual(try render(optimized: true), try render(optimized: false), "\(dirty) at \(scale)x")
+            }
+        }
+    }
+
+    func testIOSurfacePreservesPremultipliedAlphaAndSnapshot() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 2, height: 1))
+        XCTAssertNotNil(surface.storage)
+        let region = KafesRect(x: 0, y: 0, width: 2, height: 1)
+        let bytes = Data([0, 64, 128, 128, 0, 0, 0, 0])
+        XCTAssertTrue(surface.write(region: region, bgra: bytes))
+        let image = try XCTUnwrap(surface.makeImage())
+        XCTAssertEqual(image.alphaInfo, .premultipliedFirst)
+        XCTAssertTrue(surface.write(region: region, bgra: Data(repeating: 255, count: 8)))
+        let snapshot = try XCTUnwrap(image.dataProvider?.data) as Data
+        XCTAssertEqual(snapshot.prefix(8), bytes)
+        XCTAssertEqual(surface.bgra(rows: 0..<1), Data(repeating: 255, count: 8))
+    }
+
     func testRegionIsWrittenAtItsOffset() throws {
         let surface = try XCTUnwrap(WindowSurface(width: 4, height: 3))
         let bgra = Data([0x33, 0x22, 0x11, 0xFF, 0x66, 0x55, 0x44, 0xFF])

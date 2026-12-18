@@ -92,22 +92,29 @@ struct LocalMoveSize {
         var (left, top, right, bottom) = Self.sides(startFrame)
         var insets = self.insets
 
+        // Desktop pixels grow downward from the display's top; screen points grow upward.
+        let dx = Int64(((pointer.x - startPointer.x) * scale).rounded())
+        let dy = Int64(((startPointer.y - pointer.y) * scale).rounded())
         let isMove = edges.left && edges.right
         if isMove {
-            // Desktop pixels grow downward from the display's top; screen points grow upward.
-            let x = Int64(((pointer.x - geometry.screenFrame.minX) * scale).rounded())
-            let y = Int64(((geometry.screenFrame.maxY - pointer.y) * scale).rounded())
             let (width, height) = (Int64(current.width), Int64(current.height))
-            let grabX = Self.grab(Int64(request.grabX), was: Int64(startFrame.width), now: width)
-            let grabY = Self.grab(Int64(request.grabY), was: Int64(startFrame.height), now: height)
-            (left, top) = (x - grabX, y - grabY)
+            if current.width == startFrame.width, current.height == startFrame.height {
+                // Windows can measure the grab after the first mouse movement.
+                // Anchor at the press so the window doesn't jump on release.
+                left += dx
+                top += dy
+            } else {
+                // A restored window has a new grab point chosen by Windows.
+                let x = Int64(((pointer.x - geometry.screenFrame.minX) * scale).rounded())
+                let y = Int64(((geometry.screenFrame.maxY - pointer.y) * scale).rounded())
+                left = x - Self.grab(Int64(request.grabX), was: Int64(startFrame.width), now: width)
+                top = y - Self.grab(Int64(request.grabY), was: Int64(startFrame.height), now: height)
+            }
             (right, bottom) = (left + width, top + height)
             if let currentVisible {
                 insets = Self.insets(of: current, visible: currentVisible, desktop: desktop)
             }
         } else {
-            let dx = Int64(((pointer.x - startPointer.x) * scale).rounded())
-            let dy = Int64(((startPointer.y - pointer.y) * scale).rounded())
             let (minWidth, maxWidth) = Self.limits(request.minWidth, request.maxWidth)
             let (minHeight, maxHeight) = Self.limits(request.minHeight, request.maxHeight)
             if edges.left {

@@ -1,0 +1,5 @@
+module CKafes {
+    header "kafes.h"
+    header "dock.h"
+    export *
+}

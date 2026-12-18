@@ -5,11 +5,13 @@ import CryptoKit
 /// switcher. It runs the Kafes executable in Dock app mode and shows only that app's
 /// windows, which it gets from the Kafes process holding the session.
 ///
-/// Bundles live in `~/Library/Application Support/Kafes/Apps/<host>/<id>/<Name>.app` and are
-/// reused across sessions, so a pinned Dock icon keeps working.
+/// Launchers live under ~/Applications/Kafes. Other Dock apps live under Application Support.
+/// Both reuse their bundle across sessions so a pinned Dock icon keeps working.
 struct DockAppBundle {
     /// Info.plist key that marks a Dock app bundle.
     static let markerKey = "KafesDockApp"
+    static let proxyArgument = "--kafes-dock"
+    static let launcherPrefix = "dev.kafes.launch."
 
     /// Where Kafes listens for its Dock apps. A Dock app says which one it is with its
     /// bundle ID.
@@ -40,6 +42,7 @@ struct DockAppBundle {
         host: String,
         appID: String,
         name: String,
+        launcher: Bool = false,
         root: URL? = nil,
         executable: String? = Bundle.main.executablePath
     ) throws -> DockAppBundle {
@@ -57,7 +60,7 @@ struct DockAppBundle {
         let url = existing ?? folder.appendingPathComponent("\(fileName(name)).app", isDirectory: true)
         let bundle = DockAppBundle(
             url: url,
-            bundleID: "dev.kafes.app.\(id)",
+            bundleID: (launcher ? launcherPrefix : "dev.kafes.app.") + id,
             name: url.deletingPathExtension().lastPathComponent
         )
         try bundle.write(executable: executable)
