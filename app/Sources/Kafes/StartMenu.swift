@@ -12,7 +12,7 @@ final class StartMenu: NSObject {
     let menu = NSMenu(title: "Windows Start")
     var onSelect: ((Command) -> Void)?
     private var statusItem: NSStatusItem?
-    private var displayed: (ConnectionState, String, [String: URL], [StartMenuShortcuts.Entry], [String: Int])?
+    private var displayed: (ConnectionState, String, [String: URL], [StartMenuShortcuts.Entry], [String: [Int]])?
     private static let icons = DispatchQueue(label: "dev.kafes.start-icons", qos: .userInitiated)
 
     func install(delegate: NSMenuDelegate) {
@@ -35,11 +35,15 @@ final class StartMenu: NSObject {
         _ state: ConnectionState, host: String, programs: [String: URL] = [:],
         preferences: [StartMenuShortcuts.Entry] = []
     ) {
-        // Finder and Kafes can replace a launcher's icon without changing its path.
+        // DockAppBundle uses Finder's custom icon. Overwriting its resource
+        // fork changes the icon file's metadata without touching the directory.
         let changes = programs.mapValues { url in
-            var info = stat()
-            stat(url.path, &info)
-            return info.st_ctimespec.tv_sec * 1_000_000_000 + info.st_ctimespec.tv_nsec
+            let path = url.path
+            return [path, path + "/Icon\r"].map { file in
+                var info = stat()
+                guard stat(file, &info) == 0 else { return 0 }
+                return info.st_ctimespec.tv_sec * 1_000_000_000 + info.st_ctimespec.tv_nsec
+            }
         }
         let inputs = (state, host, programs, preferences, changes)
         if let displayed, displayed == inputs { return }
