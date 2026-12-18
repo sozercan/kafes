@@ -584,6 +584,7 @@ fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Confi
         )
         // Windows 11 ends RemoteApp sessions that do not use the graphics pipeline.
         .with_graphics_pipeline(true)
+        .with_background_graphics(true)
         .with_h264_decoder(if settings.video {
             crate::video::decoder_factory()
         } else {

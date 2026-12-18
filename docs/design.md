@@ -78,8 +78,15 @@ shares the home folder automatically. The Mac printer requests PDF rendering
 on Windows so CUPS can print on queues without PostScript support. Submission
 can finish after disconnect, so its error callback holds no session state.
 
-VideoToolbox supplies YUV planes to the IronRDP graphics compositor. Kafes converts
-changed regions to premultiplied BGRA in place. Each AppKit process draws its own
+An ordered worker decodes and composites RemoteApp graphics so the session can
+still send input, microphone packets and camera frames during a slow decode.
+The session pauses reads at 32 outstanding graphics messages or 8 MiB of input,
+whichever comes first. The last complete message can exceed that byte threshold.
+Window changes wait for earlier paints. The worker can queue one completed batch.
+
+VideoToolbox reuses YUV planes across frames. IronRDP converts rows of AVC420
+and AVC444 pixels to RGBA, and Kafes converts changed regions to premultiplied
+BGRA in place. Each AppKit process draws its own
 IOSurface-backed bitmap with a Core Graphics fallback. The Dock socket still carries
 pixel bytes. No cross-process shared surface is required.
 

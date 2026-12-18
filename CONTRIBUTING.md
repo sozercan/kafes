@@ -44,10 +44,11 @@ scripts/build.sh && swift test --package-path app   # the app against the mock h
 ```
 
 The app tests open real windows briefly. To measure an overlapping scroll in
-a padded RemoteApp surface and pixel conversion at three resolutions, run
+a padded RemoteApp surface, AVC420 and AVC444v2 conversion, and the final BGRA
+conversion, run
 
 ```sh
-cargo test --release --locked -p ironrdp-egfx -p kafes-core --lib measure_ -- --ignored --nocapture
+cargo test --release --locked -p ironrdp-egfx -p kafes-core --lib measure_ -- --ignored --nocapture --test-threads=1
 ```
 
 These measurements exclude network traffic, decoding, socket delivery and drawing.
