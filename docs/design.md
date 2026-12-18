@@ -60,17 +60,23 @@ Text-only mode restricts offers and requests to Unicode text. File and image sha
 requires opting in for the selected host. Keyboard layout changes use RAIL when
 negotiated. The text input channel supplies the location for Mac composition.
 
-Playback targets a 60 ms buffer. After an underrun the player can discard stale
-audio when a burst arrives. Device buffering and network delay add to that target.
+Playback targets a 60 ms buffer. When trimming a burst after an underrun,
+the player keeps 60 ms queued after filling the current device callback.
+Device buffering and network delay add to that target.
 Microphone setup runs on a worker so a slow device open leaves the session
-responsive. Windows chooses the packet size. At most four microphone packets wait
-for the session, and packets expire after 60 ms in that queue.
+responsive. If both workers are still closing earlier devices, a new channel can
+queue its negotiation until a worker is free. Windows chooses the packet size.
+At most four microphone packets per channel wait for the session, and packets
+expire after 60 ms in that queue.
 
 The optional camera answers Windows sample requests with 720p H.264 at up to
-30 fps. AVFoundation discards late frames. VideoToolbox encodes only when a
+30 fps. Discovery, startup and teardown run separately from frame delivery.
+AVFoundation discards late frames. VideoToolbox encodes only when a
 request and a queue slot are available. A failed send forces a keyframe on the
 next attempt. The folder and printer use the native RDPDR backend. Kafes never
-shares the home folder automatically.
+shares the home folder automatically. The Mac printer requests PDF rendering
+on Windows so CUPS can print on queues without PostScript support. Submission
+can finish after disconnect, so its error callback holds no session state.
 
 VideoToolbox supplies YUV planes to the IronRDP graphics compositor. Kafes converts
 changed regions to premultiplied BGRA in place. Each AppKit process draws its own

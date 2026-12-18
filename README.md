@@ -107,14 +107,17 @@ Disconnect and change the settings before starting a new session.
 
 - **Microphone and camera.** Kafes remembers these switches for each PC and
   port. Allow access when macOS asks. You can change the permissions in
-  **System Settings → Privacy & Security**. The microphone works independently
-  of sound playback. Use headphones to avoid echo. The camera uses the Mac's
-  default device and requires 720p capture and hardware H.264 encoding.
+  **System Settings → Privacy & Security**. You can share the microphone with
+  playback off. If Windows doesn't list a recording device, try reconnecting
+  with playback enabled. Use headphones to avoid echo. The camera uses the
+  Mac's default device and requires 720p capture and hardware H.264 encoding.
 - **Folder.** Click **Choose…** and pick one folder. In Windows File Explorer,
   open `\\tsclient\Mac`. Windows apps can read, change and delete files there.
-- **Printer.** Choose **Mac Printer** in the Windows print dialog to send jobs
-  to the Mac's default printer. Windows needs a compatible PostScript driver
-  (MS Publisher Imagesetter).
+- **Printer.** Set a default printer on the Mac. Windows needs the **Microsoft
+  Print to PDF** driver installed to render jobs for the redirected printer.
+  In the Windows print dialog, select **Mac Printer**. Kafes sends the PDF
+  to the Mac's default queue and alerts you if submission fails. Check Print
+  Center for the status of jobs the Mac accepted.
 
 Folder and printer sharing apply only to this connection, including automatic
 reconnects. Choose them again the next time you sign in. If a device is missing,

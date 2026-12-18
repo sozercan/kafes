@@ -144,8 +144,10 @@ shows the window where the server put it, and the Dock app quits when Kafes does
   output devices, Windows packet size, playback block cadence and loopback delay.
 - Remote camera preview, stop and reopen under graphics load. The automated
   encoder test uses synthetic frames and never opens the camera.
-- Reading and writing a disposable shared folder and printing a test page.
-  Verify both disappear on a fresh sign-in with sharing off.
+- Reading and writing a disposable shared folder and printing a test page to
+  **Mac Printer** from a Windows host with Microsoft Print to PDF installed.
+  Check the job in Print Center and verify that a refused submission shows an
+  alert. Verify both devices disappear on a fresh sign-in with sharing off.
 
 If you have a real Windows PC or VM, trying any of these and reporting what happens is
 one of the most useful ways to help.

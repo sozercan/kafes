@@ -76,6 +76,8 @@ pub struct Sharing {
     pub camera: bool,
     pub folder: Option<String>,
     pub printer: bool,
+    /// Print jobs may finish after the RDP session and its sink have gone away.
+    pub print_failed: Option<extern "C" fn()>,
 }
 
 impl Sharing {
@@ -94,7 +96,13 @@ impl Sharing {
             factory = factory.with_drive(1, "Mac".to_owned());
         }
         if self.printer {
-            factory = factory.with_printer("Mac Printer".to_owned(), PrintTarget::DefaultPrinter);
+            let report = self.print_failed;
+            let target = PrintTarget::DefaultPdfPrinter(Arc::new(move || {
+                if let Some(report) = report {
+                    report();
+                }
+            }));
+            factory = factory.with_printer("Mac Printer".to_owned(), target);
         }
         Ok(Some(factory))
     }
@@ -1232,6 +1240,10 @@ mod tests {
                 .build_rdpdr_backend()
                 .unwrap();
             assert_eq!(devices.printers().len(), usize::from(printer));
+            if let Some(queue) = devices.printer() {
+                assert_eq!(queue.driver_name(), "Microsoft Print to PDF");
+                assert!(queue.explicit_driver());
+            }
             assert_eq!(devices.initial_drives().len(), usize::from(folder));
             if let Some(drive) = devices.initial_drives().first() {
                 assert_eq!(drive.name(), "Mac");

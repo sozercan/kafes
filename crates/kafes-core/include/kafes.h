@@ -54,6 +54,9 @@ typedef struct {
     const char *shared_folder;
     /* Forward print jobs to the default Mac printer. */
     bool printer;
+    /* Optional process-lifetime function. Called on a worker thread, possibly
+     * after disconnect. Must return promptly and must not use the session. */
+    void (*print_failed)(void);
     uint32_t keyboard_layout;
     /* Connect without Network Level Authentication. Only for the mock host. */
     bool insecure;

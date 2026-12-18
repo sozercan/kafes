@@ -11,13 +11,17 @@ use ironrdp_dvc::DrdynvcClient;
 use ironrdp_pdu::pdu_other_err;
 use ironrdp_rdpecam::{
     CameraBackend, CameraRedirectionSession, DeviceDescriptor, ENUMERATION_CHANNEL_NAME, ErrorCode,
-    MediaFormat, MediaType, SampleDelivery, SampleSink, StartStreamInfo, StreamDescription,
+    MediaFormat, MediaType, RedirectedDevice, SampleDelivery, SampleSink, StartStreamInfo,
+    StreamDescription,
 };
 use tokio::sync::{Notify, Semaphore};
 
 type Deliver = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool;
+#[cfg(test)]
+use tests::{kafes_camera_authorized, kafes_camera_start, kafes_camera_stop};
+#[cfg(not(test))]
 unsafe extern "C" {
-    fn kafes_camera_available() -> bool;
+    fn kafes_camera_authorized() -> bool;
     fn kafes_camera_start(
         context: *mut c_void,
         pending: unsafe extern "C" fn(*mut c_void) -> bool,
@@ -44,17 +48,28 @@ fn descriptor() -> DeviceDescriptor {
 }
 
 pub(crate) fn attach(channels: &mut DrdynvcClient, sender: &RdpInputSender) {
-    // SAFETY: This only checks existing authorization and device availability.
-    if !unsafe { kafes_camera_available() } {
-        tracing::warn!("The selected Mac camera is unavailable");
+    // SAFETY: This only checks authorization. Device discovery runs on the camera queue.
+    if !unsafe { kafes_camera_authorized() } {
+        tracing::warn!("Camera access was not granted");
         return;
     }
     let session = CameraRedirectionSession::new();
     let device = session.select_device(descriptor()).expect("unique camera");
-    let sender = sender.clone();
+    channels.attach_listener(listener(&device, sender.clone()));
+    channels.attach_dynamic_channel_factory(ENUMERATION_CHANNEL_NAME, move || {
+        session
+            .enumeration_client(vec![device.clone()])
+            .expect("one selected camera")
+    });
+}
+
+fn listener(
+    device: &RedirectedDevice,
+    sender: RdpInputSender,
+) -> ironrdp_rdpecam::DeviceChannelListener<Camera> {
     let slot = Arc::new(Semaphore::new(1));
     let capture_slot = slot.clone();
-    channels.attach_listener(device.listener_with_requests(
+    device.listener_with_requests(
         move || {
             Some(Camera {
                 slot: capture_slot.clone(),
@@ -72,12 +87,7 @@ pub(crate) fn attach(channels: &mut DrdynvcClient, sender: &RdpInputSender) {
                 })
                 .map_err(|_| pdu_other_err!("queue camera response"))
         },
-    ));
-    channels.attach_dynamic_channel_factory(ENUMERATION_CHANNEL_NAME, move || {
-        session
-            .enumeration_client(vec![device.clone()])
-            .expect("one selected camera")
-    });
+    )
 }
 
 struct Camera {
@@ -155,8 +165,8 @@ unsafe extern "C" fn release(context: *mut c_void) {
 
 impl CameraBackend for Camera {
     fn activate(&mut self) -> Result<(), ErrorCode> {
-        // SAFETY: A device or its permission can disappear after enumeration.
-        if unsafe { kafes_camera_available() } {
+        // SAFETY: The permission may have changed since enumeration.
+        if unsafe { kafes_camera_authorized() } {
             Ok(())
         } else {
             Err(ErrorCode::NotInitialized)
@@ -235,11 +245,102 @@ impl CameraBackend for Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ironrdp::client::rdp::RdpInputEvent;
     use ironrdp_core::encode_vec;
-    use ironrdp_dvc::DvcProcessor;
-    use ironrdp_rdpecam::pdu::{DeviceMessage, DevicePdu};
+    use ironrdp_dvc::{DvcChannelListener, DvcProcessor};
+    use ironrdp_rdpecam::DeviceClient;
+    use ironrdp_rdpecam::pdu::{DeviceMessage, DevicePdu, EnumerationPdu};
     use ironrdp_rdpecam::{DesiredCameraFormat, DeviceServer, ProtocolVersion};
     use std::sync::Mutex;
+
+    // Stand in for the physical device only. Keep the real request, enqueue,
+    // failure reporting and stream teardown paths. The encoder test below
+    // uses VideoToolbox directly on synthetic input.
+    pub(super) unsafe fn kafes_camera_authorized() -> bool {
+        true
+    }
+
+    pub(super) unsafe fn kafes_camera_start(
+        context: *mut c_void,
+        _: unsafe extern "C" fn(*mut c_void) -> bool,
+        _: Deliver,
+        _: unsafe extern "C" fn(*mut c_void),
+    ) -> *mut c_void {
+        context
+    }
+
+    pub(super) unsafe fn kafes_camera_stop(handle: *mut c_void) {
+        // SAFETY: The test handle owns the reference passed to start.
+        unsafe { release(handle) };
+    }
+
+    #[tokio::test]
+    async fn camera_obeys_sample_credits_and_retries_failure_after_queue_pressure() {
+        let version = ProtocolVersion::V2;
+        let session = CameraRedirectionSession::new();
+        let device = session.select_device(descriptor()).unwrap();
+        let mut enumeration = session.enumeration_client(vec![device.clone()]).unwrap();
+        enumeration.start(1).unwrap();
+        let reply = encode_vec(&EnumerationPdu::SelectVersionResponse(version)).unwrap();
+        enumeration.process(1, &reply).unwrap();
+
+        let (sender, mut queue) = RdpInputSender::channel(1);
+        let mut channel = listener(&device, sender.clone()).create(2).unwrap();
+        channel.start(2).unwrap();
+        let mut send = |pdu| {
+            let bytes = encode_vec(&DeviceMessage::new(version, pdu)).unwrap();
+            channel.process(2, &bytes).unwrap()
+        };
+        send(DevicePdu::ActivateDeviceRequest);
+        send(DevicePdu::StartStreamsRequest(vec![StartStreamInfo {
+            stream_index: 0,
+            media_type: FORMAT,
+        }]));
+        let weak = channel
+            .as_any()
+            .downcast_ref::<DeviceClient<Camera>>()
+            .unwrap()
+            .with_backend(|camera| Arc::downgrade(&camera.stream.as_ref().unwrap().context))
+            .unwrap();
+        let context = weak.upgrade().unwrap();
+        let raw = Arc::as_ptr(&context).cast_mut().cast();
+        let sample = [0, 0, 0, 1, 0x65, 0x22];
+        // SAFETY: The mock holds the context through close and the frame
+        // buffer remains valid throughout each callback.
+        let ready = || unsafe { pending(raw) };
+        let offer = || unsafe { deliver(raw, sample.as_ptr(), sample.len()) };
+        assert!(!ready());
+        let request =
+            encode_vec(&DeviceMessage::new(version, DevicePdu::SampleRequest(0))).unwrap();
+        for _ in 0..2 {
+            assert!(channel.process(2, &request).unwrap().is_empty());
+        }
+        assert!(ready());
+        sender.try_send(RdpInputEvent::Close).unwrap();
+        assert!(!offer());
+        drop(queue.try_recv().unwrap());
+        assert!(offer());
+        assert!(!ready(), "only one frame may wait for the session");
+        drop(queue.try_recv().unwrap());
+        assert!(ready(), "a rejected frame must not consume a credit");
+
+        sender.try_send(RdpInputEvent::Close).unwrap();
+        // SAFETY: A null sample reports a device failure before channel close.
+        unsafe { deliver(raw, std::ptr::null(), 0) };
+        tokio::task::yield_now().await;
+        drop(queue.try_recv().unwrap());
+        let error = tokio::time::timeout(Duration::from_secs(2), queue.recv())
+            .await
+            .unwrap();
+        assert!(matches!(
+            error,
+            Some(RdpInputEvent::SendDvcInstanceMessages(_))
+        ));
+        drop(context);
+        channel.close(2);
+        tokio::task::yield_now().await;
+        assert!(weak.upgrade().is_none());
+    }
 
     unsafe extern "C" {
         fn kafes_camera_test_encode(context: *mut c_void, deliver: Deliver) -> i32;

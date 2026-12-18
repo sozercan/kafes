@@ -1,6 +1,6 @@
-// One redirected device, the Mac's default camera. The RDP thread only schedules
-// work. Keep capture, compression and teardown on the same serial queue so a
-// replacement stream cannot open the device while the previous one is closing.
+// One redirected device, the Mac's default camera. Discovery, startup and
+// shutdown run serially away from RDP. AVFoundation may wait for its delegate
+// during these operations, so frame delivery uses a separate serial queue.
 #import <AVFoundation/AVFoundation.h>
 #import <VideoToolbox/VideoToolbox.h>
 
@@ -76,9 +76,11 @@ static NSData *annexB(CMSampleBufferRef sample) {
 @implementation KafesCamera {
     AVCaptureSession *_session;
     AVCaptureVideoDataOutput *_output;
+    dispatch_queue_t _frames;
     VTCompressionSessionRef _encoder;
     int64_t _frameIndex;
     bool _forceKey;
+    bool _encodingFailed;
 }
 
 - (void)dealloc {
@@ -86,11 +88,18 @@ static NSData *annexB(CMSampleBufferRef sample) {
 }
 
 - (void)shutdown {
+    self.stopped = YES;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [_output setSampleBufferDelegate:nil queue:NULL];
     [_session stopRunning];
     _output = nil;
     _session = nil;
+    // Finish the single in-flight picture before releasing its encoder or
+    // delivering an error. The frame queue never waits on the lifecycle queue.
+    if (_frames) {
+        dispatch_sync(_frames, ^{});
+        _frames = nil;
+    }
     if (_encoder) {
         VTCompressionSessionInvalidate(_encoder);
         CFRelease(_encoder);
@@ -100,10 +109,8 @@ static NSData *annexB(CMSampleBufferRef sample) {
 
 - (void)fail {
     if (self.stopped) return;
-    self.stopped = YES;
+    [self shutdown];
     _deliver(_context, NULL, 0);
-    // Leave any capture callback before waiting for the session to stop.
-    dispatch_async(cameraQueue(), ^{ [self shutdown]; });
 }
 
 - (void)captureFailed:(NSNotification *)notification {
@@ -150,10 +157,13 @@ static NSData *annexB(CMSampleBufferRef sample) {
     if (![_output.availableVideoCVPixelFormatTypes containsObject:nv12]) return NO;
     _output.videoSettings = @{(__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: nv12};
     _output.alwaysDiscardsLateVideoFrames = YES;
-    [_output setSampleBufferDelegate:self queue:cameraQueue()];
     AVCaptureConnection *connection = [_output connectionWithMediaType:AVMediaTypeVideo];
     if (connection.supportsVideoMinFrameDuration) connection.videoMinFrameDuration = CMTimeMake(1, FPS);
     if (!connection || self.stopped || ![self prepareEncoder]) return NO;
+    dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
+        DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
+    _frames = dispatch_queue_create("dev.kafes.camera.frames", attr);
+    [_output setSampleBufferDelegate:self queue:_frames];
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(captureFailed:)
@@ -172,21 +182,26 @@ static NSData *annexB(CMSampleBufferRef sample) {
     NSDictionary *options = nil;
     if (_forceKey || _frameIndex % (FPS * 2) == 0)
         options = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
+    dispatch_semaphore_t completed = dispatch_semaphore_create(0);
     __block NSData *frame;
     __block bool dropped = false;
+    VTEncodeInfoFlags info = 0;
     OSStatus result = VTCompressionSessionEncodeFrameWithOutputHandler(
         _encoder, image, CMTimeMake(_frameIndex++, FPS), CMTimeMake(1, FPS),
-        (__bridge CFDictionaryRef)options, NULL,
+        (__bridge CFDictionaryRef)options, &info,
         ^(OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
-            if (status) return;
-            dropped = (flags & kVTEncodeInfo_FrameDropped) != 0;
             @autoreleasepool {
-                if (!dropped && sample) frame = annexB(sample);
+                dropped = !status && (flags & kVTEncodeInfo_FrameDropped) != 0;
+                if (!status && !dropped && sample) frame = annexB(sample);
             }
+            dispatch_semaphore_signal(completed);
         });
-    // One picture in flight. While encoding, AVFoundation discards late raw
-    // frames instead of allowing dependent compressed pictures to queue up.
-    if (result || VTCompressionSessionCompleteFrames(_encoder, kCMTimeInvalid)) return NO;
+    if (result) return NO;
+    if (info & kVTEncodeInfo_FrameDropped) return YES;
+    // Keep one picture in flight while AVFoundation discards late raw frames.
+    // A stalled encoder must not keep teardown waiting indefinitely. A late
+    // callback owns only its result and semaphore, never the stream or context.
+    if (dispatch_semaphore_wait(completed, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) return NO;
     if (dropped || self.stopped) return YES;
     if (!frame) return NO;
     _forceKey = !_deliver(_context, frame.bytes, frame.length);
@@ -195,8 +210,11 @@ static NSData *annexB(CMSampleBufferRef sample) {
 
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample
        fromConnection:(AVCaptureConnection *)connection {
-    if (self.stopped || !_pending(_context)) return;
-    if (![self encode:CMSampleBufferGetImageBuffer(sample)]) [self fail];
+    if (self.stopped || _encodingFailed || !_pending(_context)) return;
+    if (![self encode:CMSampleBufferGetImageBuffer(sample)]) {
+        _encodingFailed = true;
+        dispatch_async(cameraQueue(), ^{ [self fail]; });
+    }
 }
 
 // Exercise the same encode and recovery path in tests without camera access.
@@ -236,10 +254,9 @@ int kafes_camera_test_encode(void *context, Deliver deliver) {
     }
 }
 
-bool kafes_camera_available(void) {
+bool kafes_camera_authorized(void) {
     @autoreleasepool {
-        return [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] == AVAuthorizationStatusAuthorized
-            && [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo] != nil;
+        return [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] == AVAuthorizationStatusAuthorized;
     }
 }
 
@@ -264,7 +281,6 @@ void *kafes_camera_start(void *context, Pending pending, Deliver deliver, Releas
             static __weak KafesCamera *active;
             if (camera.stopped) return;
             KafesCamera *previous = active;
-            previous.stopped = YES;
             [previous shutdown];
             active = camera;
             if (![camera start]) [camera fail];

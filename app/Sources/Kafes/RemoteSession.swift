@@ -370,6 +370,9 @@ final class RemoteSession: RemoteControl {
                                 camera: sharing.camera,
                                 shared_folder: nil,
                                 printer: sharing.printer,
+                                print_failed: {
+                                    DispatchQueue.main.async { AppDelegate.reportPrintFailure() }
+                                },
                                 keyboard_layout: KeyboardLayout.currentWindowsID,
                                 insecure: settings.insecure,
                                 server_trust: settings.serverTrust.kind,
