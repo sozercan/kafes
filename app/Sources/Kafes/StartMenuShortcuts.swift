@@ -1,0 +1,106 @@
+import AppKit
+
+/// Start menu preferences contain only local program choices. Launcher icons
+/// and the list of programs available on this account are refreshed on open.
+struct StartMenuShortcuts {
+    struct Entry: Codable, Equatable {
+        let program: String
+        var hidden = false
+        var addedManually = false
+    }
+
+    static let builtIns = [
+        (program: "explorer.exe", title: "File Explorer", symbol: "folder"),
+        (program: "calc.exe", title: "Calculator", symbol: "plus.forwardslash.minus"),
+        (program: "notepad.exe", title: "Notepad", symbol: "note.text"),
+        (program: "mspaint.exe", title: "Paint", symbol: "paintpalette"),
+    ]
+
+    private let bundles: [String: URL]
+    let standard: [Entry]
+    var entries: [Entry]
+
+    init(saved: [String: URL], preferences: [Entry] = []) {
+        bundles = saved
+        let builtIns = Self.builtIns.map(\.program)
+        let savedPrograms = saved.keys.map { (Self.name($0).lowercased(), $0) }.sorted(by: <).map(\.1)
+        var seen = Set<String>()
+        standard = (builtIns + savedPrograms).compactMap {
+            seen.insert($0.lowercased()).inserted ? Entry(program: $0) : nil
+        }
+        guard !preferences.isEmpty else {
+            entries = standard
+            return
+        }
+
+        // Keep explicitly added paths, drop deleted launchers and append new
+        // ones. Match whole commands, never just the executable's basename.
+        let available = Dictionary(uniqueKeysWithValues: standard.map { ($0.program.lowercased(), $0.program) })
+        seen.removeAll()
+        entries = (preferences + standard).compactMap { entry in
+            let key = entry.program.lowercased()
+            guard seen.insert(key).inserted else { return nil }
+            if entry.addedManually { return entry }
+            guard let program = available[key] else { return nil }
+            return Entry(program: program, hidden: entry.hidden)
+        }
+    }
+
+    var preferences: [Entry] { entries == standard ? [] : entries }
+
+    var visible: [Entry] { entries.filter { !$0.hidden } }
+
+    static func name(_ program: String) -> String {
+        builtIns.first { $0.program == program }?.title ?? DockAppBundle.displayName(title: "", appID: program)
+    }
+
+    func image(for program: String) -> NSImage? {
+        if let shortcut = Self.builtIns.first(where: { $0.program == program }) {
+            return NSImage(systemSymbolName: shortcut.symbol, accessibilityDescription: nil)
+        }
+        if let bundle = bundles[program] {
+            let image = NSWorkspace.shared.icon(forFile: bundle.path)
+            image.size = NSSize(width: 16, height: 16)
+            return image
+        }
+        return NSImage(systemSymbolName: "app", accessibilityDescription: nil)
+    }
+
+    /// Pasting a path copied from Explorer often includes surrounding quotes.
+    mutating func add(_ input: String) -> Int? {
+        var program = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if program.count >= 2, program.first == "\"", program.last == "\"" {
+            program = program.dropFirst().dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !program.isEmpty, !program.contains("\0"), !program.contains(where: \.isNewline) else { return nil }
+        if let index = entries.firstIndex(where: { $0.program.lowercased() == program.lowercased() }) {
+            entries[index].hidden = false
+            return index
+        }
+        entries.append(Entry(program: program, addedManually: true))
+        return entries.count - 1
+    }
+
+    private static func key(for session: ConnectionSettings) -> String {
+        // Separate encoded fields so punctuation in a user name or host:port
+        // cannot create a key belonging to another account.
+        let account = [session.host, session.domain, session.username]
+            .map { Data($0.lowercased().utf8).base64EncodedString() }
+        return "startMenu." + account.joined(separator: ".")
+    }
+
+    static func load(for session: ConnectionSettings, defaults: UserDefaults = .standard) -> [Entry] {
+        guard !session.insecure, let data = defaults.data(forKey: key(for: session)) else { return [] }
+        return (try? PropertyListDecoder().decode([Entry].self, from: data)) ?? []
+    }
+
+    func save(for session: ConnectionSettings, defaults: UserDefaults = .standard) {
+        guard !session.insecure else { return }
+        let key = Self.key(for: session)
+        if preferences.isEmpty {
+            defaults.removeObject(forKey: key)
+        } else if let data = try? PropertyListEncoder().encode(preferences) {
+            defaults.set(data, forKey: key)
+        }
+    }
+}

@@ -9,6 +9,7 @@ final class StartMenu: NSObject {
         case connect
         case launch(String, arguments: String = "")
         case runProgram
+        case customize
         case disconnect
         case quit
     }
@@ -43,7 +44,10 @@ final class StartMenu: NSObject {
         menu.removeAllItems()
     }
 
-    func update(_ state: ConnectionState, host: String, programs: [String: URL] = [:]) {
+    func update(
+        _ state: ConnectionState, host: String, programs: [String: URL] = [:],
+        preferences: [StartMenuShortcuts.Entry] = []
+    ) {
         menu.removeAllItems()
         menu.autoenablesItems = false
         switch state {
@@ -60,7 +64,8 @@ final class StartMenu: NSObject {
             add("All Apps…", symbol: "square.grid.3x3", command: .launch("explorer.exe", arguments: "shell:AppsFolder"))
             add("Run Program…", symbol: "play.rectangle", command: .runProgram)
             menu.addItem(.separator())
-            addPrograms(programs)
+            addPrograms(StartMenuShortcuts(saved: programs, preferences: preferences))
+            add("Customize Start Menu…", symbol: "slider.horizontal.3", command: .customize)
             menu.addItem(.separator())
             add("Disconnect", symbol: "eject", command: .disconnect)
         }
@@ -76,35 +81,23 @@ final class StartMenu: NSObject {
         }
     }
 
-    private func addPrograms(_ saved: [String: URL]) {
-        let shortcuts = [
-            ("File Explorer", "explorer.exe", "folder"),
-            ("Calculator", "calc.exe", "plus.forwardslash.minus"),
-            ("Notepad", "notepad.exe", "note.text"),
-            ("Paint", "mspaint.exe", "paintpalette"),
-        ]
-        for (title, program, symbol) in shortcuts {
-            add(title, symbol: symbol, command: .launch(program))
-        }
-
-        // Match the entire command. A path ending in notepad.exe may point
-        // to a different app, and two saved paths may have the same basename.
-        let programs = saved.compactMap { program, bundle -> (name: String, path: String, bundle: URL)? in
-            guard !shortcuts.contains(where: { $0.1 == program.lowercased() }) else { return nil }
-            return (DockAppBundle.displayName(title: "", appID: program), program, bundle)
-        }
-        guard !programs.isEmpty else { return }
-        menu.addItem(.separator())
-        let names = shortcuts.map { $0.0 } + programs.map(\.name)
+    private func addPrograms(_ shortcuts: StartMenuShortcuts) {
+        let visible = shortcuts.visible
+        guard !visible.isEmpty else { return }
+        let names = visible.map { StartMenuShortcuts.name($0.program) }
         let groups = Dictionary(grouping: names) { $0.lowercased() }
-        let sorted = programs.sorted { ($0.name.lowercased(), $0.path) < ($1.name.lowercased(), $1.path) }
-        for (name, path, bundle) in sorted {
-            let title = groups[name.lowercased()]?.count == 1 ? name : path
-            let item = add(title, symbol: nil, command: .launch(path))
-            item.toolTip = path
-            item.image = NSWorkspace.shared.icon(forFile: bundle.path)
-            item.image?.size = NSSize(width: 16, height: 16)
+        for (index, entry) in visible.enumerated() {
+            if index == StartMenuShortcuts.builtIns.count, shortcuts.preferences.isEmpty {
+                menu.addItem(.separator())
+            }
+            let name = names[index]
+            let builtIn = StartMenuShortcuts.builtIns.contains { $0.program == entry.program }
+            let title = builtIn || groups[name.lowercased()]?.count == 1 ? name : entry.program
+            let item = add(title, symbol: nil, command: .launch(entry.program))
+            item.toolTip = entry.program
+            item.image = shortcuts.image(for: entry.program)
         }
+        menu.addItem(.separator())
     }
 
     @discardableResult

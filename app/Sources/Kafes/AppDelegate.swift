@@ -4,6 +4,7 @@ import CKafes
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let connectWindow = ConnectWindowController()
     private let startMenu = StartMenu()
+    private var startMenuPreferences: [StartMenuShortcuts.Entry] = []
     private var session: RemoteSession?
     private var state = ConnectionState.disconnected {
         didSet { startMenu.invalidate() }
@@ -111,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let windows = WindowManager(control: session, geometry: geometry)
             self.windows = windows
             host = settings.host
+            startMenuPreferences = StartMenuShortcuts.load(for: settings)
             state = .connecting
             if UserDefaults.standard.object(forKey: "dockIconPerApp") as? Bool ?? true {
                 if !settings.insecure {
@@ -299,7 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         let programs = state == .connected ? settings.map { ProgramLaunchers.savedPrograms(for: $0) } : nil
-        startMenu.update(state, host: host, programs: programs ?? [:])
+        startMenu.update(state, host: host, programs: programs ?? [:], preferences: startMenuPreferences)
     }
 
     private func perform(_ command: StartMenu.Command) {
@@ -313,6 +315,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             launch(program, arguments: arguments)
         case .runProgram:
             runProgram(nil)
+        case .customize:
+            guard state == .connected, let session, let settings else { return }
+            activateKafes()
+            let shortcuts = StartMenuShortcuts(
+                saved: ProgramLaunchers.savedPrograms(for: settings), preferences: startMenuPreferences
+            )
+            let account = Keychain.account(host: host, username: settings.username, domain: settings.domain)
+            let editor = StartMenuEditor(shortcuts: shortcuts, account: account)
+            guard editor.runModal() else { return }
+            // The original PC may have signed out while the editor was open.
+            editor.shortcuts.save(for: settings)
+            if self.session === session { startMenuPreferences = editor.shortcuts.preferences }
         case .disconnect:
             activateKafes()
             disconnect(nil)

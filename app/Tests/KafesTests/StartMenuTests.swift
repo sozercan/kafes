@@ -23,10 +23,11 @@ final class StartMenuTests: XCTestCase {
         try choose("File Explorer")
         try choose("All Apps…")
         try choose("Run Program…")
+        try choose("Customize Start Menu…")
         try choose("Disconnect")
         XCTAssertEqual(selected, [
             .launch("explorer.exe"), .launch("explorer.exe", arguments: "shell:AppsFolder"),
-            .runProgram, .disconnect,
+            .runProgram, .customize, .disconnect,
         ])
 
         let previous = try XCTUnwrap(start.menu.item(withTitle: "Paint"))
@@ -36,12 +37,79 @@ final class StartMenuTests: XCTestCase {
             start.update(state, host: "WorkPC")
             XCTAssertNil(start.menu.item(withTitle: "All Apps…"))
             XCTAssertNil(start.menu.item(withTitle: "Run Program…"))
+            XCTAssertNil(start.menu.item(withTitle: "Customize Start Menu…"))
             XCTAssertNil(start.menu.item(withTitle: "Paint"))
         }
         try choose("Connect to Windows…")
         start.update(.connected, host: "HomePC")
         NSApp.sendAction(try XCTUnwrap(previous.action), to: previous.target, from: previous)
         XCTAssertEqual(selected, [.connect])
+    }
+
+    func testCustomOrderAndVisibilitySurviveRestartForOnlyTheSameAccount() throws {
+        _ = NSApplication.shared
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = ConnectionSettings(
+            host: "PC:3391", username: "me", password: "", domain: "Work",
+            program: "notepad.exe", commandAsControl: true, insecure: false
+        )
+        let path = #"C:\Program Files\Writer.exe"#
+        var shortcuts = StartMenuShortcuts(saved: [:])
+        let index = try XCTUnwrap(shortcuts.add("  \"\(path)\"  "))
+        shortcuts.entries.swapAt(index, 0)
+        shortcuts.entries[1].hidden = true
+        shortcuts.save(for: session, defaults: defaults)
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
+        var same = session
+        same.host = "pc:3391"
+        same.username = "ME"
+        same.domain = "work"
+        let saved = StartMenuShortcuts.load(for: same, defaults: reopened)
+        XCTAssertEqual(saved, shortcuts.entries)
+        let changes: [(WritableKeyPath<ConnectionSettings, String>, String)] = [
+            (\.host, "PC"), (\.username, "another"), (\.domain, ""),
+        ]
+        for (field, value) in changes {
+            var other = session
+            other[keyPath: field] = value
+            XCTAssertTrue(StartMenuShortcuts.load(for: other, defaults: reopened).isEmpty)
+        }
+        var mock = session
+        mock.insecure = true
+        XCTAssertTrue(StartMenuShortcuts.load(for: mock, defaults: reopened).isEmpty)
+        let start = StartMenu()
+        start.update(.connected, host: session.host, preferences: saved)
+        let programs = start.menu.items.compactMap { item -> String? in
+            guard case .launch(let program, "") = item.representedObject as? StartMenu.Command else { return nil }
+            return program
+        }
+        XCTAssertEqual(programs, [path, "notepad.exe", "mspaint.exe", "explorer.exe"])
+        shortcuts.entries = shortcuts.standard
+        shortcuts.save(for: session, defaults: defaults)
+        XCTAssertTrue(StartMenuShortcuts.load(for: session, defaults: defaults).isEmpty)
+    }
+
+    func testHiddenAndAddedAppsMergeWithCurrentLaunchers() throws {
+        let bundle = Bundle.main.bundleURL
+        var shortcuts = StartMenuShortcuts(saved: ["old.exe": bundle, "editor.exe": bundle])
+        let writer = #"D:\Tools\Editor.exe"#
+        let index = try XCTUnwrap(shortcuts.add(writer))
+        shortcuts.entries[index].hidden = true
+        XCTAssertEqual(shortcuts.add(writer.lowercased()), index)
+        XCTAssertFalse(shortcuts.entries[index].hidden)
+        XCTAssertNil(shortcuts.add("  "))
+        XCTAssertNil(shortcuts.add("bad\0program"))
+        let editor = try XCTUnwrap(shortcuts.entries.firstIndex { $0.program == "editor.exe" })
+        shortcuts.entries[editor].hidden = true
+        let updated = StartMenuShortcuts(
+            saved: ["EDITOR.EXE": bundle, writer: bundle, "new.exe": bundle], preferences: shortcuts.preferences
+        )
+        XCTAssertEqual(updated.visible.map(\.program), [
+            "explorer.exe", "calc.exe", "notepad.exe", "mspaint.exe", writer, "new.exe",
+        ])
+        XCTAssertTrue(updated.entries.contains { $0.program == "EDITOR.EXE" && $0.hidden })
     }
 
     func testSavedProgramsKeepExactPathsAndCanBeDistinguished() throws {
