@@ -48,6 +48,7 @@ struct ConnectionSettings {
     var clipboard: ClipboardMode = .text
     var audio = true
     var video = true
+    var tunnel: Tailcat.Tunnel?
 }
 
 struct RemoteWindowInfo: Codable {
@@ -348,8 +349,19 @@ final class RemoteSession: RemoteControl {
                                 keyboard_layout: KeyboardLayout.currentWindowsID,
                                 insecure: settings.insecure,
                                 server_trust: settings.serverTrust.kind,
-                                server_certificate_sha256: sha256
+                                server_certificate_sha256: sha256,
+                                tailcat_helper: nil,
+                                tailcat_input: nil
                             )
+                            if let tunnel = settings.tunnel {
+                                return tunnel.helper.path.withCString { helper in
+                                    tunnel.input.withCString { input in
+                                        config.tailcat_helper = helper
+                                        config.tailcat_input = input
+                                        return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
+                                    }
+                                }
+                            }
                             return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
                         }
                     }

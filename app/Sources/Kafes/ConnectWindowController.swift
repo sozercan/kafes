@@ -8,6 +8,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private static let margin: CGFloat = 24
 
     private let hostField = NSTextField()
+    private let route = NSSegmentedControl(labels: ["Direct", "Tailcat"], trackingMode: .selectOne, target: nil, action: nil)
+    private let addressField = NSSecureTextField()
+    private let addressLine = NSBox()
+    private lazy var addressRow = fieldRow("Tailcat", symbol: "lock", field: addressField, placeholder: "tc… address")
+    private let copyKey = NSButton(title: "Copy Mac key", target: nil, action: nil)
     private let usernameField = NSTextField()
     private let passwordField = NSSecureTextField()
     private let domainField = NSTextField()
@@ -32,13 +37,16 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private let statusRow = NSStackView()
     private let defaults: UserDefaults
     private let keychain: Keychain.Operations
+    private let tailcat: Tailcat
     private var retryPasswordLookup: String?
+    private var addressHost: String?
     private var launchers: [ProgramLaunchers.Target] = []
     var pendingLauncher: ProgramLaunchers.Target? { launchers.first }
 
-    init(defaults: UserDefaults = .standard, keychain: Keychain.Operations = .init()) {
+    init(defaults: UserDefaults = .standard, keychain: Keychain.Operations = .init(), tailcat: Tailcat = Tailcat()) {
         self.defaults = defaults
         self.keychain = keychain
+        self.tailcat = tailcat
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: Self.formWidth + 2 * Self.margin, height: 10),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
@@ -79,13 +87,25 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         let header = NSStackView(views: [NSImageView(image: StartMenu.icon(size: 46)), heading])
         header.spacing = 14
 
+        route.segmentDistribution = .fillEqually
+        route.setAccessibilityLabel("Connection")
+        route.target = self
+        route.action = #selector(routeChanged)
+        route.widthAnchor.constraint(equalToConstant: Self.formWidth).isActive = true
+        copyKey.controlSize = .small
+        copyKey.toolTip = "Copy this Mac’s public key for the Tailcat server’s allowlist."
+        copyKey.target = self
+        copyKey.action = #selector(copyPublicKey)
+        addressField.toolTip = "Paste the secret address from the Windows PC. Kafes saves it in Keychain."
+        addressRow.addArrangedSubview(copyKey)
         let credentials = group([
             fieldRow("PC", symbol: "desktopcomputer", field: hostField, placeholder: "Name or IP address"),
+            addressRow,
             domainRow,
             fieldRow("User name", symbol: "person", field: usernameField, placeholder: "Name or email"),
             fieldRow("Password", symbol: "key", field: passwordField, placeholder: "Enter password"),
         ])
-        let account = NSStackView(views: [credentials, savePasswordBox])
+        let account = NSStackView(views: [route, credentials, savePasswordBox])
         account.orientation = .vertical
         account.alignment = .leading
         account.spacing = 12
@@ -146,7 +166,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         field.isBordered = false
         field.drawsBackground = false
         field.usesSingleLineMode = true
-        field.lineBreakMode = field === passwordField ? .byClipping : .byTruncatingMiddle
+        field.lineBreakMode = field is NSSecureTextField ? .byClipping : .byTruncatingMiddle
         field.delegate = self
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -177,7 +197,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         stack.spacing = 0
         for (index, row) in rows.enumerated() {
             if index > 0 {
-                let line = row === domainRow ? domainLine : NSBox()
+                let line = row === domainRow ? domainLine : (row === addressRow ? addressLine : NSBox())
                 line.boxType = .separator
                 stack.addArrangedSubview(line)
                 line.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -206,6 +226,44 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         window.setContentSize(NSSize(width: content.bounds.width, height: content.fittingSize.height))
     }
 
+    private var routeKey: String {
+        "tailcat." + hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func loadRoute() {
+        route.selectedSegment = defaults.bool(forKey: routeKey) ? 1 : 0
+        addressField.stringValue = ""
+        addressHost = nil
+        updateRoute()
+    }
+
+    private func updateRoute() {
+        let direct = route.selectedSegment == 0
+        // Keep a saved tunnel visible even if this build has no helper.
+        route.isHidden = tailcat.helper == nil && direct
+        addressLine.isHidden = direct
+        addressRow.isHidden = direct
+        addressField.placeholderString = defaults.object(forKey: routeKey) == nil ? "tc… address" : "Saved in Keychain"
+        window?.recalculateKeyViewLoop()
+    }
+
+    @objc private func routeChanged() {
+        addressField.stringValue = ""
+        updateRoute()
+        show(status: "")
+    }
+
+    @objc private func copyPublicKey() {
+        do {
+            let key = try tailcat.publicKey()
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(key, forType: .string)
+            show(status: "Mac public key copied. Allow this key on your Tailcat server.")
+        } catch {
+            show(status: error.localizedDescription)
+        }
+    }
+
     // File sharing is an opt-in for one PC. Don't carry it into a new
     // connection when a launcher or an edit changes the destination.
     private func loadClipboardMode() {
@@ -219,6 +277,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         hostField.stringValue = defaults.string(forKey: "host") ?? ""
         usernameField.stringValue = defaults.string(forKey: "username") ?? ""
         domainField.stringValue = defaults.string(forKey: "domain") ?? ""
+        loadRoute()
         updateOptions()
         loadClipboardMode()
         audioSwitch.state = defaults.object(forKey: "audio") as? Bool ?? true ? .on : .off
@@ -264,6 +323,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         hostField.stringValue = target.host
         usernameField.stringValue = target.username
         domainField.stringValue = target.domain
+        loadRoute()
         updateOptions()
         loadClipboardMode()
         loadSavedPassword()
@@ -283,13 +343,27 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
 
     func controlTextDidChange(_ notification: Notification) {
         let field = notification.object as? NSTextField
-        if field === hostField { loadClipboardMode() }
+        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if field === addressField {
+            addressHost = host.isEmpty ? nil : host
+        }
+        if field === hostField {
+            loadClipboardMode()
+            if let addressHost, addressHost.lowercased() != host.lowercased() {
+                addressField.stringValue = ""
+                self.addressHost = nil
+            }
+            // Never silently switch from a tunnel to a direct connection while typing.
+            if defaults.bool(forKey: routeKey) { route.selectedSegment = 1 }
+            updateRoute()
+            sizeToFit()
+        }
         if field === hostField || field === usernameField || field === domainField {
             retryPasswordLookup = nil
             passwordField.stringValue = ""
         }
         if field === passwordField { retryPasswordLookup = nil }
-        if field !== passwordField, connectButton.isEnabled, pendingLauncher != nil {
+        if field !== passwordField, field !== addressField, connectButton.isEnabled, pendingLauncher != nil {
             launchers = []
             show(status: "")
         }
@@ -298,6 +372,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     func controlTextDidEndEditing(_ notification: Notification) {
         let field = notification.object as? NSTextField
         if field === hostField || field === usernameField || field === domainField {
+            if field === hostField, !addressField.stringValue.isEmpty {
+                addressHost = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             loadSavedPassword()
         }
     }
@@ -305,6 +382,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     func fill(host: String, username: String, password: String) {
         retryPasswordLookup = nil
         hostField.stringValue = host
+        loadRoute()
         loadClipboardMode()
         usernameField.stringValue = username
         passwordField.stringValue = password
@@ -326,6 +404,23 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         guard !settings.host.isEmpty, !settings.username.isEmpty else {
             show(status: "Enter a PC name or address and your Windows user name.")
             return
+        }
+        if settings.host.hasPrefix("tc"), !settings.host.contains("."), settings.host.count >= 54 {
+            show(status: "Enter the Windows name in PC and paste the secret address in the Tailcat field.")
+            return
+        }
+        if route.selectedSegment == 1 {
+            do {
+                settings.tunnel = try tailcat.tunnel(host: settings.host, address: trimmed(addressField))
+            } catch {
+                show(status: error.localizedDescription)
+                return
+            }
+            defaults.set(true, forKey: routeKey)
+            addressField.stringValue = ""
+            updateRoute()
+        } else if defaults.bool(forKey: routeKey) {
+            defaults.set(false, forKey: routeKey)
         }
         let account = Keychain.account(host: settings.host, username: settings.username, domain: settings.domain)
         let saving = savePasswordBox.state == .on
@@ -367,6 +462,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         statusRow.isHidden = status.isEmpty && !busy
         let controls: [NSControl] = [
             hostField, usernameField, domainField, passwordField, savePasswordBox, clipboardMenu,
+            route, addressField, copyKey,
             commandSwitch, audioSwitch, videoSwitch, optionsButton, connectButton,
         ]
         for control in controls { control.isEnabled = !busy }

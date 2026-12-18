@@ -54,6 +54,9 @@ typedef struct {
     uint32_t server_trust;
     /* With KAFES_TRUST_FINGERPRINT: the certificate's SHA-256 as 64 hex digits. May be NULL otherwise. */
     const char *server_certificate_sha256;
+    /* Both NULL for direct RDP. The bundled helper and its private stdin payload otherwise. */
+    const char *tailcat_helper;
+    const char *tailcat_input;
 } KafesConfig;
 
 /*

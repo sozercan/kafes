@@ -183,11 +183,8 @@ final class ConnectWindowTests: XCTestCase {
             let controller = ConnectWindowController(defaults: defaults, keychain: keychain)
             defer { controller.close() }
             if edited {
-                func passwordField(in view: NSView) -> NSSecureTextField? {
-                    if let field = view as? NSSecureTextField { return field }
-                    return view.subviews.compactMap { passwordField(in: $0) }.first
-                }
-                let field = try XCTUnwrap(passwordField(in: XCTUnwrap(controller.window?.contentView)))
+                let controls = visibleControls(in: try XCTUnwrap(controller.window?.contentView))
+                let field = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Password" && $0 is NSSecureTextField })
                 controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
             }
             var attempt: ConnectionSettings?
@@ -412,11 +409,102 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertGreaterThan(content.bounds.height, compact.height)
     }
 
+    func testTailcatPairingAndLauncherKeepTheWindowsHost() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let helper = root.appendingPathComponent("build/Kafes.app/Contents/Helpers/KafesTailcat")
+        if !FileManager.default.isExecutableFile(atPath: helper.path), ProcessInfo.processInfo.environment["CI"] == nil {
+            throw XCTSkip("Build with KAFES_TAILCAT=1 to exercise TailcatKit.")
+        }
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "savePassword")
+        var secrets: [String: String] = [:]
+        let tailcat = Tailcat(helper: helper, read: { secrets[$0] }, save: { secrets[$0] = $1 })
+        let keychain = Keychain.Operations(remove: { _ in errSecItemNotFound })
+        let controller = ConnectWindowController(defaults: defaults, keychain: keychain, tailcat: tailcat)
+        defer { controller.close() }
+        let content = try XCTUnwrap(controller.window?.contentView)
+        let route = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSSegmentedControl }.first)
+        let host = "PC.example:3390"
+        controller.fill(host: host, username: "me", password: "typed")
+        XCTAssertEqual(route.selectedSegment, 0)
+        let compact = content.bounds.size
+        route.selectedSegment = 1
+        route.sendAction(route.action, to: route.target)
+        XCTAssertGreaterThan(content.bounds.height, compact.height)
+        let controls = visibleControls(in: content)
+        let address = try XCTUnwrap(controls.compactMap { $0 as? NSSecureTextField }.first {
+            $0.accessibilityLabel() == "Tailcat"
+        })
+        XCTAssertTrue(controls.contains { ($0 as? NSButton)?.title == "Copy Mac key" })
+        let key = try tailcat.publicKey()
+        XCTAssertTrue(key.hasPrefix("nodekey:"))
+        var attempts: [ConnectionSettings] = []
+        controller.onConnect = { attempts.append($0) }
+        address.stringValue = "tcgarbage"
+        controller.connectClicked()
+        XCTAssertTrue(attempts.isEmpty)
+        XCTAssertEqual(secrets.count, 1)
+        // TailcatKit's public README example. Parsing it does no network I/O.
+        let sample = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
+        address.stringValue = sample
+        controller.connectClicked()
+        XCTAssertEqual(address.stringValue, "")
+        let first = try XCTUnwrap(attempts.first)
+        XCTAssertEqual(first.host, host)
+        XCTAssertEqual(first.password, "typed")
+        XCTAssertFalse(first.insecure)
+        let input = try XCTUnwrap(first.tunnel?.input)
+        XCTAssertTrue(input.hasPrefix(sample + "\n"))
+        XCTAssertTrue(input.contains(key))
+        XCTAssertEqual(secrets.count, 2)
+        let prefs = try XCTUnwrap(defaults.persistentDomain(forName: suite))
+        for value in secrets.values { XCTAssertFalse(prefs.description.contains(value)) }
+        XCTAssertFalse(prefs.description.contains("private_key"))
+        XCTAssertThrowsError(try tailcat.tunnel(host: "PC.example:3391", address: ""))
+        controller.fill(host: "other", username: "me", password: "")
+        XCTAssertEqual(route.selectedSegment, 0)
+        let target = ProgramLaunchers.Target(host: host.lowercased(), username: "me", domain: "", program: "one.exe")
+        controller.prepareLaunchers([target])
+        XCTAssertEqual(route.selectedSegment, 1)
+        controller.connectClicked()
+        XCTAssertEqual(attempts.count, 2)
+        let second = try XCTUnwrap(attempts.last)
+        XCTAssertTrue(second.tunnel?.input == input)
+        XCTAssertEqual(controller.takeLaunchers(for: second), [target])
+        XCTAssertEqual(try tailcat.publicKey(), key)
+    }
+
+    func testSavedTailcatNeverFallsBackToDirect() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("pc", forKey: "host")
+        defaults.set("me", forKey: "username")
+        defaults.set(false, forKey: "savePassword")
+        defaults.set(true, forKey: "tailcat.pc")
+        for helper: URL? in [nil, URL(fileURLWithPath: "/missing-helper")] {
+            let tailcat = Tailcat(helper: helper, read: { _ in throw SessionError(message: "Locked") },
+                                  save: { _, _ in XCTFail("Never replace a locked identity") })
+            XCTAssertThrowsError(try tailcat.publicKey())
+            let controller = ConnectWindowController(defaults: defaults, tailcat: tailcat)
+            defer { controller.close() }
+            controller.onConnect = { _ in XCTFail("Unexpected direct connection") }
+            controller.connectClicked()
+            XCTAssertTrue(defaults.bool(forKey: "tailcat.pc"))
+        }
+    }
+
     /// Every control stays inside the window, even with a long error message.
     func testControlsFitInsideTheWindow() throws {
         let suite = "KafesTest-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("windows.example", forKey: "host")
+        defaults.set(true, forKey: "tailcat.windows.example")
         let controller = ConnectWindowController(defaults: defaults)
         let window = try XCTUnwrap(controller.window)
         let content = try XCTUnwrap(window.contentView)

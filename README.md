@@ -30,6 +30,8 @@ a borderless Mac window that moves, resizes, minimizes and closes like any other
 - **Mac shortcuts carry over.** ⌘C, ⌘V, ⌘S and the rest arrive in Windows as Ctrl.
 - **Clipboard controls.** Share text, opt into images and files, or turn sharing off.
 - **Windows audio.** Play remote sound through your Mac. Microphone input stays off.
+- **Optional [Tailcat](#connect-through-tailcat).** Reach a PC without opening its
+  Remote Desktop port to the internet.
 - **VideoToolbox.** Decode H.264 on supported Macs when Windows offers it.
 - **Network Level Authentication.** Kafes sends your credentials to the Windows host
   over an encrypted connection instead of typing them into a remote login screen.
@@ -41,6 +43,8 @@ a borderless Mac window that moves, resizes, minimizes and closes like any other
 - **Windows:** a PC or VM with Windows 10 or 11 **Pro, Enterprise or Education**. Windows
   Home cannot accept Remote Desktop connections.
 - **To build:** Xcode with Swift 5.10 or later, and Rust through [`rustup`](https://rustup.rs).
+- **For Tailcat** you also need macOS 14 or later, Swift 6 and Go 1.27.4 or later
+  to build the bundled helper.
 
 ## Install
 
@@ -55,6 +59,10 @@ open build/Kafes.app
 
 `rustup` installs the pinned Rust toolchain on the first build. Move `build/Kafes.app` to
 `/Applications` if you like.
+
+The build includes Tailcat automatically when the tools above are available.
+Use `KAFES_TAILCAT=1 scripts/build.sh` to require it or `KAFES_TAILCAT=0 scripts/build.sh`
+to build with direct connections only.
 
 ## Set up Windows
 
@@ -97,6 +105,35 @@ sending your password**, shows both fingerprints and asks whether to trust the n
 Reinstalling Windows changes the certificate; so would someone intercepting the
 connection. A certificate issued for the PC's name by an authority your Mac trusts is
 always accepted.
+
+### Connect through Tailcat
+
+Set up RemoteApp as above. You can keep inbound RDP closed to the internet.
+Kafes leaves existing firewall rules unchanged.
+
+1. In Kafes, choose **Tailcat** and click **Copy Mac key**. This copies the
+   Mac's public `nodekey:…` value.
+2. On Windows, allow that key on the [Tailcat 0.6.0 server](https://github.com/tailscale/tailcat/tree/v0.6.0).
+   For an existing server, keep its saved key and add the Mac to its allowlist.
+   For a new server, replace `nodekey:…` below with the copied value and run
+   these commands in PowerShell. Arrange for the second command to run at
+   startup under the same account so the server is available before sign-in.
+
+   ```powershell
+   tailcat genkey --key=kafes
+   tailcat serve --key=kafes --allow=nodekey:… 3389
+   ```
+
+3. In **PC**, enter the usual Windows name or IP address, including the port if
+   it differs from 3389. Kafes uses this name for certificate checks and Windows
+   sign-in. Paste the server's secret `tc…` address into **Tailcat**, enter your
+   Windows credentials, and click **Connect**.
+
+Kafes saves the Mac's private identity and each PC's Tailcat address in Keychain,
+independently of **Save password in Keychain**. Leave **Tailcat** empty to reuse
+a saved address or paste a new one to replace it. Launchers and reconnects use
+the selected route. If the tunnel fails, Kafes stops. Choose **Direct** explicitly
+to connect over ordinary RDP.
 
 ## Start menu
 

@@ -6,6 +6,7 @@ mod ffi;
 mod input;
 pub mod keymap;
 pub mod session;
+pub mod tailcat;
 pub mod trust;
 mod video;
 pub mod windows;

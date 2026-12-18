@@ -42,6 +42,8 @@ const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 pub struct Settings {
     /// `host` or `host:port`.
     pub host: String,
+    /// Optional tunnel to that same host. TLS and NLA still use its name.
+    pub tailcat: Option<crate::tailcat::Tunnel>,
     pub username: String,
     pub password: String,
     pub domain: Option<String>,
@@ -236,9 +238,13 @@ impl Session {
         // A single graphics event can contain a full Retina frame. IronRDP
         // backpressures incremental updates, so keep only a few in flight.
         let (output_sender, output_receiver) = output_channel(4);
-        let client = RdpClient::new(config, output_sender)
+        let port = config.destination().port();
+        let mut client = RdpClient::new(config, output_sender)
             .with_auto_reconnect(MAX_RECONNECT_ATTEMPTS)
             .with_desktop_updates();
+        if let Some(tunnel) = settings.tailcat {
+            client = client.with_direct_stream_factory(move || tunnel.clone().open(port));
+        }
         let input = client.input_sender();
 
         let (client, clipboard) = match crate::clipboard::open(settings.clipboard, input.clone()) {
@@ -1096,6 +1102,7 @@ mod tests {
     fn connection_options_select_playback_layout_and_clipboard_channels() {
         let mut settings = Settings {
             host: "example.test".into(),
+            tailcat: None,
             username: "user".into(),
             password: String::new(),
             domain: None,

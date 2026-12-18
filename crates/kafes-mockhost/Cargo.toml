@@ -26,3 +26,4 @@ tokio-rustls = { version = "0.26", default-features = false }
 
 [dev-dependencies]
 kafes-core = { path = "../kafes-core" }
+serde_json = "1"

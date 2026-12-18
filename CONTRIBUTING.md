@@ -21,6 +21,10 @@ open build/Kafes.app
 
 The build is signed ad hoc, so macOS may ask again for Keychain access after each rebuild.
 
+For [Tailcat](README.md#connect-through-tailcat), use macOS 14 or later, Swift 6
+and Go 1.27.4 or later. `KAFES_TAILCAT=1 scripts/build.sh` builds the arm64 helper
+from [TailcatKit 0.8.0](https://github.com/tailscale/tailcat/tree/v0.8.0/swift).
+
 ## Try it without Windows
 
 ```sh
@@ -42,6 +46,11 @@ cargo test --locked -p ironrdp-egfx --lib            # patched graphics composit
 cargo build --release --locked -p kafes-mockhost
 scripts/build.sh && swift test --package-path app   # the app against the mock host
 ```
+
+After building with Tailcat, run `scripts/test-tailcat.sh`. It starts a Tailcat
+0.6.0 server with a local relay and temporary keys, interrupts a mock session,
+and checks that the same window returns and accepts input. The PC name is
+deliberately unresolvable so a direct connection cannot pass the test.
 
 The app tests open real windows briefly. To measure an overlapping scroll in
 a padded RemoteApp surface and pixel conversion at three resolutions, run
@@ -69,14 +78,17 @@ last scroll separately. Enabling Reduce Motion on the Mac bypasses interpolation
 app/                    Swift/AppKit app: windows, input, connection window
 crates/kafes-core/      Rust session core on IronRDP, behind a small C interface (include/kafes.h)
 crates/kafes-mockhost/  A fake Windows host for development and tests
+tailcat/                Optional Swift helper that bridges one TailcatKit connection
 windows/                One-time setup for the Windows side
 docs/                   Design and the research behind it
 ```
 
-The part that parses data from the network is written in Rust on
-[the Kafes fork of IronRDP](https://github.com/sozercan/IronRDP/tree/kafes/remoteapp-scroll).
+Kafes parses RDP in Rust using
+[the Kafes fork of IronRDP](https://github.com/sozercan/IronRDP/tree/kafes/tailcat-stream).
 The fork copies adjacent pixels in runs when scaling RemoteApp windows and
-moves overlapping scroll rectangles in place. To update it, test the fork
+moves overlapping scroll rectangles in place. It also accepts a fresh stream
+for each connection and retry. In Tailcat mode the core opens a private socket
+pair to the helper, keeping the PC name for TLS and CredSSP. To update the fork, test it
 first, then pin every IronRDP dependency in `Cargo.toml` to the same full
 commit SHA and refresh `Cargo.lock`.
 The Mac side is plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this

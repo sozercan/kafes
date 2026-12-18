@@ -63,6 +63,8 @@ pub struct KafesConfig {
     insecure: bool,
     server_trust: u32,
     server_certificate_sha256: *const c_char,
+    tailcat_helper: *const c_char,
+    tailcat_input: *const c_char,
 }
 
 const TRUST_FIRST_USE: u32 = 0;
@@ -519,6 +521,14 @@ pub unsafe extern "C" fn kafes_session_new(
     let settings = unsafe {
         Settings {
             host: text(config.host),
+            tailcat: if config.tailcat_helper.is_null() && config.tailcat_input.is_null() {
+                None
+            } else {
+                Some(crate::tailcat::Tunnel {
+                    helper: text(config.tailcat_helper).into(),
+                    input: text(config.tailcat_input),
+                })
+            },
             username: text(config.username),
             password: text(config.password),
             domain: Some(text(config.domain)).filter(|domain| !domain.is_empty()),
