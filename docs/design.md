@@ -39,8 +39,8 @@ People on Apple Silicon Macs who need a few Windows apps every day (Office, line
 - **Start menu:** a Start menu drawn by Kafes, in the menu bar and the Dock, listing installed apps with their icons.
 - **Per app:** its own Dock icon and menu, and a `.app` launcher in `~/Applications/Kafes/<host>/`.
 - **Clipboard:** text and images.
-- **Audio out.**
-- **Your Mac's home folder** available as a drive inside Windows.
+- **Audio playback** and optional microphone input.
+- **Device sharing** for the default camera, one selected folder and the default printer.
 - **Displays:** multiple monitors with Retina, and full-screen and Spaces support.
 - **Shortcuts:** ⌘ mapped to Ctrl, layout-aware.
 - **Recovery:** a "show full desktop" switch for when seamless mode breaks, and a diagnostics bundle plus a `diagnose.ps1` script for the Windows side.
@@ -55,10 +55,22 @@ People on Apple Silicon Macs who need a few Windows apps every day (Office, line
 
 ## Current implementation
 
-The session uses IronRDP for RemoteApp, playback-only audio and the native Mac clipboard.
+The session uses IronRDP for RemoteApp, audio and the native Mac clipboard.
 Text-only mode restricts offers and requests to Unicode text. File and image sharing
 requires opting in for the selected host. Keyboard layout changes use RAIL when
 negotiated. The text input channel supplies the location for Mac composition.
+
+Playback targets a 60 ms buffer. After an underrun the player can discard stale
+audio when a burst arrives. Device buffering and network delay add to that target.
+Microphone setup runs on a worker so a slow device open leaves the session
+responsive. Windows chooses the packet size. At most four microphone packets wait
+for the session, and packets expire after 60 ms in that queue.
+
+The optional camera answers Windows sample requests with 720p H.264 at up to
+30 fps. AVFoundation discards late frames. VideoToolbox encodes only when a
+request and a queue slot are available. A failed send forces a keyframe on the
+next attempt. The folder and printer use the native RDPDR backend. Kafes never
+shares the home folder automatically.
 
 VideoToolbox supplies YUV planes to the IronRDP graphics compositor. Kafes converts
 changed regions to premultiplied BGRA in place. Each AppKit process draws its own

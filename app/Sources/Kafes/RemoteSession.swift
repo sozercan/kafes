@@ -1,3 +1,4 @@
+import AVFoundation
 import CKafes
 import Foundation
 import os
@@ -35,6 +36,13 @@ enum ClipboardMode: UInt32, CaseIterable {
     }
 }
 
+struct DeviceSharing: Equatable {
+    var microphone = false
+    var camera = false
+    var folder: URL?
+    var printer = false
+}
+
 struct ConnectionSettings {
     var host: String
     var username: String
@@ -48,6 +56,18 @@ struct ConnectionSettings {
     var clipboard: ClipboardMode = .text
     var audio = true
     var video = true
+    var sharing = DeviceSharing()
+
+    /// A retry may reuse the settings after an app permission has changed.
+    func allowedSharing(
+        status: (AVMediaType) -> AVAuthorizationStatus = AVCaptureDevice.authorizationStatus
+    ) -> DeviceSharing {
+        guard !insecure else { return DeviceSharing() }
+        var allowed = sharing
+        if allowed.microphone, status(.audio) != .authorized { allowed.microphone = false }
+        if allowed.camera, status(.video) != .authorized { allowed.camera = false }
+        return allowed
+    }
 }
 
 struct RemoteWindowInfo: Codable {
@@ -327,6 +347,7 @@ final class RemoteSession: RemoteControl {
         var errorBuffer = [CChar](repeating: 0, count: 512)
         let errorCapacity = errorBuffer.count
         let size = geometry.pixelSize
+        let sharing = settings.allowedSharing()
         let created: OpaquePointer? = settings.host.withCString { host in
             settings.username.withCString { username in
                 settings.password.withCString { password in
@@ -345,12 +366,19 @@ final class RemoteSession: RemoteControl {
                                 clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
                                 audio: settings.audio && !settings.insecure,
                                 video: settings.video,
+                                microphone: sharing.microphone,
+                                camera: sharing.camera,
+                                shared_folder: nil,
+                                printer: sharing.printer,
                                 keyboard_layout: KeyboardLayout.currentWindowsID,
                                 insecure: settings.insecure,
                                 server_trust: settings.serverTrust.kind,
                                 server_certificate_sha256: sha256
                             )
-                            return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
+                            return (sharing.folder?.path ?? "").withCString { folder in
+                                config.shared_folder = folder
+                                return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
+                            }
                         }
                     }
                 }

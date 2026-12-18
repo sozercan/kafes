@@ -9,7 +9,7 @@ use ironrdp_rail::pdu::SystemCommand;
 
 use crate::keymap::CommandKey;
 use crate::session::{
-    ClipboardMode, Cursor, Launch, MoveSize, Session, SessionState, Settings, Sink,
+    ClipboardMode, Cursor, Launch, MoveSize, Session, SessionState, Settings, Sharing, Sink,
 };
 use crate::trust::ServerTrust;
 use crate::windows::{Icon, Rect, Window};
@@ -59,6 +59,10 @@ pub struct KafesConfig {
     clipboard_mode: u32,
     audio: bool,
     video: bool,
+    microphone: bool,
+    camera: bool,
+    shared_folder: *const c_char,
+    printer: bool,
     keyboard_layout: u32,
     insecure: bool,
     server_trust: u32,
@@ -538,6 +542,12 @@ pub unsafe extern "C" fn kafes_session_new(
             },
             audio: config.audio,
             video: config.video,
+            sharing: Sharing {
+                microphone: config.microphone,
+                camera: config.camera,
+                folder: Some(text(config.shared_folder)).filter(|path| !path.is_empty()),
+                printer: config.printer,
+            },
             keyboard_layout: config.keyboard_layout,
             insecure: config.insecure,
             server_trust,
