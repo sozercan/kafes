@@ -6,6 +6,8 @@
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>Kafes</string>
+    <key>CFBundleIconFile</key>
+    <string>Kafes.icns</string>
     <key>CFBundleIdentifier</key>
     <string>dev.kafes.Kafes</string>
     <key>CFBundleInfoDictionaryVersion</key>
