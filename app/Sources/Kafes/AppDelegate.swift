@@ -437,20 +437,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc private func runProgram(_ sender: Any?) {
         guard state == .connected, let session else { return }
         activateKafes()
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
-        field.placeholderString = "Program name or path"
-        let alert = NSAlert()
-        alert.messageText = "Run a Windows program"
-        alert.informativeText = #"A program name or path on the PC, such as calc.exe or C:\Program Files\App\app.exe."#
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Run")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn, state == .connected, self.session === session else { return }
-        let program = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !program.isEmpty {
-            launch(program)
-        }
+        guard let program = RunProgramDialog.prompt(host: host),
+              state == .connected, self.session === session else { return }
+        launch(program)
     }
 
     private func launch(_ program: String, arguments: String = "") {

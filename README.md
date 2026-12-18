@@ -110,7 +110,7 @@ File Explorer window, or **Run Program…** to enter a program name or path.
 These apps open in the same session.
 
 Choose **Customize Start Menu…** to add a Windows program by name or full path.
-Use the checkboxes to show or hide apps and the arrows to move them, then click
+Use the switches to show or hide apps and the arrows to move them, then click
 **Save**. Kafes remembers the list separately for each PC and Windows account.
 Hiding an app leaves its Dock and Spotlight launchers alone. **Restore Defaults**
 brings back the four built-in shortcuts and all saved launchers.

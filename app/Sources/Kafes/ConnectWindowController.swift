@@ -76,7 +76,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         heading.alignment = .leading
         heading.spacing = 3
         heading.setHuggingPriority(.required, for: .vertical)
-        let header = NSStackView(views: [Self.startIcon(), heading])
+        let header = NSStackView(views: [NSImageView(image: StartMenu.icon(size: 46)), heading])
         header.spacing = 14
 
         let credentials = group([
@@ -129,17 +129,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             actions.widthAnchor.constraint(equalTo: credentials.widthAnchor),
             connectButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 100),
         ])
-    }
-
-    private static func startIcon() -> NSImageView {
-        let icon = NSImage(size: NSSize(width: 46, height: 46), flipped: false) { rect in
-            let tile = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
-            NSGradient(starting: .systemTeal, ending: .systemBlue)?.draw(in: tile, angle: -70)
-            let symbol = NSImage(systemSymbolName: "square.grid.2x2.fill", accessibilityDescription: nil)
-            symbol?.withSymbolConfiguration(.init(paletteColors: [.white]))?.draw(in: rect.insetBy(dx: 10, dy: 10))
-            return true
-        }
-        return NSImageView(image: icon)
     }
 
     private func fieldRow(_ title: String, symbol: String, field: NSTextField, placeholder: String) -> NSStackView {

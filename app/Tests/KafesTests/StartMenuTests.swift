@@ -76,6 +76,32 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(selected, [.connect])
     }
 
+    func testStartGroupsAppsBeforeCommandsAndKeepsStatusVisible() throws {
+        _ = NSApplication.shared
+        let start = StartMenu()
+        let host = String(repeating: "long-pc-name.", count: 8)
+        start.update(.connected, host: host)
+        let header = try XCTUnwrap(start.menu.items.first)
+        XCTAssertFalse(header.isEnabled)
+        XCTAssertEqual(header.toolTip, "Connected to \(host)")
+        let view = try XCTUnwrap(header.view)
+        view.layoutSubtreeIfNeeded()
+        let row = try XCTUnwrap(view.subviews.first as? NSStackView)
+        let status = try XCTUnwrap(row.arrangedSubviews.last as? NSTextField)
+        XCTAssertEqual(status.stringValue, "Connected")
+        XCTAssertGreaterThanOrEqual(status.frame.width, status.intrinsicContentSize.width - 1)
+        XCTAssertTrue(view.bounds.contains(row.convert(status.frame, to: view)))
+
+        let menu = start.menu
+        XCTAssertLessThan(menu.indexOfItem(withTitle: "Paint"), menu.indexOfItem(withTitle: "All Apps…"))
+        let hidden = StartMenuShortcuts.builtIns.map { StartMenuShortcuts.Entry(program: $0.program, hidden: true) }
+        start.update(.connected, host: host, preferences: hidden)
+        XCTAssertEqual(menu.items.compactMap { $0.action == nil ? nil : $0.title }, [
+            "All Apps…", "Run Program…", "Customize Start Menu…", "Disconnect", "Quit Kafes",
+        ])
+        XCTAssertFalse(zip(menu.items, menu.items.dropFirst()).contains { $0.isSeparatorItem && $1.isSeparatorItem })
+    }
+
     func testCustomOrderAndVisibilitySurviveRestartForOnlyTheSameAccount() throws {
         _ = NSApplication.shared
         let suite = "KafesTest-\(UUID().uuidString)"
