@@ -24,7 +24,7 @@ struct ProgramLaunchers {
     private let defaults: UserDefaults
     private let root: URL
     private let executable: String?
-    private var pending: [String] = []
+    private var pending: [(program: String, save: Bool)] = []
     private var bundles: [String: DockAppBundle] = [:]
 
     init(
@@ -37,14 +37,16 @@ struct ProgramLaunchers {
         self.executable = executable
     }
 
-    mutating func requested(_ program: String) {
-        pending.append(program)
+    mutating func requested(_ program: String, arguments: String = "") {
+        // Windows echoes only the executable. Keep All Apps in the queue so
+        // its result cannot confirm a separate File Explorer request.
+        pending.append((program, arguments.isEmpty))
     }
 
     mutating func completed(_ program: String, ok: Bool, settings: ConnectionSettings) throws {
-        guard let index = pending.firstIndex(of: program) else { return }
-        let requested = pending.remove(at: index)
-        guard ok, !settings.insecure else { return }
+        guard let index = pending.firstIndex(where: { $0.program == program }) else { return }
+        let (requested, save) = pending.remove(at: index)
+        guard save, ok, !settings.insecure else { return }
         let target = Target(host: settings.host, username: settings.username, domain: settings.domain, program: requested)
         let bundle = try DockAppBundle.prepare(
             host: target.host,
@@ -70,6 +72,24 @@ struct ProgramLaunchers {
             last(program) == name && (name == id || name == program)
         }
         return matches.count == 1 ? matches.first?.value : nil
+    }
+
+    /// The Start menu reads the same local records as Spotlight. A bundle supplies
+    /// its icon only, never the program to execute.
+    static func savedPrograms(for session: ConnectionSettings, defaults: UserDefaults = .standard) -> [String: URL] {
+        guard !session.insecure else { return [:] }
+        var programs: [String: URL] = [:]
+        for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(keyPrefix) {
+            guard let data = value as? Data,
+                  let target = try? PropertyListDecoder().decode(Target.self, from: data),
+                  target.matches(session) else { continue }
+            let bundle = URL(fileURLWithPath: String(key.dropFirst(keyPrefix.count)))
+            guard FileManager.default.fileExists(atPath: bundle.appendingPathComponent("Contents/Info.plist").path) else {
+                continue
+            }
+            programs[target.program] = bundle
+        }
+        return programs
     }
 
     /// Kafes can open one Windows session at a time. Without an active session,
@@ -100,7 +120,9 @@ struct ProgramLaunchers {
         return try? PropertyListDecoder().decode(Target.self, from: data)
     }
 
+    private static let keyPrefix = "launcher."
+
     private static func key(for bundle: URL) -> String {
-        "launcher." + bundle.resolvingSymlinksInPath().path
+        keyPrefix + bundle.resolvingSymlinksInPath().path
     }
 }

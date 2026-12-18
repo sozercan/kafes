@@ -96,6 +96,17 @@ Reinstalling Windows changes the certificate; so would someone intercepting the
 connection. A certificate issued for the PC's name by an authority your Mac trusts is
 always accepted.
 
+## Start menu
+
+Click the four-pane **Windows Start** icon in the Mac menu bar, even when another
+app is in front. Choose **Connect to Windows…** to bring back the connection window.
+
+Once connected, start File Explorer, Calculator, Notepad or Paint directly. The
+menu also lists [saved launchers](#dock-icons-and-spotlight) for this PC and
+Windows account. Choose **All Apps…** to browse installed apps in a Windows
+File Explorer window, or **Run Program…** to enter a program name or path.
+These apps open in the same session.
+
 ## Keyboard shortcuts
 
 | Shortcut | What it does |

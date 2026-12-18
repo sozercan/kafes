@@ -393,15 +393,17 @@ final class RemoteSession: RemoteControl {
     }
 
     @discardableResult
-    func launch(program: String) -> Bool {
+    func launch(program: String, arguments: String = "") -> Bool {
         program.withCString { program in
-            var launch = KafesLaunch(
-                program: program,
-                arguments: nil,
-                working_directory: nil,
-                is_app_user_model_id: false
-            )
-            return kafes_session_launch(handle, &launch)
+            arguments.withCString { arguments in
+                var launch = KafesLaunch(
+                    program: program,
+                    arguments: arguments,
+                    working_directory: nil,
+                    is_app_user_model_id: false
+                )
+                return kafes_session_launch(handle, &launch)
+            }
         }
     }
 
