@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <path id="tile" d="M386 100H638C733 100 780 100 831 127C858 141 883 166 897 193C924 244 924 291 924 386V638C924 733 924 780 897 831C883 858 858 883 831 897C780 924 733 924 638 924H386C291 924 244 924 193 897C166 883 141 858 127 831C100 780 100 733 100 638V386C100 291 100 244 127 193C141 166 166 141 193 127C244 100 291 100 386 100Z"/>
+    <linearGradient id="blue" x1=".24" y1="0" x2=".7" y2="1">
+      <stop stop-color="#24b8ef"/>
+      <stop offset=".46" stop-color="#1275eb"/>
+      <stop offset="1" stop-color="#2535b9"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".88" cy=".04" r=".78">
+      <stop stop-color="#3de9e8"/>
+      <stop offset="1" stop-color="#00ccf5" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="white" stop-opacity=".65"/>
+      <stop offset=".45" stop-color="white" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#00127d" stop-opacity=".5"/>
+    </linearGradient>
+    <linearGradient id="porcelain" x1=".44" y1="0" x2=".58" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".58" stop-color="#f4faff"/>
+      <stop offset="1" stop-color="#d1e5ff"/>
+    </linearGradient>
+    <linearGradient id="mint" x1=".3" y1="0" x2=".55" y2="1">
+      <stop stop-color="#cefff1"/>
+      <stop offset=".5" stop-color="#68ffdf"/>
+      <stop offset="1" stop-color="#12e0d0"/>
+    </linearGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <filter id="tight" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+    <rect id="pane" width="222" height="222" rx="46"/>
+    <g id="window">
+      <use xlink:href="#pane" y="20" fill="#001777" opacity=".45" filter="url(#soft)"/>
+      <use xlink:href="#pane" y="10" fill="#001777" opacity=".42" filter="url(#tight)"/>
+      <use xlink:href="#pane" y="6" fill="#95befa"/>
+      <use xlink:href="#pane" fill="url(#porcelain)" stroke="#fff" stroke-width="3"/>
+    </g>
+  </defs>
+  <use xlink:href="#tile" y="18" opacity=".24" filter="url(#soft)"/>
+  <use xlink:href="#tile" fill="url(#blue)"/>
+  <use xlink:href="#tile" fill="url(#glow)"/>
+  <use xlink:href="#tile" fill="none" stroke="url(#rim)" stroke-width="5"/>
+  <use xlink:href="#window" x="256" y="272"/>
+  <use xlink:href="#window" x="256" y="546"/>
+  <use xlink:href="#window" x="530" y="546"/>
+  <g transform="translate(572 230) rotate(12 111 111)">
+    <use xlink:href="#pane" y="34" fill="#001777" opacity=".5" filter="url(#soft)"/>
+    <use xlink:href="#pane" y="8" fill="#00b5c0"/>
+    <use xlink:href="#pane" fill="url(#mint)" stroke="#bdfff5" stroke-width="4"/>
+    <path fill="white" opacity=".5" d="M0 57V46A46 46 0 0 1 46 0H176A46 46 0 0 1 222 46V57Z"/>
+    <g fill="#008fab">
+      <circle cx="32" cy="30" r="9"/>
+      <circle cx="60" cy="30" r="9"/>
+      <circle cx="88" cy="30" r="9"/>
+    </g>
+  </g>
+</svg>

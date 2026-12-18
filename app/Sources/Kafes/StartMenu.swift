@@ -17,12 +17,7 @@ final class StartMenu: NSObject {
 
     static func icon(size: CGFloat) -> NSImage {
         NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            let radius = (size * 0.26).rounded()
-            let inset = (size * 0.22).rounded()
-            let tile = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-            NSGradient(starting: .systemTeal, ending: .systemBlue)?.draw(in: tile, angle: -70)
-            let symbol = NSImage(systemSymbolName: "square.grid.2x2.fill", accessibilityDescription: nil)
-            symbol?.withSymbolConfiguration(.init(paletteColors: [.white]))?.draw(in: rect.insetBy(dx: inset, dy: inset))
+            NSImage(named: NSImage.applicationIconName)?.draw(in: rect)
             return true
         }
     }
