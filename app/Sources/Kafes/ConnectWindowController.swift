@@ -6,13 +6,12 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
 
     private static let formWidth: CGFloat = 364
     private static let margin: CGFloat = 24
-    private static let startHint = "Open apps from Start in the menu bar."
 
     private let hostField = NSTextField()
     private let usernameField = NSTextField()
     private let passwordField = NSSecureTextField()
     private let domainField = NSTextField()
-    private let hint = NSTextField(labelWithString: startHint)
+    private let launcherLabel = NSTextField(labelWithString: "")
     private let optionsButton = NSButton(title: "Options", target: nil, action: nil)
     private lazy var domainRow = fieldRow("Domain", symbol: "network", field: domainField, placeholder: "Optional")
     private let domainLine = NSBox()
@@ -67,14 +66,16 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
 
         let title = NSTextField(labelWithString: "Connect to Windows")
         title.font = .systemFont(ofSize: 20, weight: .semibold)
-        hint.font = .systemFont(ofSize: 12)
-        hint.textColor = .secondaryLabelColor
-        hint.lineBreakMode = .byTruncatingTail
-        hint.widthAnchor.constraint(equalToConstant: Self.formWidth - 60).isActive = true
-        let heading = NSStackView(views: [title, hint])
+        launcherLabel.isHidden = true
+        launcherLabel.font = .systemFont(ofSize: 12)
+        launcherLabel.textColor = .secondaryLabelColor
+        launcherLabel.lineBreakMode = .byTruncatingTail
+        launcherLabel.widthAnchor.constraint(equalToConstant: Self.formWidth - 60).isActive = true
+        let heading = NSStackView(views: [title, launcherLabel])
         heading.orientation = .vertical
         heading.alignment = .leading
         heading.spacing = 3
+        heading.setHuggingPriority(.required, for: .vertical)
         let header = NSStackView(views: [Self.startIcon(), heading])
         header.spacing = 14
 
@@ -366,14 +367,12 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     func show(status: String, busy: Bool = false) {
-        if launchers.isEmpty {
-            hint.stringValue = Self.startHint
-            hint.toolTip = nil
-        } else {
+        launcherLabel.isHidden = launchers.isEmpty
+        if !launchers.isEmpty {
             let names = launchers.map { StartMenuShortcuts.Entry(program: $0.program).name }
             let prefix = names.count == 1 ? "Open " : "Open \(names.count) apps · "
-            hint.stringValue = prefix + names.joined(separator: ", ")
-            hint.toolTip = launchers.map(\.program).joined(separator: "\n")
+            launcherLabel.stringValue = prefix + names.joined(separator: ", ")
+            launcherLabel.toolTip = launchers.map(\.program).joined(separator: "\n")
         }
         statusLabel.stringValue = status
         statusRow.isHidden = status.isEmpty && !busy
