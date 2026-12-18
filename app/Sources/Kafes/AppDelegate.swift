@@ -1,10 +1,14 @@
 import AppKit
 import CKafes
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let connectWindow = ConnectWindowController()
+    private let startMenu = StartMenu()
+    private var startMenuPreferences: [StartMenuShortcuts.Entry] = []
     private var session: RemoteSession?
-    private var connected = false
+    private var state = ConnectionState.disconnected {
+        didSet { startMenu.invalidate() }
+    }
     /// Kafes' own windows: those whose Windows app is unknown, or all of them when Dock
     /// apps are off.
     private var windows: WindowManager?
@@ -29,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let environment = ProcessInfo.processInfo.environment
         kafes_init_logging(environment["KAFES_LOG"] ?? "warn")
         NSApp.mainMenu = makeMainMenu()
+        startMenu.install(delegate: self)
+        startMenu.onSelect = { [weak self] command in self?.perform(command) }
         connectWindow.onConnect = { [weak self] settings in self?.connect(settings) }
         connectWindow.showWindow(nil)
 
@@ -60,11 +66,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         // The account stays fixed during the delay before an automatic retry.
-        let connecting = session != nil || pendingRetry != nil
+        let connecting = state != .disconnected
         let batch = ProgramLaunchers.batch(
             for: urls, session: connecting ? settings : nil, pending: connectWindow.pendingLauncher
         )
-        if connected {
+        if state == .connected {
             launch(batch.matching)
         } else if !batch.matching.isEmpty {
             connectWindow.prepareLaunchers(batch.matching, connecting: connecting)
@@ -106,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             let windows = WindowManager(control: session, geometry: geometry)
             self.windows = windows
             host = settings.host
+            startMenuPreferences = StartMenuShortcuts.load(for: settings)
+            state = .connecting
             if UserDefaults.standard.object(forKey: "dockIconPerApp") as? Bool ?? true {
                 if !settings.insecure {
                     launchers = ProgramLaunchers()
@@ -158,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func endSession() {
-        connected = false
+        state = .disconnected
         retryLaunchers = nil
         pendingRetry?.cancel()
         pendingRetry = nil
@@ -176,13 +184,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func handle(_ event: SessionEvent) {
         switch event {
         case .connected:
-            connected = true
+            state = .connected
             let additional = settings.map { connectWindow.takeAdditionalLaunchers(for: $0) } ?? []
             connectWindow.show(status: "")
             connectWindow.close()
             launch(additional)
         case let .reconnecting(detail):
-            connected = false
+            state = .reconnecting
             session?.releaseAll()
             NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", host, detail)
         case let .ended(detail):
@@ -279,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.connect(settings, afterSignOut: true)
         }
         pendingRetry = retry
+        state = .reconnecting
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: retry)
     }
 
@@ -289,6 +298,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     // MARK: Menus
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let programs = state == .connected ? settings.map { ProgramLaunchers.savedPrograms(for: $0) } : nil
+        startMenu.update(state, host: host, programs: programs ?? [:], preferences: startMenuPreferences)
+    }
+
+    private func perform(_ command: StartMenu.Command) {
+        switch command {
+        case .connect:
+            guard state == .disconnected else { return }
+            activateKafes()
+            connectWindow.showWindow(nil)
+        case let .launch(program, arguments):
+            guard state == .connected else { return }
+            launch(program, arguments: arguments)
+        case .runProgram:
+            runProgram(nil)
+        case .customize:
+            guard state == .connected, let session, let settings else { return }
+            activateKafes()
+            let shortcuts = StartMenuShortcuts(
+                saved: ProgramLaunchers.savedPrograms(for: settings), preferences: startMenuPreferences
+            )
+            let account = Keychain.account(host: host, username: settings.username, domain: settings.domain)
+            guard let updated = StartMenuEditor.edit(shortcuts, account: account) else { return }
+            updated.save(for: settings)
+            if self.session === session { startMenuPreferences = updated.preferences }
+        case .disconnect:
+            activateKafes()
+            disconnect(nil)
+        case .quit:
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func activateKafes() {
+        if #available(macOS 14, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
 
     private func makeMainMenu() -> NSMenu {
         func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
@@ -339,8 +390,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(runProgram(_:)), #selector(disconnect(_:)):
-            return session != nil
+        case #selector(runProgram(_:)):
+            return state == .connected
+        case #selector(disconnect(_:)):
+            return state != .disconnected
         case #selector(closeWindowOrQuit(_:)):
             // ⌘Q closes the Windows window in front, so the app can still ask to save.
             menuItem.title = windows?.keyWindow == nil ? "Quit Kafes" : "Close Window"
@@ -373,6 +426,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func runProgram(_ sender: Any?) {
+        guard state == .connected, let session else { return }
+        activateKafes()
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
         field.stringValue = connectWindow.program
         let alert = NSAlert()
@@ -382,7 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         alert.addButton(withTitle: "Run")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.runModal() == .alertFirstButtonReturn, state == .connected, self.session === session else { return }
         let program = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !program.isEmpty {
             launch(program)
@@ -394,14 +449,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         for target in targets { launch(target.program) }
     }
 
-    private func launch(_ program: String) {
-        guard session?.launch(program: program) == true else {
+    private func launch(_ program: String, arguments: String = "") {
+        guard session?.launch(program: program, arguments: arguments) == true else {
             let alert = NSAlert()
             alert.messageText = "Could not send the program request."
             alert.informativeText = "Check that the session is connected and try again."
             alert.runModal()
             return
         }
-        launchers?.requested(program)
+        launchers?.requested(program, arguments: arguments)
     }
 }

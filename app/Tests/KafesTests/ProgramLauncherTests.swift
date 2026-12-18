@@ -65,6 +65,39 @@ final class ProgramLauncherTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Kafes"])
     }
 
+    func testAllAppsCannotConfirmASeparateExplorerLauncher() throws {
+        launchers.requested("explorer.exe", arguments: "shell:AppsFolder")
+        launchers.requested("explorer.exe")
+        try launchers.completed("explorer.exe", ok: true, settings: settings)
+        XCTAssertNil(launchers.bundle(for: "explorer.exe"))
+        try launchers.completed("explorer.exe", ok: true, settings: settings)
+        XCTAssertNotNil(launchers.bundle(for: "explorer.exe"))
+    }
+
+    func testStartMenuListsOnlyExistingLaunchersForThisAccount() throws {
+        launchers.requested(settings.program)
+        try launchers.completed(settings.program, ok: true, settings: settings)
+        let bundle = try XCTUnwrap(launchers.bundle(for: settings.program))
+        func saved(_ session: ConnectionSettings) -> [String: URL] {
+            ProgramLaunchers.savedPrograms(for: session, defaults: preferences)
+        }
+        XCTAssertEqual(saved(settings)[settings.program]?.path, bundle.url.resolvingSymlinksInPath().path)
+        var other = settings
+        other.username = "different"
+        XCTAssertTrue(saved(other).isEmpty)
+        other = settings
+        other.host = "WorkPC"
+        XCTAssertTrue(saved(other).isEmpty)
+        other = settings
+        other.domain = ""
+        XCTAssertTrue(saved(other).isEmpty)
+        other = settings
+        other.insecure = true
+        XCTAssertTrue(saved(other).isEmpty)
+        try FileManager.default.removeItem(at: bundle.url)
+        XCTAssertTrue(saved(settings).isEmpty)
+    }
+
     func testAccountChangeCreatesAnotherLauncherAndRebuildRefreshesTheOriginal() throws {
         launchers.requested(settings.program)
         try launchers.completed(settings.program, ok: true, settings: settings)
