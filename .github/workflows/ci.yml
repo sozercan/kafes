@@ -57,3 +57,9 @@ jobs:
         run: |
           swift test --package-path broker
           scripts/build-entra-broker.sh
+          KAFES_ENTRA_BROKER=1 swift test --package-path app --scratch-path app/.build/broker
+          KAFES_ENTRA_BROKER=1 KAFES_TAILCAT=1 scripts/build.sh
+          otool -L build/Kafes.app/Contents/MacOS/Kafes | grep -F MSAL.framework
+          if otool -L build/Kafes.app/Contents/Helpers/KafesDock | grep -F MSAL.framework; then
+            exit 1
+          fi

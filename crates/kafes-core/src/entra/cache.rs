@@ -55,6 +55,13 @@ impl Cache {
         Self { slot, binding }
     }
 
+    // A browser credential must never skip the first broker sign-in, even
+    // when both modes use the same tenant, app registration and work account.
+    pub(super) fn for_broker(mut self) -> Self {
+        self.binding = self.binding.chain_update(b"\0broker");
+        self
+    }
+
     fn tag(&self, profile: &str) -> [u8; 32] {
         self.binding
             .clone()
@@ -113,6 +120,12 @@ mod tests {
             make("PC:3389", "A@example.com", &peer, CLIENT, "key").tag("subject")
         );
         assert_ne!(tag, saved.tag("reassigned"));
+        assert_ne!(
+            tag,
+            make("pc:3389", "a@example.com", &peer, CLIENT, "key")
+                .for_broker()
+                .tag("subject")
+        );
         for other in [
             make("pc:3390", "a@example.com", &peer, CLIENT, "key"),
             make("pc:3389", "b@example.com", &peer, CLIENT, "key"),

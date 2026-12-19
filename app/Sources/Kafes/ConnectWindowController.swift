@@ -133,6 +133,14 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             backing: .buffered,
             defer: false
         )
+        #if KAFES_ENTRA_BROKER
+        // MSAL requires a presenter whose view is attached to the sign-in window.
+        if let content = window.contentView {
+            let presenter = NSViewController()
+            presenter.view = content
+            window.contentViewController = presenter
+        }
+        #endif
         window.title = "Kafes"
         window.isReleasedWhenClosed = false
         super.init(window: window)
@@ -407,7 +415,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     }
 
     // Verify before starting RDP. Commit the candidate only after Windows connects.
-    func verifyProfile(_ id: String?, for settings: ConnectionSettings) throws -> EntraProfiles.Check {
+    func verifyProfile(
+        _ id: String?, for settings: ConnectionSettings, redirect: String = EntraRequest.configuredRedirect
+    ) throws -> EntraProfiles.Check {
         guard let id, !id.isEmpty, let setup = settings.entraSetup else {
             throw SessionError(message: "Missing Microsoft Entra account identity.")
         }
@@ -435,6 +445,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             }
             let old = try EntraEnrollment.verified(oldSetup, host: settings.host)
             guard old.tenant == identity.tenant, old.registration != client else { throw EntraProfiles.mismatch }
+            // A legacy profile doesn't record its callback. A broker build cannot
+            // authenticate the old client or safely guess its browser callback.
+            if EntraSignIn.usesBroker(redirect) {
+                throw SessionError(message: "Connect once with the current Kafes version using the original client ID and callback, then retry with Company Portal.")
+            }
             // Use the verified current PC. Only the registration comes from the prior enrollment.
             let proofSetup = try EntraEnrollment.setup(
                 host: settings.host, supplied: nil, saved: setup,

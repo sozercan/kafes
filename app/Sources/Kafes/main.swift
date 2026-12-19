@@ -1,7 +1,7 @@
 import AppKit
 
 let application = NSApplication.shared
-// The same executable runs Kafes itself and, from a generated bundle, each Dock app.
+// Generated Dock bundles enter through the same code path as Kafes.
 let delegate: NSApplicationDelegate =
     Bundle.main.object(forInfoDictionaryKey: DockAppBundle.markerKey) as? Bool == true
         ? DockAppDelegate()

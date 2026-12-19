@@ -38,47 +38,62 @@ type to draw squares, and click the red box to close it. Graphics mode uses a tr
 border, small dirty rectangles and a graphics reset on resize. Mock sessions disable
 clipboard sharing, audio playback, device sharing and persistent launchers.
 
+## Build with the Company Portal broker
+
+The regular build keeps both browser callbacks and runs without MSAL. To use
+[MSAL with Company Portal](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin#applications-that-use-msal)
+on macOS 14 or later, use a managed Mac with Enterprise SSO enabled for the
+work account and the system browser.
+
+1. Use a dedicated Kafes public client approved for the
+   [Remote Desktop resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2).
+   The registered [callback must match the Kafes bundle](https://learn.microsoft.com/en-us/entra/msal/objc/redirect-uris-ios).
+   In the build's [Info.plist](app/Info.plist), `KafesEntraClientID` must
+   identify that registration and `KafesEntraRedirectURI` must be exactly
+   `msauth.dev.kafes.Kafes://auth`. The build script leaves both settings
+   unchanged.
+2. Export `KAFES_SIGN_IDENTITY` with the signing certificate name or hash
+   and `KAFES_PROVISIONING_PROFILE` with the path to a macOS profile covering
+   `dev.kafes.Kafes` and the team's `com.microsoft.identity.universalstorage`
+   Keychain group.
+3. Run `KAFES_TAILCAT=1 scripts/build.sh`. The Kafes callback selects the
+   broker build automatically. Generated Dock apps use a separate executable
+   without MSAL or its Keychain entitlement.
+
+Kafes tries an existing RDP renewal credential first. Browser and broker
+credentials have separate bindings. When a new grant is needed, MSAL checks
+the account and verifies a fresh [HTTP proof](https://github.com/AzureAD/microsoft-authentication-library-for-objc/blob/2.19.2/docs/access_token-pop.md).
+IronRDP must sign the Windows and Entra challenges with its own key. Kafes
+opens a system authorization session with `prompt=none` and PKCE for this
+second grant. The [system session](https://developer.apple.com/documentation/authenticationservices/authenticating-a-user-through-a-web-service)
+receives the callback directly using its `callbackURLScheme` parameter.
+The broker and RDP identities must match before Kafes connects.
+If browser SSO cannot complete that request, Kafes stops. No tokens or
+cookies are copied between the two flows.
+
 ## Check Company Portal sign-in separately
 
-On macOS 14 or later, the optional [broker prototype](broker/) exercises
-[MSAL](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin#applications-that-use-msal)
-without changing the app's browser sign-in, saved PCs or redirect settings.
+The [standalone check](broker/) shares the broker implementation with Kafes.
+For offline checks, leave the signing settings unset. The first command also
+tests the app with MSAL linked, without activating it for browser callbacks.
 
 ```sh
+KAFES_ENTRA_BROKER=1 swift test --package-path app --scratch-path app/.build/broker
 swift test --package-path broker
 scripts/build-entra-broker.sh
 build/broker/KafesBroker.app/Contents/MacOS/KafesBroker --check
 ```
 
-The last command checks local configuration without contacting Microsoft.
-It exits nonzero for the default ad hoc build. A live check needs all of the following.
+The last command checks the local configuration without contacting Microsoft.
+It exits nonzero for the default ad hoc build. For a live check, use the
+registration and signing settings above and rebuild the check. Quit Kafes
+before launching `build/broker/KafesBroker.app`. Both use the same bundle ID.
 
-- A Kafes-owned public client with permission for the
-  [Remote Desktop resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2).
-  The prototype reads the explicit `KafesEntraClientID` and `KafesEntraRedirectURI`
-  from [the app's configuration](app/Info.plist). The registered callback must
-  [match the Kafes bundle](https://learn.microsoft.com/en-us/entra/msal/objc/redirect-uris-ios).
-  The current browser callbacks cannot be used for the native broker.
-- The managed Mac's Company Portal SSO extension and an eligible work account.
-- A signing certificate and a macOS provisioning profile covering the Kafes
-  application identifier and the team's `com.microsoft.identity.universalstorage`
-  Keychain group. Set `KAFES_SIGN_IDENTITY` to the certificate name or hash and
-  `KAFES_PROVISIONING_PROFILE` to the profile path, then rebuild the prototype.
-
-Quit Kafes before launching `build/broker/KafesBroker.app`. Both builds use the
-same bundle identifier. Enter the tenant UUID, Windows computer name and work
-email, then choose **Sign In**. Check which authentication method Microsoft
-offers. Quit and reopen the prototype, enter the same values and choose
-**Check Silent Renewal** to force a fresh request without an interactive fallback.
-MSAL manages its own account cache. The prototype does not write a Kafes RDP
-renewal credential.
-
-A pass confirms the account, tenant, resource scope, expiry and signature of
-[MSAL's HTTP proof](https://github.com/AzureAD/microsoft-authentication-library-for-objc/blob/2.19.2/docs/access_token-pop.md)
-using a fresh in-memory key. It does not establish which factor was used, whether
-the server accepts the key, or whether a RemoteApp will launch. IronRDP must
-sign a separate assertion using the Windows and Entra challenges. The prototype
-does not extract credentials from the HTTP proof or send it to Windows.
+Enter the tenant UUID, Windows computer name and work email. Choose **Sign In**
+and check which authentication methods Microsoft offers. Quit and reopen the
+check, enter the same values and choose **Check Silent Renewal**. This requests
+a fresh proof without interactive fallback. The check uses MSAL's account cache
+and never writes a Kafes RDP credential or connects to Windows.
 
 ## Tests
 
@@ -213,6 +228,10 @@ new processes to verify that the item survives a restart, rotates and is removed
   connection opens Microsoft sign-in. Also test a fresh connection after
   Windows renews its certificate. Local tests use generated certificates and
   synthetic sign-in responses.
+- With a signed broker build, confirm the offered sign-in methods in Company
+  Portal, authorize the same account through browser SSO and launch a RemoteApp.
+  Repeat after restarting Kafes. Check that cancellation, unavailable browser
+  SSO and a different browser account all stop the connection.
 - Reconnecting after sleep.
 - Dock apps with real Windows apps: how Windows names apps, their icons, and focus moving
   between Dock apps.

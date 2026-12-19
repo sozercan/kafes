@@ -28,6 +28,16 @@ struct DockAppBundle {
     let bundleID: String
     let name: String
 
+    // Broker builds carry a self-contained executable for the generated
+    // bundles. Hard-linking their main executable would strand its MSAL dependency.
+    static var proxyExecutable: String? {
+        #if KAFES_ENTRA_BROKER
+        return Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/KafesDock").path
+        #else
+        return Bundle.main.executablePath
+        #endif
+    }
+
     /// Where the bundles live.
     static func defaultRoot() throws -> URL {
         try FileManager.default.url(
@@ -37,14 +47,14 @@ struct DockAppBundle {
     }
 
     /// Finds or makes the bundle for `appID` on `host`, and points it at `executable`, the
-    /// running Kafes executable unless a test says otherwise.
+    /// self-contained Dock executable unless a test says otherwise.
     static func prepare(
         host: String,
         appID: String,
         name: String,
         launcher: Bool = false,
         root: URL? = nil,
-        executable: String? = Bundle.main.executablePath
+        executable: String? = DockAppBundle.proxyExecutable
     ) throws -> DockAppBundle {
         let digest = SHA256.hash(data: Data("\(host.lowercased())\n\(appID.lowercased())".utf8))
         let id = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
@@ -125,7 +135,7 @@ struct DockAppBundle {
             try plist.write(to: plistURL, options: .atomic)
         }
 
-        // A hard link to the running executable: no copy, and it is the same signed code.
+        // A hard link to the Dock executable: no copy, and it is the same signed code.
         // Relinked when Kafes is rebuilt or moved, so the two sides always match.
         guard let source, let sourceID = Self.fileID(source) else { return }
         let target = macOS.appendingPathComponent("Kafes").path

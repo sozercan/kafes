@@ -158,13 +158,32 @@ window without registering the scheme with macOS. Creating a registration alone
 doesn't grant RDP access. Check with your tenant administrator before setup.
 Never use another application's client ID or supply a client secret.
 
-Kafes opens Microsoft sign-in in a temporary WebKit window. It doesn't use your
-default browser's cookies. If your organization limits Enterprise SSO to specific
+With either browser callback, Kafes opens Microsoft sign-in in a temporary
+WebKit window. It doesn't use your default browser's cookies. If your
+organization limits Enterprise SSO to specific
 apps, ask your administrator to include `dev.kafes.Kafes` in the plug-in's
 [`AppAllowList`](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin#enable-sso-for-specific-apps).
 Your tenant controls which sign-in methods are available. Company Portal can
 provide SSO, but the embedded window can't offer Microsoft's platform passkeys
 directly. [Apple requires an associated domain for that](https://developer.apple.com/documentation/authenticationservices/supporting-passkeys).
+
+#### Optional Company Portal broker
+
+On macOS 14 or later, a [signed broker build](CONTRIBUTING.md#build-with-the-company-portal-broker)
+can use MSAL to sign in through Company Portal. This requires a dedicated
+Kafes registration with the callback `msauth.dev.kafes.Kafes://auth`. Neither
+browser callback enables the broker. Microsoft and your organization decide
+whether to offer a passkey.
+
+After Company Portal sign-in, macOS may open a system browser window to
+authorize the Windows connection. This step requires browser SSO for the same
+account. If Microsoft requires another sign-in or returns a different account,
+Kafes stops. A successful broker check alone doesn't establish RDP access.
+
+If an older Kafes version saved the account under a different client ID,
+connect to Windows once with the current version built with the original
+client ID and callback. This verifies the old account before you switch to
+the broker build and approve the new registration for your saved launchers.
 
 #### Sign in with a Tailcat address
 
@@ -195,7 +214,9 @@ To remove the saved sign-in, disconnect, select the PC and work account, and
 click **Forget Sign-In**. This turns off **Keep me signed in** for that account
 and PC. It leaves the Tailcat address, PC identity and Company Portal session
 intact. You can also clear **Keep me signed in** before clicking **Sign In**
-to connect without requesting offline access.
+to connect without requesting an RDP renewal credential. In a broker build,
+MSAL manages its own account cache. **Forget Sign-In** leaves that cache and
+browser sessions intact.
 
 **How Kafes identifies the PC.** The address authenticates the Tailcat server,
 so use an address for the PC itself. A gateway that forwards RDP to another

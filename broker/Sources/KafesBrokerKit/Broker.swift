@@ -1,12 +1,13 @@
 import AppKit
 import AuthenticationServices
+import CryptoKit
 import MSAL
 
-/// This build exercises the public MSAL API in isolation. It never uses the
-/// browser client's default registration or chooses a callback on its behalf.
-struct BrokerConfiguration {
-    let client: UUID
-    let redirect: String
+/// An explicitly configured Kafes client and its own bundle callback are
+/// required for both the standalone check and real connection attempts.
+public struct BrokerConfiguration {
+    public let client: UUID
+    public let redirect: String
 
     init(info: [String: Any], keychainGroups: [String]) throws {
         let id = (info["KafesEntraClientID"] as? String).flatMap(UUID.init(uuidString:))
@@ -20,14 +21,14 @@ struct BrokerConfiguration {
             issues.append("The configured callback is incompatible with this app’s native MSAL broker.")
         }
         if !keychainGroups.contains(where: { $0.hasSuffix(".com.microsoft.identity.universalstorage") }) {
-            issues.append("Sign the check with a Kafes profile that permits the MSAL Keychain group.")
+            issues.append("Sign this build with a Kafes profile that permits the MSAL Keychain group.")
         }
         guard issues.isEmpty, let id, let redirect else { throw CheckError(issues.joined(separator: "\n")) }
         self.client = id
         self.redirect = redirect
     }
 
-    static func current() throws -> Self {
+    public static func current() throws -> Self {
         let groups = SecTaskCreateFromSelf(nil).flatMap {
             SecTaskCopyValueForEntitlement($0, "keychain-access-groups" as CFString, nil) as? [String]
         }
@@ -39,17 +40,18 @@ extension UUID {
     fileprivate static let zero = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 }
 
-struct CheckError: LocalizedError {
+public struct CheckError: LocalizedError {
     let message: String
-    var errorDescription: String? { message }
+    public var errorDescription: String? { message }
 
     init(_ message: String) { self.message = message }
 
     // MSAL errors may include request parameters or account information.
-    static func describe(_ error: Error) -> String {
+    public static func describe(_ error: Error) -> String {
         if let failure = error as? CheckError { return failure.message }
+        if error is Broker.Lookup { return "No cached Microsoft account. Choose Sign In first." }
         let error = error as NSError
-        guard error.domain == MSALErrorDomain else { return "Could not complete the broker check." }
+        guard error.domain == MSALErrorDomain else { return "Could not complete Company Portal sign-in." }
         switch error.code {
         case MSALError.userCanceled.rawValue: return "Sign-in cancelled."
         case MSALError.interactionRequired.rawValue: return "Microsoft requires interactive sign-in. Choose Sign In."
@@ -60,12 +62,12 @@ struct CheckError: LocalizedError {
     }
 }
 
-struct BrokerTarget {
+public struct BrokerTarget {
     let tenant: UUID
     let username: String
     let resource: URL
 
-    init(tenant: String, username: String, pc: String) throws {
+    public init(tenant: String, username: String, pc: String) throws {
         guard let id = UUID(uuidString: tenant), id != .zero else { throw CheckError("Enter a tenant UUID.") }
         guard username.split(separator: "@", omittingEmptySubsequences: false).count == 2,
             !username.hasPrefix("@"), !username.hasSuffix("@"),
@@ -143,12 +145,34 @@ struct BrokerProof {
     }
 }
 
+/// Only comparison data leaves the broker. Keep the digest identical to
+/// IronRDP's EntraAuthSession.profile_id() for the same app registration.
+public struct BrokerIdentity {
+    public let profileID: String
+    public let deviceSSO: Bool
+
+    init(tenant: UUID, client: UUID, claims: [String: Any]?, deviceSSO: Bool) throws {
+        let issuer = "https://login.microsoftonline.com/\(tenant.uuidString.lowercased())/v2.0"
+        guard let claims, claims["iss"] as? String == issuer,
+            let audience = claims["aud"] as? String, UUID(uuidString: audience) == client,
+            let subject = claims["sub"] as? String, !subject.isEmpty
+        else {
+            throw CheckError("Microsoft did not confirm this account for the configured tenant and registration.")
+        }
+        let bytes = SHA256.hash(data: Data("\(issuer)\0\(subject)".utf8))
+        self.profileID = Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        self.deviceSSO = deviceSSO
+    }
+}
+
 @MainActor
-final class Broker {
+public final class Broker {
     private let app: MSALPublicClientApplication
     private let target: BrokerTarget
 
-    init(configuration: BrokerConfiguration, target: BrokerTarget) throws {
+    public init(configuration: BrokerConfiguration, target: BrokerTarget) throws {
         let url = URL(string: "https://login.microsoftonline.com/\(target.tenant.uuidString.lowercased())")!
         guard ASAuthorizationSingleSignOnProvider(identityProvider: url).canPerformAuthorization else {
             throw CheckError("Enable the Company Portal Enterprise SSO plug-in on this Mac.")
@@ -161,7 +185,45 @@ final class Broker {
         self.target = target
     }
 
-    func check(silent: Bool, presenter: NSViewController) async throws -> Bool {
+    nonisolated public static func cancel() {
+        MSALPublicClientApplication.cancelCurrentWebAuthSession()
+    }
+
+    /// A missing device account or Microsoft's interaction_required response
+    /// permits one interactive attempt. Other failures must stop the connection.
+    public func signIn(savedProfile: String?, presenter: NSViewController) async throws -> BrokerIdentity {
+        try await Self.resolve(savedProfile: savedProfile) { silent in
+            try await self.acquire(silent: silent, presenter: presenter)
+        }
+    }
+
+    enum Lookup: Error { case missing }
+
+    static func resolve(savedProfile: String?, acquire: (Bool) async throws -> BrokerIdentity) async throws
+        -> BrokerIdentity
+    {
+        if let savedProfile {
+            do {
+                let cached = try await acquire(true)
+                guard savedProfile == cached.profileID else { throw CheckError("The saved Microsoft account changed.") }
+                return cached
+            } catch Lookup.missing {
+                // First use on this Mac.
+            } catch let error as NSError
+                where error.domain == MSALErrorDomain && error.code == MSALError.interactionRequired.rawValue
+            {
+                // The tenant requires a new interactive sign-in.
+            }
+        }
+        try Task.checkCancellation()
+        let identity = try await acquire(false)
+        guard savedProfile == nil || savedProfile == identity.profileID else {
+            throw CheckError("The saved Microsoft account changed.")
+        }
+        return identity
+    }
+
+    public func acquire(silent: Bool, presenter: NSViewController) async throws -> BrokerIdentity {
         let proof = try await Task.detached { [target] in try BrokerProof(resource: target.resource) }.value
         try Task.checkCancellation()
         let scopes = [target.resource.absoluteString]
@@ -171,6 +233,7 @@ final class Broker {
             let matches = try await app.accountsFromDevice(for: filter).filter {
                 $0.username?.caseInsensitiveCompare(target.username) == .orderedSame
             }
+            if matches.isEmpty { throw Lookup.missing }
             guard matches.count == 1, let account = matches.first, let id = account.identifier, !id.isEmpty else {
                 throw CheckError("Could not identify one cached account. Choose Sign In first.")
             }
@@ -193,6 +256,11 @@ final class Broker {
             tenantID: result.tenantProfile.tenantId, account: result.account.username,
             scopes: result.scopes, scheme: result.authenticationScheme, expires: result.expiresOn)
         try proof.verify(result.accessToken)
-        return result.account.isSSOAccount
+        guard let client = UUID(uuidString: app.configuration.clientId) else {
+            throw CheckError("Invalid Microsoft client registration.")
+        }
+        return try BrokerIdentity(
+            tenant: target.tenant, client: client, claims: result.tenantProfile.claims,
+            deviceSSO: result.account.isSSOAccount)
     }
 }

@@ -5,9 +5,13 @@ import PackageDescription
 let coreLibraryDirectory = Context.environment["KAFES_CORE_LIB_DIR"]
     ?? "\(Context.packageDirectory)/../target/release"
 
+// The MSAL binary requires macOS 14. Keep basic builds and the generated
+// Dock executables independent of the framework and its Keychain group.
+let broker = Context.environment["KAFES_ENTRA_BROKER"] == "1"
 let package = Package(
     name: "Kafes",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(broker ? .v14 : .v13)],
+    dependencies: broker ? [.package(path: "../broker")] : [],
     targets: [
         .target(
             name: "CKafes",
@@ -32,7 +36,9 @@ let package = Package(
         ),
         .executableTarget(
             name: "Kafes",
-            dependencies: ["CKafes"]
+            dependencies: broker ? ["CKafes", .product(name: "KafesBrokerKit", package: "broker")] : ["CKafes"],
+            swiftSettings: broker ? [.define("KAFES_ENTRA_BROKER")] : [],
+            linkerSettings: broker ? [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])] : []
         ),
         .testTarget(
             name: "KafesTests",

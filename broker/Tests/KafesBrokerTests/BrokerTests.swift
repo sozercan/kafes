@@ -3,6 +3,7 @@ import MSAL
 import XCTest
 
 @testable import KafesBroker
+@testable import KafesBrokerKit
 
 final class BrokerTests: XCTestCase {
     let tenant = UUID()
@@ -111,6 +112,77 @@ final class BrokerTests: XCTestCase {
         XCTAssertThrowsError(try other.verify(signed))
         XCTAssertThrowsError(try proof.verify("x" + signed))
         XCTAssertThrowsError(try proof.verify("invalid"))
+    }
+
+    private func identity(_ subject: String = "subject") throws -> BrokerIdentity {
+        let tenant = try XCTUnwrap(UUID(uuidString: "aed129f9-70d1-43d4-ac8a-83ad6196c584"))
+        let client = UUID()
+        return try BrokerIdentity(
+            tenant: tenant, client: client,
+            claims: [
+                "iss": "https://login.microsoftonline.com/\(tenant.uuidString.lowercased())/v2.0",
+                "aud": client.uuidString, "sub": subject,
+            ], deviceSSO: true)
+    }
+
+    func testProfileMatchesIronRDPAndRequiresTenantClientAndSubject() throws {
+        XCTAssertEqual(try identity().profileID, "fSJNp56N3UXfnPQiVNpde1luWLZu7ta4G0T-9MTTo0I")
+        let client = UUID()
+        let valid = [
+            "iss": "https://login.microsoftonline.com/\(tenant.uuidString.lowercased())/v2.0",
+            "aud": client.uuidString, "sub": "subject",
+        ]
+        for (field, value) in [("iss", "https://example.com"), ("aud", UUID().uuidString), ("sub", "")] {
+            var claims = valid
+            claims[field] = value
+            XCTAssertThrowsError(try BrokerIdentity(tenant: tenant, client: client, claims: claims, deviceSSO: true))
+        }
+    }
+
+    @MainActor
+    func testRenewalUsesInteractionOnlyWhenRequired() async throws {
+        let expected = try identity()
+        for failure: Error in [
+            Broker.Lookup.missing, NSError(domain: MSALErrorDomain, code: MSALError.interactionRequired.rawValue),
+        ] {
+            var calls = [Bool]()
+            let resolved = try await Broker.resolve(savedProfile: expected.profileID) { silent in
+                calls.append(silent)
+                if silent { throw failure }
+                return expected
+            }
+            XCTAssertEqual(calls, [true, false])
+            XCTAssertEqual(resolved.profileID, expected.profileID)
+        }
+        for saved in [nil, expected.profileID] {
+            var calls = [Bool]()
+            _ = try await Broker.resolve(savedProfile: saved) { silent in
+                calls.append(silent)
+                return expected
+            }
+            XCTAssertEqual(calls, [saved != nil])
+        }
+    }
+
+    @MainActor
+    func testWrongAccountCancellationAndOtherErrorsStopSignIn() async throws {
+        let expected = try identity()
+        let other = try identity("different")
+        for failure: Error? in [
+            nil, CancellationError(), NSError(domain: NSURLErrorDomain, code: -1), Broker.Lookup.missing,
+        ] {
+            var calls = [Bool]()
+            do {
+                _ = try await Broker.resolve(savedProfile: expected.profileID) { silent in
+                    calls.append(silent)
+                    if silent, let failure { throw failure }
+                    return other
+                }
+                XCTFail("Unexpected sign-in")
+            } catch {
+                XCTAssertEqual(calls, failure is Broker.Lookup ? [true, false] : [true])
+            }
+        }
     }
 
     func testSDKErrorDescriptionsAreNotShown() {

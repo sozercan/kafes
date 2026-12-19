@@ -17,7 +17,6 @@ use ironrdp_client::config::Destination;
 use ironrdp_client::entra::{EntraAuthSession, EntraAuthorization, EntraPeer, RdpResource};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -27,6 +26,10 @@ use crate::tailcat::Tunnel;
 pub(crate) const CLIENT_ID: Uuid = uuid::uuid!("63896e48-3d27-4ce2-9968-610b4af62c5d");
 const NATIVE_REDIRECT: &str = "https://login.microsoftonline.com/common/oauth2/nativeclient";
 const RDC_REDIRECT: &str = "msauth.com.microsoft.rdc.macos://auth";
+
+// Only a build explicitly configured for Kafes's own MSAL callback uses the
+// noninteractive PKCE step. Keep the existing browser callbacks unchanged.
+const BROKER_REDIRECT: &str = "msauth.dev.kafes.Kafes://auth";
 
 /// Only public data crosses back to preferences. A first visit via Tailcat
 /// has a server key but no tenant or device ID until the TLS probe succeeds.
@@ -184,7 +187,10 @@ impl SignIn {
         saved_profile: Option<&str>,
     ) -> anyhow::Result<Self> {
         ensure!(
-            matches!(redirect.as_str(), NATIVE_REDIRECT | RDC_REDIRECT),
+            matches!(
+                redirect.as_str(),
+                NATIVE_REDIRECT | RDC_REDIRECT | BROKER_REDIRECT
+            ),
             "This build has an invalid Kafes Entra redirect URI."
         );
         ensure!(setup.len() <= 32768, "The Entra setup is too long.");
@@ -254,16 +260,24 @@ impl SignIn {
             .context("Invalid Entra client ID.")?
             .filter(|id| !id.is_nil())
             .unwrap_or(CLIENT_ID);
+        let broker = redirect == BROKER_REDIRECT;
+        ensure!(
+            !broker || client != CLIENT_ID,
+            "The native broker requires a dedicated Kafes client registration."
+        );
         let trust = enrollment
             .issuer
             .as_deref()
             .or(enrollment.server_key.as_deref())
             .context("Missing Entra PC identity.")?;
-        let cache = remember.then(|| cache::Cache::new(&host, &username, &peer, client, trust));
+        let cache = remember.then(|| {
+            let cache = cache::Cache::new(&host, &username, &peer, client, trust);
+            if broker { cache.for_broker() } else { cache }
+        });
         let new_request = || -> anyhow::Result<EntraAuthorization> {
-            let request = runtime.block_on(EntraAuthorization::begin(
+            let request = runtime.block_on(EntraAuthorization::begin_with_redirect_uri(
                 &client.to_string(),
-                Url::parse(&redirect)?,
+                &redirect,
                 RdpResource::HostName(name.to_owned()),
             ))?;
             Ok(if remember {
@@ -300,7 +314,8 @@ impl SignIn {
         if let Some(auth) = renewed {
             flow.authorize(auth)?;
         } else if let Some(request) = &flow.pending {
-            // WebKit intercepts the callback before loading or dispatching it.
+            // The broker already handled user interaction. This second grant
+            // binds the RDP token to IronRDP's own per-connection key.
             let mut url = request.authorization_url().clone();
             let pairs = request
                 .authorization_url()
@@ -310,6 +325,9 @@ impl SignIn {
                 .clear()
                 .extend_pairs(pairs)
                 .append_pair("response_mode", "query");
+            if broker {
+                url.query_pairs_mut().append_pair("prompt", "none");
+            }
             flow.url = CString::new(url.as_str())?;
         }
         Ok(flow)
@@ -377,10 +395,23 @@ fn authorization_code(
     let mut state = None;
     let mut code = None;
     let mut rejected = false;
+    let mut needs_interaction = false;
     for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match name.as_ref() {
             "state" if state.is_none() => state = Some(value.into_owned()),
             "code" if code.is_none() => code = Some(value.into_owned()),
+            "error"
+                if matches!(
+                    value.as_ref(),
+                    "login_required"
+                        | "interaction_required"
+                        | "account_selection_required"
+                        | "consent_required"
+                ) =>
+            {
+                needs_interaction = true;
+                rejected = true;
+            }
             "state" | "code" | "error" => rejected = true,
             _ => {}
         }
@@ -388,6 +419,10 @@ fn authorization_code(
     ensure!(
         state.as_deref() == Some(expected_state),
         "Microsoft returned a response for a different sign-in."
+    );
+    ensure!(
+        !needs_interaction || redirect != BROKER_REDIRECT,
+        "Microsoft could not authorize RDP silently. Check browser SSO for this work account and the Kafes RDP permission."
     );
     ensure!(
         !rejected,
@@ -400,6 +435,7 @@ fn authorization_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use url::Url;
 
     fn test_tunnel() -> Tunnel {
         Tunnel {
@@ -553,6 +589,7 @@ mod tests {
         assert_eq!(url.path(), format!("/{tenant}/oauth2/v2.0/authorize"));
         let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(pairs["client_id"], CLIENT_ID.to_string());
+        assert!(!pairs.contains_key("prompt"));
         assert_eq!(
             pairs["scope"],
             "ms-device-service://termsrv.wvd.microsoft.com/name/desk-42/user_impersonation openid profile"
@@ -577,6 +614,55 @@ mod tests {
                 pairs["state"]
             ))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn broker_requires_a_dedicated_client_and_noninteractive_rdp_grant() {
+        let issuer = rcgen::generate_simple_self_signed(vec!["issuer.example".into()]).unwrap();
+        let client = "648ef59a-d466-4ad4-a587-0670980552a9";
+        let begin = |registration: Uuid| {
+            let setup = STANDARD.encode(
+                serde_json::json!({
+                    "pc": "DESK-42",
+                    "tenant": "aed129f9-70d1-43d4-ac8a-83ad6196c584",
+                    "device": "1d9df62c-8ef8-4c7a-9d87-351776ab4186",
+                    "issuer": STANDARD.encode(issuer.cert.der()),
+                    "client": registration.to_string(),
+                })
+                .to_string(),
+            );
+            SignIn::begin(
+                "desk-42:3392".into(),
+                "user@example.com".into(),
+                &setup,
+                BROKER_REDIRECT.into(),
+                test_tunnel(),
+                false,
+                None,
+            )
+        };
+        assert!(begin(CLIENT_ID).is_err());
+        let flow = begin(Uuid::parse_str(client).unwrap()).unwrap();
+        let url = Url::parse(flow.url.to_str().unwrap()).unwrap();
+        let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(params["prompt"], "none");
+        assert_eq!(params["client_id"], client);
+        assert_eq!(params["redirect_uri"], flow.redirect);
+        assert_eq!(flow.redirect, BROKER_REDIRECT);
+        assert_eq!(params["code_challenge_method"], "S256");
+        for redirect in [
+            NATIVE_REDIRECT,
+            RDC_REDIRECT,
+            "msauth.dev.kafes.Kafes://auth/extra",
+        ] {
+            let callback = format!("{redirect}?code=x&state=s");
+            assert!(authorization_code(&callback, &flow.redirect, "s").is_err());
+        }
+        let callback = format!("{}?code=x&state=s", flow.redirect);
+        assert_eq!(
+            authorization_code(&callback, &flow.redirect, "s").unwrap(),
+            "x"
         );
     }
 

@@ -803,6 +803,13 @@ final class ConnectWindowTests: XCTestCase {
             return consent
         }
         XCTAssertNil(controller.savedProfile(for: settings))
+        let brokerCallback = "msauth.dev.kafes.Kafes://auth"
+        XCTAssertThrowsError(try controller.verifyProfile("second-subject", for: settings, redirect: brokerCallback)) {
+            XCTAssertTrue($0.localizedDescription.contains("original client ID and callback"))
+        }
+        XCTAssertEqual(confirmations, 0)
+        XCTAssertNil(defaults.data(forKey: "entraProfiles." + settings.accountKey))
+        XCTAssertEqual(controller.pendingLauncher, launcher)
         XCTAssertThrowsError(try controller.verifyProfile("second-subject", for: settings))
         XCTAssertEqual(confirmations, 1)
         XCTAssertEqual(controller.pendingLauncher, launcher)
@@ -856,7 +863,7 @@ final class ConnectWindowTests: XCTestCase {
             confirmed = true
             return true
         }
-        let linked = try restored.verifyProfile("other-second", for: settings)
+        let linked = try restored.verifyProfile("other-second", for: settings, redirect: brokerCallback)
         XCTAssertTrue(confirmed)
         XCTAssertNil(linked.verificationSetup)
         XCTAssertNoThrow(try linked.finish())
@@ -929,6 +936,28 @@ final class ConnectWindowTests: XCTestCase {
         defaults.set(true, forKey: "entraLogin.someone@example.com@desk-42")
         restored.fill(host: "Desk-42", username: "someone@example.com", password: "")
         XCTAssertEqual(try button("Keep me signed in", in: restored).state, .on)
+    }
+
+    func testBrokerRequiresTheExactKafesCallbackAndSilentRDPAuthorization() throws {
+        let redirect = "msauth.dev.kafes.Kafes://auth"
+        XCTAssertTrue(EntraSignIn.usesBroker(redirect))
+        for browser in [EntraBrowser.nativeRedirect, "msauth.com.microsoft.rdc.macos://auth", redirect + "/extra"] {
+            XCTAssertFalse(EntraSignIn.usesBroker(browser))
+        }
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
+        let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: redirect)
+        let url = try XCTUnwrap(request.url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "prompt" }.compactMap(\.value), ["none"])
+        XCTAssertEqual(query.filter { $0.name == "login_hint" }.compactMap(\.value), ["user@example.com"])
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [redirect])
+        let state = try XCTUnwrap(query.first { $0.name == "state" }?.value)
+        let rejected = try XCTUnwrap(URL(string: "\(redirect)?state=\(state)&error=login_required&error_description=secret"))
+        XCTAssertThrowsError(try request.complete(rejected)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("SSO"))
+            XCTAssertFalse(error.localizedDescription.contains("secret"))
+        }
+        XCTAssertNil(request.profileID)
     }
 
     func testEntraRequestUsesOnlyTheConfiguredRedirect() throws {

@@ -1,5 +1,5 @@
 import AppKit
-import MSAL
+import KafesBrokerKit
 
 /// Separate from the connection window so a successful MSAL check can never
 /// be mistaken for a verified Windows connection or update a saved PC.
@@ -62,8 +62,8 @@ final class CheckViewController: NSViewController {
                 let target = try BrokerTarget(
                     tenant: tenant.stringValue, username: account.stringValue, pc: pc.stringValue)
                 let broker = try Broker(configuration: configuration, target: target)
-                let deviceSSO = try await broker.check(silent: silent, presenter: self)
-                let accountStatus = deviceSSO ? "Device SSO account." : "Device SSO unconfirmed."
+                let result = try await broker.acquire(silent: silent, presenter: self)
+                let accountStatus = result.deviceSSO ? "Device SSO account." : "Device SSO unconfirmed."
                 let action = silent ? "Silent renewal" : "Microsoft sign-in"
                 status.stringValue =
                     "\(action) succeeded. Verified the HTTP proof for this PC. \(accountStatus) No RDP connection attempted."
@@ -76,7 +76,7 @@ final class CheckViewController: NSViewController {
     func cancel() {
         guard let task else { return }
         task.cancel()
-        MSALPublicClientApplication.cancelCurrentWebAuthSession()
+        Broker.cancel()
     }
 }
 
