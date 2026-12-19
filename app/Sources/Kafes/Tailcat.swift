@@ -7,6 +7,8 @@ struct Tailcat {
     struct Tunnel {
         let helper: URL
         let input: String
+        var entraSetup: String?
+        var pendingPairing: String?
     }
 
     static var bundledHelper: URL? {
@@ -18,6 +20,7 @@ struct Tailcat {
     var helper: URL? = bundledHelper
     var read: (String) throws -> String? = Secrets.read
     var save: (String, String) throws -> Void = Secrets.save
+    var clientID = Bundle.main.object(forInfoDictionaryKey: "KafesEntraClientID") as? String
 
     private static let clientAccount = "Mac identity"
 
@@ -25,18 +28,47 @@ struct Tailcat {
         try identity().publicKey
     }
 
-    func tunnel(host: String, address: String) throws -> Tunnel {
+    func tunnel(
+        host: String, address: String, useEntra: Bool = false, savedSetup: String? = nil,
+        confirmReplacement: (EntraEnrollment) -> Bool = { _ in false }
+    ) throws -> Tunnel {
         guard let helper else { throw Self.unavailable }
         let account = "Server " + host.lowercased()
         let value = try address.isEmpty ? read(account) ?? "" : address
-        guard value.hasPrefix("tc"), value.utf8.count <= 4096,
-              !value.contains(where: \.isWhitespace), !value.utf8.contains(0) else {
+        guard value.utf8.count <= 4096 + 1 + 32768 else { throw Self.invalidAddress }
+        let parts = value.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let server = String(parts[0])
+        guard server.hasPrefix("tc"), server.utf8.count <= 4096,
+              !server.contains(where: \.isWhitespace), !server.utf8.contains(0) else {
             throw Self.invalidAddress
         }
-        _ = try run("validate", input: value)
+        // A pasted pairing must never trigger password authentication. Password
+        // accounts on an already paired PC can reuse just its saved address.
+        let setup: String?
+        if useEntra {
+            let supplied = parts.count == 2 ? String(parts[1]) : nil
+            setup = try EntraEnrollment.setup(
+                host: host, supplied: supplied, saved: savedSetup, clientID: clientID,
+                confirmReplacement: { !address.isEmpty && confirmReplacement($0) }
+            )
+        } else {
+            guard address.isEmpty || parts.count == 1 else {
+                throw SessionError(message: "Choose Sign in with Microsoft Entra to use this pairing.")
+            }
+            setup = nil
+        }
+        _ = try run("validate", input: server)
         let client = try identity()
-        if !address.isEmpty { try save(account, value) }
-        return Tunnel(helper: helper, input: value + "\n" + client.json + "\n")
+        if !useEntra, !address.isEmpty { try save(account, value) }
+        // A cancelled sign-in or failed TLS handshake must leave a working pairing intact.
+        return Tunnel(
+            helper: helper, input: server + "\n" + client.json + "\n", entraSetup: setup,
+            pendingPairing: useEntra && !address.isEmpty ? value : nil
+        )
+    }
+
+    func rememberPairing(_ tunnel: Tunnel, host: String) throws {
+        if let value = tunnel.pendingPairing { try save("Server " + host.lowercased(), value) }
     }
 
     private func identity() throws -> (json: String, publicKey: String) {

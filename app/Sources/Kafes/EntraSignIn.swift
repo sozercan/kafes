@@ -49,8 +49,6 @@ final class EntraSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
     }
 
     private let window: NSWindow
-    private var discovery: Task<Void, Never>?
-    private var confirmation: NSAlert?
     private var browser: ASWebAuthenticationSession?
     private var completion: ((Result<EntraRequest, Error>) -> Void)?
 
@@ -58,56 +56,11 @@ final class EntraSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
 
-    func start(
-        host: String, username: String, setup: EntraSetup,
-        status: @escaping (String) -> Void, completion: @escaping (Result<EntraRequest, Error>) -> Void
-    ) {
+    func start(host: String, username: String, setup: String, completion: @escaping (Result<EntraRequest, Error>) -> Void) {
         self.completion = completion
         guard ASAuthorizationSingleSignOnProvider(identityProvider: Self.providerURL).canPerformAuthorization else {
             return finish(.failure(SessionError(message: "Set up Microsoft Enterprise SSO in Company Portal on this Mac.")))
         }
-        switch setup {
-        case let .enrolled(value):
-            prepare(host: host, username: username, setup: value)
-        case .azure:
-            status("Finding \(host) in Azure…")
-            discovery = Task { @MainActor [weak self] in
-                guard let self else { return }
-                do {
-                    let azure = AzureEnrollment()
-                    let value = try await azure.discover(host: host) { vm in
-                        let alert = NSAlert()
-                        alert.messageText = "Read the Entra identity of \(vm.computerName)?"
-                        alert.informativeText = """
-                            Kafes will use Azure VM Run Command to run a read-only script as SYSTEM. It reads the PC name, tenant, device ID and public signing certificate.
-
-                            \(vm.id)
-                            """
-                        if azure.usesPlaceholder {
-                            alert.informativeText += "\n\nThis build uses a placeholder client ID. You can test discovery, but sign-in requires an approved Kafes registration."
-                        }
-                        alert.addButton(withTitle: "Cancel")
-                        alert.addButton(withTitle: "Read Identity")
-                        self.confirmation = alert
-                        let response = await alert.beginSheetModal(for: self.window)
-                        self.confirmation = nil
-                        guard response == .alertSecondButtonReturn, !Task.isCancelled else { return false }
-                        status("Reading the PC’s public identity from Azure…")
-                        return true
-                    }
-                    guard !Task.isCancelled else { return }
-                    status(Self.status)
-                    self.prepare(host: host, username: username, setup: value)
-                } catch is CancellationError {
-                    self.finish(.failure(SessionError(message: "Azure setup cancelled.")))
-                } catch {
-                    self.finish(.failure(error))
-                }
-            }
-        }
-    }
-
-    private func prepare(host: String, username: String, setup: String) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try EntraRequest(host: host, username: username, setup: setup) }
             DispatchQueue.main.async { [weak self] in self?.present(result) }
@@ -116,9 +69,6 @@ final class EntraSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
 
     func cancel() {
         completion = nil
-        discovery?.cancel()
-        discovery = nil
-        if let sheet = confirmation?.window { window.endSheet(sheet) }
         browser?.cancel()
         browser = nil
     }

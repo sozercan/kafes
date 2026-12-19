@@ -3,6 +3,20 @@ import AppKit
 /// Sign in to a Windows PC, optionally on behalf of Dock or Spotlight launchers.
 final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     var onConnect: ((ConnectionSettings) -> Void)?
+    var confirmReplacement: (EntraEnrollment) -> Bool = { identity in
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Replace the pairing for “\(identity.pc)”?"
+        alert.informativeText = """
+        The device, tenant or signing certificate changed. Continue only if a trusted administrator supplied this pairing. Kafes will save it after Windows verifies the connection.
+
+        Tenant: \(identity.tenant.uuidString)
+        Device: \(identity.device.uuidString)
+        """
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Use New Pairing")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
 
     private static let formWidth: CGFloat = 364
     private static let margin: CGFloat = 24
@@ -16,11 +30,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private let usernameField = NSTextField()
     private let passwordField = NSSecureTextField()
     private let entraBox = NSButton(checkboxWithTitle: "Sign in with Microsoft Entra", target: nil, action: nil)
-    private let setupField = NSTextField()
-    private let refreshSetup = NSButton(title: "Refresh", target: nil, action: nil)
     private let credentialLine = NSBox()
-    private lazy var secretOrSetup = NSStackView(views: [passwordRow, setupRow])
-    private lazy var setupRow = fieldRow("Entra setup", symbol: "checkmark.shield", field: setupField, placeholder: "Paste from Windows")
     private lazy var passwordRow = fieldRow("Password", symbol: "key", field: passwordField, placeholder: "Enter password")
     private let domainField = NSTextField()
     private let launcherLabel = NSTextField(labelWithString: "")
@@ -48,7 +58,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private var retryPasswordLookup: String?
     private var addressHost: String?
     private var choseEntra = false
-    private var refreshRequested = false
     private var launchers: [ProgramLaunchers.Target] = []
     var pendingLauncher: ProgramLaunchers.Target? { launchers.first }
 
@@ -105,25 +114,16 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         copyKey.toolTip = "Copy this Mac’s public key for the Tailcat server’s allowlist."
         copyKey.target = self
         copyKey.action = #selector(copyPublicKey)
-        addressField.toolTip = "Paste the secret address from the Windows PC. Kafes saves it in Keychain."
         addressRow.addArrangedSubview(copyKey)
         entraBox.target = self
         entraBox.action = #selector(signInChanged)
         entraBox.toolTip = "Use your work account and Company Portal through macOS system sign-in."
-        setupField.toolTip = "Leave blank for Azure or paste public setup from a trusted Windows administrator."
-        refreshSetup.controlSize = .small
-        refreshSetup.toolTip = "Look up the PC again in Azure at the next sign-in."
-        refreshSetup.target = self
-        refreshSetup.action = #selector(refreshFromAzure)
-        setupRow.addArrangedSubview(refreshSetup)
-        secretOrSetup.orientation = .vertical
-        secretOrSetup.spacing = 0
         let credentials = group([
             fieldRow("PC", symbol: "desktopcomputer", field: hostField, placeholder: "Name or IP address"),
             addressRow,
             domainRow,
             fieldRow("User name", symbol: "person", field: usernameField, placeholder: "Name or email"),
-            secretOrSetup,
+            passwordRow,
         ])
         let account = NSStackView(views: [route, credentials, entraBox, savePasswordBox])
         account.orientation = .vertical
@@ -220,7 +220,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
                 let line: NSBox
                 if row === domainRow { line = domainLine }
                 else if row === addressRow { line = addressLine }
-                else if row === secretOrSetup { line = credentialLine }
+                else if row === passwordRow { line = credentialLine }
                 else { line = NSBox() }
                 line.boxType = .separator
                 stack.addArrangedSubview(line)
@@ -241,9 +241,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         // Never hide which account a saved password or launcher belongs to.
         domainRow.isHidden = usingEntra || (options.isHidden && domainField.stringValue.isEmpty)
         domainLine.isHidden = domainRow.isHidden
-        setupRow.isHidden = !usingEntra || options.isHidden
-        secretOrSetup.isHidden = usingEntra && options.isHidden
-        credentialLine.isHidden = secretOrSetup.isHidden
         window?.recalculateKeyViewLoop()
         sizeToFit()
     }
@@ -271,12 +268,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         "entraSetup." + hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    @objc private func refreshFromAzure() {
-        refreshRequested = true
-        setupField.stringValue = ""
-        updateRoute()
-    }
-
     // A name can be reassigned. Protect launchers belonging to an earlier Entra account.
     func verifyProfile(_ id: String?, for settings: ConnectionSettings) throws {
         guard let id, !id.isEmpty else { throw SessionError(message: "Missing Microsoft Entra account identity.") }
@@ -286,18 +277,17 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     // Remember the public setup and account identifier only after the PC proves its identity.
-    func rememberEnrollment(for settings: ConnectionSettings) {
+    func rememberEnrollment(for settings: ConnectionSettings) throws {
         guard !settings.insecure else { return }
-        guard case let .enrolled(setup) = settings.entraSetup, let profile = settings.entraProfileID else {
+        guard let tunnel = settings.tunnel, let setup = tunnel.entraSetup, let profile = settings.entraProfileID else {
             defaults.removeObject(forKey: "entraLogin." + settings.accountKey)
             return
         }
+        try tailcat.rememberPairing(tunnel, host: settings.host)
         defaults.set(true, forKey: "entraLogin." + settings.accountKey)
-        refreshRequested = false
         choseEntra = false
         defaults.set(profile, forKey: "entraProfile." + settings.accountKey)
         defaults.set(setup, forKey: "entraSetup." + settings.host.lowercased())
-        setupField.stringValue = ""
         updateRoute()
     }
 
@@ -311,11 +301,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     private func loadRoute() {
-        refreshRequested = false
         choseEntra = false
         entraBox.state = savedEntra ? .on : .off
         route.selectedSegment = defaults.bool(forKey: routeKey) || entraBox.state == .on ? 1 : 0
-        setupField.stringValue = ""
         addressField.stringValue = ""
         addressHost = nil
         updateRoute()
@@ -329,15 +317,19 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         addressRow.isHidden = direct
         entraBox.isHidden = direct
         passwordRow.isHidden = usingEntra
+        credentialLine.isHidden = usingEntra
         savePasswordBox.isHidden = usingEntra
-        refreshSetup.isHidden = refreshRequested || defaults.string(forKey: setupKey) == nil
-        setupField.placeholderString = refreshSetup.isHidden ? "Automatic via Azure" : "Saved for this PC"
         connectButton.title = usingEntra ? "Sign In" : "Connect"
         if usingEntra {
             passwordField.stringValue = ""
             retryPasswordLookup = nil
         }
-        addressField.placeholderString = defaults.object(forKey: routeKey) == nil ? "tc… address" : "Saved in Keychain"
+        addressField.toolTip = usingEntra
+            ? "Paste the secret pairing from windows/pair.ps1 on the trusted PC. Kafes saves it in Keychain."
+            : "Paste the secret Tailcat address from the Windows PC. Kafes saves it in Keychain."
+        let prompt = usingEntra ? "Paste pairing" : "tc… address"
+        let saved = usingEntra ? defaults.string(forKey: setupKey) != nil : defaults.object(forKey: routeKey) != nil
+        addressField.placeholderString = saved ? "Saved in Keychain" : prompt
         updateOptions()
     }
 
@@ -446,8 +438,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
                 self.addressHost = nil
             }
             // Never silently switch from a tunnel to a direct connection while typing.
-            setupField.stringValue = ""
-            refreshRequested = false
             if defaults.bool(forKey: routeKey) { route.selectedSegment = 1 }
         }
         if field === hostField || field === usernameField || field === domainField {
@@ -462,7 +452,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             }
         }
         if field === passwordField { retryPasswordLookup = nil }
-        if field !== passwordField, field !== addressField, field !== setupField, connectButton.isEnabled, pendingLauncher != nil {
+        if field !== passwordField, field !== addressField, connectButton.isEnabled, pendingLauncher != nil {
             launchers = []
             show(status: "")
         }
@@ -504,19 +494,16 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             show(status: "Enter a PC name or address and your Windows user name.")
             return
         }
-        if settings.host.hasPrefix("tc"), !settings.host.contains("."), settings.host.count >= 54 {
+        if settings.host.contains("#") || (settings.host.hasPrefix("tc") && !settings.host.contains(".") && settings.host.count >= 54) {
             show(status: "Enter the Windows name in PC and paste the secret address in the Tailcat field.")
             return
         }
-        if usingEntra {
-            let entered = trimmed(setupField)
-            let saved = refreshRequested ? nil : defaults.string(forKey: setupKey)
-            let setup = entered.isEmpty ? saved : entered
-            settings.entraSetup = setup.map(EntraSetup.enrolled) ?? .azure
-        }
         if route.selectedSegment == 1 {
             do {
-                settings.tunnel = try tailcat.tunnel(host: settings.host, address: trimmed(addressField))
+                settings.tunnel = try tailcat.tunnel(
+                    host: settings.host, address: trimmed(addressField), useEntra: usingEntra,
+                    savedSetup: defaults.string(forKey: setupKey), confirmReplacement: confirmReplacement
+                )
             } catch {
                 show(status: error.localizedDescription)
                 return
@@ -571,7 +558,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         statusRow.isHidden = status.isEmpty && !busy
         let controls: [NSControl] = [
             hostField, usernameField, domainField, passwordField, savePasswordBox, clipboardMenu,
-            route, addressField, copyKey, entraBox, setupField, refreshSetup,
+            route, addressField, copyKey, entraBox,
             commandSwitch, audioSwitch, videoSwitch, optionsButton, connectButton,
         ]
         for control in controls { control.isEnabled = !busy }

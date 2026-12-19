@@ -109,16 +109,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             host = settings.host
             state = .connecting
             connectWindow.show(status: EntraSignIn.status, busy: true)
-            attempt.start(host: settings.host, username: settings.username, setup: setup, status: { [weak self] text in
-                self?.connectWindow.show(status: text, busy: true)
-            }) { [weak self] result in
+            attempt.start(host: settings.host, username: settings.username, setup: setup) { [weak self] result in
                 guard let self else { return }
                 self.signIn = nil
                 switch result {
                 case let .success(authorization):
                     do {
                         var verified = settings
-                        verified.entraSetup = .enrolled(authorization.setup)
                         verified.entraProfileID = authorization.profileID
                         try self.connectWindow.verifyProfile(verified.entraProfileID, for: verified)
                         self.settings = verified
@@ -226,7 +223,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let firstConnection = state == .connecting
             state = .connected
             guard let settings else { return }
-            if firstConnection { connectWindow.rememberEnrollment(for: settings) }
+            if firstConnection {
+                do {
+                    try connectWindow.rememberEnrollment(for: settings)
+                } catch {
+                    return sessionStopped(status: error.localizedDescription)
+                }
+            }
             let requests = connectWindow.takeLaunchers(for: settings)
             let signingIn = firstConnection && connectWindow.window?.isKeyWindow == true
             connectWindow.show(status: "")

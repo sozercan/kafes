@@ -35,11 +35,6 @@ enum ClipboardMode: UInt32, CaseIterable {
     }
 }
 
-enum EntraSetup: Equatable {
-    case azure
-    case enrolled(String)
-}
-
 struct ConnectionSettings {
     var host: String
     var username: String
@@ -55,7 +50,7 @@ struct ConnectionSettings {
     var video = true
     var tunnel: Tailcat.Tunnel?
     /// Public enrollment data only. Sign-in credentials never become connection preferences.
-    var entraSetup: EntraSetup?
+    var entraSetup: String? { tunnel?.entraSetup }
     var entraProfileID: String?
 
     var accountKey: String {
@@ -213,7 +208,7 @@ final class RemoteSession: RemoteControl {
         authorization: EntraRequest? = nil,
         handler: @escaping (SessionEvent) -> Void
     ) throws {
-        guard settings.entraSetup == authorization.map({ .enrolled($0.setup) }) else {
+        guard settings.entraSetup == authorization?.setup else {
             throw SessionError(message: "Microsoft Entra sign-in is incomplete.")
         }
         defer { withExtendedLifetime(authorization) {} }

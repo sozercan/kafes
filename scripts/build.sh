@@ -14,7 +14,6 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build --package-path app -c release --show-bin-path)/Kafes" "$app/Contents/MacOS/Kafes"
 cp app/Info.plist "$app/Contents/Info.plist"
 cp app/Resources/Kafes.icns "$app/Contents/Resources/"
-cp windows/entra.ps1 "$app/Contents/Resources/"
 tailcat=${KAFES_TAILCAT:-auto}
 if [ "$tailcat" = auto ]; then
     tailcat=0

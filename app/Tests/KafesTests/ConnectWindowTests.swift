@@ -478,6 +478,65 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(try tailcat.publicKey(), key)
     }
 
+    // Self-signed test issuer, with no private key.
+    private func enrollment(tenant: UUID = UUID(), device: UUID = UUID(), issuer: String? = nil) throws -> String {
+        let certificate = """
+        MIIBezCCASKgAwIBAgIUT3ma8wNiCBh8Mov+I1ic9XKnNxswCgYIKoZIzj0EAwIwIzEhMB8GA1UE
+        AwwYVGVzdCBTaWduaW5nIENlcnRpZmljYXRlMCAXDTI2MTIxOTAwNTQwMVoYDzIxMDkwMjA3MDA1
+        NDAxWjAjMSEwHwYDVQQDDBhUZXN0IFNpZ25pbmcgQ2VydGlmaWNhdGUwWTATBgcqhkjOPQIBBggq
+        hkjOPQMBBwNCAATXcWsnH4jW7jsUlAcdFTMEeHzV+fZ3Aix9t7MwFKb7VbDC91foxFGzIu3u7QqB
+        8Gq/IhmneehmmpQ7hgo2EzNvozIwMDAdBgNVHQ4EFgQUrvVByV2nwG5IHaoY3Rl1GZiTq+cwDwYD
+        VR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBlxlbGlicUrfoNn1e17DG4Pr4UcOq3wlU0
+        BSlUfYULUgIgSIuknF97+Eu0RAz7YiGjDZFh5/asuJ2+10E8njm/n9s=
+        """
+        return try JSONEncoder().encode([
+            "pc": "DESK-42", "tenant": tenant.uuidString, "device": device.uuidString,
+            "issuer": issuer ?? certificate.replacingOccurrences(of: "\n", with: ""), "client": UUID().uuidString,
+        ]).base64EncodedString()
+    }
+
+    func testPairingBindsPCAndUsesOnlyTheLocalClientID() throws {
+        let tenant = UUID(), device = UUID(), client = UUID()
+        let identity = try enrollment(tenant: tenant, device: device)
+        func setup(_ value: String?, host: String = "desk-42:3390", saved: String? = nil) throws -> String {
+            try EntraEnrollment.setup(host: host, supplied: value, saved: saved, clientID: client.uuidString)
+        }
+        let normalized = try setup(identity)
+        let data = try XCTUnwrap(Data(base64Encoded: normalized))
+        let fields = try JSONDecoder().decode([String: String].self, from: data)
+        XCTAssertEqual(fields["client"], client.uuidString)
+        XCTAssertEqual(try setup(nil, saved: identity), normalized)
+        XCTAssertEqual(try setup(identity, saved: normalized), normalized)
+        for host in ["", "desk-43", "desk-42:0", "desk-42:65536", "desk-42:1:2", "desk-42.local", "127.0.0.1"] {
+            XCTAssertThrowsError(try setup(identity, host: host))
+        }
+        for id in [nil, "invalid", "00000000-0000-0000-0000-000000000000"] {
+            XCTAssertThrowsError(try EntraEnrollment.setup(host: "desk-42", supplied: identity, saved: nil, clientID: id))
+        }
+        XCTAssertThrowsError(try setup(enrollment(issuer: "AQID")))
+        XCTAssertThrowsError(try setup(enrollment(tenant: tenant), saved: identity))
+        XCTAssertThrowsError(try setup(enrollment(device: device), saved: identity))
+        XCTAssertThrowsError(try setup("invalid", saved: identity))
+    }
+
+    func testPlaceholderOnlyReusesTheRegistrationSavedForTheSameDevice() throws {
+        let placeholder = "12345678-1234-1234-1234-123456789012"
+        let tenant = UUID(), device = UUID(), client = UUID()
+        let pairing = try enrollment(tenant: tenant, device: device)
+        let saved = try EntraEnrollment.setup(host: "desk-42", supplied: pairing, saved: nil, clientID: client.uuidString)
+        func registration(_ value: String?, saved: String?) throws -> String? {
+            let setup = try EntraEnrollment.setup(
+                host: "desk-42", supplied: value, saved: saved, clientID: placeholder, confirmReplacement: { _ in true }
+            )
+            return try JSONDecoder().decode([String: String].self, from: XCTUnwrap(Data(base64Encoded: setup)))["client"]
+        }
+        XCTAssertEqual(try registration(pairing, saved: nil), placeholder)
+        XCTAssertEqual(try registration(nil, saved: saved), client.uuidString)
+        XCTAssertEqual(try registration(pairing, saved: saved), client.uuidString)
+        XCTAssertEqual(try registration(enrollment(tenant: tenant), saved: saved), placeholder)
+        XCTAssertEqual(try registration(enrollment(device: device), saved: saved), placeholder)
+    }
+
     func testEntraSignInRequiresTailcatAndLeavesPasswordAccountsAlone() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -494,7 +553,8 @@ final class ConnectWindowTests: XCTestCase {
         defaults.set(true, forKey: "tailcat.desk-42")
         defaults.set(true, forKey: "savePassword")
         var secrets: [String: String] = [:]
-        let tailcat = Tailcat(helper: helper, read: { secrets[$0] }, save: { secrets[$0] = $1 })
+        let client = UUID().uuidString
+        let tailcat = Tailcat(helper: helper, read: { secrets[$0] }, save: { secrets[$0] = $1 }, clientID: client)
         var reads = 0
         var savedAccounts: [String] = []
         let keychain = Keychain.Operations(
@@ -522,24 +582,38 @@ final class ConnectWindowTests: XCTestCase {
         controller.connectClicked()
         XCTAssertTrue(attempts.isEmpty)
         let address = try XCTUnwrap(field("Tailcat"))
-        address.stringValue = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
-        XCTAssertNil(field("Entra setup"))
-        controller.connectClicked()
-        XCTAssertEqual(attempts.first?.entraSetup, .azure)
-        XCTAssertNotNil(attempts.first?.tunnel)
-        XCTAssertEqual(attempts.first?.password, "")
+        let sample = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
+        let identity = try enrollment()
+        let pairing = sample + "#" + identity
+        XCTAssertThrowsError(try tailcat.tunnel(host: "desk-42", address: pairing))
+        for value in [sample, sample + "#", sample + "#invalid", pairing + "#", "tcgarbage#" + identity] {
+            address.stringValue = value
+            controller.connectClicked()
+            XCTAssertTrue(attempts.isEmpty)
+            XCTAssertTrue(secrets.isEmpty)
+        }
         let options = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
             $0.title == "Options"
         })
         options.performClick(nil)
-        let setup = try XCTUnwrap(field("Entra setup"))
-        setup.stringValue = "public-setup"
+        XCTAssertNil(field("Entra setup"))
+        address.stringValue = pairing
         controller.connectClicked()
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertNil(secrets["Server desk-42"])
+        XCTAssertEqual(address.stringValue, "")
         var settings = try XCTUnwrap(attempts.last)
         XCTAssertEqual(settings.password, "")
         XCTAssertEqual(settings.domain, "")
         XCTAssertNotNil(settings.tunnel)
-        XCTAssertEqual(settings.entraSetup, .enrolled("public-setup"))
+        let setup = try XCTUnwrap(settings.entraSetup)
+        let input = try XCTUnwrap(settings.tunnel?.input)
+        XCTAssertTrue(input.hasPrefix(sample + "\n"))
+        XCTAssertFalse(input.contains(identity))
+        let request = try EntraRequest(host: settings.host, username: settings.username, setup: setup)
+        let url = try XCTUnwrap(request.url)
+        XCTAssertFalse(url.absoluteString.contains(sample))
+        XCTAssertTrue(url.absoluteString.lowercased().contains(client.lowercased()))
         XCTAssertNil(defaults.string(forKey: "entraSetup.desk-42"))
         XCTAssertFalse(defaults.bool(forKey: "entraLogin." + settings.accountKey))
         XCTAssertThrowsError(try EntraRequest(host: settings.host, username: settings.username, setup: "invalid"))
@@ -551,16 +625,18 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertThrowsError(try controller.verifyProfile(nil, for: settings))
         try controller.verifyProfile("account-one", for: settings)
         settings.entraProfileID = "account-one"
-        controller.rememberEnrollment(for: settings)
+        try controller.rememberEnrollment(for: settings)
+        XCTAssertEqual(secrets["Server desk-42"], pairing)
         XCTAssertNoThrow(try controller.verifyProfile("account-one", for: settings))
         XCTAssertThrowsError(try controller.verifyProfile("reassigned", for: settings))
-        XCTAssertEqual(setup.stringValue, "")
+        XCTAssertFalse(try XCTUnwrap(defaults.persistentDomain(forName: suite)).description.contains(sample))
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), setup)
         let restored = ConnectWindowController(defaults: defaults, keychain: keychain, tailcat: tailcat)
         defer { restored.close() }
         restored.onConnect = { attempts.append($0) }
         restored.connectClicked()
-        XCTAssertEqual(attempts.count, 3)
-        XCTAssertEqual(attempts.last?.entraSetup, .enrolled("public-setup"))
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertEqual(attempts.last?.entraSetup, setup)
         XCTAssertEqual(reads, 1)
         XCTAssertTrue(savedAccounts.isEmpty)
         let passwordTarget = ProgramLaunchers.Target(
@@ -579,18 +655,43 @@ final class ConnectWindowTests: XCTestCase {
             host: settings.host, username: settings.username, domain: "", program: "two.exe"
         )])
         restored.connectClicked()
-        XCTAssertEqual(attempts.last?.entraSetup, .enrolled("public-setup"))
+        XCTAssertEqual(attempts.last?.entraSetup, setup)
         XCTAssertEqual(attempts.last?.password, "")
         XCTAssertEqual(reads, 2)
         XCTAssertEqual(savedAccounts.count, 1)
         XCTAssertTrue(defaults.bool(forKey: "savePassword"))
-        let refresh = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
-            $0.title == "Refresh"
-        })
-        refresh.performClick(nil)
+        // A PC paired before single-field enrollment has a plain address in Keychain.
+        secrets["Server desk-42"] = sample
         controller.connectClicked()
-        XCTAssertEqual(attempts.last?.entraSetup, .azure)
-        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), "public-setup")
+        XCTAssertEqual(attempts.count, 5)
+        XCTAssertEqual(attempts.last?.entraSetup, setup)
+        let replacement = sample + "#" + (try enrollment())
+        address.stringValue = replacement
+        var confirmations = 0
+        controller.confirmReplacement = { _ in
+            confirmations += 1
+            return false
+        }
+        controller.connectClicked()
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(attempts.count, 5)
+        XCTAssertEqual(secrets["Server desk-42"], sample)
+        controller.confirmReplacement = { _ in true }
+        controller.connectClicked()
+        var candidate = try XCTUnwrap(attempts.last)
+        XCTAssertNotEqual(candidate.entraSetup, setup)
+        XCTAssertEqual(secrets["Server desk-42"], sample)
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), setup)
+        // If the handshake fails, a blank retry must still use the previous enrollment.
+        controller.connectClicked()
+        XCTAssertEqual(attempts.last?.entraSetup, setup)
+        candidate.entraProfileID = "account-one"
+        try controller.rememberEnrollment(for: candidate)
+        XCTAssertEqual(secrets["Server desk-42"], replacement)
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), candidate.entraSetup)
+        controller.confirmReplacement = { _ in XCTFail("Unexpected repeat confirmation"); return false }
+        controller.connectClicked()
+        XCTAssertEqual(attempts.last?.entraSetup, candidate.entraSetup)
         options.performClick(nil)
         if let path = ProcessInfo.processInfo.environment["KAFES_SNAPSHOT"] {
             controller.show(status: "")

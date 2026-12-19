@@ -153,38 +153,33 @@ and try Safari as your default browser. Ask your administrator to check browser
 SSO and the plug-in policy for `dev.kafes.Kafes`. Kafes can check for an SSO
 provider, but only the tenant can enforce which sign-in method is used.
 
-#### Connect to an Azure VM
+#### Pair an Entra joined PC
 
-For automatic setup, use a build with your approved Kafes public client ID in
-`KafesEntraClientID` in [app/Info.plist](app/Info.plist). The source ships with a
-placeholder. Sign in to [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli-macos)
-on the Mac with permission to read the VM and use
-[VM Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/windows/run-command).
-Kafes looks for `az` in `/opt/homebrew/bin` and `/usr/local/bin`.
+Use a build with your approved Kafes public client ID in
+`KafesEntraClientID` in [app/Info.plist](app/Info.plist). The source ships
+with a placeholder. The same pairing works on physical PCs and VMs.
 
-1. [Pair Tailcat](#connect-through-tailcat) and enable RemoteApp on the PC.
-2. Choose **Tailcat** and **Sign in with Microsoft Entra**. Enter the exact
-   Windows computer name, your primary work email and the Tailcat address.
-3. Click **Sign In**. On first use, Kafes looks up the Windows computer name
-   in Azure Resource Graph. Check the subscription, resource group and VM
-   before choosing **Read Identity**. Kafes uses Azure CLI to run the bundled
-   [read-only script](windows/entra.ps1) as SYSTEM on that VM. It reads the
-   computer name, tenant, device ID and public signing certificate. It never
-   sends the Tailcat address or your work credentials to the script.
-4. Use the same work account in the macOS sign-in window. Kafes requests
-   `openid profile` to verify your account before opening saved apps. Your
-   SSO policy controls whether Company Portal offers a passkey. Choose a
-   program from **Start** after sign-in.
+1. Enable RemoteApp and [allow the Mac key on the Tailcat server](#connect-through-tailcat).
+2. On the trusted Windows PC, run `.\windows\pair.ps1` in PowerShell. Keep
+   [pair.ps1](windows/pair.ps1) and [entra.ps1](windows/entra.ps1) together.
+   Paste the server's `tc…` address at the masked prompt, or pass the path to
+   its protected address file with `-AddressFile`. The script also recognizes
+   `TAILCAT_ADDR_FILE`. It reads the PC's name, tenant, device ID and public
+   signing certificate from Windows.
+3. Transfer the **single secret pairing** privately to the Mac. Treat it like
+   a password and accept it only from the PC or a trusted administrator.
+   It establishes which signing certificate Kafes trusts for this PC.
+4. Choose **Tailcat** and **Sign in with Microsoft Entra**. Enter the exact
+   Windows computer name and your primary work email. Paste the entire pairing
+   in **Tailcat** and click **Sign In**. Use the same work account in the
+   macOS sign-in window. Choose a program from **Start** after sign-in.
 
-Kafes saves setup after the PC proves its identity. Later connections reuse
-it without running Azure CLI. If the issuer changes, choose **Options** >
-**Refresh**, then sign in and confirm the VM again.
-
-For a PC outside Azure, ambiguous names or limited Azure access, use
-**Options** > **Entra setup**. Ask a trusted administrator to run
-`.\windows\entra.ps1 -ClientId '<approved Kafes application ID>'` on the PC
-and paste the resulting public setup instead. Kafes never falls back to a
-Windows password or direct RDP on an Entra sign-in failure.
+After a successful connection, Kafes saves the pairing in Keychain. Leave
+**Tailcat** empty to reuse it. Earlier enrollments with a saved address and
+public identity still work. If the PC is rebuilt or its signing certificate
+changes, paste a fresh pairing. Confirm **Use New Pairing** only after checking
+the change with your administrator. A failed attempt leaves the previous pairing
+intact. Kafes stops on an Entra failure without trying a password or direct RDP.
 
 Kafes uses the PC name for Entra and carries RDP through the private Tailcat
 connection. No hosts-file change or local listening port is needed. The app
