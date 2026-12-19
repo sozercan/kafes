@@ -100,22 +100,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             settings.serverTrust = trustStore.trust(host: settings.host)
         }
         self.settings = settings
-        if let setup = settings.entraSetup {
-            guard settings.tunnel != nil, !settings.insecure, let window = connectWindow.window else {
+        if let tunnel = settings.tunnel, tunnel.entraSetup != nil {
+            guard !settings.insecure, let window = connectWindow.window else {
                 return sessionStopped(status: "Microsoft Entra sign-in requires Tailcat.")
             }
-            let attempt = EntraSignIn(window: window)
+            let attempt = EntraSignIn(window: window, confirmReplacement: connectWindow.confirmReplacement)
             signIn = attempt
             host = settings.host
             state = .connecting
             connectWindow.show(status: EntraSignIn.status, busy: true)
-            attempt.start(host: settings.host, username: settings.username, setup: setup) { [weak self] result in
+            attempt.start(host: settings.host, username: settings.username, tunnel: tunnel) { [weak self] result in
                 guard let self else { return }
                 self.signIn = nil
                 switch result {
                 case let .success(authorization):
                     do {
                         var verified = settings
+                        verified.tunnel?.entraSetup = authorization.setup
+                        verified.tunnel?.previousDevice = nil
                         verified.entraProfileID = authorization.profileID
                         try self.connectWindow.verifyProfile(verified.entraProfileID, for: verified)
                         self.settings = verified

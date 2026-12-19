@@ -594,7 +594,7 @@ final class ConnectWindowTests: XCTestCase {
         let identity = try enrollment()
         let pairing = sample + "#" + identity
         XCTAssertThrowsError(try tailcat.tunnel(host: "desk-42", address: pairing))
-        for value in [sample, sample + "#", sample + "#invalid", pairing + "#", "tcgarbage#" + identity] {
+        for value in [sample + "#", sample + "#invalid", pairing + "#", "tcgarbage#" + identity] {
             address.stringValue = value
             controller.connectClicked()
             XCTAssertTrue(attempts.isEmpty)
@@ -605,6 +605,65 @@ final class ConnectWindowTests: XCTestCase {
         })
         options.performClick(nil)
         XCTAssertNil(field("Entra setup"))
+        XCTAssertEqual(address.placeholderString, "tc… address")
+        address.stringValue = sample
+        controller.connectClicked()
+        let plain = try XCTUnwrap(attempts.popLast())
+        XCTAssertEqual(plain.password, "")
+        XCTAssertEqual(plain.domain, "")
+        let first = try XCTUnwrap(plain.entraSetup)
+        let data = try XCTUnwrap(Data(base64Encoded: first))
+        var fields = try JSONDecoder().decode([String: String].self, from: data)
+        XCTAssertEqual(fields["pc"], "desk-42")
+        XCTAssertEqual(fields["client"], client)
+        XCTAssertEqual(Set(fields.keys), ["pc", "client", "serverKey"])
+        let key = try XCTUnwrap(fields["serverKey"])
+        XCTAssertTrue(key.hasPrefix("nodekey:"))
+        XCTAssertFalse(fields.description.contains(sample))
+        XCTAssertNil(secrets["Server desk-42"])
+        XCTAssertNil(defaults.string(forKey: "entraSetup.desk-42"))
+        // Only the native core may fill in the device identity for a plain address.
+        fields["tenant"] = UUID().uuidString
+        fields["device"] = UUID().uuidString
+        let discovered = try JSONEncoder().encode(fields).base64EncodedString()
+        var savedTailcat = tailcat
+        savedTailcat.read = { $0 == "Server desk-42" ? sample : secrets[$0] }
+        let next = try savedTailcat.tunnel(host: "desk-42", address: "", useEntra: true, savedSetup: discovered)
+        let nextData = try XCTUnwrap(Data(base64Encoded: XCTUnwrap(next.entraSetup)))
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: nextData), fields)
+        XCTAssertNil(next.previousDevice)
+        XCTAssertThrowsError(try tailcat.tunnel(host: "desk-42", address: sample + "#" + discovered, useEntra: true))
+        XCTAssertThrowsError(try tailcat.tunnel(host: "desk-42", address: sample, useEntra: true, savedSetup: first))
+
+        // An explicit address can replace a rebuilt PC, including one that kept its Tailcat key.
+        let replacementID = UUID()
+        var rebuilt = fields
+        rebuilt["device"] = replacementID.uuidString
+        let candidateSetup = try JSONEncoder().encode(rebuilt).base64EncodedString()
+        for savedKey in [key, "nodekey:" + String(repeating: "1", count: 64)] {
+            fields["serverKey"] = savedKey
+            let saved = try JSONEncoder().encode(fields).base64EncodedString()
+            let pasted = try tailcat.tunnel(host: "desk-42", address: sample, useEntra: true, savedSetup: saved)
+            XCTAssertEqual(pasted.entraSetup, first)
+            let previous = try XCTUnwrap(pasted.previousDevice)
+            XCTAssertThrowsError(try previous.verifyDiscovery(candidateSetup) { _ in false })
+            var confirmed: UUID?
+            try previous.verifyDiscovery(candidateSetup) { pc in
+                confirmed = pc.device
+                XCTAssertEqual(pc.serverKey, key)
+                return true
+            }
+            XCTAssertEqual(confirmed, replacementID)
+            if savedKey == key {
+                try previous.verifyDiscovery(discovered) { _ in XCTFail("Unchanged PC"); return false }
+            } else {
+                XCTAssertThrowsError(try previous.verifyDiscovery(discovered) { _ in false })
+                XCTAssertThrowsError(try savedTailcat.tunnel(host: "desk-42", address: "", useEntra: true, savedSetup: saved))
+            }
+        }
+        XCTAssertNil(secrets["Server desk-42"])
+        XCTAssertNil(defaults.string(forKey: "entraSetup.desk-42"))
+        XCTAssertThrowsError(try tailcat.tunnel(host: "192.0.2.1", address: sample, useEntra: true))
         address.stringValue = pairing
         controller.connectClicked()
         XCTAssertEqual(attempts.count, 1)
@@ -618,13 +677,16 @@ final class ConnectWindowTests: XCTestCase {
         let input = try XCTUnwrap(settings.tunnel?.input)
         XCTAssertTrue(input.hasPrefix(sample + "\n"))
         XCTAssertFalse(input.contains(identity))
-        let request = try EntraRequest(host: settings.host, username: settings.username, setup: setup)
+        var tunnel = try XCTUnwrap(settings.tunnel)
+        let request = try EntraRequest(host: settings.host, username: settings.username, tunnel: tunnel)
+        XCTAssertEqual(request.setup, setup)
         let url = try XCTUnwrap(request.url)
         XCTAssertFalse(url.absoluteString.contains(sample))
         XCTAssertTrue(url.absoluteString.lowercased().contains(client.lowercased()))
         XCTAssertNil(defaults.string(forKey: "entraSetup.desk-42"))
         XCTAssertFalse(defaults.bool(forKey: "entraLogin." + settings.accountKey))
-        XCTAssertThrowsError(try EntraRequest(host: settings.host, username: settings.username, setup: "invalid"))
+        tunnel.entraSetup = "invalid"
+        XCTAssertThrowsError(try EntraRequest(host: settings.host, username: settings.username, tunnel: tunnel))
         XCTAssertThrowsError(try RemoteSession(
             settings: settings,
             geometry: DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2),

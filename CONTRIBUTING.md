@@ -88,7 +88,9 @@ Kafes parses RDP in Rust using
 The fork copies adjacent pixels in runs when scaling RemoteApp windows and
 moves overlapping scroll rectangles in place. It also accepts a fresh stream
 for each connection and retry. In Tailcat mode the core opens a private socket
-pair to the helper, keeping the PC name for TLS and sign-in.
+pair to the helper, keeping the PC name for TLS and sign-in. For Entra,
+the fork accepts either an administrator-pinned issuer or an exact server
+certificate obtained through an authenticated Tailcat connection to the PC.
 
 The fork stacks `kafes/remoteapp-scroll`, `kafes/media-redirection`, then
 `kafes/tailcat-stream`. Start new work at the top. When a lower branch changes,

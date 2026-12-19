@@ -155,45 +155,50 @@ and try Safari as your default browser. Ask your administrator to check browser
 SSO and the plug-in policy for `dev.kafes.Kafes`. Kafes can check for an SSO
 provider, but only the tenant can enforce which sign-in method is used.
 
-#### Pair an Entra joined PC
+#### Sign in with a Tailcat address
+
+1. Enable RemoteApp and [allow the Mac key on the Tailcat server](#connect-through-tailcat).
+   Run Tailcat directly on the Windows PC or VM. Get its secret `tc…` address
+   from that PC or a trusted administrator and transfer it privately.
+2. Choose **Tailcat** and **Sign in with Microsoft Entra**. In **PC**, enter
+   the Windows computer name, with a port if needed (for example, `DESK-42:3390`).
+   Enter your primary work email in **User name**.
+3. Paste the ordinary `tc…` address into **Tailcat** and click **Sign In**.
+   Use the same work account in the Microsoft sign-in window. No PowerShell
+   pairing script or certificate export is required.
+
+After a successful connection, leave **Tailcat** empty to reuse the address
+saved in Keychain. Kafes remembers the server's public key, tenant and device
+IDs, and a hash of the Microsoft account identity. It keeps RDP tokens and
+proof keys in memory. If Entra fails, Kafes stops without trying a password
+or direct RDP.
+
+**How Kafes identifies the PC.** The address authenticates the Tailcat server,
+so use an address for the PC itself. A gateway that forwards RDP to another
+machine cannot establish that machine's identity this way. Before opening
+Microsoft sign-in, Kafes reads the current Windows device certificate over
+the authenticated tunnel. It checks the certificate's validity, server use
+and device identity, then requires the exact same certificate for the RDP
+session and its reconnects. A new sign-in can pick up a renewed certificate
+for the same tenant and device. If you rebuild the PC or change its Tailcat
+key, paste the trusted address again. Verify the new identity with your
+administrator before accepting **Use New Pairing**. A cancelled or failed
+sign-in leaves the saved identity unchanged.
+
+#### Optional administrator pairing
+
+Existing pairings still verify the [rotating Windows device certificate](https://learn.microsoft.com/en-us/entra/identity/devices/faq)
+against the saved issuer, tenant and device. To pin the issuer independently
+of Tailcat, run [pair.ps1](windows/pair.ps1) alongside [entra.ps1](windows/entra.ps1)
+on the trusted PC and paste the full secret `tc…#…` value into **Tailcat**.
+If a PC is rebuilt or an enrolled issuer changes, verify the replacement
+with your administrator before accepting **Use New Pairing**.
 
 The Mac app ignores client IDs in imported pairings, including values exported
 with `entra.ps1 -ClientId`. To select an approved registration, set
 `KafesEntraClientID` in [app/Info.plist](app/Info.plist) before building.
 Otherwise, Kafes reuses a client ID previously verified for the same tenant
 and device or uses the default in [entra.rs](crates/kafes-core/src/entra.rs).
-
-The same pairing steps work on physical PCs and VMs.
-
-1. Enable RemoteApp and [allow the Mac key on the Tailcat server](#connect-through-tailcat).
-2. On the trusted Windows PC, run `.\windows\pair.ps1` in PowerShell. Keep
-   [pair.ps1](windows/pair.ps1) and [entra.ps1](windows/entra.ps1) together.
-   Paste the server's `tc…` address at the masked prompt, or pass the path to
-   its protected address file with `-AddressFile`. The script also recognizes
-   `TAILCAT_ADDR_FILE`. It reads the PC's name, tenant, device ID and public
-   signing certificate from Windows.
-3. Transfer the **single secret pairing** privately to the Mac. Treat it like
-   a password and accept it only from the PC or a trusted administrator.
-   It establishes which signing certificate Kafes trusts for this PC.
-4. Choose **Tailcat** and **Sign in with Microsoft Entra**. Enter the exact
-   Windows computer name and your primary work email. Paste the entire pairing
-   in **Tailcat** and click **Sign In**. Use the same work account in the
-   macOS sign-in window. Choose a program from **Start** after sign-in.
-
-After a successful connection, Kafes saves the pairing in Keychain. Leave
-**Tailcat** empty to reuse it. Earlier enrollments with a saved address and
-public identity still work. If the PC is rebuilt or its signing certificate
-changes, paste a fresh pairing. Confirm **Use New Pairing** only after checking
-the change with your administrator. A failed attempt leaves the previous pairing
-intact. Kafes stops on an Entra failure without trying a password or direct RDP.
-
-Kafes uses the PC name for Entra and carries RDP through the private Tailcat
-connection. No hosts-file change or local listening port is needed. The app
-remembers the public setup and a hash of the account's issuer and subject after
-a successful connection. This protects saved apps if the username is reassigned.
-RDP tokens and proof keys stay in memory. Kafes verifies the
-[rotating Windows device certificate](https://learn.microsoft.com/en-us/entra/identity/devices/faq)
-against the enrolled issuer, tenant and device on every connection.
 
 ## Start menu
 

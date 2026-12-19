@@ -22,6 +22,7 @@ ironrdp = { workspace = true, features = [
     "client-rdpdr",
     "client-sound",
 ] }
+ironrdp-tls = { workspace = true, features = ["rustls"] }
 ironrdp-rail.workspace = true
 ironrdp-egfx.workspace = true
 ironrdp-client = { workspace = true, features = ["entra-peer"] }
@@ -42,4 +43,5 @@ cc = "1"
 
 [dev-dependencies]
 rcgen = "0.14"
+tokio-rustls = { version = "0.26", default-features = false }
 ironrdp = { workspace = true, features = ["dvc", "graphics"] }

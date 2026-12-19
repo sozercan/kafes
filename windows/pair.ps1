@@ -2,6 +2,7 @@
 .SYNOPSIS
     Produce a single secret Kafes pairing for this Entra joined Tailcat PC.
 .DESCRIPTION
+    Optional issuer pinning. Kafes also accepts the ordinary Tailcat address.
     Run on the trusted PC. Supply the path to Tailcat's protected address file
     or paste the address at the masked prompt. Transfer the output privately.
     Never use the server's private key file or publish the pairing in logs.

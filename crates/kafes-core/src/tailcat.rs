@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::net::UnixStream;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Tunnel {
     pub helper: PathBuf,
     /// Two lines: the secret server address and the Mac's private identity.

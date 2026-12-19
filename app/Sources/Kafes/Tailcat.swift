@@ -9,6 +9,7 @@ struct Tailcat {
         let input: String
         var entraSetup: String?
         var pendingPairing: String?
+        var previousDevice: EntraEnrollment?
     }
 
     static var bundledHelper: URL? {
@@ -42,13 +43,19 @@ struct Tailcat {
               !server.contains(where: \.isWhitespace), !server.utf8.contains(0) else {
             throw Self.invalidAddress
         }
+        let serverKey = try run("validate", input: server)
         // A pasted pairing must never trigger password authentication. Password
         // accounts on an already paired PC can reuse just its saved address.
         let setup: String?
+        var previous: EntraEnrollment?
         if useEntra {
             let supplied = parts.count == 2 ? String(parts[1]) : nil
+            if !address.isEmpty, supplied == nil, let savedSetup {
+                previous = try EntraEnrollment.savedDevice(savedSetup, host: host)
+            }
             setup = try EntraEnrollment.setup(
-                host: host, supplied: supplied, saved: savedSetup, clientID: clientID,
+                host: host, supplied: supplied, saved: previous == nil ? savedSetup : nil,
+                clientID: clientID, serverKey: serverKey, rediscovering: previous,
                 confirmReplacement: { !address.isEmpty && confirmReplacement($0) }
             )
         } else {
@@ -57,13 +64,12 @@ struct Tailcat {
             }
             setup = nil
         }
-        _ = try run("validate", input: server)
         let client = try identity()
         if !useEntra, !address.isEmpty { try save(account, value) }
         // A cancelled sign-in or failed TLS handshake must leave a working pairing intact.
         return Tunnel(
             helper: helper, input: server + "\n" + client.json + "\n", entraSetup: setup,
-            pendingPairing: useEntra && !address.isEmpty ? value : nil
+            pendingPairing: useEntra && !address.isEmpty ? value : nil, previousDevice: previous
         )
     }
 

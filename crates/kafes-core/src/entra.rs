@@ -3,29 +3,126 @@
 
 use std::ffi::CString;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ironrdp::core::{ReadCursor, decode, encode_vec};
+use ironrdp::pdu::nego::{ConnectionConfirm, ConnectionRequest, RequestFlags, SecurityProtocol};
+use ironrdp::pdu::tpkt::TpktHeader;
+use ironrdp::pdu::x224::X224;
 use ironrdp_client::config::Destination;
 use ironrdp_client::entra::{EntraAuthSession, EntraAuthorization, EntraPeer, RdpResource};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use url::Url;
 use uuid::Uuid;
 
 use crate::session::Settings;
+use crate::tailcat::Tunnel;
 
 const CLIENT_ID: Uuid = uuid::uuid!("63896e48-3d27-4ce2-9968-610b4af62c5d");
 const REDIRECT: &str = "dev.kafes.kafes://auth";
 
-/// The public enrollment data exported by windows/entra.ps1.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Only public data crosses back to preferences. A first visit via Tailcat
+/// has a server key but no tenant or device ID until the TLS probe succeeds.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Enrollment {
     pc: String,
     client: Option<String>,
-    tenant: String,
-    device: String,
-    issuer: String,
+    tenant: Option<String>,
+    device: Option<String>,
+    issuer: Option<String>,
+    server_key: Option<String>,
+    #[serde(skip_serializing)]
+    previous_client: Option<String>,
+    #[serde(skip_serializing)]
+    previous_tenant: Option<String>,
+    #[serde(skip_serializing)]
+    previous_device: Option<String>,
+}
+
+impl Enrollment {
+    fn bind_device(&mut self, peer: &EntraPeer) -> anyhow::Result<()> {
+        let tenant = peer.tenant_id();
+        let device = peer.device_id();
+        match (&self.tenant, &self.device) {
+            (None, None) => {
+                // A pasted address is probed afresh. A saved registration
+                // follows the verified device, never just its Windows name.
+                if let (None, Some(t), Some(d)) =
+                    (&self.client, &self.previous_tenant, &self.previous_device)
+                    && Uuid::parse_str(t)? == tenant
+                    && Uuid::parse_str(d)? == device
+                {
+                    self.client = self.previous_client.take();
+                }
+                self.tenant = Some(tenant.to_string());
+                self.device = Some(device.to_string());
+            }
+            (Some(t), Some(d))
+                if Uuid::parse_str(t)? == tenant && Uuid::parse_str(d)? == device => {}
+            _ => anyhow::bail!(
+                "The Entra tenant or Windows device changed. Verify the PC and paste its Tailcat address again."
+            ),
+        }
+        Ok(())
+    }
+}
+
+/// The trusted Tailcat endpoint must be on the Windows PC. Request only RDSAAD
+/// and finish TLS to verify possession of the key. Never send an account name,
+/// token or password on this connection. The real session checks this exact leaf.
+async fn discover_peer(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    name: &str,
+) -> anyhow::Result<EntraPeer> {
+    let request = X224(ConnectionRequest {
+        nego_data: None,
+        flags: RequestFlags::empty(),
+        protocol: SecurityProtocol::RDSAAD,
+        correlation_info: None,
+    });
+    stream.write_all(&encode_vec(&request)?).await?;
+    let mut packet = vec![0; TpktHeader::SIZE];
+    stream.read_exact(&mut packet).await?;
+    let header = TpktHeader::read(&mut ReadCursor::new(&packet))?;
+    packet.resize(usize::from(header.packet_length), 0);
+    stream.read_exact(&mut packet[TpktHeader::SIZE..]).await?;
+    ensure!(
+        matches!(
+            decode::<X224<ConnectionConfirm>>(&packet)?.0,
+            ConnectionConfirm::Response {
+                protocol: SecurityProtocol::RDSAAD,
+                ..
+            }
+        ),
+        "The PC did not accept Microsoft Entra authentication for Remote Desktop."
+    );
+    let (mut tls, _) = ironrdp_tls::upgrade_with_certificate_validation_callback(
+        stream,
+        name,
+        Arc::new(|der, _, _| EntraPeer::from_pinned_server(der).is_ok()),
+    )
+    .await
+    .context("The PC did not present a valid Entra device certificate over Tailcat.")?;
+    // Check the leaf even if the system trusted it and skipped the callback.
+    let leaf = tls
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .context("Missing Entra device certificate.")?;
+    let peer = EntraPeer::from_pinned_server(leaf).context("Invalid Entra device certificate.")?;
+    // Give the helper time to forward close_notify before its process is
+    // reaped. Windows may already have sent a challenge, which we discard.
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        tls.shutdown().await?;
+        tokio::io::copy(&mut tls, &mut tokio::io::sink()).await
+    })
+    .await;
+    Ok(peer)
 }
 
 #[derive(Clone)]
@@ -33,13 +130,14 @@ pub struct Authorization {
     pub(crate) profile_id: CString,
     host: String,
     username: String,
+    tunnel: Tunnel,
     auth: Arc<EntraAuthSession>,
 }
 
 impl Authorization {
     pub(crate) fn for_session(&self, settings: &Settings) -> anyhow::Result<Arc<EntraAuthSession>> {
         ensure!(
-            settings.tailcat.is_some()
+            settings.tailcat.as_ref() == Some(&self.tunnel)
                 && !settings.insecure
                 && settings.password.is_empty()
                 && settings.domain.is_none()
@@ -54,6 +152,8 @@ impl Authorization {
 
 pub(crate) struct SignIn {
     pub url: CString,
+    pub setup: CString,
+    tunnel: Tunnel,
     host: String,
     username: String,
     pending: Option<EntraAuthorization>,
@@ -67,13 +167,18 @@ fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 }
 
 impl SignIn {
-    pub fn begin(host: String, username: String, setup: &str) -> anyhow::Result<Self> {
+    pub fn begin(
+        host: String,
+        username: String,
+        setup: &str,
+        tunnel: Tunnel,
+    ) -> anyhow::Result<Self> {
         ensure!(setup.len() <= 32768, "The Entra setup is too long.");
-        let enrollment: Enrollment = STANDARD
+        let mut enrollment: Enrollment = STANDARD
             .decode(setup)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .context("Paste the Entra setup from windows/entra.ps1.")?;
+            .context("Invalid Microsoft Entra PC identity.")?;
         let destination = Destination::new(&host)?;
         let name = destination.name();
         ensure!(
@@ -84,7 +189,7 @@ impl SignIn {
                 && !name.ends_with('-')
                 && destination.port() != 0
                 && name.eq_ignore_ascii_case(&enrollment.pc),
-            "Use the exact Windows PC name from Entra setup, optionally followed by a port."
+            "Use the Windows computer name, optionally followed by a port."
         );
         ensure!(
             username
@@ -97,6 +202,35 @@ impl SignIn {
                     .any(|c| c.is_whitespace() || c.is_control()),
             "Enter your work email address for Microsoft Entra."
         );
+        let runtime = runtime()?;
+        let (peer, setup) = match (&enrollment.issuer, &enrollment.server_key) {
+            (Some(issuer), None) => {
+                let issuer = STANDARD.decode(issuer).context("Invalid Entra issuer.")?;
+                let peer = EntraPeer::new(
+                    enrollment
+                        .tenant
+                        .as_deref()
+                        .context("Missing Entra tenant.")?,
+                    enrollment
+                        .device
+                        .as_deref()
+                        .context("Missing Entra device.")?,
+                    &issuer,
+                )?;
+                (peer, setup.to_owned())
+            }
+            (None, Some(key)) if key.starts_with("nodekey:") && key.len() == 72 => {
+                let peer = runtime.block_on(async {
+                    let (stream, _) = tunnel.clone().open(destination.port()).await?;
+                    tokio::time::timeout(Duration::from_secs(15), discover_peer(stream, name))
+                        .await
+                        .context("Timed out checking the Entra PC over Tailcat.")?
+                })?;
+                enrollment.bind_device(&peer)?;
+                (peer, STANDARD.encode(serde_json::to_vec(&enrollment)?))
+            }
+            _ => anyhow::bail!("Invalid Microsoft Entra PC identity."),
+        };
         // Older exports used a nil UUID when no client was specified.
         let client = enrollment
             .client
@@ -106,11 +240,7 @@ impl SignIn {
             .context("Invalid Entra client ID.")?
             .filter(|id| !id.is_nil())
             .unwrap_or(CLIENT_ID);
-        let issuer = STANDARD
-            .decode(enrollment.issuer)
-            .context("Invalid Entra issuer.")?;
-        let peer = EntraPeer::new(&enrollment.tenant, &enrollment.device, &issuer)?;
-        let request = runtime()?
+        let request = runtime
             .block_on(EntraAuthorization::begin(
                 &client.to_string(),
                 Url::parse(REDIRECT)?,
@@ -130,6 +260,8 @@ impl SignIn {
             .append_pair("response_mode", "query");
         Ok(Self {
             url: CString::new(url.as_str())?,
+            setup: CString::new(setup)?,
+            tunnel,
             host,
             username,
             pending: Some(request),
@@ -153,6 +285,7 @@ impl SignIn {
             profile_id: CString::new(profile_id)?,
             host: self.host.clone(),
             username: self.username.clone(),
+            tunnel: self.tunnel.clone(),
             auth: Arc::new(auth),
         });
         Ok(())
@@ -190,6 +323,116 @@ fn authorization_code(callback: &str, expected_state: &str) -> anyhow::Result<St
 mod tests {
     use super::*;
 
+    fn test_tunnel() -> Tunnel {
+        Tunnel {
+            helper: "/unused".into(),
+            input: "unused".into(),
+        }
+    }
+
+    async fn negotiate(stream: &mut tokio::io::DuplexStream, protocol: SecurityProtocol) {
+        use ironrdp::pdu::nego::ResponseFlags;
+
+        let mut bytes = [0; 19]; // TPKT, X.224 and RDP_NEG_REQ without a username cookie.
+        stream.read_exact(&mut bytes).await.unwrap();
+        let request = decode::<X224<ConnectionRequest>>(&bytes).unwrap().0;
+        assert_eq!(request.protocol, SecurityProtocol::RDSAAD);
+        assert!(request.nego_data.is_none());
+        let reply = X224(ConnectionConfirm::Response {
+            flags: ResponseFlags::empty(),
+            protocol,
+        });
+        stream
+            .write_all(&encode_vec(&reply).unwrap())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn discovery_stops_if_the_pc_selects_password_authentication() {
+        let (client, mut server) = tokio::io::duplex(1024);
+        let (result, ()) = tokio::join!(
+            discover_peer(client, "desk-42"),
+            negotiate(&mut server, SecurityProtocol::HYBRID)
+        );
+        assert!(result.is_err());
+        assert_eq!(server.read(&mut [0; 1]).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn discovery_binds_the_current_leaf_and_remembers_only_the_pc_identity()
+    -> anyhow::Result<()> {
+        use rcgen::{CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyPair};
+        use tokio_rustls::{TlsAcceptor, rustls};
+
+        let tenant = "aed129f9-70d1-43d4-ac8a-83ad6196c584";
+        let device = "1d9df62c-8ef8-4c7a-9d87-351776ab4186";
+        let mut params = CertificateParams::default();
+        params.distinguished_name.push(DnType::CommonName, device);
+        params.distinguished_name.push(
+            DnType::CustomDnType(vec![0, 9, 2342, 19200300, 100, 1, 25]),
+            tenant,
+        );
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let key = KeyPair::generate()?;
+        let leaf = params.self_signed(&key)?;
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )?;
+        let (client, mut server) = tokio::io::duplex(16384);
+        let (peer, closed) = tokio::join!(discover_peer(client, "desk-42"), async {
+            negotiate(&mut server, SecurityProtocol::RDSAAD).await;
+            let mut tls = TlsAcceptor::from(Arc::new(config)).accept(server).await?;
+            // The probe sends close_notify without an RDP assertion.
+            tls.read(&mut [0; 1]).await
+        });
+        let peer = peer.context("client discovery")?;
+        assert_eq!(closed.context("server shutdown")?, 0);
+        peer.verify(leaf.der())?;
+        assert!(
+            peer.verify(params.self_signed(&KeyPair::generate()?)?.der())
+                .is_err()
+        );
+
+        let verified_client = "ae379fa3-6e36-420f-a19a-1b4e9887f914";
+        for (old_tenant, old_device, expected) in [
+            (tenant, device, Some(verified_client)),
+            (tenant, tenant, None),
+            (device, device, None),
+        ] {
+            let mut pasted: Enrollment = serde_json::from_value(serde_json::json!({
+                "pc": "desk-42", "serverKey": format!("nodekey:{}", "a".repeat(64)),
+                "previousClient": verified_client, "previousTenant": old_tenant, "previousDevice": old_device
+            }))?;
+            pasted.bind_device(&peer)?;
+            assert_eq!(pasted.client.as_deref(), expected);
+            assert_eq!(pasted.device.as_deref(), Some(device));
+            assert!(!serde_json::to_string(&pasted)?.contains("previous"));
+        }
+
+        let mut saved: Enrollment = serde_json::from_value(serde_json::json!({
+            "pc": "desk-42", "serverKey": format!("nodekey:{}", "a".repeat(64))
+        }))?;
+        saved.bind_device(&peer)?;
+        assert_eq!(saved.tenant.as_deref(), Some(tenant));
+        assert_eq!(saved.device.as_deref(), Some(device));
+        assert!(saved.issuer.is_none());
+        let renewed = params.self_signed(&KeyPair::generate()?)?;
+        saved.bind_device(&EntraPeer::from_pinned_server(renewed.der())?)?;
+        saved.device = Some(tenant.into());
+        assert!(saved.bind_device(&peer).is_err());
+        saved.device = Some(device.into());
+        saved.tenant = Some(device.into());
+        assert!(saved.bind_device(&peer).is_err());
+        Ok(())
+    }
+
     #[test]
     fn system_sign_in_binds_the_pc_name_and_tenant_without_a_port_or_tunnel_secrets() {
         let issuer = rcgen::generate_simple_self_signed(vec!["issuer.example".into()]).unwrap();
@@ -204,10 +447,17 @@ mod tests {
             .to_string(),
         );
         for pc in ["other", "desk-42.localhost", "127.0.0.1", "desk-42:0"] {
-            assert!(SignIn::begin(pc.into(), "user@example.com".into(), &setup).is_err());
+            assert!(
+                SignIn::begin(pc.into(), "user@example.com".into(), &setup, test_tunnel()).is_err()
+            );
         }
-        let mut flow =
-            SignIn::begin("desk-42:3392".into(), "user+tag@example.com".into(), &setup).unwrap();
+        let mut flow = SignIn::begin(
+            "desk-42:3392".into(),
+            "user+tag@example.com".into(),
+            &setup,
+            test_tunnel(),
+        )
+        .unwrap();
         let url = Url::parse(flow.url.to_str().unwrap()).unwrap();
         assert_eq!(url.host_str(), Some("login.microsoftonline.com"));
         assert_eq!(url.path(), format!("/{tenant}/oauth2/v2.0/authorize"));
@@ -259,11 +509,9 @@ mod tests {
     fn an_authorized_session_cannot_be_retargeted_or_downgraded() {
         use crate::keymap::CommandKey;
         use crate::session::ClipboardMode;
-        use crate::tailcat::Tunnel;
         use crate::trust::ServerTrust;
         use crate::windows::Rect;
         use ironrdp_client::entra::EntraPopKey;
-        use std::time::Duration;
 
         let auth = EntraAuthSession::from_pop_token(
             "synthetic".into(),
@@ -275,6 +523,7 @@ mod tests {
         .unwrap();
         let authorization = Authorization {
             profile_id: CString::new("synthetic").unwrap(),
+            tunnel: test_tunnel(),
             host: "pc".into(),
             username: "user@example.com".into(),
             auth: Arc::new(auth),
@@ -285,10 +534,7 @@ mod tests {
             username: authorization.username.clone(),
             password: String::new(),
             domain: None,
-            tailcat: Some(Tunnel {
-                helper: "/unused".into(),
-                input: "unused".into(),
-            }),
+            tailcat: Some(test_tunnel()),
             desktop_width: 1600,
             desktop_height: 900,
             scale_percent: 100,
@@ -320,6 +566,8 @@ mod tests {
         settings.host = "another".into();
         assert!(crate::session::build_config(&settings, &trust).is_err());
         settings.host = authorization.host.clone();
+        settings.tailcat.as_mut().unwrap().input = "different".into();
+        assert!(crate::session::build_config(&settings, &trust).is_err());
         settings.tailcat = None;
         assert!(crate::session::build_config(&settings, &trust).is_err());
     }

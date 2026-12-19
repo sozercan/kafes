@@ -2,8 +2,8 @@
 .SYNOPSIS
     Print the public Kafes enrollment for this Entra joined Windows PC.
 .DESCRIPTION
-    Run on the PC through a trusted administrator channel. For the Mac app,
-    use pair.ps1 to combine this identity with the Tailcat address.
+    Kafes normally needs only the PC's Tailcat address. For optional issuer
+    pinning, run pair.ps1 on the trusted PC to include this identity.
     Reads only public certificate data. No client secrets or user certificates.
 .PARAMETER ClientId
     Adds a client ID to the exported enrollment. The Mac app ignores this

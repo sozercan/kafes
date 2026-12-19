@@ -29,7 +29,10 @@ typedef struct KafesEntra KafesEntra;
  * failure, or session creation. Error buffers may be NULL.
  */
 KafesEntra *kafes_entra_begin(const char *host, const char *username, const char *setup,
+                               const char *tailcat_helper, const char *tailcat_input,
                                char *error, size_t error_len);
+/* Borrowed public PC identity. Save only after the authenticated RDP connection succeeds. */
+const char *kafes_entra_setup(const KafesEntra *handle);
 const char *kafes_entra_url(const KafesEntra *handle);
 bool kafes_entra_complete(KafesEntra *handle, const char *callback, char *error, size_t error_len);
 /* Borrowed until free. NULL until successful completion. */

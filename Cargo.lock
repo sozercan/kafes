@@ -1501,7 +1501,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 [[package]]
 name = "ironrdp"
 version = "0.18.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-client",
  "ironrdp-cliprdr",
@@ -1518,7 +1518,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-acceptor"
 version = "0.13.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "async-trait",
  "ironrdp-async",
@@ -1538,7 +1538,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-ainput"
 version = "0.10.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -1550,7 +1550,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-async"
 version = "0.13.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bytes",
  "ironrdp-connector",
@@ -1563,12 +1563,12 @@ dependencies = [
 [[package]]
 name = "ironrdp-bulk"
 version = "0.2.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 
 [[package]]
 name = "ironrdp-cfg"
 version = "0.4.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-propertyset",
 ]
@@ -1576,7 +1576,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-client"
 version = "0.2.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1631,7 +1631,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-cliprdr"
 version = "0.9.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -1643,7 +1643,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-cliprdr-format"
 version = "0.3.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-core",
  "png",
@@ -1652,7 +1652,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-cliprdr-native"
 version = "0.9.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "block2 0.5.1",
  "ironrdp-cliprdr",
@@ -1674,7 +1674,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-connector"
 version = "0.13.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-core",
  "ironrdp-error",
@@ -1696,7 +1696,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-core"
 version = "0.3.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-error",
 ]
@@ -1704,7 +1704,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-displaycontrol"
 version = "0.11.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1716,7 +1716,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-dvc"
 version = "0.10.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
@@ -1728,7 +1728,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-echo"
 version = "0.6.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1739,7 +1739,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-egfx"
 version = "0.5.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -1753,7 +1753,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-egfx-native"
 version = "0.2.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-egfx",
  "tracing",
@@ -1763,12 +1763,12 @@ dependencies = [
 [[package]]
 name = "ironrdp-error"
 version = "0.2.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 
 [[package]]
 name = "ironrdp-graphics"
 version = "0.11.2"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -1785,7 +1785,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-input"
 version = "0.9.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bitvec",
  "ironrdp-pdu",
@@ -1795,7 +1795,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-mstsgu"
 version = "0.1.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.2",
@@ -1820,7 +1820,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-pdu"
 version = "0.11.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -1844,12 +1844,12 @@ dependencies = [
 [[package]]
 name = "ironrdp-propertyset"
 version = "0.1.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 
 [[package]]
 name = "ironrdp-rail"
 version = "0.3.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-core",
  "ironrdp-pdu",
@@ -1859,7 +1859,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdcleanpath"
 version = "0.3.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "der 0.8.3",
 ]
@@ -1867,7 +1867,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpdr"
 version = "0.9.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bitflags 2.13.2",
  "getrandom 0.3.4",
@@ -1881,7 +1881,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpeai"
 version = "0.3.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1894,7 +1894,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpei"
 version = "0.3.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -1907,7 +1907,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpemsc"
 version = "0.1.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1918,7 +1918,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpemt"
 version = "0.1.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-core",
  "ironrdp-error",
@@ -1929,7 +1929,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpetxt"
 version = "0.1.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1942,7 +1942,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpeudp"
 version = "0.1.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -1953,7 +1953,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpeudp-tokio"
 version = "0.3.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bytes",
  "ironrdp-async",
@@ -1972,7 +1972,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpev"
 version = "0.1.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1984,7 +1984,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpev-native"
 version = "0.1.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-pdu",
  "ironrdp-rdpev",
@@ -1997,7 +1997,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpsnd"
 version = "0.11.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -2011,7 +2011,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpsnd-native"
 version = "0.9.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "cmake",
  "cpal",
@@ -2028,7 +2028,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-server"
 version = "0.14.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2064,7 +2064,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-server-session"
 version = "0.1.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-ainput",
  "ironrdp-core",
@@ -2080,7 +2080,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-session"
 version = "0.14.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
@@ -2098,7 +2098,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-str"
 version = "0.2.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bytemuck",
  "ironrdp-core",
@@ -2107,7 +2107,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-svc"
 version = "0.10.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -2117,7 +2117,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-tls"
 version = "0.3.1"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "rustls-native-certs",
  "tokio",
@@ -2128,7 +2128,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-tokio"
 version = "0.13.0"
-source = "git+https://github.com/sozercan/IronRDP?rev=f543e8828f8c4a108672d75493c4afb3117c3ecf#f543e8828f8c4a108672d75493c4afb3117c3ecf"
+source = "git+https://github.com/sozercan/IronRDP?rev=a1766c25cba65c64ccfacd4e8a961dc04b32370f#a1766c25cba65c64ccfacd4e8a961dc04b32370f"
 dependencies = [
  "ironrdp-async",
  "ironrdp-connector",
@@ -2267,11 +2267,13 @@ dependencies = [
  "ironrdp-cliprdr-native",
  "ironrdp-egfx",
  "ironrdp-rail",
+ "ironrdp-tls",
  "rcgen",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "url",

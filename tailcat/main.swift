@@ -7,7 +7,6 @@ func address() throws -> TailcatAddress {
     guard let text = readLine(), let address = TailcatAddress(rawValue: text) else {
         throw TailcatError.invalidAddress("Missing address")
     }
-    _ = try address.parse()
     return address
 }
 
@@ -38,7 +37,7 @@ do {
     case "generate":
         print(try Identity.generate().json)
     case "validate":
-        _ = try address()
+        print(try address().parse().serverPublicKey.rawValue)
     case "connect":
         let server = try address()
         guard args.count == 2, let port = UInt16(args.last!), port > 0,

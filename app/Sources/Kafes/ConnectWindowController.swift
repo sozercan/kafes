@@ -8,7 +8,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         alert.alertStyle = .warning
         alert.messageText = "Replace the pairing for “\(identity.pc)”?"
         alert.informativeText = """
-        The device, tenant or signing certificate changed. Continue only if a trusted administrator supplied this pairing. Kafes will save it after Windows verifies the connection.
+        The Tailcat server key, device, tenant or signing certificate changed. Verify the change with your administrator before continuing. Kafes saves it after a successful connection.
 
         Tenant: \(identity.tenant.uuidString)
         Device: \(identity.device.uuidString)
@@ -326,12 +326,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             passwordField.stringValue = ""
             retryPasswordLookup = nil
         }
-        addressField.toolTip = usingEntra
-            ? "Paste the secret pairing from windows/pair.ps1 on the trusted PC. Kafes saves it in Keychain."
-            : "Paste the secret Tailcat address from the Windows PC. Kafes saves it in Keychain."
-        let prompt = usingEntra ? "Paste pairing" : "tc… address"
+        addressField.toolTip = "Paste the secret Tailcat address from the Windows PC. Kafes saves it in Keychain."
         let saved = usingEntra ? defaults.string(forKey: setupKey) != nil : defaults.object(forKey: routeKey) != nil
-        addressField.placeholderString = saved ? "Saved in Keychain" : prompt
+        addressField.placeholderString = saved ? "Saved in Keychain" : "tc… address"
         updateOptions()
     }
 

@@ -493,11 +493,23 @@ pub unsafe extern "C" fn kafes_entra_begin(
     host: *const c_char,
     username: *const c_char,
     setup: *const c_char,
+    tailcat_helper: *const c_char,
+    tailcat_input: *const c_char,
     error: *mut c_char,
     error_len: usize,
 ) -> *mut KafesEntra {
     // SAFETY: all inputs are NUL-terminated as required by the header.
-    match unsafe { crate::entra::SignIn::begin(text(host), text(username), &text(setup)) } {
+    match unsafe {
+        crate::entra::SignIn::begin(
+            text(host),
+            text(username),
+            &text(setup),
+            crate::tailcat::Tunnel {
+                helper: text(tailcat_helper).into(),
+                input: text(tailcat_input),
+            },
+        )
+    } {
         Ok(request) => Box::into_raw(Box::new(KafesEntra(request))),
         Err(failure) => {
             // SAFETY: forwarded from the caller.
@@ -505,6 +517,15 @@ pub unsafe extern "C" fn kafes_entra_begin(
             core::ptr::null_mut()
         }
     }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_setup(handle: *const KafesEntra) -> *const c_char {
+    // SAFETY: the caller holds a live handle throughout the borrow.
+    unsafe { (*handle).0.setup.as_ptr() }
 }
 
 /// # Safety
