@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private let startMenu = StartMenu()
     private var startMenuPreferences: [StartMenuShortcuts.Entry] = []
     private var session: RemoteSession?
+    private var signIn: EntraSignIn?
     private var state = ConnectionState.disconnected {
         didSet { startMenu.invalidate() }
     }
@@ -83,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        signIn?.cancel()
         session?.close()
         hub?.removeSocketFile()
     }
@@ -94,17 +96,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         retryLaunchers = afterSignOut || settings.insecure ? nil : []
         var settings = settings
         // The mock host makes a new certificate each time it starts.
-        if !settings.insecure {
+        if !settings.insecure, settings.entraSetup == nil {
             settings.serverTrust = trustStore.trust(host: settings.host)
         }
         self.settings = settings
-        guard let screen = NSScreen.screens.first else { return }
+        if let setup = settings.entraSetup {
+            guard settings.tunnel != nil, !settings.insecure, let window = connectWindow.window else {
+                return sessionStopped(status: "Microsoft Entra sign-in requires Tailcat.")
+            }
+            let attempt = EntraSignIn(window: window)
+            signIn = attempt
+            host = settings.host
+            state = .connecting
+            connectWindow.show(status: EntraSignIn.status, busy: true)
+            attempt.start(host: settings.host, username: settings.username, setup: setup) { [weak self] result in
+                guard let self else { return }
+                self.signIn = nil
+                switch result {
+                case let .success(authorization):
+                    do {
+                        var verified = settings
+                        verified.entraProfileID = authorization.profileID
+                        try self.connectWindow.verifyProfile(verified.entraProfileID, for: verified)
+                        self.settings = verified
+                        self.startSession(verified, authorization: authorization)
+                    } catch {
+                        self.sessionStopped(status: error.localizedDescription)
+                    }
+                case let .failure(error): self.sessionStopped(status: error.localizedDescription)
+                }
+            }
+        } else {
+            startSession(settings)
+        }
+    }
+
+    private func startSession(_ settings: ConnectionSettings, authorization: EntraRequest? = nil) {
+        guard let screen = NSScreen.screens.first else {
+            return sessionStopped(status: "No display is available.")
+        }
         let geometry = DesktopGeometry(screenFrame: screen.frame, scale: screen.backingScaleFactor)
         do {
             let session = try RemoteSession(
                 settings: settings,
                 geometry: geometry,
-                workArea: geometry.desktopRect(for: screen.visibleFrame)
+                workArea: geometry.desktopRect(for: screen.visibleFrame),
+                authorization: authorization
             ) { [weak self] event in self?.handle(event) }
             self.session = session
             let windows = WindowManager(control: session, geometry: geometry)
@@ -132,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             connectWindow.show(status: "Connecting to \(settings.host)…", busy: true)
         } catch {
-            connectWindow.show(status: error.localizedDescription)
+            sessionStopped(status: error.localizedDescription)
         }
     }
 
@@ -164,6 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func endSession() {
         state = .disconnected
+        signIn?.cancel()
+        signIn = nil
         retryLaunchers = nil
         pendingRetry?.cancel()
         pendingRetry = nil
@@ -184,6 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let firstConnection = state == .connecting
             state = .connected
             guard let settings else { return }
+            if firstConnection { connectWindow.rememberEnrollment(for: settings) }
             let requests = connectWindow.takeLaunchers(for: settings)
             let signingIn = firstConnection && connectWindow.window?.isKeyWindow == true
             connectWindow.show(status: "")

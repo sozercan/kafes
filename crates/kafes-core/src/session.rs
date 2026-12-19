@@ -44,6 +44,8 @@ pub struct Settings {
     pub host: String,
     /// Optional tunnel to that same host. TLS and NLA still use its name.
     pub tailcat: Option<crate::tailcat::Tunnel>,
+    /// A completed, host-bound Entra sign-in. Requires Tailcat.
+    pub entra: Option<crate::entra::Authorization>,
     pub username: String,
     pub password: String,
     pub domain: Option<String>,
@@ -234,6 +236,8 @@ impl Session {
         let command_key = settings.command_key;
         let trust = TrustGuard::new(settings.server_trust.clone());
         let config = build_config(&settings, &trust)?;
+        // Peer enrollment never reads or updates password-session certificate pins.
+        let trust = settings.entra.is_none().then_some(trust);
 
         // A single graphics event can contain a full Retina frame. IronRDP
         // backpressures incremental updates, so keep only a few in flight.
@@ -501,7 +505,7 @@ fn work_area_parameter(work_area: &Rect) -> ClientSystemParameter {
     })
 }
 
-fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Config> {
+pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Config> {
     anyhow::ensure!(!settings.host.is_empty(), "the host is empty");
     anyhow::ensure!(
         settings.desktop_width != 0 && settings.desktop_height != 0,
@@ -510,7 +514,6 @@ fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Confi
     let mut builder = ConfigBuilder::new()
         .with_destination(Destination::new(settings.host.as_str()).context("invalid host")?)
         .with_username(settings.username.clone())
-        .with_password(settings.password.clone())
         .with_client_name("Kafes")
         .with_client_build(1)
         // Servers expect the path of the Windows client library here.
@@ -555,8 +558,17 @@ fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Confi
             ClipboardType::Disable
         })
         // The Mac draws the pointer itself, from the shapes the server sends.
-        .with_pointer_software_rendering(false)
-        // Certificates the Mac trusts pass; the guard decides on the rest.
+        .with_pointer_software_rendering(false);
+    if let Some(authorization) = &settings.entra {
+        // Only RDS AAD. IronRDP requires TLS, checks the enrolled peer on every
+        // connection, and rejects a server that negotiates any other mode.
+        return builder
+            .with_entra_auth(authorization.for_session(settings)?)
+            .build()
+            .context("invalid Entra connection settings");
+    }
+    builder = builder
+        .with_password(settings.password.clone())
         .with_certificate_validation_callback(trust.certificate_check());
     if let Some(domain) = settings
         .domain
@@ -937,10 +949,17 @@ impl LocalMoves {
     }
 }
 
-async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, trust: TrustGuard) {
+async fn pump<S: Sink>(
+    mut events: OutputEventReceiver,
+    mut router: Router<S>,
+    trust: Option<TrustGuard>,
+) {
     // A refused certificate ends the session with its fingerprint, so the app can ask
     // whether to trust it.
-    let failed = |router: &mut Router<S>, message: &str| match trust.refused() {
+    let failed = |router: &mut Router<S>, message: &str| match trust
+        .as_ref()
+        .and_then(TrustGuard::refused)
+    {
         Some(fingerprint) => router
             .sink
             .state(SessionState::CertificateRefused, &fingerprint),
@@ -951,7 +970,9 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
         match event {
             RdpOutputEvent::Connected | RdpOutputEvent::AutoReconnected => {
                 info!("Session connected");
-                router.sink.server_trusted(&trust.connected());
+                if let Some(trust) = &trust {
+                    router.sink.server_trusted(&trust.connected());
+                }
                 router.sink.state(SessionState::Connected, "");
             }
             RdpOutputEvent::AutoReconnecting {
@@ -965,7 +986,7 @@ async fn pump<S: Sink>(mut events: OutputEventReceiver, mut router: Router<S>, t
                     maximum_attempts, "Session interrupted; reconnecting"
                 );
                 // Retrying cannot get past a refused certificate.
-                if trust.refused().is_some() {
+                if trust.as_ref().and_then(TrustGuard::refused).is_some() {
                     let _ = response.send(AutoReconnectDecision::Stop);
                     continue;
                 }
@@ -1103,6 +1124,7 @@ mod tests {
         let mut settings = Settings {
             host: "example.test".into(),
             tailcat: None,
+            entra: None,
             username: "user".into(),
             password: String::new(),
             domain: None,

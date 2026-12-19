@@ -99,7 +99,7 @@ the setting for that PC, including its port.
 Windows audio playback and hardware H.264 decoding start enabled. If video looks
 wrong, turn off **Hardware H.264 decoding** in **Options** and reconnect.
 
-The first time you connect, Kafes remembers the certificate the PC presents (Windows
+For password sign-in, Kafes remembers the first certificate the PC presents (Windows
 signs its own). If a later connection presents a different one, Kafes stops **before
 sending your password**, shows both fingerprints and asks whether to trust the new one.
 Reinstalling Windows changes the certificate; so would someone intercepting the
@@ -134,6 +134,53 @@ independently of **Save password in Keychain**. Leave **Tailcat** empty to reuse
 a saved address or paste a new one to replace it. Launchers and reconnects use
 the selected route. If the tunnel fails, Kafes stops. Choose **Direct** explicitly
 to connect over ordinary RDP.
+
+### Microsoft Entra sign-in through Tailcat
+
+This experimental option opens individual RemoteApp windows in Kafes. It requires
+an Entra joined Windows PC, a Mac configured for the
+[Company Portal Enterprise SSO plug-in](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin),
+and a **Kafes public client registration approved for the
+[Microsoft RDP resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2)**.
+Register the mobile and desktop redirect URI `dev.kafes.kafes://auth`. Creating
+a registration alone doesn't grant RDP access. Check with your tenant administrator
+before setup. Never use another application's client ID or supply a client secret.
+
+Kafes uses macOS system web authentication. Safari participates in Enterprise
+SSO by default unless your administrator blocks it. Other browsers may need
+managed SSO configuration. If Company Portal doesn't offer your passkey, cancel
+and try Safari as your default browser. Ask your administrator to check browser
+SSO and the plug-in policy for `dev.kafes.Kafes`. Kafes can check for an SSO
+provider, but only the tenant can enforce which sign-in method is used.
+
+1. [Pair Tailcat](#connect-through-tailcat) and enable RemoteApp on the PC.
+2. Run [windows/entra.ps1](windows/entra.ps1) on that PC through a trusted
+   administrator channel, supplying the public application ID for Kafes.
+
+   ```powershell
+   .\windows\entra.ps1 -ClientId '<approved Kafes application ID>'
+   ```
+
+3. Choose **Tailcat** and **Sign in with Microsoft Entra**. Enter the exact
+   Windows computer name in **PC**, your work email in **User name**, and the
+   server address in **Tailcat**. Paste the script's output into **Entra setup**.
+   The setup identifies your tenant, device and public signing certificate.
+   Only accept it from the intended PC or its administrator.
+4. Click **Sign In**. Use the same work account in the macOS sign-in window.
+   Kafes requests `openid profile` to check that the account matches **User name**
+   before opening your saved apps. Enter your primary work username, even if an
+   alias also works for sign-in. Your SSO policy controls whether Company Portal offers a
+   passkey. Kafes requires the Microsoft SSO extension and never falls back to a
+   Windows password or a direct RDP connection. Choose a program from **Start**.
+
+Kafes uses the PC name for Entra and carries RDP through the private Tailcat
+connection. No hosts-file change or local listening port is needed. The app
+remembers the public setup and a hash of the account's issuer and subject after
+a successful connection. This protects saved apps if the username is reassigned.
+RDP tokens and proof keys stay in memory. Kafes verifies the
+[rotating Windows device certificate](https://learn.microsoft.com/en-us/entra/identity/devices/faq)
+against the enrolled issuer, tenant and device on every connection. If the PC
+is rejoined or the issuer changes, get fresh setup from the administrator.
 
 ## Start menu
 

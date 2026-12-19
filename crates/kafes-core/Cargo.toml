@@ -24,7 +24,12 @@ ironrdp = { workspace = true, features = [
 ] }
 ironrdp-rail.workspace = true
 ironrdp-egfx.workspace = true
-ironrdp-client.workspace = true
+ironrdp-client = { workspace = true, features = ["entra-peer"] }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+uuid = "1"
 ironrdp-cliprdr-native.workspace = true
 anyhow.workspace = true
 sha2 = "0.11"
@@ -36,4 +41,5 @@ tracing-subscriber.workspace = true
 cc = "1"
 
 [dev-dependencies]
+rcgen = "0.14"
 ironrdp = { workspace = true, features = ["dvc", "graphics"] }

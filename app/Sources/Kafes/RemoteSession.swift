@@ -49,6 +49,13 @@ struct ConnectionSettings {
     var audio = true
     var video = true
     var tunnel: Tailcat.Tunnel?
+    /// Public enrollment data only. Sign-in credentials never become connection preferences.
+    var entraSetup: String?
+    var entraProfileID: String?
+
+    var accountKey: String {
+        Keychain.account(host: host, username: username, domain: domain).lowercased()
+    }
 }
 
 struct RemoteWindowInfo: Codable {
@@ -198,8 +205,13 @@ final class RemoteSession: RemoteControl {
         settings: ConnectionSettings,
         geometry: DesktopGeometry,
         workArea: KafesRect,
+        authorization: EntraRequest? = nil,
         handler: @escaping (SessionEvent) -> Void
     ) throws {
+        guard (settings.entraSetup != nil) == (authorization != nil) else {
+            throw SessionError(message: "Microsoft Entra sign-in is incomplete.")
+        }
+        defer { withExtendedLifetime(authorization) {} }
         relay.handler = handler
         var callbacks = KafesCallbacks()
         callbacks.context = Unmanaged.passUnretained(relay).toOpaque()
@@ -351,7 +363,8 @@ final class RemoteSession: RemoteControl {
                                 server_trust: settings.serverTrust.kind,
                                 server_certificate_sha256: sha256,
                                 tailcat_helper: nil,
-                                tailcat_input: nil
+                                tailcat_input: nil,
+                                entra: authorization?.handle
                             )
                             if let tunnel = settings.tunnel {
                                 return tunnel.helper.path.withCString { helper in

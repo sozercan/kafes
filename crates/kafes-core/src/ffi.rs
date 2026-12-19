@@ -65,6 +65,7 @@ pub struct KafesConfig {
     server_certificate_sha256: *const c_char,
     tailcat_helper: *const c_char,
     tailcat_input: *const c_char,
+    entra: *const KafesEntra,
 }
 
 const TRUST_FIRST_USE: u32 = 0;
@@ -482,6 +483,82 @@ unsafe fn write_error(error: *mut c_char, error_len: usize, message: &str) {
     }
 }
 
+pub struct KafesEntra(crate::entra::SignIn);
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_begin(
+    host: *const c_char,
+    username: *const c_char,
+    setup: *const c_char,
+    error: *mut c_char,
+    error_len: usize,
+) -> *mut KafesEntra {
+    // SAFETY: all inputs are NUL-terminated as required by the header.
+    match unsafe { crate::entra::SignIn::begin(text(host), text(username), &text(setup)) } {
+        Ok(request) => Box::into_raw(Box::new(KafesEntra(request))),
+        Err(failure) => {
+            // SAFETY: forwarded from the caller.
+            unsafe { write_error(error, error_len, &failure.to_string()) };
+            core::ptr::null_mut()
+        }
+    }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_url(handle: *const KafesEntra) -> *const c_char {
+    // SAFETY: the caller holds a live handle throughout the borrow.
+    unsafe { (*handle).0.url.as_ptr() }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_complete(
+    handle: *mut KafesEntra,
+    callback: *const c_char,
+    error: *mut c_char,
+    error_len: usize,
+) -> bool {
+    // SAFETY: the caller holds exclusive access and the callback is a C string.
+    match unsafe { (*handle).0.complete(&text(callback)) } {
+        Ok(()) => true,
+        Err(failure) => {
+            // SAFETY: forwarded from the caller.
+            unsafe { write_error(error, error_len, &failure.to_string()) };
+            false
+        }
+    }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_profile_id(handle: *const KafesEntra) -> *const c_char {
+    // SAFETY: the caller holds a live handle throughout the borrow.
+    unsafe { &(*handle).0.ready }
+        .as_ref()
+        .map_or(core::ptr::null(), |auth| auth.profile_id.as_ptr())
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_free(handle: *mut KafesEntra) {
+    if !handle.is_null() {
+        // SAFETY: the caller returns the handle exactly once.
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
 /// # Safety
 ///
 /// See `include/kafes.h`.
@@ -517,10 +594,22 @@ pub unsafe extern "C" fn kafes_session_new(
             return core::ptr::null_mut();
         }
     };
+    // SAFETY: the handle is NULL or borrowed for the duration of session creation.
+    let entra = if let Some(sign_in) = unsafe { config.entra.as_ref() } {
+        let Some(authorization) = sign_in.0.ready.clone() else {
+            // SAFETY: forwarded from the caller.
+            unsafe { write_error(error, error_len, "Microsoft Entra sign-in is incomplete.") };
+            return core::ptr::null_mut();
+        };
+        Some(authorization)
+    } else {
+        None
+    };
     // SAFETY: the header requires each string to be NULL or NUL-terminated.
     let settings = unsafe {
         Settings {
             host: text(config.host),
+            entra,
             tailcat: if config.tailcat_helper.is_null() && config.tailcat_input.is_null() {
                 None
             } else {

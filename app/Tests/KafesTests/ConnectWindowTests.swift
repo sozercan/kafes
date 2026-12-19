@@ -478,6 +478,118 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(try tailcat.publicKey(), key)
     }
 
+    func testEntraSignInRequiresTailcatAndLeavesPasswordAccountsAlone() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let helper = root.appendingPathComponent("build/Kafes.app/Contents/Helpers/KafesTailcat")
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            throw XCTSkip("Build with KAFES_TAILCAT=1 to exercise TailcatKit.")
+        }
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("desk-42", forKey: "host")
+        defaults.set("user@example.com", forKey: "username")
+        defaults.set(true, forKey: "tailcat.desk-42")
+        defaults.set(true, forKey: "savePassword")
+        var secrets: [String: String] = [:]
+        let tailcat = Tailcat(helper: helper, read: { secrets[$0] }, save: { secrets[$0] = $1 })
+        var reads = 0
+        var savedAccounts: [String] = []
+        let keychain = Keychain.Operations(
+            remove: { _ in XCTFail("Unexpected deletion"); return errSecSuccess },
+            read: { _ in reads += 1; return "existing" },
+            save: { _, account in savedAccounts.append(account); return true }
+        )
+        let controller = ConnectWindowController(defaults: defaults, keychain: keychain, tailcat: tailcat)
+        defer { controller.close() }
+        let content = try XCTUnwrap(controller.window?.contentView)
+        func field(_ label: String) -> NSTextField? {
+            visibleControls(in: content).compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == label }
+        }
+        let password = try XCTUnwrap(field("Password"))
+        XCTAssertEqual(password.stringValue, "existing")
+        let toggle = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Sign in with Microsoft Entra"
+        })
+        toggle.performClick(nil)
+        XCTAssertNil(field("Password"))
+        XCTAssertEqual(password.stringValue, "")
+        XCTAssertNil(field("Domain"))
+        var attempts: [ConnectionSettings] = []
+        controller.onConnect = { attempts.append($0) }
+        controller.connectClicked()
+        XCTAssertTrue(attempts.isEmpty)
+        let address = try XCTUnwrap(field("Tailcat"))
+        address.stringValue = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
+        let setup = try XCTUnwrap(field("Entra setup"))
+        setup.stringValue = "public-setup"
+        controller.connectClicked()
+        var settings = try XCTUnwrap(attempts.first)
+        XCTAssertEqual(settings.password, "")
+        XCTAssertEqual(settings.domain, "")
+        XCTAssertNotNil(settings.tunnel)
+        XCTAssertEqual(settings.entraSetup, "public-setup")
+        XCTAssertNil(defaults.string(forKey: "entraSetup.desk-42"))
+        XCTAssertFalse(defaults.bool(forKey: "entraLogin." + settings.accountKey))
+        XCTAssertThrowsError(try EntraRequest(host: settings.host, username: settings.username, setup: "invalid"))
+        XCTAssertThrowsError(try RemoteSession(
+            settings: settings,
+            geometry: DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2),
+            workArea: .init(x: 0, y: 0, width: 1600, height: 1000)
+        ) { _ in XCTFail("Must not start RDP before sign-in completes") })
+        XCTAssertThrowsError(try controller.verifyProfile(nil, for: settings))
+        try controller.verifyProfile("account-one", for: settings)
+        settings.entraProfileID = "account-one"
+        controller.rememberEnrollment(for: settings)
+        XCTAssertNoThrow(try controller.verifyProfile("account-one", for: settings))
+        XCTAssertThrowsError(try controller.verifyProfile("reassigned", for: settings))
+        XCTAssertEqual(setup.stringValue, "")
+        let restored = ConnectWindowController(defaults: defaults, keychain: keychain, tailcat: tailcat)
+        defer { restored.close() }
+        restored.onConnect = { attempts.append($0) }
+        restored.connectClicked()
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertEqual(attempts.last?.entraSetup, "public-setup")
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(savedAccounts.isEmpty)
+        let passwordTarget = ProgramLaunchers.Target(
+            host: "desk-42", username: "local", domain: "WORK", program: "one.exe"
+        )
+        restored.prepareLaunchers([passwordTarget])
+        restored.connectClicked()
+        XCTAssertEqual(attempts.last?.password, "existing")
+        XCTAssertEqual(attempts.last?.domain, "WORK")
+        XCTAssertNil(attempts.last?.entraSetup)
+        XCTAssertNotNil(attempts.last?.tunnel)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(savedAccounts, [Keychain.account(host: "desk-42", username: "local", domain: "WORK")])
+        _ = restored.takeLaunchers(for: try XCTUnwrap(attempts.last))
+        restored.prepareLaunchers([ProgramLaunchers.Target(
+            host: settings.host, username: settings.username, domain: "", program: "two.exe"
+        )])
+        restored.connectClicked()
+        XCTAssertEqual(attempts.last?.entraSetup, "public-setup")
+        XCTAssertEqual(attempts.last?.password, "")
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(savedAccounts.count, 1)
+        XCTAssertTrue(defaults.bool(forKey: "savePassword"))
+        if let path = ProcessInfo.processInfo.environment["KAFES_SNAPSHOT"] {
+            controller.show(status: "")
+            content.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".entra.png"))
+        }
+        let route = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSSegmentedControl }.first)
+        route.selectedSegment = 0
+        route.sendAction(route.action, to: route.target)
+        XCTAssertNil(field("Entra setup"))
+        XCTAssertNotNil(field("Password"))
+        XCTAssertFalse(visibleControls(in: content).contains(toggle))
+    }
+
     func testSavedTailcatNeverFallsBackToDirect() throws {
         let suite = "KafesTest-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

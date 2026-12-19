@@ -2,6 +2,7 @@
 //! windows to the macOS app through a C interface (see `include/kafes.h`).
 
 mod clipboard;
+pub mod entra;
 mod ffi;
 mod input;
 pub mod keymap;

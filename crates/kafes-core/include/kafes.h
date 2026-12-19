@@ -20,6 +20,21 @@ extern "C" {
 #endif
 
 typedef struct KafesSession KafesSession;
+typedef struct KafesEntra KafesEntra;
+
+/*
+ * Use one handle serially. Begin and complete may block, so call them off the main
+ * thread. Strings are NUL-terminated. The URL is borrowed until free. Complete
+ * consumes the challenge, even on failure. Free the handle once after cancellation,
+ * failure, or session creation. Error buffers may be NULL.
+ */
+KafesEntra *kafes_entra_begin(const char *host, const char *username, const char *setup,
+                               char *error, size_t error_len);
+const char *kafes_entra_url(const KafesEntra *handle);
+bool kafes_entra_complete(KafesEntra *handle, const char *callback, char *error, size_t error_len);
+/* Borrowed until free. NULL until successful completion. */
+const char *kafes_entra_profile_id(const KafesEntra *handle);
+void kafes_entra_free(KafesEntra *handle);
 
 typedef struct {
     int32_t x;
@@ -57,6 +72,8 @@ typedef struct {
     /* Both NULL for direct RDP. The bundled helper and its private stdin payload otherwise. */
     const char *tailcat_helper;
     const char *tailcat_input;
+    /* A successfully completed Entra sign-in over Tailcat, or NULL for password sign-in. */
+    const KafesEntra *entra;
 } KafesConfig;
 
 /*

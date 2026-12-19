@@ -264,6 +264,7 @@ fn settings(port: u16, server_trust: ServerTrust) -> Settings {
     Settings {
         host: format!("127.0.0.1:{port}"),
         tailcat: None,
+        entra: None,
         username: "kafes".to_owned(),
         password: "kafes".to_owned(),
         domain: None,

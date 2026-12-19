@@ -88,9 +88,22 @@ Kafes parses RDP in Rust using
 The fork copies adjacent pixels in runs when scaling RemoteApp windows and
 moves overlapping scroll rectangles in place. It also accepts a fresh stream
 for each connection and retry. In Tailcat mode the core opens a private socket
-pair to the helper, keeping the PC name for TLS and CredSSP. To update the fork, test it
-first, then pin every IronRDP dependency in `Cargo.toml` to the same full
-commit SHA and refresh `Cargo.lock`.
+pair to the helper, keeping the PC name for TLS and sign-in.
+
+The fork stacks `kafes/remoteapp-scroll`, `kafes/media-redirection`, then
+`kafes/tailcat-stream`. Start new work at the top. When a lower branch changes,
+merge it forward in order. Check the published ancestry in the fork before
+updating Kafes. Both checks should exit successfully.
+
+```sh
+git fetch origin 'refs/heads/kafes/*:refs/remotes/origin/kafes/*'
+git merge-base --is-ancestor origin/kafes/remoteapp-scroll origin/kafes/media-redirection
+git merge-base --is-ancestor origin/kafes/media-redirection origin/kafes/tailcat-stream
+```
+
+Test the combined revision, pin every IronRDP dependency in `Cargo.toml` to
+its full commit SHA and refresh `Cargo.lock`.
+
 The Mac side is plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this
 split, and [docs/design.md](docs/design.md) covers the design and what is planned.
 
@@ -139,6 +152,9 @@ shows the window where the server put it, and the Dock app quits when Kafes does
 
 **Needs a real Windows PC, which the tests do not have:**
 
+- Entra sign-in with Company Portal, an authorized Kafes registration and the
+  PC's P2P certificate. Local tests use generated certificates and synthetic
+  sign-in responses.
 - Reconnecting after sleep.
 - Dock apps with real Windows apps: how Windows names apps, their icons, and focus moving
   between Dock apps.
