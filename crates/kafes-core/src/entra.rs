@@ -97,7 +97,10 @@ impl SignIn {
         );
         let client =
             uuid::Uuid::parse_str(&enrollment.client).context("Invalid Entra client ID.")?;
-        ensure!(!client.is_nil(), "Missing Entra client ID.");
+        ensure!(
+            !client.is_nil(),
+            "Setup uses a placeholder client ID. Rerun windows/entra.ps1 with -ClientId and paste the new setup."
+        );
         let issuer = STANDARD
             .decode(enrollment.issuer)
             .context("Invalid Entra issuer.")?;

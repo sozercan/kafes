@@ -2,14 +2,13 @@
 .SYNOPSIS
     Print the public Kafes enrollment for this Entra joined Windows PC.
 .DESCRIPTION
-    Run on the PC through a trusted administrator channel. Supply the public
-    client ID of the Kafes registration approved for RDP by your organization.
+    Run on the PC through a trusted administrator channel. Without -ClientId,
+    setup uses an all-zero placeholder. Supply the approved Kafes ID to sign in.
     Reads only public certificate data. No client secrets or user certificates.
 #>
-param([Parameter(Mandatory = $true)][Guid]$ClientId)
+param([Guid]$ClientId = [Guid]::Empty)
 
 $ErrorActionPreference = 'Stop'
-if ($ClientId -eq [Guid]::Empty) { throw 'Supply the approved Kafes client ID.' }
 
 $now = Get-Date
 $leaf = Get-ChildItem -Path Cert:\LocalMachine\My |

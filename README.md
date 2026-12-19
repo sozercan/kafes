@@ -161,6 +161,10 @@ provider, but only the tenant can enforce which sign-in method is used.
    .\windows\entra.ps1 -ClientId '<approved Kafes application ID>'
    ```
 
+   Without `-ClientId`, the script exports the placeholder
+   `00000000-0000-0000-0000-000000000000`. Kafes blocks sign-in with this
+   value. Rerun the script with the approved ID before signing in.
+
 3. Choose **Tailcat** and **Sign in with Microsoft Entra**. Enter the exact
    Windows computer name in **PC**, your work email in **User name**, and the
    server address in **Tailcat**. Paste the script's output into **Entra setup**.
