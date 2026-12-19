@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var startMenuPreferences: [StartMenuShortcuts.Entry] = []
     private var session: RemoteSession?
     private var signIn: EntraSignIn?
+    private var pendingAuthorization: EntraRequest?
     private var state = ConnectionState.disconnected {
         didSet { startMenu.invalidate() }
     }
@@ -108,8 +109,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             signIn = attempt
             host = settings.host
             state = .connecting
-            connectWindow.show(status: EntraSignIn.status, busy: true)
-            attempt.start(host: settings.host, username: settings.username, tunnel: tunnel) { [weak self] result in
+            let savedProfile = settings.rememberEntra ? connectWindow.savedProfile(for: settings) : nil
+            connectWindow.show(status: savedProfile == nil ? EntraSignIn.status : "Signing in with Microsoft Entra…", busy: true)
+            attempt.start(
+                host: settings.host, username: settings.username, tunnel: tunnel,
+                remember: settings.rememberEntra, savedProfile: savedProfile
+            ) { [weak self] result in
                 guard let self else { return }
                 self.signIn = nil
                 switch result {
@@ -146,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 authorization: authorization
             ) { [weak self] event in self?.handle(event) }
             self.session = session
+            pendingAuthorization = authorization
             let windows = WindowManager(control: session, geometry: geometry)
             self.windows = windows
             host = settings.host
@@ -205,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         state = .disconnected
         signIn?.cancel()
         signIn = nil
+        pendingAuthorization = nil
         retryLaunchers = nil
         pendingRetry?.cancel()
         pendingRetry = nil
@@ -230,6 +237,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     try connectWindow.rememberEnrollment(for: settings)
                 } catch {
                     return sessionStopped(status: error.localizedDescription)
+                }
+                let saved = pendingAuthorization?.remember()
+                pendingAuthorization = nil
+                if saved == false {
+                    let alert = NSAlert()
+                    alert.messageText = "Couldn’t update the saved Microsoft sign-in"
+                    alert.informativeText = "Windows is connected. Unlock Keychain before you sign in again."
+                    alert.runModal()
+                    guard state == .connected else { return }
                 }
             }
             let requests = connectWindow.takeLaunchers(for: settings)

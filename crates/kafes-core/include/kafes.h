@@ -26,17 +26,22 @@ typedef struct KafesEntra KafesEntra;
  * Use one handle serially. Begin and complete may block, so call them off the main
  * thread. Strings are NUL-terminated. The URL is borrowed until free. Complete
  * consumes the challenge, even on failure. Free the handle once after cancellation,
- * failure, or session creation. Error buffers may be NULL.
+ * failure, or saving a connected session. Error buffers may be NULL.
+ * Pass the saved public profile ID or NULL. If renewal succeeds, profile_id
+ * is immediately available and the browser and complete steps must be skipped.
  */
 KafesEntra *kafes_entra_begin(const char *host, const char *username, const char *setup,
                                const char *tailcat_helper, const char *tailcat_input,
-                               char *error, size_t error_len);
+                               bool remember, const char *saved_profile, char *error, size_t error_len);
 /* Borrowed public PC identity. Save only after the authenticated RDP connection succeeds. */
 const char *kafes_entra_setup(const KafesEntra *handle);
 const char *kafes_entra_url(const KafesEntra *handle);
 bool kafes_entra_complete(KafesEntra *handle, const char *callback, char *error, size_t error_len);
 /* Borrowed until free. NULL until successful completion. */
 const char *kafes_entra_profile_id(const KafesEntra *handle);
+/* Only after the matching RDP session connects. No credentials cross this interface. */
+bool kafes_entra_remember(KafesEntra *handle);
+bool kafes_entra_forget(const char *host, const char *username);
 void kafes_entra_free(KafesEntra *handle);
 
 typedef struct {

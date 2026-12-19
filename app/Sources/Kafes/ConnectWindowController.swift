@@ -30,6 +30,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private let usernameField = NSTextField()
     private let passwordField = NSSecureTextField()
     private let entraBox = NSButton(checkboxWithTitle: "Sign in with Microsoft Entra", target: nil, action: nil)
+    private let rememberBox = NSButton(checkboxWithTitle: "Keep me signed in", target: nil, action: nil)
+    private let forgetButton = NSButton(title: "Forget Sign-In", target: nil, action: nil)
+    private lazy var rememberRow = NSStackView(views: [rememberBox, forgetButton])
+    var forgetSignIn: (String, String) -> Bool = EntraRequest.forget
     private let credentialLine = NSBox()
     private lazy var passwordRow = fieldRow("Password", symbol: "key", field: passwordField, placeholder: "Enter password")
     private let domainField = NSTextField()
@@ -118,6 +122,12 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         entraBox.target = self
         entraBox.action = #selector(signInChanged)
         entraBox.toolTip = "Use your work account and Company Portal through macOS system sign-in."
+        rememberBox.toolTip = "Save a Microsoft renewal credential in Keychain for this PC and account."
+        forgetButton.controlSize = .small
+        forgetButton.toolTip = "Remove this Microsoft sign-in from Kafes without changing Company Portal or Tailcat."
+        forgetButton.target = self
+        forgetButton.action = #selector(forgetClicked)
+        rememberRow.spacing = 16
         let credentials = group([
             fieldRow("PC", symbol: "desktopcomputer", field: hostField, placeholder: "Name or IP address"),
             addressRow,
@@ -125,7 +135,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             fieldRow("User name", symbol: "person", field: usernameField, placeholder: "Name or email"),
             passwordRow,
         ])
-        let account = NSStackView(views: [route, credentials, entraBox, savePasswordBox])
+        let account = NSStackView(views: [route, credentials, entraBox, rememberRow, savePasswordBox])
         account.orientation = .vertical
         account.alignment = .leading
         account.spacing = 12
@@ -268,10 +278,38 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         "entraSetup." + hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    private var entraAccount: String {
+        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let username = usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Keychain.account(host: host, username: username, domain: "").lowercased()
+    }
+
+    private var rememberKey: String { "rememberEntra." + entraAccount }
+
+    private func loadRememberChoice() {
+        rememberBox.state = defaults.object(forKey: rememberKey) as? Bool == false ? .off : .on
+        forgetButton.isHidden = rememberBox.state == .off || defaults.string(forKey: "entraProfile." + entraAccount) == nil
+    }
+
+    @objc private func forgetClicked() {
+        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let username = usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard forgetSignIn(host, username) else {
+            return show(status: "Could not remove the sign-in. Unlock Keychain and try again.")
+        }
+        defaults.set(false, forKey: rememberKey)
+        loadRememberChoice()
+        show(status: "Removed the saved Microsoft sign-in for this PC and account.")
+    }
+
+    func savedProfile(for settings: ConnectionSettings) -> String? {
+        defaults.string(forKey: "entraProfile." + settings.accountKey)
+    }
+
     // A name can be reassigned. Protect launchers belonging to an earlier Entra account.
     func verifyProfile(_ id: String?, for settings: ConnectionSettings) throws {
         guard let id, !id.isEmpty else { throw SessionError(message: "Missing Microsoft Entra account identity.") }
-        if let previous = defaults.string(forKey: "entraProfile." + settings.accountKey), previous != id {
+        if let previous = savedProfile(for: settings), previous != id {
             throw SessionError(message: "This Microsoft account differs from the one saved for this PC and user name.")
         }
     }
@@ -290,6 +328,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         choseEntra = false
         defaults.set(profile, forKey: "entraProfile." + settings.accountKey)
         defaults.set(setup, forKey: "entraSetup." + settings.host.lowercased())
+        loadRememberChoice()
         updateRoute()
     }
 
@@ -303,6 +342,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     private func loadRoute() {
+        loadRememberChoice()
         choseEntra = false
         entraBox.state = savedEntra ? .on : .off
         route.selectedSegment = defaults.bool(forKey: routeKey) || entraBox.state == .on ? 1 : 0
@@ -321,6 +361,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         passwordRow.isHidden = usingEntra
         credentialLine.isHidden = usingEntra
         savePasswordBox.isHidden = usingEntra
+        rememberRow.isHidden = !usingEntra
         connectButton.title = usingEntra ? "Sign In" : "Connect"
         if usingEntra {
             passwordField.stringValue = ""
@@ -444,6 +485,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         if field === hostField || field === usernameField || field === domainField {
             retryPasswordLookup = nil
             passwordField.stringValue = ""
+            if field !== domainField { loadRememberChoice() }
             let saved = savedEntra
             let active = saved || choseEntra
             if field === hostField || active != usingEntra {
@@ -515,7 +557,17 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         } else if defaults.bool(forKey: routeKey) {
             defaults.set(false, forKey: routeKey)
         }
-        if !usingEntra { preparePassword(for: &settings) }
+        if usingEntra {
+            settings.rememberEntra = rememberBox.state == .on
+            if !settings.rememberEntra, defaults.object(forKey: rememberKey) as? Bool != false,
+               savedProfile(for: settings) != nil, !forgetSignIn(settings.host, settings.username) {
+                return show(status: "Could not remove the sign-in. Unlock Keychain and try again.")
+            }
+            defaults.set(settings.rememberEntra, forKey: rememberKey)
+            loadRememberChoice()
+        } else {
+            preparePassword(for: &settings)
+        }
         defaults.set(settings.host, forKey: "host")
         defaults.set(settings.username, forKey: "username")
         defaults.set(settings.domain, forKey: "domain")
@@ -559,7 +611,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         statusRow.isHidden = status.isEmpty && !busy
         let controls: [NSControl] = [
             hostField, usernameField, domainField, passwordField, savePasswordBox, clipboardMenu,
-            route, addressField, copyKey, entraBox,
+            route, addressField, copyKey, entraBox, rememberBox, forgetButton,
             commandSwitch, audioSwitch, videoSwitch, optionsButton, connectButton,
         ]
         for control in controls { control.isEnabled = !busy }

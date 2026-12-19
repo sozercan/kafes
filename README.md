@@ -169,9 +169,22 @@ provider, but only the tenant can enforce which sign-in method is used.
 
 After a successful connection, leave **Tailcat** empty to reuse the address
 saved in Keychain. Kafes remembers the server's public key, tenant and device
-IDs, and a hash of the Microsoft account identity. It keeps RDP tokens and
-proof keys in memory. If Entra fails, Kafes stops without trying a password
-or direct RDP.
+IDs, and a hash of the Microsoft account identity. If Entra fails, Kafes
+stops without trying a password or direct RDP.
+
+**Keep me signed in** is on by default. Sign in once to grant offline access.
+If Microsoft issues a [refresh token](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens),
+Kafes saves it in the Mac login Keychain after Windows connects. On later
+connections, even after you quit Kafes, it tries to get a new RDP access
+token for the same account and PC without opening the browser. Your organization
+can still require interactive sign-in. RDP access tokens and proof keys stay
+in memory. Kafes never stores your Microsoft password or passkey.
+
+To remove the saved sign-in, disconnect, select the PC and work account, and
+click **Forget Sign-In**. This turns off **Keep me signed in** for that account
+and PC. It leaves the Tailcat address, PC identity and Company Portal session
+intact. You can also clear **Keep me signed in** before clicking **Sign In**
+to connect without requesting offline access.
 
 **How Kafes identifies the PC.** The address authenticates the Tailcat server,
 so use an address for the PC itself. A gateway that forwards RDP to another

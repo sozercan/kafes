@@ -9,18 +9,18 @@ publish = false
 
 [workspace.dependencies]
 # Pin the entire IronRDP stack together for RemoteApp, device redirection and Tailcat.
-ironrdp = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f" }
-ironrdp-tls = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f" }
-ironrdp-rail = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f" }
-ironrdp-dvc = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f" }
-ironrdp-client = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f", default-features = false, features = ["text-input"] }
-ironrdp-egfx = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f" }
-ironrdp-cliprdr-native = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f" }
-ironrdp-server = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f", default-features = false, features = ["rayon", "egfx", "rustls-aws-lc-rs"] }
-ironrdp-acceptor = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f" }
-ironrdp-svc = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f" }
-ironrdp-core = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f" }
-ironrdp-pdu = { git = "https://github.com/sozercan/IronRDP", rev = "a1766c25cba65c64ccfacd4e8a961dc04b32370f" }
+ironrdp = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79" }
+ironrdp-tls = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79" }
+ironrdp-rail = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79" }
+ironrdp-dvc = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79" }
+ironrdp-client = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79", default-features = false, features = ["text-input"] }
+ironrdp-egfx = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79" }
+ironrdp-cliprdr-native = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79" }
+ironrdp-server = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79", default-features = false, features = ["rayon", "egfx", "rustls-aws-lc-rs"] }
+ironrdp-acceptor = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79" }
+ironrdp-svc = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79" }
+ironrdp-core = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79" }
+ironrdp-pdu = { git = "https://github.com/sozercan/IronRDP", rev = "0eb5c2c031f90504ddd9f1b4d722ae25992f3f79" }
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
 tracing = "0.1"

@@ -1,6 +1,8 @@
 //! The browser gets an authorization URL. Only the native core holds the PKCE
 //! verifier, proof-of-possession key and short-lived RDP access token.
 
+mod cache;
+
 use std::ffi::CString;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use url::Url;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::session::Settings;
 use crate::tailcat::Tunnel;
@@ -157,6 +160,8 @@ pub(crate) struct SignIn {
     host: String,
     username: String,
     pending: Option<EntraAuthorization>,
+    cache: Option<cache::Cache>,
+    credential: Option<Zeroizing<String>>,
     pub ready: Option<Authorization>,
 }
 
@@ -172,6 +177,8 @@ impl SignIn {
         username: String,
         setup: &str,
         tunnel: Tunnel,
+        remember: bool,
+        saved_profile: Option<&str>,
     ) -> anyhow::Result<Self> {
         ensure!(setup.len() <= 32768, "The Entra setup is too long.");
         let mut enrollment: Enrollment = STANDARD
@@ -240,32 +247,81 @@ impl SignIn {
             .context("Invalid Entra client ID.")?
             .filter(|id| !id.is_nil())
             .unwrap_or(CLIENT_ID);
-        let request = runtime
-            .block_on(EntraAuthorization::begin(
+        let trust = enrollment
+            .issuer
+            .as_deref()
+            .or(enrollment.server_key.as_deref())
+            .context("Missing Entra PC identity.")?;
+        let cache = remember.then(|| cache::Cache::new(&host, &username, &peer, client, trust));
+        let new_request = || -> anyhow::Result<EntraAuthorization> {
+            let request = runtime.block_on(EntraAuthorization::begin(
                 &client.to_string(),
                 Url::parse(REDIRECT)?,
                 RdpResource::HostName(name.to_owned()),
-            ))?
-            .with_peer_account(peer, &username);
-
-        // ASWebAuthenticationSession returns a callback URL, not a form POST.
-        let mut url = request.authorization_url().clone();
-        let pairs = request
-            .authorization_url()
-            .query_pairs()
-            .filter(|(key, _)| key != "response_mode");
-        url.query_pairs_mut()
-            .clear()
-            .extend_pairs(pairs)
-            .append_pair("response_mode", "query");
-        Ok(Self {
-            url: CString::new(url.as_str())?,
+            ))?;
+            Ok(if remember {
+                request.with_refreshable_peer_account(peer.clone(), &username)
+            } else {
+                request.with_peer_account(peer.clone(), &username)
+            })
+        };
+        let renewed = if let (Some(cache), Some(profile)) = (&cache, saved_profile)
+            && let Some(credential) = cache.read(profile)?
+        {
+            runtime.block_on(new_request()?.try_refresh(&credential, profile))
+                .context("Could not renew Microsoft sign-in. Check your connection or forget the saved sign-in.")?
+        } else {
+            None
+        };
+        let pending = if renewed.is_none() {
+            Some(new_request()?)
+        } else {
+            None
+        };
+        let mut flow = Self {
+            url: CString::default(),
             setup: CString::new(setup)?,
             tunnel,
             host,
             username,
-            pending: Some(request),
+            pending,
+            cache,
+            credential: None,
             ready: None,
+        };
+        if let Some(auth) = renewed {
+            flow.authorize(auth)?;
+        } else if let Some(request) = &flow.pending {
+            // ASWebAuthenticationSession returns a callback URL, not a form POST.
+            let mut url = request.authorization_url().clone();
+            let pairs = request
+                .authorization_url()
+                .query_pairs()
+                .filter(|(key, _)| key != "response_mode");
+            url.query_pairs_mut()
+                .clear()
+                .extend_pairs(pairs)
+                .append_pair("response_mode", "query");
+            flow.url = CString::new(url.as_str())?;
+        }
+        Ok(flow)
+    }
+
+    pub fn forget(host: &str, username: &str) -> bool {
+        cache::forget(host, username)
+    }
+
+    // Called once, only after the matching RDP session reports Connected.
+    pub fn remember(&mut self) -> bool {
+        let Some(ready) = &self.ready else {
+            return false;
+        };
+        let Some(cache) = self.cache.take() else {
+            return true;
+        };
+        let credential = self.credential.take();
+        ready.profile_id.to_str().is_ok_and(|profile| {
+            cache.save(profile, credential.as_ref().map(|value| value.as_str()))
         })
     }
 
@@ -278,6 +334,11 @@ impl SignIn {
         let state = request.state().to_owned();
         let auth = runtime()?.block_on(request.complete(&code, &state))
             .context("Microsoft Entra could not authorize RDP. Use the same work account and check the Kafes app permissions.")?;
+        self.authorize(auth)
+    }
+
+    fn authorize(&mut self, mut auth: EntraAuthSession) -> anyhow::Result<()> {
+        self.credential = auth.take_refresh_credential();
         let profile_id = auth
             .profile_id()
             .context("Missing Microsoft Entra account identity.")?;
@@ -448,7 +509,15 @@ mod tests {
         );
         for pc in ["other", "desk-42.localhost", "127.0.0.1", "desk-42:0"] {
             assert!(
-                SignIn::begin(pc.into(), "user@example.com".into(), &setup, test_tunnel()).is_err()
+                SignIn::begin(
+                    pc.into(),
+                    "user@example.com".into(),
+                    &setup,
+                    test_tunnel(),
+                    false,
+                    None
+                )
+                .is_err()
             );
         }
         let mut flow = SignIn::begin(
@@ -456,6 +525,8 @@ mod tests {
             "user+tag@example.com".into(),
             &setup,
             test_tunnel(),
+            false,
+            None,
         )
         .unwrap();
         let url = Url::parse(flow.url.to_str().unwrap()).unwrap();

@@ -495,6 +495,8 @@ pub unsafe extern "C" fn kafes_entra_begin(
     setup: *const c_char,
     tailcat_helper: *const c_char,
     tailcat_input: *const c_char,
+    remember: bool,
+    saved_profile: *const c_char,
     error: *mut c_char,
     error_len: usize,
 ) -> *mut KafesEntra {
@@ -508,6 +510,10 @@ pub unsafe extern "C" fn kafes_entra_begin(
                 helper: text(tailcat_helper).into(),
                 input: text(tailcat_input),
             },
+            remember,
+            (!saved_profile.is_null())
+                .then(|| text(saved_profile))
+                .as_deref(),
         )
     } {
         Ok(request) => Box::into_raw(Box::new(KafesEntra(request))),
@@ -567,6 +573,24 @@ pub unsafe extern "C" fn kafes_entra_profile_id(handle: *const KafesEntra) -> *c
     unsafe { &(*handle).0.ready }
         .as_ref()
         .map_or(core::ptr::null(), |auth| auth.profile_id.as_ptr())
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_remember(handle: *mut KafesEntra) -> bool {
+    // SAFETY: the caller owns the live sign-in until this call returns.
+    unsafe { (*handle).0.remember() }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_forget(host: *const c_char, username: *const c_char) -> bool {
+    // SAFETY: both strings are NUL-terminated as required by the header.
+    unsafe { crate::entra::SignIn::forget(&text(host), &text(username)) }
 }
 
 /// # Safety

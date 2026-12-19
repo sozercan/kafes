@@ -52,6 +52,7 @@ struct ConnectionSettings {
     /// Public enrollment data only. Sign-in credentials never become connection preferences.
     var entraSetup: String? { tunnel?.entraSetup }
     var entraProfileID: String?
+    var rememberEntra = false
 
     var accountKey: String {
         Keychain.account(host: host, username: username, domain: domain).lowercased()

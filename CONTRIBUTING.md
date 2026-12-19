@@ -152,11 +152,20 @@ shows the window where the server put it, and the Dock app quits when Kafes does
   the other way round.
 - Asking to trust a PC's changed certificate.
 
+To test Entra credential storage on a Mac with an unlocked login Keychain,
+run `cargo test --locked -p kafes-core keychain_saves_rotates_and_forgets_one_account -- --ignored`.
+The test uses a synthetic credential in a separate test service. It launches
+new processes to verify that the item survives a restart, rotates and is removed.
+
 **Needs a real Windows PC, which the tests do not have:**
 
 - Entra sign-in with Company Portal, an authorized Kafes registration and the
-  PC's P2P certificate. Local tests use generated certificates and synthetic
-  sign-in responses.
+  PC's P2P certificate. Launch a RemoteApp with **Keep me signed in** selected,
+  quit Kafes and reconnect. When the tenant permits renewal, verify the app
+  opens without a browser. After **Forget Sign-In**, check that the next
+  connection opens Microsoft sign-in. Also test a fresh connection after
+  Windows renews its certificate. Local tests use generated certificates and
+  synthetic sign-in responses.
 - Reconnecting after sleep.
 - Dock apps with real Windows apps: how Windows names apps, their icons, and focus moving
   between Dock apps.

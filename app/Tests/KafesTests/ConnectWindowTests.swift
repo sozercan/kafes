@@ -542,6 +542,50 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertNil(try registration(enrollment(device: device), saved: saved))
     }
 
+    func testForgetEntraSignInIsScopedAndPreservesTheEnrolledIdentity() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("Desk-42", forKey: "host")
+        defaults.set("user@example.com", forKey: "username")
+        let account = "user@example.com@desk-42"
+        defaults.set(true, forKey: "entraLogin." + account)
+        defaults.set("profile-one", forKey: "entraProfile." + account)
+        defaults.set("pc-identity", forKey: "entraSetup.desk-42")
+        defaults.set(false, forKey: "savePassword")
+        func button(_ title: String, in controller: ConnectWindowController) throws -> NSButton {
+            let content = try XCTUnwrap(controller.window?.contentView)
+            return try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first { $0.title == title })
+        }
+        let controller = ConnectWindowController(defaults: defaults)
+        defer { controller.close() }
+        let remember = try button("Keep me signed in", in: controller)
+        let forget = try button("Forget Sign-In", in: controller)
+        XCTAssertEqual(remember.state, .on)
+        controller.show(status: "", busy: true)
+        XCTAssertFalse(remember.isEnabled)
+        XCTAssertFalse(forget.isEnabled)
+        controller.show(status: "")
+        controller.forgetSignIn = { _, _ in false }
+        forget.performClick(nil)
+        XCTAssertEqual(remember.state, .on)
+        controller.forgetSignIn = { host, username in
+            XCTAssertEqual(host, "Desk-42")
+            XCTAssertEqual(username, "user@example.com")
+            return true
+        }
+        forget.performClick(nil)
+        XCTAssertEqual(remember.state, .off)
+        XCTAssertEqual(defaults.string(forKey: "entraProfile." + account), "profile-one")
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), "pc-identity")
+        let restored = ConnectWindowController(defaults: defaults)
+        defer { restored.close() }
+        XCTAssertEqual(try button("Keep me signed in", in: restored).state, .off)
+        defaults.set(true, forKey: "entraLogin.someone@example.com@desk-42")
+        restored.fill(host: "Desk-42", username: "someone@example.com", password: "")
+        XCTAssertEqual(try button("Keep me signed in", in: restored).state, .on)
+    }
+
     func testEntraSignInRequiresTailcatAndLeavesPasswordAccountsAlone() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -678,9 +722,15 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertTrue(input.hasPrefix(sample + "\n"))
         XCTAssertFalse(input.contains(identity))
         var tunnel = try XCTUnwrap(settings.tunnel)
-        let request = try EntraRequest(host: settings.host, username: settings.username, tunnel: tunnel)
+        XCTAssertTrue(settings.rememberEntra)
+        let request = try EntraRequest(
+            host: settings.host, username: settings.username, tunnel: tunnel, remember: settings.rememberEntra
+        )
         XCTAssertEqual(request.setup, setup)
         let url = try XCTUnwrap(request.url)
+        XCTAssertTrue(url.absoluteString.contains("offline_access"))
+        XCTAssertNil(request.profileID)
+        XCTAssertFalse(request.remember())
         XCTAssertFalse(url.absoluteString.contains(sample))
         XCTAssertTrue(url.absoluteString.lowercased().contains(client.lowercased()))
         XCTAssertNil(defaults.string(forKey: "entraSetup.desk-42"))
@@ -715,6 +765,8 @@ final class ConnectWindowTests: XCTestCase {
         restored.connectClicked()
         XCTAssertEqual(attempts.count, 2)
         XCTAssertEqual(attempts.last?.entraSetup, setup)
+        XCTAssertEqual(attempts.last?.rememberEntra, true)
+        XCTAssertEqual(restored.savedProfile(for: settings), "account-one")
         XCTAssertEqual(reads, 1)
         XCTAssertTrue(savedAccounts.isEmpty)
         let passwordTarget = ProgramLaunchers.Target(
@@ -778,6 +830,23 @@ final class ConnectWindowTests: XCTestCase {
             content.cacheDisplay(in: content.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".entra.png"))
         }
+        let remember = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Keep me signed in"
+        })
+        remember.performClick(nil)
+        var removed = false
+        controller.forgetSignIn = { host, user in
+            removed = host == settings.host && user == settings.username
+            return removed
+        }
+        controller.connectClicked()
+        XCTAssertTrue(removed)
+        let once = try XCTUnwrap(attempts.last)
+        XCTAssertFalse(once.rememberEntra)
+        let interactive = try EntraRequest(
+            host: once.host, username: once.username, tunnel: try XCTUnwrap(once.tunnel), remember: once.rememberEntra
+        )
+        XCTAssertFalse(try XCTUnwrap(interactive.url).absoluteString.contains("offline_access"))
         let route = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSSegmentedControl }.first)
         route.selectedSegment = 0
         route.sendAction(route.action, to: route.target)

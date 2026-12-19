@@ -8,13 +8,17 @@ final class EntraRequest {
     let handle: OpaquePointer
     let setup: String
 
-    init(host: String, username: String, tunnel: Tailcat.Tunnel) throws {
+    init(
+        host: String, username: String, tunnel: Tailcat.Tunnel, remember: Bool = false, savedProfile: String? = nil
+    ) throws {
         guard let setup = tunnel.entraSetup else {
             throw SessionError(message: "Missing Microsoft Entra settings.")
         }
         var error = [CChar](repeating: 0, count: 512)
         let capacity = error.count
-        guard let handle = kafes_entra_begin(host, username, setup, tunnel.helper.path, tunnel.input, &error, capacity) else {
+        guard let handle = kafes_entra_begin(
+            host, username, setup, tunnel.helper.path, tunnel.input, remember, savedProfile, &error, capacity
+        ) else {
             throw SessionError(message: String(cString: error))
         }
         self.handle = handle
@@ -26,6 +30,12 @@ final class EntraRequest {
     var url: URL? { URL(string: String(cString: kafes_entra_url(handle))) }
 
     var profileID: String? { kafes_entra_profile_id(handle).map { String(cString: $0) } }
+
+    func remember() -> Bool { kafes_entra_remember(handle) }
+
+    static func forget(host: String, username: String) -> Bool {
+        kafes_entra_forget(host, username)
+    }
 
     func complete(_ callback: URL) throws {
         var error = [CChar](repeating: 0, count: 512)
@@ -63,13 +73,18 @@ final class EntraSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
 
-    func start(host: String, username: String, tunnel: Tailcat.Tunnel, completion: @escaping (Result<EntraRequest, Error>) -> Void) {
+    func start(
+        host: String, username: String, tunnel: Tailcat.Tunnel, remember: Bool, savedProfile: String?,
+        completion: @escaping (Result<EntraRequest, Error>) -> Void
+    ) {
         self.completion = completion
         guard ASAuthorizationSingleSignOnProvider(identityProvider: Self.providerURL).canPerformAuthorization else {
             return finish(.failure(SessionError(message: "Set up Microsoft Enterprise SSO in Company Portal on this Mac.")))
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try EntraRequest(host: host, username: username, tunnel: tunnel) }
+            let result = Result {
+                try EntraRequest(host: host, username: username, tunnel: tunnel, remember: remember, savedProfile: savedProfile)
+            }
             DispatchQueue.main.async { [weak self] in self?.present(result, previous: tunnel.previousDevice) }
         }
     }
@@ -89,6 +104,8 @@ final class EntraSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
             return finish(.failure(error))
         }
         guard completion != nil else { return }
+        // The core has already checked the renewed account against the saved profile.
+        if request.profileID != nil { return finish(.success(request)) }
         guard let url = request.url else {
             return finish(.failure(SessionError(message: "Could not prepare Microsoft sign-in.")))
         }
