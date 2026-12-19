@@ -949,6 +949,7 @@ final class ConnectWindowTests: XCTestCase {
         let url = try XCTUnwrap(request.url)
         let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
         XCTAssertEqual(query.filter { $0.name == "prompt" }.compactMap(\.value), ["none"])
+        XCTAssertFalse(query.contains { $0.name == "webauthn" })
         XCTAssertEqual(query.filter { $0.name == "login_hint" }.compactMap(\.value), ["user@example.com"])
         XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [redirect])
         let state = try XCTUnwrap(query.first { $0.name == "state" }?.value)
@@ -960,14 +961,22 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertNil(request.profileID)
     }
 
-    func testEntraRequestUsesOnlyTheConfiguredRedirect() throws {
-        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
+    func testBrowserWebAuthnKeepsTheConfiguredRegistrationAndRedirect() throws {
+        let client = UUID()
+        let tunnel = Tailcat.Tunnel(
+            helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment(client: client))
         let redirect = "msauth.com.microsoft.rdc.macos://auth"
-        let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: redirect)
-        let url = try XCTUnwrap(request.url)
-        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [redirect])
-        XCTAssertEqual(request.redirect, redirect)
+        for callback in [EntraBrowser.nativeRedirect, redirect] {
+            let request = try EntraRequest(
+                host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: callback)
+            let url = try XCTUnwrap(request.url)
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(query.filter { $0.name == "client_id" }.map(\.value), [client.uuidString.lowercased()])
+            XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [callback])
+            XCTAssertEqual(query.filter { $0.name == "webauthn" }.map(\.value), ["1"])
+            XCTAssertFalse(query.contains { $0.name == "prompt" })
+            XCTAssertEqual(request.redirect, callback)
+        }
         XCTAssertThrowsError(try EntraRequest(
             host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: redirect + ".example.org"
         ))

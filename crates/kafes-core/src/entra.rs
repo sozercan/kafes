@@ -320,13 +320,17 @@ impl SignIn {
             let pairs = request
                 .authorization_url()
                 .query_pairs()
-                .filter(|(key, _)| key != "response_mode");
+                .filter(|(key, _)| !matches!(key.as_ref(), "response_mode" | "webauthn"));
             url.query_pairs_mut()
                 .clear()
                 .extend_pairs(pairs)
                 .append_pair("response_mode", "query");
             if broker {
                 url.query_pairs_mut().append_pair("prompt", "none");
+            } else {
+                // Only the interactive request should ask for WebAuthn. On
+                // the broker path MSAL makes that request before this grant.
+                url.query_pairs_mut().append_pair("webauthn", "1");
             }
             flow.url = CString::new(url.as_str())?;
         }
@@ -589,6 +593,7 @@ mod tests {
         assert_eq!(url.path(), format!("/{tenant}/oauth2/v2.0/authorize"));
         let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(pairs["client_id"], CLIENT_ID.to_string());
+        assert_eq!(pairs["webauthn"], "1");
         assert!(!pairs.contains_key("prompt"));
         assert_eq!(
             pairs["scope"],
@@ -647,6 +652,7 @@ mod tests {
         let url = Url::parse(flow.url.to_str().unwrap()).unwrap();
         let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(params["prompt"], "none");
+        assert!(!params.contains_key("webauthn"));
         assert_eq!(params["client_id"], client);
         assert_eq!(params["redirect_uri"], flow.redirect);
         assert_eq!(flow.redirect, BROKER_REDIRECT);

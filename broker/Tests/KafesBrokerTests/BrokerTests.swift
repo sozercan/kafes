@@ -91,6 +91,24 @@ final class BrokerTests: XCTestCase {
         XCTAssertThrowsError(try validate(expires: .distantPast))
     }
 
+    @MainActor
+    func testInteractiveMSALRequestOffersWebAuthnInTheSystemSession() throws {
+        _ = NSApplication.shared
+        let presenter = NSViewController()
+        let target = try target()
+        let proof = try BrokerProof(resource: target.resource)
+        let request = target.interactiveParameters(presenter: presenter, proof: proof)
+
+        XCTAssertEqual(MSALGlobalConfig.brokerAvailability, .auto)
+        XCTAssertEqual(request.webviewParameters.webviewType, .authenticationSession)
+        XCTAssertFalse(request.webviewParameters.prefersEphemeralWebBrowserSession)
+        XCTAssertTrue(request.webviewParameters.parentViewController === presenter)
+        XCTAssertEqual(request.extraQueryParameters, ["webauthn": "1"])
+        XCTAssertEqual(request.loginHint, account)
+        XCTAssertEqual(request.scopes, [target.resource.absoluteString])
+        XCTAssertTrue(request.authenticationScheme as? MSALAuthenticationSchemePop === proof.scheme)
+    }
+
     func testProofMustUseTheCurrentRequestsKey() throws {
         let attributes = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048] as CFDictionary
         let key = try XCTUnwrap(SecKeyCreateRandomKey(attributes, nil))

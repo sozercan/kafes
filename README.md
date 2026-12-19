@@ -158,8 +158,8 @@ window without registering the scheme with macOS. Creating a registration alone
 doesn't grant RDP access. Check with your tenant administrator before setup.
 Never use another application's client ID or supply a client secret.
 
-With either browser callback, Kafes opens Microsoft sign-in in a temporary
-WebKit window. It doesn't use your default browser's cookies. If your
+With either browser callback, Kafes requests WebAuthn (`webauthn=1`) in a
+temporary WebKit window. It doesn't use your default browser's cookies. If your
 organization limits Enterprise SSO to specific
 apps, ask your administrator to include `dev.kafes.Kafes` in the plug-in's
 [`AppAllowList`](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin#enable-sso-for-specific-apps).
@@ -169,11 +169,14 @@ directly. [Apple requires an associated domain for that](https://developer.apple
 
 #### Optional Company Portal broker
 
-On macOS 14 or later, a [signed broker build](CONTRIBUTING.md#build-with-the-company-portal-broker)
-can use MSAL to sign in through Company Portal. This requires a dedicated
-Kafes registration with the callback `msauth.dev.kafes.Kafes://auth`. Neither
-browser callback enables the broker. Microsoft and your organization decide
-whether to offer a passkey.
+Tailcat builds include Microsoft's authentication library (MSAL) by default.
+To use Company Portal, Kafes needs a [signed broker build](CONTRIBUTING.md#build-with-the-company-portal-broker)
+with its own approved registration and the callback `msauth.dev.kafes.Kafes://auth`.
+Neither browser callback enables the broker.
+
+When you need to sign in, MSAL requests WebAuthn through Company Portal.
+If a browser is needed, MSAL opens the macOS system sign-in session, where
+you can use a passkey when Microsoft and your organization offer one.
 
 After Company Portal sign-in, macOS may open a system browser window to
 authorize the Windows connection. This step requires browser SSO for the same

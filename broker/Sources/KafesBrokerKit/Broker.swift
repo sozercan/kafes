@@ -89,6 +89,20 @@ public struct BrokerTarget {
         self.resource = url
     }
 
+    @MainActor
+    func interactiveParameters(presenter: NSViewController, proof: BrokerProof) -> MSALInteractiveTokenParameters {
+        // MSAL selects the Enterprise SSO extension when available. If it needs
+        // a browser, let macOS handle the relying party's passkey challenge.
+        let web = MSALWebviewParameters(authPresentationViewController: presenter)
+        web.webviewType = .authenticationSession
+        web.prefersEphemeralWebBrowserSession = false
+        let parameters = MSALInteractiveTokenParameters(scopes: [resource.absoluteString], webviewParameters: web)
+        parameters.loginHint = username
+        parameters.extraQueryParameters = ["webauthn": "1"]
+        parameters.authenticationScheme = proof.scheme
+        return parameters
+    }
+
     func validate(tenantID: String?, account: String?, scopes: [String], scheme: String, expires: Date?) throws {
         guard tenantID.flatMap(UUID.init(uuidString:)) == tenant,
             account?.caseInsensitiveCompare(username) == .orderedSame
@@ -226,7 +240,6 @@ public final class Broker {
     public func acquire(silent: Bool, presenter: NSViewController) async throws -> BrokerIdentity {
         let proof = try await Task.detached { [target] in try BrokerProof(resource: target.resource) }.value
         try Task.checkCancellation()
-        let scopes = [target.resource.absoluteString]
         let result: MSALResult
         if silent {
             let filter = MSALAccountEnumerationParameters(identifier: nil, username: target.username)
@@ -238,17 +251,14 @@ public final class Broker {
                 throw CheckError("Could not identify one cached account. Choose Sign In first.")
             }
             try Task.checkCancellation()
-            let parameters = MSALSilentTokenParameters(scopes: scopes, account: account)
+            let parameters = MSALSilentTokenParameters(scopes: [target.resource.absoluteString], account: account)
             parameters.authenticationScheme = proof.scheme
             parameters.forceRefresh = true
             parameters.allowUsingLocalCachedRtWhenSsoExtFailed = false
             result = try await app.acquireTokenSilent(with: parameters)
             guard result.account.identifier == id else { throw CheckError("The cached Microsoft account changed.") }
         } else {
-            let web = MSALWebviewParameters(authPresentationViewController: presenter)
-            let parameters = MSALInteractiveTokenParameters(scopes: scopes, webviewParameters: web)
-            parameters.loginHint = target.username
-            parameters.authenticationScheme = proof.scheme
+            let parameters = target.interactiveParameters(presenter: presenter, proof: proof)
             result = try await app.acquireToken(with: parameters)
         }
         try Task.checkCancellation()

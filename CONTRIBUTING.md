@@ -40,7 +40,10 @@ clipboard sharing, audio playback, device sharing and persistent launchers.
 
 ## Build with the Company Portal broker
 
-The regular build keeps both browser callbacks and runs without MSAL. To use
+Tailcat builds include MSAL by default and preserve the configured client ID
+and callback. For a browser-only build without MSAL, use
+`KAFES_ENTRA_BROKER=0 KAFES_TAILCAT=1 scripts/build.sh` with a browser callback.
+The dedicated Kafes callback always selects the broker build. To use
 [MSAL with Company Portal](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin#applications-that-use-msal)
 on macOS 14 or later, use a managed Mac with Enterprise SSO enabled for the
 work account and the system browser.
@@ -56,13 +59,14 @@ work account and the system browser.
    and `KAFES_PROVISIONING_PROFILE` with the path to a macOS profile covering
    `dev.kafes.Kafes` and the team's `com.microsoft.identity.universalstorage`
    Keychain group.
-3. Run `KAFES_TAILCAT=1 scripts/build.sh`. The Kafes callback selects the
-   broker build automatically. Generated Dock apps use a separate executable
+3. Run `KAFES_TAILCAT=1 scripts/build.sh`. Generated Dock apps use a separate executable
    without MSAL or its Keychain entitlement.
 
 Kafes tries an existing RDP renewal credential first. Browser and broker
 credentials have separate bindings. When a new grant is needed, MSAL checks
 the account and verifies a fresh [HTTP proof](https://github.com/AzureAD/microsoft-authentication-library-for-objc/blob/2.19.2/docs/access_token-pop.md).
+Interactive requests include `webauthn=1`. MSAL can use the Enterprise SSO
+extension and requests a shared `ASWebAuthenticationSession` for browser UI.
 IronRDP must sign the Windows and Entra challenges with its own key. Kafes
 opens a system authorization session with `prompt=none` and PKCE for this
 second grant. The [system session](https://developer.apple.com/documentation/authenticationservices/authenticating-a-user-through-a-web-service)
