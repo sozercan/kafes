@@ -43,15 +43,17 @@ struct EntraEnrollment: Codable {
         if let previous, !sameDevice || identity.issuer != previous.issuer, !confirmReplacement(identity) {
             throw SessionError(message: "The PC identity changed. Kafes kept the previous pairing.")
         }
-        guard let clientID, let client = UUID(uuidString: clientID), client != empty else {
-            throw SessionError(message: "This build needs a Kafes Entra client ID.")
-        }
-        // Old builds saved a manual registration after a verified connection.
-        // Never take a client ID from the pairing being imported.
-        if client == placeholder, sameDevice, let verified = previous?.client, verified != empty {
+        // Never take a client ID from an imported pairing. Omit it to use the
+        // core's default unless the build or a verified prior connection set one.
+        if let clientID, clientID != placeholder.uuidString {
+            guard let client = UUID(uuidString: clientID), client != empty else {
+                throw SessionError(message: "This build has an invalid Kafes Entra client ID.")
+            }
+            identity.client = client
+        } else if sameDevice, let verified = previous?.client, verified != empty, verified != placeholder {
             identity.client = verified
         } else {
-            identity.client = client
+            identity.client = nil
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

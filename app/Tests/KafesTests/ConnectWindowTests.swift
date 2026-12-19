@@ -479,7 +479,9 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     // Self-signed test issuer, with no private key.
-    private func enrollment(tenant: UUID = UUID(), device: UUID = UUID(), issuer: String? = nil) throws -> String {
+    private func enrollment(
+        tenant: UUID = UUID(), device: UUID = UUID(), issuer: String? = nil, client: UUID = UUID()
+    ) throws -> String {
         let certificate = """
         MIIBezCCASKgAwIBAgIUT3ma8wNiCBh8Mov+I1ic9XKnNxswCgYIKoZIzj0EAwIwIzEhMB8GA1UE
         AwwYVGVzdCBTaWduaW5nIENlcnRpZmljYXRlMCAXDTI2MTIxOTAwNTQwMVoYDzIxMDkwMjA3MDA1
@@ -491,7 +493,7 @@ final class ConnectWindowTests: XCTestCase {
         """
         return try JSONEncoder().encode([
             "pc": "DESK-42", "tenant": tenant.uuidString, "device": device.uuidString,
-            "issuer": issuer ?? certificate.replacingOccurrences(of: "\n", with: ""), "client": UUID().uuidString,
+            "issuer": issuer ?? certificate.replacingOccurrences(of: "\n", with: ""), "client": client.uuidString,
         ]).base64EncodedString()
     }
 
@@ -510,7 +512,7 @@ final class ConnectWindowTests: XCTestCase {
         for host in ["", "desk-43", "desk-42:0", "desk-42:65536", "desk-42:1:2", "desk-42.local", "127.0.0.1"] {
             XCTAssertThrowsError(try setup(identity, host: host))
         }
-        for id in [nil, "invalid", "00000000-0000-0000-0000-000000000000"] {
+        for id in ["invalid", "00000000-0000-0000-0000-000000000000"] {
             XCTAssertThrowsError(try EntraEnrollment.setup(host: "desk-42", supplied: identity, saved: nil, clientID: id))
         }
         XCTAssertThrowsError(try setup(enrollment(issuer: "AQID")))
@@ -519,22 +521,25 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertThrowsError(try setup("invalid", saved: identity))
     }
 
-    func testPlaceholderOnlyReusesTheRegistrationSavedForTheSameDevice() throws {
-        let placeholder = "12345678-1234-1234-1234-123456789012"
+    func testDefaultPairingDefersToCoreExceptForVerifiedRegistrationOnSameDevice() throws {
         let tenant = UUID(), device = UUID(), client = UUID()
         let pairing = try enrollment(tenant: tenant, device: device)
         let saved = try EntraEnrollment.setup(host: "desk-42", supplied: pairing, saved: nil, clientID: client.uuidString)
         func registration(_ value: String?, saved: String?) throws -> String? {
             let setup = try EntraEnrollment.setup(
-                host: "desk-42", supplied: value, saved: saved, clientID: placeholder, confirmReplacement: { _ in true }
+                host: "desk-42", supplied: value, saved: saved, clientID: nil, confirmReplacement: { _ in true }
             )
             return try JSONDecoder().decode([String: String].self, from: XCTUnwrap(Data(base64Encoded: setup)))["client"]
         }
-        XCTAssertEqual(try registration(pairing, saved: nil), placeholder)
+        XCTAssertNil(try registration(pairing, saved: nil))
+        for id in ["12345678-1234-1234-1234-123456789012", "00000000-0000-0000-0000-000000000000"] {
+            let legacy = try enrollment(client: XCTUnwrap(UUID(uuidString: id)))
+            XCTAssertNil(try registration(nil, saved: legacy))
+        }
         XCTAssertEqual(try registration(nil, saved: saved), client.uuidString)
         XCTAssertEqual(try registration(pairing, saved: saved), client.uuidString)
-        XCTAssertEqual(try registration(enrollment(tenant: tenant), saved: saved), placeholder)
-        XCTAssertEqual(try registration(enrollment(device: device), saved: saved), placeholder)
+        XCTAssertNil(try registration(enrollment(tenant: tenant), saved: saved))
+        XCTAssertNil(try registration(enrollment(device: device), saved: saved))
     }
 
     func testEntraSignInRequiresTailcatAndLeavesPasswordAccountsAlone() throws {

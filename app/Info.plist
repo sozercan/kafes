@@ -10,8 +10,6 @@
     <string>Kafes.icns</string>
     <key>CFBundleIdentifier</key>
     <string>dev.kafes.Kafes</string>
-    <key>KafesEntraClientID</key>
-    <string>12345678-1234-1234-1234-123456789012</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>

@@ -155,9 +155,10 @@ provider, but only the tenant can enforce which sign-in method is used.
 
 #### Pair an Entra joined PC
 
-Use a build with your approved Kafes public client ID in
-`KafesEntraClientID` in [app/Info.plist](app/Info.plist). The source ships
-with a placeholder. The same pairing works on physical PCs and VMs.
+New pairings use the Kafes client ID in [entra.rs](crates/kafes-core/src/entra.rs).
+To use a different approved registration, set `KafesEntraClientID` in
+[app/Info.plist](app/Info.plist) before building. The same pairing works on
+physical PCs and VMs.
 
 1. Enable RemoteApp and [allow the Mac key on the Tailcat server](#connect-through-tailcat).
 2. On the trusted Windows PC, run `.\windows\pair.ps1` in PowerShell. Keep
