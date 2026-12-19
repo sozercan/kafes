@@ -335,7 +335,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
 
     @objc private func routeChanged() {
         addressField.stringValue = ""
+        let leavingEntra = passwordRow.isHidden && !usingEntra
         updateRoute()
+        if leavingEntra { loadSavedPassword() }
         show(status: "")
     }
 

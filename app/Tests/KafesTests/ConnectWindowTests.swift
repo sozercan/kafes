@@ -709,8 +709,11 @@ final class ConnectWindowTests: XCTestCase {
         route.selectedSegment = 0
         route.sendAction(route.action, to: route.target)
         XCTAssertNil(field("Entra setup"))
-        XCTAssertNotNil(field("Password"))
+        XCTAssertEqual(field("Password")?.stringValue, "existing")
         XCTAssertFalse(visibleControls(in: content).contains(toggle))
+        controller.connectClicked()
+        XCTAssertNil(attempts.last?.tunnel)
+        XCTAssertEqual(attempts.last?.password, "existing")
     }
 
     func testSavedTailcatNeverFallsBackToDirect() throws {
