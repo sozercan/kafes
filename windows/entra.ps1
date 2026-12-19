@@ -2,9 +2,13 @@
 .SYNOPSIS
     Print the public Kafes enrollment for this Entra joined Windows PC.
 .DESCRIPTION
-    Run on the PC through a trusted administrator channel. Kafes supplies the
-    client ID unless you specify an approved Kafes registration with -ClientId.
+    Run on the PC through a trusted administrator channel. For the Mac app,
+    use pair.ps1 to combine this identity with the Tailcat address.
     Reads only public certificate data. No client secrets or user certificates.
+.PARAMETER ClientId
+    Adds a client ID to the exported enrollment. The Mac app ignores this
+    field when importing a pairing. To select an approved registration, set
+    KafesEntraClientID in app/Info.plist before building the Mac app.
 #>
 param([Guid]$ClientId)
 
