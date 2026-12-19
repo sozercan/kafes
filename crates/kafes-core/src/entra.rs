@@ -25,7 +25,8 @@ use crate::session::Settings;
 use crate::tailcat::Tunnel;
 
 pub(crate) const CLIENT_ID: Uuid = uuid::uuid!("63896e48-3d27-4ce2-9968-610b4af62c5d");
-const REDIRECT: &str = "https://login.microsoftonline.com/common/oauth2/nativeclient";
+const NATIVE_REDIRECT: &str = "https://login.microsoftonline.com/common/oauth2/nativeclient";
+const RDC_REDIRECT: &str = "msauth.com.microsoft.rdc.macos://auth";
 
 /// Only public data crosses back to preferences. A first visit via Tailcat
 /// has a server key but no tenant or device ID until the TLS probe succeeds.
@@ -159,6 +160,7 @@ pub(crate) struct SignIn {
     tunnel: Tunnel,
     host: String,
     username: String,
+    redirect: String,
     pending: Option<EntraAuthorization>,
     cache: Option<cache::Cache>,
     credential: Option<Zeroizing<String>>,
@@ -176,10 +178,15 @@ impl SignIn {
         host: String,
         username: String,
         setup: &str,
+        redirect: String,
         tunnel: Tunnel,
         remember: bool,
         saved_profile: Option<&str>,
     ) -> anyhow::Result<Self> {
+        ensure!(
+            matches!(redirect.as_str(), NATIVE_REDIRECT | RDC_REDIRECT),
+            "This build has an invalid Kafes Entra redirect URI."
+        );
         ensure!(setup.len() <= 32768, "The Entra setup is too long.");
         let mut enrollment: Enrollment = STANDARD
             .decode(setup)
@@ -256,7 +263,7 @@ impl SignIn {
         let new_request = || -> anyhow::Result<EntraAuthorization> {
             let request = runtime.block_on(EntraAuthorization::begin(
                 &client.to_string(),
-                Url::parse(REDIRECT)?,
+                Url::parse(&redirect)?,
                 RdpResource::HostName(name.to_owned()),
             ))?;
             Ok(if remember {
@@ -284,6 +291,7 @@ impl SignIn {
             tunnel,
             host,
             username,
+            redirect,
             pending,
             cache,
             credential: None,
@@ -292,7 +300,7 @@ impl SignIn {
         if let Some(auth) = renewed {
             flow.authorize(auth)?;
         } else if let Some(request) = &flow.pending {
-            // WebKit intercepts the redirect before loading the native-client page.
+            // WebKit intercepts the callback before loading or dispatching it.
             let mut url = request.authorization_url().clone();
             let pairs = request
                 .authorization_url()
@@ -330,7 +338,7 @@ impl SignIn {
             .pending
             .take()
             .context("This sign-in has already ended.")?;
-        let code = authorization_code(callback, request.state())?;
+        let code = authorization_code(callback, &self.redirect, request.state())?;
         let state = request.state().to_owned();
         let auth = runtime()?.block_on(request.complete(&code, &state))
             .context("Microsoft Entra could not authorize RDP. Use the same work account and check the Kafes app permissions.")?;
@@ -354,11 +362,15 @@ impl SignIn {
 }
 
 /// Never echo the callback, authorization code, or provider error text to the UI or logs.
-fn authorization_code(callback: &str, expected_state: &str) -> anyhow::Result<String> {
+fn authorization_code(
+    callback: &str,
+    redirect: &str,
+    expected_state: &str,
+) -> anyhow::Result<String> {
     // Match the literal endpoint before parsing any query values. URL normalization
     // would otherwise accept variants such as a different path with ".." segments.
     let query = callback
-        .strip_prefix(REDIRECT)
+        .strip_prefix(redirect)
         .and_then(|suffix| suffix.strip_prefix('?'))
         .filter(|query| !query.contains('#'))
         .context("Invalid Microsoft sign-in response.")?;
@@ -518,6 +530,7 @@ mod tests {
                     pc.into(),
                     "user@example.com".into(),
                     &setup,
+                    NATIVE_REDIRECT.into(),
                     test_tunnel(),
                     false,
                     None
@@ -529,6 +542,7 @@ mod tests {
             "desk-42:3392".into(),
             "user+tag@example.com".into(),
             &setup,
+            NATIVE_REDIRECT.into(),
             test_tunnel(),
             false,
             None,
@@ -553,42 +567,62 @@ mod tests {
         assert_eq!(pairs["code_challenge_method"], "S256");
         assert!(!pairs.contains_key("code_verifier"));
         assert!(
-            flow.complete(&format!("{REDIRECT}?state=wrong&code=unused"))
+            flow.complete(&format!("{NATIVE_REDIRECT}?state=wrong&code=unused"))
                 .is_err()
         );
         assert!(flow.ready.is_none());
         assert!(
-            flow.complete(&format!("{REDIRECT}?state={}&code=unused", pairs["state"]))
-                .is_err()
+            flow.complete(&format!(
+                "{NATIVE_REDIRECT}?state={}&code=unused",
+                pairs["state"]
+            ))
+            .is_err()
         );
     }
 
     #[test]
     fn callbacks_require_one_code_and_matching_state_on_the_exact_redirect() {
-        assert_eq!(
-            authorization_code(&format!("{REDIRECT}?code=a%2Bb&state=one"), "one").unwrap(),
-            "a+b"
-        );
+        for (redirect, other) in [
+            (NATIVE_REDIRECT, RDC_REDIRECT),
+            (RDC_REDIRECT, NATIVE_REDIRECT),
+        ] {
+            let callback = format!("{redirect}?code=a%2Bb&state=one");
+            assert_eq!(
+                authorization_code(&callback, redirect, "one").unwrap(),
+                "a+b"
+            );
+            assert!(authorization_code(&callback, other, "one").is_err());
+            for query in [
+                "code=x&state=one#another",
+                "code=x&state=one&code=y",
+                "code=x&state=one&state=two",
+                "code=x&state=one&error=denied",
+                "code=x&state=two",
+                "code=x",
+                "code=&state=one",
+            ] {
+                assert!(
+                    authorization_code(&format!("{redirect}?{query}"), redirect, "one").is_err()
+                );
+            }
+        }
         for endpoint in [
             "dev.kafes.kafes://auth",
+            "msauth.com.microsoft.rdc.macos://auth/",
+            "msauth.com.microsoft.rdc.macos://auth.example.org",
+            "msauth.com.microsoft.rdc.macos://auth:443",
             "http://login.microsoftonline.com/common/oauth2/nativeclient",
             "https://login.microsoftonline.com.example.org/common/oauth2/nativeclient",
             "https://login.microsoftonline.com:8443/common/oauth2/nativeclient",
             "https://login.microsoftonline.com/common/oauth2/other/../nativeclient",
             "https://login.microsoftonline.com/common/oauth2/nativeclient/extra",
         ] {
-            assert!(authorization_code(&format!("{endpoint}?code=x&state=one"), "one").is_err());
-        }
-        for query in [
-            "code=x&state=one#another",
-            "code=x&state=one&code=y",
-            "code=x&state=one&state=two",
-            "code=x&state=one&error=denied",
-            "code=x&state=two",
-            "code=x",
-            "code=&state=one",
-        ] {
-            assert!(authorization_code(&format!("{REDIRECT}?{query}"), "one").is_err());
+            for redirect in [NATIVE_REDIRECT, RDC_REDIRECT] {
+                assert!(
+                    authorization_code(&format!("{endpoint}?code=x&state=one"), redirect, "one")
+                        .is_err()
+                );
+            }
         }
     }
 

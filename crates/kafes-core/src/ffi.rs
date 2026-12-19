@@ -506,6 +506,7 @@ pub unsafe extern "C" fn kafes_entra_begin(
     host: *const c_char,
     username: *const c_char,
     setup: *const c_char,
+    redirect: *const c_char,
     tailcat_helper: *const c_char,
     tailcat_input: *const c_char,
     remember: bool,
@@ -519,6 +520,7 @@ pub unsafe extern "C" fn kafes_entra_begin(
             text(host),
             text(username),
             &text(setup),
+            text(redirect),
             crate::tailcat::Tunnel {
                 helper: text(tailcat_helper).into(),
                 input: text(tailcat_input),

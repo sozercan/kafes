@@ -145,12 +145,17 @@ an Entra joined Windows PC, a Mac configured for the
 [Company Portal Enterprise SSO plug-in](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin),
 and a **Kafes public client registration approved for the
 [Microsoft RDP resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2)**.
-In the Entra app registration, open **Authentication → Add Redirect URI →
+For the default redirect, open **Authentication → Add Redirect URI →
 Mobile and desktop applications**. Select the [embedded browser redirect
 URI](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration)
 `https://login.microsoftonline.com/common/oauth2/nativeclient`. Keep the old
-redirect registered while older Kafes builds still use it. Creating a registration
-alone doesn't grant RDP access. Check with your tenant administrator before setup.
+redirect registered while older Kafes builds still use it.
+
+If your approved Kafes registration uses `msauth.com.microsoft.rdc.macos://auth`,
+set the string `KafesEntraRedirectURI` in [app/Info.plist](app/Info.plist) to
+that exact value before building. Kafes handles the callback inside the sign-in
+window without registering the scheme with macOS. Creating a registration alone
+doesn't grant RDP access. Check with your tenant administrator before setup.
 Never use another application's client ID or supply a client secret.
 
 Kafes opens Microsoft sign-in in a temporary WebKit window. It doesn't use your

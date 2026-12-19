@@ -1,11 +1,12 @@
 import AppKit
 import WebKit
 
-/// Microsoft's native-client redirect belongs to Microsoft, so Kafes cannot
-/// claim it as an associated domain for a system browser callback.
+/// Handle callbacks only inside the sign-in sheet, without registering a
+/// system-wide URL scheme or claiming Microsoft's associated domain.
 final class EntraBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
-    static let redirect = "https://login.microsoftonline.com/common/oauth2/nativeclient"
+    static let nativeRedirect = "https://login.microsoftonline.com/common/oauth2/nativeclient"
 
+    private let redirect: String
     private let sheet = NSPanel(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
     private let host = NSTextField(labelWithString: "")
     private lazy var back = NSButton(title: "Back", target: self, action: #selector(closePopup))
@@ -13,7 +14,8 @@ final class EntraBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var popup: WKWebView?
     private var completion: ((Result<URL, Error>) -> Void)?
 
-    override init() {
+    init(redirect: String) {
+        self.redirect = redirect
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         webView = WKWebView(frame: .zero, configuration: configuration)
@@ -105,11 +107,11 @@ final class EntraBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         guard let url = action.request.url else { return decisionHandler(.cancel) }
-        if url.absoluteString.prefix(while: { $0 != "?" && $0 != "#" }) == Self.redirect {
-            // Stop before loading the endpoint. Rust checks the full URI, state
-            // and code against the single outstanding authorization request.
+        let endpoint = url.absoluteString.prefix(while: { $0 != "?" && $0 != "#" })
+        // Never load the HTTPS callback, even when a different redirect is expected.
+        if endpoint == redirect || endpoint == Self.nativeRedirect {
             decisionHandler(.cancel)
-            if action.targetFrame?.isMainFrame == true { finish(.success(url)) }
+            if endpoint == redirect, action.targetFrame?.isMainFrame == true { finish(.success(url)) }
             return
         }
         decisionHandler(url.scheme == "https" || url.absoluteString == "about:blank" ? .allow : .cancel)

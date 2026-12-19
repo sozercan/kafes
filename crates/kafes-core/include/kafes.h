@@ -30,11 +30,12 @@ const char *kafes_entra_default_client_id(void);
  * thread. Strings are NUL-terminated. The URL is borrowed until free. Complete
  * consumes the challenge, even on failure. Free the handle once after cancellation,
  * failure, or saving a connected session. Error buffers may be NULL.
- * Pass the saved public profile ID or NULL. If renewal succeeds, profile_id
- * is immediately available and the browser and complete steps must be skipped.
+ * Pass the build's registered redirect URI and the saved public profile ID or NULL.
+ * If renewal succeeds, profile_id is immediately available and the browser and
+ * complete steps must be skipped.
  */
 KafesEntra *kafes_entra_begin(const char *host, const char *username, const char *setup,
-                               const char *tailcat_helper, const char *tailcat_input,
+                               const char *redirect, const char *tailcat_helper, const char *tailcat_input,
                                bool remember, const char *saved_profile, char *error, size_t error_len);
 /* Borrowed public PC identity. Save only after the authenticated RDP connection succeeds. */
 const char *kafes_entra_setup(const KafesEntra *handle);

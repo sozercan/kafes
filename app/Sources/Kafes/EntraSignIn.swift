@@ -7,9 +7,12 @@ import CKafes
 final class EntraRequest {
     let handle: OpaquePointer
     let setup: String
+    let redirect: String
 
     init(
-        host: String, username: String, tunnel: Tailcat.Tunnel, remember: Bool = false, savedProfile: String? = nil
+        host: String, username: String, tunnel: Tailcat.Tunnel, remember: Bool = false, savedProfile: String? = nil,
+        redirect: String = Bundle.main.object(forInfoDictionaryKey: "KafesEntraRedirectURI") as? String
+            ?? EntraBrowser.nativeRedirect
     ) throws {
         guard let setup = tunnel.entraSetup else {
             throw SessionError(message: "Missing Microsoft Entra settings.")
@@ -17,11 +20,12 @@ final class EntraRequest {
         var error = [CChar](repeating: 0, count: 512)
         let capacity = error.count
         guard let handle = kafes_entra_begin(
-            host, username, setup, tunnel.helper.path, tunnel.input, remember, savedProfile, &error, capacity
+            host, username, setup, redirect, tunnel.helper.path, tunnel.input, remember, savedProfile, &error, capacity
         ) else {
             throw SessionError(message: String(cString: error))
         }
         self.handle = handle
+        self.redirect = redirect
         self.setup = String(cString: kafes_entra_setup(handle))
     }
 
@@ -96,7 +100,7 @@ final class EntraSignIn {
         guard let url = request.url else {
             return finish(.failure(SessionError(message: "Could not prepare Microsoft sign-in.")))
         }
-        let browser = EntraBrowser()
+        let browser = EntraBrowser(redirect: request.redirect)
         self.browser = browser
         browser.open(url, in: window) { [weak self] result in
             guard let self, self.completion != nil else { return }

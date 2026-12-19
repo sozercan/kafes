@@ -931,6 +931,19 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(try button("Keep me signed in", in: restored).state, .on)
     }
 
+    func testEntraRequestUsesOnlyTheConfiguredRedirect() throws {
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: redirect)
+        let url = try XCTUnwrap(request.url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [redirect])
+        XCTAssertEqual(request.redirect, redirect)
+        XCTAssertThrowsError(try EntraRequest(
+            host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: redirect + ".example.org"
+        ))
+    }
+
     func testEntraSignInRequiresTailcatAndLeavesPasswordAccountsAlone() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -1076,7 +1089,7 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(request.setup, setup)
         let url = try XCTUnwrap(request.url)
         let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [EntraBrowser.redirect])
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [EntraBrowser.nativeRedirect])
         XCTAssertTrue(url.absoluteString.contains("offline_access"))
         XCTAssertNil(request.profileID)
         XCTAssertFalse(request.remember())
