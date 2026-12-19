@@ -162,8 +162,10 @@ new processes to verify that the item survives a restart, rotates and is removed
 
 **Needs a real Windows PC, which the tests do not have:**
 
-- Entra sign-in with Company Portal, an authorized Kafes registration and the
-  PC's P2P certificate. Launch a RemoteApp with **Keep me signed in** selected,
+- Entra sign-in with Company Portal, an authorized Kafes registration with the
+  [native-client redirect](README.md#microsoft-entra-sign-in-through-tailcat)
+  and the PC's P2P certificate. Check cancellation and sign-in in the WebKit
+  window. Launch a RemoteApp with **Keep me signed in** selected,
   quit Kafes and reconnect. When the tenant permits renewal, verify the app
   opens without a browser. After **Forget Sign-In**, check that the next
   connection opens Microsoft sign-in. Also test a fresh connection after

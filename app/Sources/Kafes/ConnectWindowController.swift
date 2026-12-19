@@ -180,7 +180,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         addressRow.addArrangedSubview(copyKey)
         entraBox.target = self
         entraBox.action = #selector(signInChanged)
-        entraBox.toolTip = "Use your work account and Company Portal through macOS system sign-in."
+        entraBox.toolTip = "Use your work account and Company Portal in the Microsoft sign-in window."
         rememberBox.toolTip = "Save a Microsoft renewal credential in Keychain for this PC and account."
         forgetButton.controlSize = .small
         forgetButton.toolTip = "Remove this Microsoft sign-in from Kafes without changing Company Portal or Tailcat."

@@ -25,7 +25,7 @@ use crate::session::Settings;
 use crate::tailcat::Tunnel;
 
 pub(crate) const CLIENT_ID: Uuid = uuid::uuid!("63896e48-3d27-4ce2-9968-610b4af62c5d");
-const REDIRECT: &str = "dev.kafes.kafes://auth";
+const REDIRECT: &str = "https://login.microsoftonline.com/common/oauth2/nativeclient";
 
 /// Only public data crosses back to preferences. A first visit via Tailcat
 /// has a server key but no tenant or device ID until the TLS probe succeeds.
@@ -292,7 +292,7 @@ impl SignIn {
         if let Some(auth) = renewed {
             flow.authorize(auth)?;
         } else if let Some(request) = &flow.pending {
-            // ASWebAuthenticationSession returns a callback URL, not a form POST.
+            // WebKit intercepts the redirect before loading the native-client page.
             let mut url = request.authorization_url().clone();
             let pairs = request
                 .authorization_url()
@@ -355,11 +355,17 @@ impl SignIn {
 
 /// Never echo the callback, authorization code, or provider error text to the UI or logs.
 fn authorization_code(callback: &str, expected_state: &str) -> anyhow::Result<String> {
-    let mut url = Url::parse(callback).context("Invalid Microsoft sign-in response.")?;
+    // Match the literal endpoint before parsing any query values. URL normalization
+    // would otherwise accept variants such as a different path with ".." segments.
+    let query = callback
+        .strip_prefix(REDIRECT)
+        .and_then(|suffix| suffix.strip_prefix('?'))
+        .filter(|query| !query.contains('#'))
+        .context("Invalid Microsoft sign-in response.")?;
     let mut state = None;
     let mut code = None;
     let mut rejected = false;
-    for (name, value) in url.query_pairs() {
+    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match name.as_ref() {
             "state" if state.is_none() => state = Some(value.into_owned()),
             "code" if code.is_none() => code = Some(value.into_owned()),
@@ -367,9 +373,8 @@ fn authorization_code(callback: &str, expected_state: &str) -> anyhow::Result<St
             _ => {}
         }
     }
-    url.set_query(None);
     ensure!(
-        url.as_str() == REDIRECT && state.as_deref() == Some(expected_state),
+        state.as_deref() == Some(expected_state),
         "Microsoft returned a response for a different sign-in."
     );
     ensure!(
@@ -539,13 +544,16 @@ mod tests {
             "ms-device-service://termsrv.wvd.microsoft.com/name/desk-42/user_impersonation openid profile"
         );
         assert_eq!(pairs["response_mode"], "query");
-        assert_eq!(pairs["redirect_uri"], REDIRECT);
+        assert_eq!(
+            pairs["redirect_uri"],
+            "https://login.microsoftonline.com/common/oauth2/nativeclient"
+        );
         assert_eq!(pairs["login_hint"], "user+tag@example.com");
         assert_ne!(pairs["nonce"], pairs["state"]);
         assert_eq!(pairs["code_challenge_method"], "S256");
         assert!(!pairs.contains_key("code_verifier"));
         assert!(
-            flow.complete("dev.kafes.kafes://auth?state=wrong&code=unused")
+            flow.complete(&format!("{REDIRECT}?state=wrong&code=unused"))
                 .is_err()
         );
         assert!(flow.ready.is_none());
@@ -558,21 +566,29 @@ mod tests {
     #[test]
     fn callbacks_require_one_code_and_matching_state_on_the_exact_redirect() {
         assert_eq!(
-            authorization_code("dev.kafes.kafes://auth?code=a%2Bb&state=one", "one").unwrap(),
+            authorization_code(&format!("{REDIRECT}?code=a%2Bb&state=one"), "one").unwrap(),
             "a+b"
         );
-        for callback in [
-            "other://auth?code=x&state=one",
-            "dev.kafes.kafes://other?code=x&state=one",
-            "dev.kafes.kafes://auth/extra?code=x&state=one",
-            "dev.kafes.kafes://auth?code=x&state=one#another",
-            "dev.kafes.kafes://auth?code=x&state=one&code=y",
-            "dev.kafes.kafes://auth?code=x&state=one&state=two",
-            "dev.kafes.kafes://auth?code=x&state=one&error=denied",
-            "dev.kafes.kafes://auth?code=x",
-            "dev.kafes.kafes://auth?code=&state=one",
+        for endpoint in [
+            "dev.kafes.kafes://auth",
+            "http://login.microsoftonline.com/common/oauth2/nativeclient",
+            "https://login.microsoftonline.com.example.org/common/oauth2/nativeclient",
+            "https://login.microsoftonline.com:8443/common/oauth2/nativeclient",
+            "https://login.microsoftonline.com/common/oauth2/other/../nativeclient",
+            "https://login.microsoftonline.com/common/oauth2/nativeclient/extra",
         ] {
-            assert!(authorization_code(callback, "one").is_err());
+            assert!(authorization_code(&format!("{endpoint}?code=x&state=one"), "one").is_err());
+        }
+        for query in [
+            "code=x&state=one#another",
+            "code=x&state=one&code=y",
+            "code=x&state=one&state=two",
+            "code=x&state=one&error=denied",
+            "code=x&state=two",
+            "code=x",
+            "code=&state=one",
+        ] {
+            assert!(authorization_code(&format!("{REDIRECT}?{query}"), "one").is_err());
         }
     }
 

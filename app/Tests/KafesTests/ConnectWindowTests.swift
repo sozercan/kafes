@@ -1075,6 +1075,8 @@ final class ConnectWindowTests: XCTestCase {
         )
         XCTAssertEqual(request.setup, setup)
         let url = try XCTUnwrap(request.url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [EntraBrowser.redirect])
         XCTAssertTrue(url.absoluteString.contains("offline_access"))
         XCTAssertNil(request.profileID)
         XCTAssertFalse(request.remember())

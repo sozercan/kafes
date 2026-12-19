@@ -46,32 +46,19 @@ final class EntraRequest {
     }
 }
 
-/// The shared system authentication session allows the organization's Company
-/// Portal SSO extension to participate. Kafes never asks for a passkey itself.
-final class EntraSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
+final class EntraSignIn {
     private static let providerURL = URL(string: "https://login.microsoftonline.com/")!
-
-    // macOS picks the web authentication handler. Safari participates in
-    // Enterprise SSO by default. Other browsers may need managed configuration.
-    static var status: String {
-        if let browser = NSWorkspace.shared.urlForApplication(toOpen: providerURL),
-           Bundle(url: browser)?.bundleIdentifier != "com.apple.Safari" {
-            return "Use your Company Portal passkey. If it’s missing, cancel and try Safari as your default browser."
-        }
-        return "Use your Company Portal passkey in the Microsoft sign-in window."
-    }
+    static let status = "Sign in with your work account in the Microsoft sign-in window."
 
     private let window: NSWindow
     private let confirmReplacement: (EntraEnrollment) -> Bool
-    private var browser: ASWebAuthenticationSession?
+    private var browser: EntraBrowser?
     private var completion: ((Result<EntraRequest, Error>) -> Void)?
 
     init(window: NSWindow, confirmReplacement: @escaping (EntraEnrollment) -> Bool) {
         self.window = window
         self.confirmReplacement = confirmReplacement
     }
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
 
     func start(
         host: String, username: String, tunnel: Tailcat.Tunnel, remember: Bool, savedProfile: String?,
@@ -109,29 +96,23 @@ final class EntraSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
         guard let url = request.url else {
             return finish(.failure(SessionError(message: "Could not prepare Microsoft sign-in.")))
         }
-        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "dev.kafes.kafes") { [weak self] url, error in
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.completion != nil else { return }
-                self.browser = nil
-                guard let url, error == nil else {
-                    let cancelled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
-                    let message = cancelled ? "Microsoft sign-in cancelled." : "Could not complete Microsoft sign-in."
-                    return self.finish(.failure(SessionError(message: message)))
-                }
+        let browser = EntraBrowser()
+        self.browser = browser
+        browser.open(url, in: window) { [weak self] result in
+            guard let self, self.completion != nil else { return }
+            self.browser = nil
+            switch result {
+            case .failure(let error):
+                self.finish(.failure(error))
+            case .success(let callback):
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                     let result = Result {
-                        try request.complete(url)
+                        try request.complete(callback)
                         return request
                     }
                     DispatchQueue.main.async { [weak self] in self?.finish(result) }
                 }
             }
-        }
-        session.prefersEphemeralWebBrowserSession = false
-        session.presentationContextProvider = self
-        browser = session
-        if !session.start() {
-            finish(.failure(SessionError(message: "macOS could not start Microsoft sign-in.")))
         }
     }
 

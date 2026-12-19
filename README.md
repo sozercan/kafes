@@ -145,16 +145,21 @@ an Entra joined Windows PC, a Mac configured for the
 [Company Portal Enterprise SSO plug-in](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin),
 and a **Kafes public client registration approved for the
 [Microsoft RDP resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2)**.
-Register the mobile and desktop redirect URI `dev.kafes.kafes://auth`. Creating
-a registration alone doesn't grant RDP access. Check with your tenant administrator
-before setup. Never use another application's client ID or supply a client secret.
+In the Entra app registration, open **Authentication → Add Redirect URI →
+Mobile and desktop applications**. Select the [embedded browser redirect
+URI](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration)
+`https://login.microsoftonline.com/common/oauth2/nativeclient`. Keep the old
+redirect registered while older Kafes builds still use it. Creating a registration
+alone doesn't grant RDP access. Check with your tenant administrator before setup.
+Never use another application's client ID or supply a client secret.
 
-Kafes uses macOS system web authentication. Safari participates in Enterprise
-SSO by default unless your administrator blocks it. Other browsers may need
-managed SSO configuration. If Company Portal doesn't offer your passkey, cancel
-and try Safari as your default browser. Ask your administrator to check browser
-SSO and the plug-in policy for `dev.kafes.Kafes`. Kafes can check for an SSO
-provider, but only the tenant can enforce which sign-in method is used.
+Kafes opens Microsoft sign-in in a temporary WebKit window. It doesn't use your
+default browser's cookies. If your organization limits Enterprise SSO to specific
+apps, ask your administrator to include `dev.kafes.Kafes` in the plug-in's
+[`AppAllowList`](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin#enable-sso-for-specific-apps).
+Your tenant controls which sign-in methods are available. Company Portal can
+provide SSO, but the embedded window can't offer Microsoft's platform passkeys
+directly. [Apple requires an associated domain for that](https://developer.apple.com/documentation/authenticationservices/supporting-passkeys).
 
 #### Sign in with a Tailcat address
 
