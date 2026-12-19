@@ -51,7 +51,7 @@ struct ConnectionSettings {
     var tunnel: Tailcat.Tunnel?
     /// Public enrollment data only. Sign-in credentials never become connection preferences.
     var entraSetup: String? { tunnel?.entraSetup }
-    var entraProfileID: String?
+    var entraProfiles: EntraProfiles?
     var rememberEntra = false
 
     var accountKey: String {

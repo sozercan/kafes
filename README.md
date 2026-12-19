@@ -213,6 +213,17 @@ with `entra.ps1 -ClientId`. To select an approved registration, set
 Otherwise, Kafes reuses a client ID previously verified for the same tenant
 and device or uses the default in [entra.rs](crates/kafes-core/src/entra.rs).
 
+When the client ID changes, sign in again. Microsoft gives the same user
+[a different subject ID for each registration](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference).
+Before choosing **Use New Registration**, confirm the account and client ID
+with your administrator. This allows the new registration to use your saved
+launchers. If you enrolled with an older Kafes build, Kafes may also ask
+you to sign in with the previous registration to verify the original account.
+On a shared PC, if that verification fails, use the updated Kafes build with
+your original client ID once before switching. Kafes remembers each binding
+only after Windows connects. **Forget Sign-In** removes the renewal credential
+but preserves these identity checks.
+
 ## Start menu
 
 Click the four-pane **Windows Start** icon in the Mac menu bar, even when another

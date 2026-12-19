@@ -485,6 +485,14 @@ unsafe fn write_error(error: *mut c_char, error_len: usize, message: &str) {
 
 pub struct KafesEntra(crate::entra::SignIn);
 
+#[unsafe(no_mangle)]
+pub extern "C" fn kafes_entra_default_client_id() -> *const c_char {
+    static ID: std::sync::LazyLock<CString> = std::sync::LazyLock::new(|| {
+        CString::new(crate::entra::CLIENT_ID.to_string()).expect("UUID contains no NUL")
+    });
+    ID.as_ptr()
+}
+
 /// # Safety
 ///
 /// See `include/kafes.h`.

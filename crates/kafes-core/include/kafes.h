@@ -22,6 +22,9 @@ extern "C" {
 typedef struct KafesSession KafesSession;
 typedef struct KafesEntra KafesEntra;
 
+/* Borrowed for the life of the process. Used to identify enrollments without an explicit client. */
+const char *kafes_entra_default_client_id(void);
+
 /*
  * Use one handle serially. Begin and complete may block, so call them off the main
  * thread. Strings are NUL-terminated. The URL is borrowed until free. Complete

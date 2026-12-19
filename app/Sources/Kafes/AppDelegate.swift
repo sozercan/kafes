@@ -117,24 +117,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             ) { [weak self] result in
                 guard let self else { return }
                 self.signIn = nil
-                switch result {
-                case let .success(authorization):
-                    do {
-                        var verified = settings
-                        verified.tunnel?.entraSetup = authorization.setup
-                        verified.tunnel?.previousDevice = nil
-                        verified.entraProfileID = authorization.profileID
-                        try self.connectWindow.verifyProfile(verified.entraProfileID, for: verified)
-                        self.settings = verified
-                        self.startSession(verified, authorization: authorization)
-                    } catch {
-                        self.sessionStopped(status: error.localizedDescription)
-                    }
-                case let .failure(error): self.sessionStopped(status: error.localizedDescription)
+                do {
+                    try self.verifySignIn(result.get(), settings: settings, window: window)
+                } catch {
+                    self.sessionStopped(status: error.localizedDescription)
                 }
             }
         } else {
             startSession(settings)
+        }
+    }
+
+    private func verifySignIn(_ authorization: EntraRequest, settings: ConnectionSettings, window: NSWindow) throws {
+        var verified = settings
+        verified.tunnel?.entraSetup = authorization.setup
+        verified.tunnel?.previousDevice = nil
+        let check = try connectWindow.verifyProfile(authorization.profileID, for: verified)
+        guard let setup = check.verificationSetup, var tunnel = verified.tunnel else {
+            verified.entraProfiles = try check.finish()
+            self.settings = verified
+            return startSession(verified, authorization: authorization)
+        }
+        // Authenticate the legacy profile without replacing the authorization
+        // or saving credentials under the old client.
+        tunnel.entraSetup = setup
+        let proof = EntraSignIn(window: window, confirmReplacement: connectWindow.confirmReplacement)
+        signIn = proof
+        connectWindow.show(status: "Verifying the previous Microsoft sign-in…", busy: true)
+        proof.start(
+            host: settings.host, username: settings.username, tunnel: tunnel, remember: false, savedProfile: nil
+        ) { [weak self] result in
+            guard let self else { return }
+            self.signIn = nil
+            do {
+                verified.entraProfiles = try check.finish(previousSubject: result.get().profileID)
+                self.settings = verified
+                self.startSession(verified, authorization: authorization)
+            } catch {
+                self.sessionStopped(status: error.localizedDescription)
+            }
         }
     }
 

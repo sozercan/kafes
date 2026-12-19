@@ -542,6 +542,121 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertNil(try registration(enrollment(device: device), saved: saved))
     }
 
+    func testClientChangeRequiresConsentAndKeepsEachProfileBound() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = UUID(), second = UUID()
+        let oldSetup = try enrollment(client: first)
+        let newSetup = try EntraEnrollment.setup(host: "desk-42", supplied: nil, saved: oldSetup, clientID: second.uuidString)
+        var settings = ConnectionSettings(
+            host: "desk-42", username: "user@example.com", password: "", domain: "", commandAsControl: false,
+            insecure: false, tunnel: Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: newSetup)
+        )
+        defaults.set(oldSetup, forKey: "entraSetup.desk-42")
+        let key = "entraProfile." + settings.accountKey
+        defaults.set("first-subject", forKey: key)
+        defaults.set("other-subject", forKey: "entraProfile.other@example.com@desk-42")
+        defaults.set("unrelated", forKey: "entraProfile.user@example.com@desk-43")
+        let controller = ConnectWindowController(defaults: defaults)
+        defer { controller.close() }
+        let launcher = ProgramLaunchers.Target(host: settings.host, username: settings.username, domain: "", program: "app.exe")
+        controller.prepareLaunchers([launcher], connecting: true)
+        var consent = false
+        var confirmations = 0
+        controller.confirmRegistration = { host, username, client, previous in
+            confirmations += 1
+            XCTAssertEqual(host, "desk-42")
+            XCTAssertEqual(username, "user@example.com")
+            XCTAssertEqual(client, second)
+            XCTAssertEqual(previous, first)
+            return consent
+        }
+        XCTAssertNil(controller.savedProfile(for: settings))
+        XCTAssertThrowsError(try controller.verifyProfile("second-subject", for: settings))
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(controller.pendingLauncher, launcher)
+        XCTAssertEqual(defaults.string(forKey: key), "first-subject")
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), oldSetup)
+
+        consent = true
+        let check = try controller.verifyProfile("second-subject", for: settings)
+        let proof = try EntraEnrollment.verified(XCTUnwrap(check.verificationSetup), host: settings.host)
+        XCTAssertEqual(proof.registration, first)
+        XCTAssertThrowsError(try check.finish())
+        XCTAssertThrowsError(try check.finish(previousSubject: "wrong-account"))
+        settings.entraProfiles = try check.finish(previousSubject: "first-subject")
+        XCTAssertEqual(confirmations, 2)
+        // A failed RDP connection must leave the original registration in place.
+        XCTAssertNil(controller.savedProfile(for: settings))
+        XCTAssertEqual(defaults.string(forKey: key), "first-subject")
+        try controller.rememberEnrollment(for: settings)
+        XCTAssertEqual(controller.takeLaunchers(for: settings), [launcher])
+        XCTAssertEqual(defaults.string(forKey: key), "first-subject") // Previous builds read this string.
+
+        let restored = ConnectWindowController(defaults: defaults)
+        defer { restored.close() }
+        restored.confirmRegistration = { _, _, _, _ in XCTFail("No consent override for an existing registration"); return true }
+        XCTAssertEqual(restored.savedProfile(for: settings), "second-subject")
+        XCTAssertThrowsError(try restored.verifyProfile("reassigned", for: settings))
+        settings.tunnel?.entraSetup = oldSetup
+        XCTAssertEqual(restored.savedProfile(for: settings), "first-subject")
+        XCTAssertNoThrow(try restored.verifyProfile("first-subject", for: settings))
+        XCTAssertThrowsError(try restored.verifyProfile("reassigned", for: settings))
+        settings.tunnel?.entraSetup = try enrollment()
+        XCTAssertThrowsError(try restored.verifyProfile("another-tenant", for: settings))
+
+        // Another user last signed in with the first client. The shared setup
+        // now names the second client and cannot prove who owns that legacy hash.
+        settings.username = "other@example.com"
+        settings.tunnel?.entraSetup = oldSetup
+        XCTAssertNil(defaults.data(forKey: "entraProfiles." + settings.accountKey))
+        restored.confirmRegistration = { _, _, _, _ in true }
+        let reassigned = try restored.verifyProfile("different-user", for: settings)
+        XCTAssertThrowsError(try reassigned.finish(previousSubject: "second-client-subject"))
+        settings.entraProfiles = try restored.verifyProfile("other-subject", for: settings).finish()
+        try restored.rememberEnrollment(for: settings)
+        XCTAssertEqual(restored.savedProfile(for: settings), "other-subject")
+        settings.tunnel?.entraSetup = newSetup
+        XCTAssertNil(restored.savedProfile(for: settings))
+        var confirmed = false
+        restored.confirmRegistration = { _, _, client, previous in
+            XCTAssertEqual(client, second)
+            XCTAssertNil(previous)
+            confirmed = true
+            return true
+        }
+        let linked = try restored.verifyProfile("other-second", for: settings)
+        XCTAssertTrue(confirmed)
+        XCTAssertNil(linked.verificationSetup)
+        XCTAssertNoThrow(try linked.finish())
+        XCTAssertEqual(defaults.string(forKey: "entraProfile.user@example.com@desk-43"), "unrelated")
+    }
+
+    func testImplicitAndExplicitDefaultClientShareTheLegacyBinding() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let implicit = try EntraEnrollment.setup(host: "desk-42", supplied: enrollment(), saved: nil, clientID: nil)
+        let explicit = try EntraEnrollment.setup(
+            host: "desk-42", supplied: nil, saved: implicit, clientID: EntraEnrollment.defaultClient.uuidString
+        )
+        let settings = ConnectionSettings(
+            host: "desk-42", username: "user@example.com", password: "", domain: "", commandAsControl: false,
+            insecure: false, tunnel: Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: explicit)
+        )
+        defaults.set(implicit, forKey: "entraSetup.desk-42")
+        defaults.set("original", forKey: "entraProfile." + settings.accountKey)
+        let controller = ConnectWindowController(defaults: defaults)
+        defer { controller.close() }
+        controller.confirmRegistration = { _, _, _, _ in XCTFail("Same client"); return true }
+        XCTAssertEqual(controller.savedProfile(for: settings), "original")
+        XCTAssertNoThrow(try controller.verifyProfile("original", for: settings))
+        XCTAssertThrowsError(try controller.verifyProfile("another-person", for: settings))
+        defaults.removeObject(forKey: "entraSetup.desk-42")
+        XCTAssertThrowsError(try controller.verifyProfile("another-person", for: settings))
+    }
+
     func testForgetEntraSignInIsScopedAndPreservesTheEnrolledIdentity() throws {
         let suite = "KafesTest-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -743,8 +858,7 @@ final class ConnectWindowTests: XCTestCase {
             workArea: .init(x: 0, y: 0, width: 1600, height: 1000)
         ) { _ in XCTFail("Must not start RDP before sign-in completes") })
         XCTAssertThrowsError(try controller.verifyProfile(nil, for: settings))
-        try controller.verifyProfile("account-one", for: settings)
-        settings.entraProfileID = "account-one"
+        settings.entraProfiles = try controller.verifyProfile("account-one", for: settings).finish()
         try controller.rememberEnrollment(for: settings)
         // Returning to the paired account must ignore the previous Windows domain.
         let username = try XCTUnwrap(field("User name"))
@@ -795,7 +909,8 @@ final class ConnectWindowTests: XCTestCase {
         controller.connectClicked()
         XCTAssertEqual(attempts.count, 5)
         XCTAssertEqual(attempts.last?.entraSetup, setup)
-        let replacement = sample + "#" + (try enrollment())
+        let enrolled = try EntraEnrollment.verified(setup, host: settings.host)
+        let replacement = sample + "#" + (try enrollment(tenant: enrolled.tenant))
         address.stringValue = replacement
         var confirmations = 0
         controller.confirmReplacement = { _ in
@@ -815,7 +930,7 @@ final class ConnectWindowTests: XCTestCase {
         // If the handshake fails, a blank retry must still use the previous enrollment.
         controller.connectClicked()
         XCTAssertEqual(attempts.last?.entraSetup, setup)
-        candidate.entraProfileID = "account-one"
+        candidate.entraProfiles = try controller.verifyProfile("account-one", for: candidate).finish()
         try controller.rememberEnrollment(for: candidate)
         XCTAssertEqual(secrets["Server desk-42"], replacement)
         XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), candidate.entraSetup)

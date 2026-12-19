@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 use crate::session::Settings;
 use crate::tailcat::Tunnel;
 
-const CLIENT_ID: Uuid = uuid::uuid!("63896e48-3d27-4ce2-9968-610b4af62c5d");
+pub(crate) const CLIENT_ID: Uuid = uuid::uuid!("63896e48-3d27-4ce2-9968-610b4af62c5d");
 const REDIRECT: &str = "dev.kafes.kafes://auth";
 
 /// Only public data crosses back to preferences. A first visit via Tailcat

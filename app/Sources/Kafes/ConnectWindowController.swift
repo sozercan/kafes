@@ -3,6 +3,24 @@ import AppKit
 /// Sign in to a Windows PC, optionally on behalf of Dock or Spotlight launchers.
 final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     var onConnect: ((ConnectionSettings) -> Void)?
+    var confirmRegistration: (String, String, UUID, UUID?) -> Bool = { host, username, client, previous in
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Use a new Microsoft app registration for “\(host)”?"
+        alert.informativeText = """
+        Microsoft identifies accounts differently for each registration. Kafes can’t verify that \(username) is the same person as before.
+
+        Continue only if you verified the account and client ID with your administrator. This gives the account access to the saved launchers for this PC.
+
+        Client ID: \(client.uuidString)
+        """
+        if let previous {
+            alert.informativeText += "\n\nYou’ll also need to verify the saved account with client ID \(previous.uuidString)."
+        }
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Use New Registration")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
     var confirmReplacement: (EntraEnrollment) -> Bool = { identity in
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -288,7 +306,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
 
     private func loadRememberChoice() {
         rememberBox.state = defaults.object(forKey: rememberKey) as? Bool == false ? .off : .on
-        forgetButton.isHidden = rememberBox.state == .off || defaults.string(forKey: "entraProfile." + entraAccount) == nil
+        forgetButton.isHidden = rememberBox.state == .off || defaults.object(forKey: "entraProfile." + entraAccount) == nil
     }
 
     @objc private func forgetClicked() {
@@ -303,21 +321,70 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     func savedProfile(for settings: ConnectionSettings) -> String? {
-        defaults.string(forKey: "entraProfile." + settings.accountKey)
+        // Rust verifies the credential against the actual device, tenant and
+        // resolved client before sending a renewal request.
+        guard let setup = settings.entraSetup, let client = EntraEnrollment.renewalClient(setup) else { return nil }
+        do {
+            if let profiles = try EntraProfiles.load(for: settings, defaults: defaults) {
+                return profiles.subjects[client.uuidString]
+            }
+            guard let saved = defaults.string(forKey: "entraSetup." + settings.host.lowercased()),
+                  try EntraEnrollment.verified(saved, host: settings.host).registration == client else { return nil }
+            return defaults.string(forKey: "entraProfile." + settings.accountKey)
+        } catch {
+            return nil
+        }
     }
 
-    // A name can be reassigned. Protect launchers belonging to an earlier Entra account.
-    func verifyProfile(_ id: String?, for settings: ConnectionSettings) throws {
-        guard let id, !id.isEmpty else { throw SessionError(message: "Missing Microsoft Entra account identity.") }
-        if let previous = savedProfile(for: settings), previous != id {
-            throw SessionError(message: "This Microsoft account differs from the one saved for this PC and user name.")
+    // Verify before starting RDP. Commit the candidate only after Windows connects.
+    func verifyProfile(_ id: String?, for settings: ConnectionSettings) throws -> EntraProfiles.Check {
+        guard let id, !id.isEmpty, let setup = settings.entraSetup else {
+            throw SessionError(message: "Missing Microsoft Entra account identity.")
         }
+        let identity = try EntraEnrollment.verified(setup, host: settings.host)
+        let client = identity.registration
+        var profiles: EntraProfiles
+        var verification: (setup: String, subject: String)?
+        var previousClient: UUID?
+        if let saved = try EntraProfiles.load(for: settings, defaults: defaults) {
+            guard saved.tenant == identity.tenant else { throw EntraProfiles.mismatch }
+            if let previous = saved.subjects[client.uuidString] {
+                guard previous == id else { throw EntraProfiles.mismatch }
+                return EntraProfiles.Check(saved)
+            }
+            profiles = saved
+        } else {
+            let legacyKey = "entraProfile." + settings.accountKey
+            guard let stored = defaults.object(forKey: legacyKey) else {
+                return EntraProfiles.Check(EntraProfiles(enrollment: identity, profile: id))
+            }
+            guard let legacy = stored as? String, !legacy.isEmpty else { throw EntraProfiles.mismatch }
+            if legacy == id { return EntraProfiles.Check(EntraProfiles(enrollment: identity, profile: id)) }
+            guard let oldSetup = defaults.string(forKey: "entraSetup." + settings.host.lowercased()) else {
+                throw EntraProfiles.mismatch
+            }
+            let old = try EntraEnrollment.verified(oldSetup, host: settings.host)
+            guard old.tenant == identity.tenant, old.registration != client else { throw EntraProfiles.mismatch }
+            // Use the verified current PC. Only the registration comes from the prior enrollment.
+            let proofSetup = try EntraEnrollment.setup(
+                host: settings.host, supplied: nil, saved: setup,
+                clientID: old.registration.uuidString, serverKey: identity.serverKey
+            )
+            verification = (proofSetup, legacy)
+            previousClient = old.registration
+            profiles = EntraProfiles(enrollment: old, profile: legacy)
+        }
+        guard confirmRegistration(settings.host, settings.username, client, previousClient) else {
+            throw SessionError(message: "Registration change cancelled. Kafes kept the previous sign-in and launchers.")
+        }
+        profiles.subjects[client.uuidString] = id
+        return EntraProfiles.Check(profiles, verification: verification)
     }
 
     // Remember the public setup and account identifier only after the PC proves its identity.
     func rememberEnrollment(for settings: ConnectionSettings) throws {
         guard !settings.insecure else { return }
-        guard let tunnel = settings.tunnel, let setup = tunnel.entraSetup, let profile = settings.entraProfileID else {
+        guard let tunnel = settings.tunnel, let setup = tunnel.entraSetup, let profiles = settings.entraProfiles else {
             defaults.removeObject(forKey: "entraLogin." + settings.accountKey)
             return
         }
@@ -326,7 +393,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         // Keep future account lookups in sync with the verified Entra account.
         domainField.stringValue = settings.domain
         choseEntra = false
-        defaults.set(profile, forKey: "entraProfile." + settings.accountKey)
+        try profiles.save(for: settings, defaults: defaults)
         defaults.set(setup, forKey: "entraSetup." + settings.host.lowercased())
         loadRememberChoice()
         updateRoute()
@@ -560,7 +627,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         if usingEntra {
             settings.rememberEntra = rememberBox.state == .on
             if !settings.rememberEntra, defaults.object(forKey: rememberKey) as? Bool != false,
-               savedProfile(for: settings) != nil, !forgetSignIn(settings.host, settings.username) {
+               defaults.object(forKey: "entraProfile." + settings.accountKey) != nil, !forgetSignIn(settings.host, settings.username) {
                 return show(status: "Could not remove the sign-in. Unlock Keychain and try again.")
             }
             defaults.set(settings.rememberEntra, forKey: rememberKey)
