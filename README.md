@@ -153,29 +153,38 @@ and try Safari as your default browser. Ask your administrator to check browser
 SSO and the plug-in policy for `dev.kafes.Kafes`. Kafes can check for an SSO
 provider, but only the tenant can enforce which sign-in method is used.
 
+#### Connect to an Azure VM
+
+For automatic setup, use a build with your approved Kafes public client ID in
+`KafesEntraClientID` in [app/Info.plist](app/Info.plist). The source ships with a
+placeholder. Sign in to [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli-macos)
+on the Mac with permission to read the VM and use
+[VM Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/windows/run-command).
+Kafes looks for `az` in `/opt/homebrew/bin` and `/usr/local/bin`.
+
 1. [Pair Tailcat](#connect-through-tailcat) and enable RemoteApp on the PC.
-2. Run [windows/entra.ps1](windows/entra.ps1) on that PC through a trusted
-   administrator channel, supplying the public application ID for Kafes.
+2. Choose **Tailcat** and **Sign in with Microsoft Entra**. Enter the exact
+   Windows computer name, your primary work email and the Tailcat address.
+3. Click **Sign In**. On first use, Kafes looks up the Windows computer name
+   in Azure Resource Graph. Check the subscription, resource group and VM
+   before choosing **Read Identity**. Kafes uses Azure CLI to run the bundled
+   [read-only script](windows/entra.ps1) as SYSTEM on that VM. It reads the
+   computer name, tenant, device ID and public signing certificate. It never
+   sends the Tailcat address or your work credentials to the script.
+4. Use the same work account in the macOS sign-in window. Kafes requests
+   `openid profile` to verify your account before opening saved apps. Your
+   SSO policy controls whether Company Portal offers a passkey. Choose a
+   program from **Start** after sign-in.
 
-   ```powershell
-   .\windows\entra.ps1 -ClientId '<approved Kafes application ID>'
-   ```
+Kafes saves setup after the PC proves its identity. Later connections reuse
+it without running Azure CLI. If the issuer changes, choose **Options** >
+**Refresh**, then sign in and confirm the VM again.
 
-   Without `-ClientId`, the script exports the placeholder
-   `00000000-0000-0000-0000-000000000000`. Kafes blocks sign-in with this
-   value. Rerun the script with the approved ID before signing in.
-
-3. Choose **Tailcat** and **Sign in with Microsoft Entra**. Enter the exact
-   Windows computer name in **PC**, your work email in **User name**, and the
-   server address in **Tailcat**. Paste the script's output into **Entra setup**.
-   The setup identifies your tenant, device and public signing certificate.
-   Only accept it from the intended PC or its administrator.
-4. Click **Sign In**. Use the same work account in the macOS sign-in window.
-   Kafes requests `openid profile` to check that the account matches **User name**
-   before opening your saved apps. Enter your primary work username, even if an
-   alias also works for sign-in. Your SSO policy controls whether Company Portal offers a
-   passkey. Kafes requires the Microsoft SSO extension and never falls back to a
-   Windows password or a direct RDP connection. Choose a program from **Start**.
+For a PC outside Azure, ambiguous names or limited Azure access, use
+**Options** > **Entra setup**. Ask a trusted administrator to run
+`.\windows\entra.ps1 -ClientId '<approved Kafes application ID>'` on the PC
+and paste the resulting public setup instead. Kafes never falls back to a
+Windows password or direct RDP on an Entra sign-in failure.
 
 Kafes uses the PC name for Entra and carries RDP through the private Tailcat
 connection. No hosts-file change or local listening port is needed. The app
@@ -183,8 +192,7 @@ remembers the public setup and a hash of the account's issuer and subject after
 a successful connection. This protects saved apps if the username is reassigned.
 RDP tokens and proof keys stay in memory. Kafes verifies the
 [rotating Windows device certificate](https://learn.microsoft.com/en-us/entra/identity/devices/faq)
-against the enrolled issuer, tenant and device on every connection. If the PC
-is rejoined or the issuer changes, get fresh setup from the administrator.
+against the enrolled issuer, tenant and device on every connection.
 
 ## Start menu
 

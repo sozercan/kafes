@@ -523,14 +523,23 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertTrue(attempts.isEmpty)
         let address = try XCTUnwrap(field("Tailcat"))
         address.stringValue = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
+        XCTAssertNil(field("Entra setup"))
+        controller.connectClicked()
+        XCTAssertEqual(attempts.first?.entraSetup, .azure)
+        XCTAssertNotNil(attempts.first?.tunnel)
+        XCTAssertEqual(attempts.first?.password, "")
+        let options = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Options"
+        })
+        options.performClick(nil)
         let setup = try XCTUnwrap(field("Entra setup"))
         setup.stringValue = "public-setup"
         controller.connectClicked()
-        var settings = try XCTUnwrap(attempts.first)
+        var settings = try XCTUnwrap(attempts.last)
         XCTAssertEqual(settings.password, "")
         XCTAssertEqual(settings.domain, "")
         XCTAssertNotNil(settings.tunnel)
-        XCTAssertEqual(settings.entraSetup, "public-setup")
+        XCTAssertEqual(settings.entraSetup, .enrolled("public-setup"))
         XCTAssertNil(defaults.string(forKey: "entraSetup.desk-42"))
         XCTAssertFalse(defaults.bool(forKey: "entraLogin." + settings.accountKey))
         XCTAssertThrowsError(try EntraRequest(host: settings.host, username: settings.username, setup: "invalid"))
@@ -550,8 +559,8 @@ final class ConnectWindowTests: XCTestCase {
         defer { restored.close() }
         restored.onConnect = { attempts.append($0) }
         restored.connectClicked()
-        XCTAssertEqual(attempts.count, 2)
-        XCTAssertEqual(attempts.last?.entraSetup, "public-setup")
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertEqual(attempts.last?.entraSetup, .enrolled("public-setup"))
         XCTAssertEqual(reads, 1)
         XCTAssertTrue(savedAccounts.isEmpty)
         let passwordTarget = ProgramLaunchers.Target(
@@ -570,11 +579,19 @@ final class ConnectWindowTests: XCTestCase {
             host: settings.host, username: settings.username, domain: "", program: "two.exe"
         )])
         restored.connectClicked()
-        XCTAssertEqual(attempts.last?.entraSetup, "public-setup")
+        XCTAssertEqual(attempts.last?.entraSetup, .enrolled("public-setup"))
         XCTAssertEqual(attempts.last?.password, "")
         XCTAssertEqual(reads, 2)
         XCTAssertEqual(savedAccounts.count, 1)
         XCTAssertTrue(defaults.bool(forKey: "savePassword"))
+        let refresh = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Refresh"
+        })
+        refresh.performClick(nil)
+        controller.connectClicked()
+        XCTAssertEqual(attempts.last?.entraSetup, .azure)
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), "public-setup")
+        options.performClick(nil)
         if let path = ProcessInfo.processInfo.environment["KAFES_SNAPSHOT"] {
             controller.show(status: "")
             content.layoutSubtreeIfNeeded()
