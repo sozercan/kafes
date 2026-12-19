@@ -87,6 +87,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         hub?.removeSocketFile()
     }
 
+    // A closed job can finish after disconnect. Never retain a session for its alert.
+    @MainActor private static var showingPrintFailure = false
+
+    @MainActor static func reportPrintFailure() {
+        guard !showingPrintFailure else { return }
+        showingPrintFailure = true
+        defer { showingPrintFailure = false }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Couldn’t send a Windows print job to the Mac printer."
+        alert.informativeText = "Check your default printer in System Settings → Printers & Scanners. Windows needs the Microsoft Print to PDF driver for Mac Printer."
+        alert.runModal()
+    }
+
     // MARK: Session
 
     private func connect(_ settings: ConnectionSettings, afterSignOut: Bool = false) {

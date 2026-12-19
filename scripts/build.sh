@@ -15,5 +15,5 @@ cp "$(swift build --package-path app -c release --show-bin-path)/Kafes" "$app/Co
 cp app/Info.plist "$app/Contents/Info.plist"
 cp app/Resources/Kafes.icns "$app/Contents/Resources/"
 # Ad-hoc signature: enough to run on this Mac. Distribution needs a Developer ID.
-codesign --force --sign - "$app"
+codesign --force --sign - --entitlements app/Kafes.entitlements "$app"
 echo "Built $root/$app"

@@ -25,6 +25,10 @@ ironrdp = { workspace = true, features = [
 ironrdp-rail.workspace = true
 ironrdp-egfx.workspace = true
 ironrdp-client.workspace = true
+ironrdp-dvc.workspace = true
+ironrdp-rdpecam.workspace = true
+ironrdp-rdpdr-native.workspace = true
+ironrdp-pdu.workspace = true
 ironrdp-cliprdr-native.workspace = true
 anyhow.workspace = true
 sha2 = "0.11"
@@ -36,4 +40,5 @@ tracing-subscriber.workspace = true
 cc = "1"
 
 [dev-dependencies]
+ironrdp-core.workspace = true
 ironrdp = { workspace = true, features = ["dvc", "graphics"] }

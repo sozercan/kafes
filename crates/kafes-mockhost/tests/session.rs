@@ -280,6 +280,7 @@ fn settings(port: u16, server_trust: ServerTrust) -> Settings {
         clipboard: kafes_core::session::ClipboardMode::Off,
         audio: false,
         video: false,
+        sharing: Default::default(),
         keyboard_layout: 0,
         insecure: true,
         server_trust,

@@ -32,7 +32,7 @@ This starts the mock host, a fake PC that serves toy windows, and connects Kafes
 Drag a window by its title bar, click its body to recolor it, right-click for a popup,
 type to draw squares, and click the red box to close it. Graphics mode uses a translucent
 border, small dirty rectangles and a graphics reset on resize. Mock sessions disable
-clipboard sharing, audio playback and persistent launchers.
+clipboard sharing, audio playback, device sharing and persistent launchers.
 
 ## Tests
 
@@ -44,10 +44,11 @@ scripts/build.sh && swift test --package-path app   # the app against the mock h
 ```
 
 The app tests open real windows briefly. To measure an overlapping scroll in
-a padded RemoteApp surface and pixel conversion at three resolutions, run
+a padded RemoteApp surface, AVC420 and AVC444v2 conversion, and the final BGRA
+conversion, run
 
 ```sh
-cargo test --release --locked -p ironrdp-egfx -p kafes-core --lib measure_ -- --ignored --nocapture
+cargo test --release --locked -p ironrdp-egfx -p kafes-core --lib measure_ -- --ignored --nocapture --test-threads=1
 ```
 
 These measurements exclude network traffic, decoding, socket delivery and drawing.
@@ -74,9 +75,11 @@ docs/                   Design and the research behind it
 ```
 
 The part that parses data from the network is written in Rust on
-[the Kafes fork of IronRDP](https://github.com/sozercan/IronRDP/tree/kafes/remoteapp-scroll).
+[the Kafes fork of IronRDP](https://github.com/sozercan/IronRDP/tree/kafes/media-redirection).
 The fork copies adjacent pixels in runs when scaling RemoteApp windows and
-moves overlapping scroll rectangles in place. To update it, test the fork
+moves overlapping scroll rectangles in place. It also handles microphone setup
+off the session thread, bounds audio backlog and lets Kafes register native
+camera channels. To update it, test the fork
 first, then pin every IronRDP dependency in `Cargo.toml` to the same full
 commit SHA and refresh `Cargo.lock`.
 The Mac side is plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this
@@ -137,6 +140,15 @@ shows the window where the server put it, and the Dock app quits when Kafes does
   generated samples.
 - End-to-end text, image and file clipboard transfer, Windows audio playback and
   caret positioning in Windows editors.
+- Microphone recording with playback both off and on. Open and close a recording
+  app while moving a window. For latency measurements record the Mac input and
+  output devices, Windows packet size, playback block cadence and loopback delay.
+- Remote camera preview, stop and reopen under graphics load. The automated
+  encoder test uses synthetic frames and never opens the camera.
+- Reading and writing a disposable shared folder and printing a test page to
+  **Mac Printer** from a Windows host with Microsoft Print to PDF installed.
+  Check the job in Print Center and verify that a refused submission shows an
+  alert. Verify both devices disappear on a fresh sign-in with sharing off.
 
 If you have a real Windows PC or VM, trying any of these and reporting what happens is
 one of the most useful ways to help.

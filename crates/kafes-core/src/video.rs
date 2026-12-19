@@ -80,12 +80,8 @@ impl Session {
         })
     }
 
-    fn decode(&mut self, sample: &[u8]) -> DecoderResult<Yuv420Frame> {
-        let (width, height) = (usize::from(self.width), usize::from(self.height));
-        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
-        let mut y = vec![0; width * height];
-        let mut u = vec![0; cw * ch];
-        let mut v = vec![0; cw * ch];
+    fn decode_into(&mut self, sample: &[u8], out: &mut Yuv420Frame) -> DecoderResult<()> {
+        let (y, u, v) = out.packed_planes_mut(self.width, self.height);
         // SAFETY: The handle is live, and the output planes have the exact lengths
         // the decoder writes for its immutable dimensions. No pointer is retained.
         let status = unsafe {
@@ -103,7 +99,7 @@ impl Session {
                 "VideoToolbox decode failed ({status})"
             )));
         }
-        Yuv420Frame::new(self.width, self.height, y, width, u, v, cw)
+        Ok(())
     }
 }
 
@@ -151,6 +147,12 @@ impl H264Decoder for Decoder {
     }
 
     fn decode_yuv420(&mut self, data: &[u8]) -> DecoderResult<Yuv420Frame> {
+        let mut picture = Yuv420Frame::default();
+        self.decode_yuv420_into(data, &mut picture)?;
+        Ok(picture)
+    }
+
+    fn decode_yuv420_into(&mut self, data: &[u8], out: &mut Yuv420Frame) -> DecoderResult<()> {
         // The protocol specifies Annex B. VideoToolbox takes four-byte lengths,
         // which some servers already send.
         let sample = if is_avc_format(data) {
@@ -166,7 +168,7 @@ impl H264Decoder for Decoder {
             Some(session) => session,
             None => self.session.insert(Session::new(&self.sps, &self.pps)?),
         };
-        session.decode(&sample)
+        session.decode_into(&sample, out)
     }
 
     fn reset(&mut self) {
@@ -201,6 +203,54 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run with --release --ignored --nocapture to measure conversion after decoding"]
+    fn measure_video_conversion() {
+        use ironrdp_egfx::avc444::{Avc444Layout, Yuv444Frame};
+        use ironrdp_pdu::geometry::ExclusiveRectangle;
+        use std::{hint::black_box, time::Instant};
+
+        for (width, height) in [(1920, 1080), (3840, 2160)] {
+            let planes = |mut seed: u32| {
+                let mut frame = Yuv420Frame::default();
+                let (y, u, v) = frame.packed_planes_mut(width, height);
+                for byte in y.iter_mut().chain(u).chain(v) {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    *byte = seed as u8;
+                }
+                frame
+            };
+            let main = planes(1971);
+            let aux = planes(3953);
+            let mut combined = Yuv444Frame::new(width, height);
+            let rect = ExclusiveRectangle {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            };
+            let regions = std::slice::from_ref(&rect);
+            for codec in ["AVC420", "AVC444v2"] {
+                let mut samples = Vec::new();
+                for _ in 0..31 {
+                    let start = Instant::now();
+                    if codec == "AVC420" {
+                        black_box(main.region_to_rgba(&rect));
+                    } else {
+                        combined.apply_main_view(&main, regions);
+                        combined.apply_auxiliary_view(Avc444Layout::V2, &aux, regions);
+                        black_box(combined.to_rgba(&rect));
+                    }
+                    samples.push(start.elapsed());
+                }
+                samples.sort();
+                eprintln!("{width}x{height} {codec} to RGBA, median {:?}", samples[15]);
+            }
+        }
+    }
+
+    #[test]
     fn video_decodes_annex_b_and_avc_with_reference_pictures() {
         // Some virtualized CI Macs have no VideoToolbox H.264 accelerator.
         let Some(factory) = decoder_factory() else {
@@ -209,8 +259,12 @@ mod tests {
         let mut decoder = factory.create().unwrap();
         assert!(decoder.supports_yuv420());
         let avc = annex_b_to_avc(INTER);
+        let mut picture = Yuv420Frame::default();
+        decoder.decode_yuv420_into(KEY, &mut picture).unwrap();
+        let luma = picture.luma_row(0).unwrap().as_ptr();
         for frame in [KEY, &avc] {
-            let picture = decoder.decode_yuv420(frame).unwrap();
+            decoder.decode_yuv420_into(frame, &mut picture).unwrap();
+            assert_eq!(picture.luma_row(0).unwrap().as_ptr(), luma);
             assert_eq!((picture.width(), picture.height()), (64, 48));
             assert_eq!(picture.luma_row(47).unwrap()[63], 81);
             assert_eq!(picture.u_row(23).unwrap()[31], 90);
