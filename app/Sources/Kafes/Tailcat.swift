@@ -1,0 +1,151 @@
+import Foundation
+import Security
+
+/// A Mac has one client identity. Each PC has its own secret Tailcat address.
+/// Neither belongs in the Windows host field, preferences or launcher records.
+struct Tailcat {
+    struct Tunnel {
+        let helper: URL
+        let input: String
+        var entraSetup: String?
+        var pendingPairing: String?
+        var previousDevice: EntraEnrollment?
+    }
+
+    static var bundledHelper: URL? {
+        guard #available(macOS 14, *) else { return nil }
+        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/KafesTailcat")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+    }
+
+    var helper: URL? = bundledHelper
+    var read: (String) throws -> String? = Secrets.read
+    var save: (String, String) throws -> Void = Secrets.save
+    var clientID = Bundle.main.object(forInfoDictionaryKey: "KafesEntraClientID") as? String
+
+    private static let clientAccount = "Mac identity"
+
+    func publicKey() throws -> String {
+        try identity().publicKey
+    }
+
+    func tunnel(
+        host: String, address: String, useEntra: Bool = false, savedSetup: String? = nil,
+        confirmReplacement: (EntraEnrollment) -> Bool = { _ in false }
+    ) throws -> Tunnel {
+        guard let helper else { throw Self.unavailable }
+        let account = "Server " + host.lowercased()
+        let value = try address.isEmpty ? read(account) ?? "" : address
+        guard value.utf8.count <= 4096 + 1 + 32768 else { throw Self.invalidAddress }
+        let parts = value.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let server = String(parts[0])
+        guard server.hasPrefix("tc"), server.utf8.count <= 4096,
+              !server.contains(where: \.isWhitespace), !server.utf8.contains(0) else {
+            throw Self.invalidAddress
+        }
+        let serverKey = try run("validate", input: server)
+        // A pasted pairing must never trigger password authentication. Password
+        // accounts on an already paired PC can reuse just its saved address.
+        let setup: String?
+        var previous: EntraEnrollment?
+        if useEntra {
+            let supplied = parts.count == 2 ? String(parts[1]) : nil
+            if !address.isEmpty, supplied == nil, let savedSetup {
+                previous = try EntraEnrollment.savedDevice(savedSetup, host: host)
+            }
+            setup = try EntraEnrollment.setup(
+                host: host, supplied: supplied, saved: previous == nil ? savedSetup : nil,
+                clientID: clientID, serverKey: serverKey, rediscovering: previous,
+                confirmReplacement: { !address.isEmpty && confirmReplacement($0) }
+            )
+        } else {
+            guard address.isEmpty || parts.count == 1 else {
+                throw SessionError(message: "Choose Sign in with Microsoft Entra to use this pairing.")
+            }
+            setup = nil
+        }
+        let client = try identity()
+        if !useEntra, !address.isEmpty { try save(account, value) }
+        // A cancelled sign-in or failed TLS handshake must leave a working pairing intact.
+        return Tunnel(
+            helper: helper, input: server + "\n" + client.json + "\n", entraSetup: setup,
+            pendingPairing: useEntra && !address.isEmpty ? value : nil, previousDevice: previous
+        )
+    }
+
+    func rememberPairing(_ tunnel: Tunnel, host: String) throws {
+        if let value = tunnel.pendingPairing { try save("Server " + host.lowercased(), value) }
+    }
+
+    private func identity() throws -> (json: String, publicKey: String) {
+        guard helper != nil else { throw Self.unavailable }
+        let saved = try read(Self.clientAccount)
+        let json = try saved ?? run("generate")
+        guard !json.contains("\n"), let fields = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8)),
+              let key = fields["public_key"], key.hasPrefix("nodekey:"), key.count == 72 else {
+            throw SessionError(message: "Could not read this Mac’s Tailcat identity.")
+        }
+        if saved == nil { try save(Self.clientAccount, json) }
+        return (json, key)
+    }
+
+    private static let unavailable = SessionError(message: "This build needs the Tailcat helper and macOS 14 or later.")
+    private static let invalidAddress = SessionError(message: "Enter the complete Tailcat address starting with tc.")
+
+    /// Only local operations run here. Network I/O runs on the session thread.
+    private func run(_ operation: String, input: String? = nil) throws -> String {
+        guard let helper else { throw Self.unavailable }
+        let process = Process()
+        let stdin = Pipe()
+        let stdout = Pipe()
+        process.executableURL = helper
+        process.arguments = [operation]
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        if let input { try stdin.fileHandleForWriting.write(contentsOf: Data((input + "\n").utf8)) }
+        try stdin.fileHandleForWriting.close()
+        let output = stdout.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw input == nil ? SessionError(message: "Could not create a Tailcat identity.") : Self.invalidAddress
+        }
+        return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines)
+    }
+
+    private enum Secrets {
+        static func query(_ account: String) -> [CFString: Any] {
+            [
+                kSecClass: kSecClassGenericPassword,
+                kSecAttrService: "dev.kafes.Kafes.Tailcat",
+                kSecAttrAccount: account,
+            ]
+        }
+
+        static func read(_ account: String) throws -> String? {
+            var request = query(account)
+            request[kSecReturnData] = true
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(request as CFDictionary, &result)
+            if status == errSecItemNotFound { return nil }
+            guard status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8) else {
+                throw SessionError(message: "Could not read Tailcat settings from Keychain.")
+            }
+            return value
+        }
+
+        static func save(_ account: String, _ value: String) throws {
+            let attributes = [kSecValueData: Data(value.utf8)]
+            let request = query(account)
+            var status = SecItemAdd(request.merging(attributes) { _, new in new } as CFDictionary, nil)
+            // A concurrent first use must never replace an already paired identity.
+            if status == errSecDuplicateItem, account != clientAccount {
+                status = SecItemUpdate(request as CFDictionary, attributes as CFDictionary)
+            }
+            guard status == errSecSuccess else {
+                throw SessionError(message: "Could not save Tailcat settings in Keychain.")
+            }
+        }
+    }
+}

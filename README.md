@@ -31,6 +31,8 @@ a borderless Mac window that moves, resizes, minimizes and closes like any other
 - **Clipboard controls.** Share text, opt into images and files, or turn sharing off.
 - **Windows audio.** Play remote sound through your Mac, with optional microphone input.
 - **Device sharing.** Choose whether to share your camera, a folder or the default Mac printer.
+- **Optional [Tailcat](#connect-through-tailcat).** Reach a PC without opening its
+  Remote Desktop port to the internet.
 - **VideoToolbox.** Decode H.264 on supported Macs when Windows offers it.
 - **Network Level Authentication.** Kafes sends your credentials to the Windows host
   over an encrypted connection instead of typing them into a remote login screen.
@@ -42,6 +44,8 @@ a borderless Mac window that moves, resizes, minimizes and closes like any other
 - **Windows:** a PC or VM with Windows 10 or 11 **Pro, Enterprise or Education**. Windows
   Home cannot accept Remote Desktop connections.
 - **To build:** Xcode with Swift 5.10 or later, and Rust through [`rustup`](https://rustup.rs).
+- **For Tailcat** you also need macOS 14 or later, Swift 6 and Go 1.27.4 or later
+  to build the bundled helper.
 
 ## Install
 
@@ -56,6 +60,10 @@ open build/Kafes.app
 
 `rustup` installs the pinned Rust toolchain on the first build. Move `build/Kafes.app` to
 `/Applications` if you like.
+
+The build includes Tailcat automatically when the tools above are available.
+Use `KAFES_TAILCAT=1 scripts/build.sh` to require it or `KAFES_TAILCAT=0 scripts/build.sh`
+to build with direct connections only.
 
 ## Set up Windows
 
@@ -92,12 +100,164 @@ the setting for that PC, including its port.
 Windows audio playback and hardware H.264 decoding start enabled. If video looks
 wrong, turn off **Hardware H.264 decoding** in **Options** and reconnect.
 
-The first time you connect, Kafes remembers the certificate the PC presents (Windows
+For password sign-in, Kafes remembers the first certificate the PC presents (Windows
 signs its own). If a later connection presents a different one, Kafes stops **before
 sending your password**, shows both fingerprints and asks whether to trust the new one.
 Reinstalling Windows changes the certificate; so would someone intercepting the
 connection. A certificate issued for the PC's name by an authority your Mac trusts is
 always accepted.
+
+### Connect through Tailcat
+
+Set up RemoteApp as above. You can keep inbound RDP closed to the internet.
+Kafes leaves existing firewall rules unchanged.
+
+1. In Kafes, choose **Tailcat** and click **Copy Mac key**. This copies the
+   Mac's public `nodekey:…` value.
+2. On Windows, allow that key on the [Tailcat 0.6.0 server](https://github.com/tailscale/tailcat/tree/v0.6.0).
+   For an existing server, keep its saved key and add the Mac to its allowlist.
+   For a new server, replace `nodekey:…` below with the copied value and run
+   these commands in PowerShell. `--fixed-region` pins the relay region so
+   the saved address still works after a restart. Arrange for the second
+   command to run at startup under the same account so the server is
+   available before sign-in.
+
+   ```powershell
+   tailcat genkey --key=kafes --fixed-region
+   tailcat serve --key=kafes --allow=nodekey:… 3389
+   ```
+
+3. In **PC**, enter the usual Windows name or IP address, including the port if
+   it differs from 3389. Kafes uses this name for certificate checks and Windows
+   sign-in. Paste the server's secret `tc…` address into **Tailcat**, enter your
+   Windows credentials, and click **Connect**.
+
+Kafes saves the Mac's private identity and each PC's Tailcat address in Keychain,
+independently of **Save password in Keychain**. Leave **Tailcat** empty to reuse
+a saved address or paste a new one to replace it. Launchers and reconnects use
+the selected route. If the tunnel fails, Kafes stops. Choose **Direct** explicitly
+to connect over ordinary RDP.
+
+### Microsoft Entra sign-in through Tailcat
+
+This experimental option opens individual RemoteApp windows in Kafes. It requires
+an Entra joined Windows PC, a Mac configured for the
+[Company Portal Enterprise SSO plug-in](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin),
+and a **Kafes public client registration approved for the
+[Microsoft RDP resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2)**.
+For the default redirect, open **Authentication → Add Redirect URI →
+Mobile and desktop applications**. Select the [embedded browser redirect
+URI](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration)
+`https://login.microsoftonline.com/common/oauth2/nativeclient`. Keep the old
+redirect registered while older Kafes builds still use it.
+
+If your approved Kafes registration uses `msauth.com.microsoft.rdc.macos://auth`,
+set the string `KafesEntraRedirectURI` in [app/Info.plist](app/Info.plist) to
+that exact value before building. Kafes handles the callback inside the sign-in
+window without registering the scheme with macOS. Creating a registration alone
+doesn't grant RDP access. Check with your tenant administrator before setup.
+Never use another application's client ID or supply a client secret.
+
+With either browser callback, Kafes requests WebAuthn (`webauthn=1`) in a
+temporary WebKit window. It doesn't use your default browser's cookies. If your
+organization limits Enterprise SSO to specific
+apps, ask your administrator to include `dev.kafes.Kafes` in the plug-in's
+[`AppAllowList`](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin#enable-sso-for-specific-apps).
+Your tenant controls which sign-in methods are available. Company Portal can
+provide SSO, but the embedded window can't offer Microsoft's platform passkeys
+directly. [Apple requires an associated domain for that](https://developer.apple.com/documentation/authenticationservices/supporting-passkeys).
+
+#### Optional Company Portal broker
+
+Tailcat builds include Microsoft's authentication library (MSAL) by default.
+To use Company Portal, Kafes needs a [signed broker build](CONTRIBUTING.md#build-with-the-company-portal-broker)
+with its own approved registration and the callback `msauth.dev.kafes.Kafes://auth`.
+Neither browser callback enables the broker.
+
+When you need to sign in, MSAL requests WebAuthn through Company Portal.
+If a browser is needed, MSAL opens the macOS system sign-in session, where
+you can use a passkey when Microsoft and your organization offer one.
+
+After Company Portal sign-in, macOS may open a system browser window to
+authorize the Windows connection. This step requires browser SSO for the same
+account. If Microsoft requires another sign-in or returns a different account,
+Kafes stops. A successful broker check alone doesn't establish RDP access.
+
+If an older Kafes version saved the account under a different client ID,
+connect to Windows once with the current version built with the original
+client ID and callback. This verifies the old account before you switch to
+the broker build and approve the new registration for your saved launchers.
+
+#### Sign in with a Tailcat address
+
+1. Enable RemoteApp and [allow the Mac key on the Tailcat server](#connect-through-tailcat).
+   Run Tailcat directly on the Windows PC or VM. Get its secret `tc…` address
+   from that PC or a trusted administrator and transfer it privately.
+2. Choose **Tailcat** and **Sign in with Microsoft Entra**. In **PC**, enter
+   the Windows computer name, with a port if needed (for example, `DESK-42:3390`).
+   Enter your primary work email in **User name**.
+3. Paste the ordinary `tc…` address into **Tailcat** and click **Sign In**.
+   Use the same work account in the Microsoft sign-in window. No PowerShell
+   pairing script or certificate export is required.
+
+After a successful connection, leave **Tailcat** empty to reuse the address
+saved in Keychain. Kafes remembers the server's public key, tenant and device
+IDs, and a hash of the Microsoft account identity. If Entra fails, Kafes
+stops without trying a password or direct RDP.
+
+**Keep me signed in** is on by default. Sign in once to grant offline access.
+If Microsoft issues a [refresh token](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens),
+Kafes saves it in the Mac login Keychain after Windows connects. On later
+connections, even after you quit Kafes, it tries to get a new RDP access
+token for the same account and PC without opening the browser. Your organization
+can still require interactive sign-in. RDP access tokens and proof keys stay
+in memory. Kafes never stores your Microsoft password or passkey.
+
+To remove the saved sign-in, disconnect, select the PC and work account, and
+click **Forget Sign-In**. This turns off **Keep me signed in** for that account
+and PC. It leaves the Tailcat address, PC identity and Company Portal session
+intact. You can also clear **Keep me signed in** before clicking **Sign In**
+to connect without requesting an RDP renewal credential. In a broker build,
+MSAL manages its own account cache. **Forget Sign-In** leaves that cache and
+browser sessions intact.
+
+**How Kafes identifies the PC.** The address authenticates the Tailcat server,
+so use an address for the PC itself. A gateway that forwards RDP to another
+machine cannot establish that machine's identity this way. Before opening
+Microsoft sign-in, Kafes reads the current Windows device certificate over
+the authenticated tunnel. It checks the certificate's validity, server use
+and device identity, then requires the exact same certificate for the RDP
+session and its reconnects. A new sign-in can pick up a renewed certificate
+for the same tenant and device. If you rebuild the PC or change its Tailcat
+key, paste the trusted address again. Verify the new identity with your
+administrator before accepting **Use New Pairing**. A cancelled or failed
+sign-in leaves the saved identity unchanged.
+
+#### Optional administrator pairing
+
+Existing pairings still verify the [rotating Windows device certificate](https://learn.microsoft.com/en-us/entra/identity/devices/faq)
+against the saved issuer, tenant and device. To pin the issuer independently
+of Tailcat, run [pair.ps1](windows/pair.ps1) alongside [entra.ps1](windows/entra.ps1)
+on the trusted PC and paste the full secret `tc…#…` value into **Tailcat**.
+If a PC is rebuilt or an enrolled issuer changes, verify the replacement
+with your administrator before accepting **Use New Pairing**.
+
+The Mac app ignores client IDs in imported pairings, including values exported
+with `entra.ps1 -ClientId`. To select an approved registration, set
+`KafesEntraClientID` in [app/Info.plist](app/Info.plist) before building.
+Otherwise, Kafes reuses a client ID previously verified for the same tenant
+and device or uses the default in [entra.rs](crates/kafes-core/src/entra.rs).
+
+When the client ID changes, sign in again. Microsoft gives the same user
+[a different subject ID for each registration](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference).
+Before choosing **Use New Registration**, confirm the account and client ID
+with your administrator. This allows the new registration to use your saved
+launchers. If you enrolled with an older Kafes build, Kafes may also ask
+you to sign in with the previous registration to verify the original account.
+On a shared PC, if that verification fails, use the updated Kafes build with
+your original client ID once before switching. Kafes remembers each binding
+only after Windows connects. **Forget Sign-In** removes the renewal credential
+but preserves these identity checks.
 
 ## Share devices with Windows
 
@@ -106,7 +266,10 @@ start off. A shared device is available to Windows apps throughout the session.
 Disconnect and change the settings before starting a new session.
 
 - **Microphone and camera.** Kafes remembers these switches for each PC and
-  port. Allow access when macOS asks. You can change the permissions in
+  port, separately for Direct and Tailcat. Enter the Tailcat address before
+  choosing devices. A new address starts with sharing off, and Kafes saves
+  the choices for a new Entra pairing only after Windows connects.
+  Allow access when macOS asks. You can change the permissions in
   **System Settings → Privacy & Security**. You can share the microphone with
   playback off. If Windows doesn't list a recording device, try reconnecting
   with playback enabled. Use headphones to avoid echo. The camera uses the

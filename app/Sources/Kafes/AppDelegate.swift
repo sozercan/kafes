@@ -6,6 +6,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private let startMenu = StartMenu()
     private var startMenuPreferences: [StartMenuShortcuts.Entry] = []
     private var session: RemoteSession?
+    private var signIn: EntraSignIn?
+    private var pendingAuthorization: EntraRequest?
     private var state = ConnectionState.disconnected {
         didSet { startMenu.invalidate() }
     }
@@ -83,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        signIn?.cancel()
         session?.close()
         hub?.removeSocketFile()
     }
@@ -108,19 +111,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         retryLaunchers = afterSignOut || settings.insecure ? nil : []
         var settings = settings
         // The mock host makes a new certificate each time it starts.
-        if !settings.insecure {
+        if !settings.insecure, settings.entraSetup == nil {
             settings.serverTrust = trustStore.trust(host: settings.host)
         }
         self.settings = settings
-        guard let screen = NSScreen.screens.first else { return }
+        if let tunnel = settings.tunnel, tunnel.entraSetup != nil {
+            guard !settings.insecure, let window = connectWindow.window else {
+                return sessionStopped(status: "Microsoft Entra sign-in requires Tailcat.")
+            }
+            let attempt = EntraSignIn(window: window, confirmReplacement: connectWindow.confirmReplacement)
+            signIn = attempt
+            host = settings.host
+            state = .connecting
+            let savedProfile = settings.rememberEntra ? connectWindow.savedProfile(for: settings) : nil
+            connectWindow.show(status: savedProfile == nil ? EntraSignIn.status : "Signing in with Microsoft Entra…", busy: true)
+            attempt.start(
+                host: settings.host, username: settings.username, tunnel: tunnel,
+                remember: settings.rememberEntra, savedProfile: savedProfile
+            ) { [weak self] result in
+                guard let self else { return }
+                self.signIn = nil
+                do {
+                    try self.verifySignIn(result.get(), settings: settings, window: window)
+                } catch {
+                    self.sessionStopped(status: error.localizedDescription)
+                }
+            }
+        } else {
+            startSession(settings)
+        }
+    }
+
+    private func verifySignIn(_ authorization: EntraRequest, settings: ConnectionSettings, window: NSWindow) throws {
+        var verified = settings
+        verified.tunnel?.entraSetup = authorization.setup
+        verified.tunnel?.previousDevice = nil
+        let check = try connectWindow.verifyProfile(authorization.profileID, for: verified)
+        guard let setup = check.verificationSetup, var tunnel = verified.tunnel else {
+            verified.entraProfiles = try check.finish()
+            self.settings = verified
+            return startSession(verified, authorization: authorization)
+        }
+        // Authenticate the legacy profile without replacing the authorization
+        // or saving credentials under the old client.
+        tunnel.entraSetup = setup
+        let proof = EntraSignIn(window: window, confirmReplacement: connectWindow.confirmReplacement)
+        signIn = proof
+        connectWindow.show(status: "Verifying the previous Microsoft sign-in…", busy: true)
+        proof.start(
+            host: settings.host, username: settings.username, tunnel: tunnel, remember: false, savedProfile: nil
+        ) { [weak self] result in
+            guard let self else { return }
+            self.signIn = nil
+            do {
+                verified.entraProfiles = try check.finish(previousSubject: result.get().profileID)
+                self.settings = verified
+                self.startSession(verified, authorization: authorization)
+            } catch {
+                self.sessionStopped(status: error.localizedDescription)
+            }
+        }
+    }
+
+    private func startSession(_ settings: ConnectionSettings, authorization: EntraRequest? = nil) {
+        guard let screen = NSScreen.screens.first else {
+            return sessionStopped(status: "No display is available.")
+        }
         let geometry = DesktopGeometry(screenFrame: screen.frame, scale: screen.backingScaleFactor)
         do {
             let session = try RemoteSession(
                 settings: settings,
                 geometry: geometry,
-                workArea: geometry.desktopRect(for: screen.visibleFrame)
+                workArea: geometry.desktopRect(for: screen.visibleFrame),
+                authorization: authorization
             ) { [weak self] event in self?.handle(event) }
             self.session = session
+            pendingAuthorization = authorization
             let windows = WindowManager(control: session, geometry: geometry)
             self.windows = windows
             host = settings.host
@@ -146,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             connectWindow.show(status: "Connecting to \(settings.host)…", busy: true)
         } catch {
-            connectWindow.show(status: error.localizedDescription)
+            sessionStopped(status: error.localizedDescription)
         }
     }
 
@@ -178,6 +244,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func endSession() {
         state = .disconnected
+        signIn?.cancel()
+        signIn = nil
+        pendingAuthorization = nil
         retryLaunchers = nil
         pendingRetry?.cancel()
         pendingRetry = nil
@@ -198,6 +267,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let firstConnection = state == .connecting
             state = .connected
             guard let settings else { return }
+            if firstConnection {
+                do {
+                    try connectWindow.rememberEnrollment(for: settings)
+                } catch {
+                    return sessionStopped(status: error.localizedDescription)
+                }
+                let saved = pendingAuthorization?.remember()
+                pendingAuthorization = nil
+                if saved == false {
+                    let alert = NSAlert()
+                    alert.messageText = "Couldn’t update the saved Microsoft sign-in"
+                    alert.informativeText = "Windows is connected. Unlock Keychain before you sign in again."
+                    alert.runModal()
+                    guard state == .connected else { return }
+                }
+            }
             let requests = connectWindow.takeLaunchers(for: settings)
             let signingIn = firstConnection && connectWindow.window?.isKeyWindow == true
             connectWindow.show(status: "")

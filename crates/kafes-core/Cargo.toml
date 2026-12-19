@@ -22,16 +22,26 @@ ironrdp = { workspace = true, features = [
     "client-rdpdr",
     "client-sound",
 ] }
+ironrdp-tls = { workspace = true, features = ["rustls"] }
 ironrdp-rail.workspace = true
 ironrdp-egfx.workspace = true
-ironrdp-client.workspace = true
+ironrdp-client = { workspace = true, features = ["entra-peer"] }
 ironrdp-dvc.workspace = true
 ironrdp-rdpecam.workspace = true
 ironrdp-rdpdr-native.workspace = true
 ironrdp-pdu.workspace = true
 ironrdp-cliprdr-native.workspace = true
+
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+uuid = "1"
 anyhow.workspace = true
 sha2 = "0.11"
+security-framework = "3"
+security-framework-sys = "2"
+zeroize = "1"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -40,5 +50,7 @@ tracing-subscriber.workspace = true
 cc = "1"
 
 [dev-dependencies]
+rcgen = "0.14"
+tokio-rustls = { version = "0.26", default-features = false }
 ironrdp-core.workspace = true
 ironrdp = { workspace = true, features = ["dvc", "graphics"] }

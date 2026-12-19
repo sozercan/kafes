@@ -21,6 +21,10 @@ open build/Kafes.app
 
 The build is signed ad hoc, so macOS may ask again for Keychain access after each rebuild.
 
+For [Tailcat](README.md#connect-through-tailcat), use macOS 14 or later, Swift 6
+and Go 1.27.4 or later. `KAFES_TAILCAT=1 scripts/build.sh` builds the arm64 helper
+from [TailcatKit 0.8.0](https://github.com/tailscale/tailcat/tree/v0.8.0/swift).
+
 ## Try it without Windows
 
 ```sh
@@ -34,6 +38,67 @@ type to draw squares, and click the red box to close it. Graphics mode uses a tr
 border, small dirty rectangles and a graphics reset on resize. Mock sessions disable
 clipboard sharing, audio playback, device sharing and persistent launchers.
 
+## Build with the Company Portal broker
+
+Tailcat builds include MSAL by default and preserve the configured client ID
+and callback. For a browser-only build without MSAL, use
+`KAFES_ENTRA_BROKER=0 KAFES_TAILCAT=1 scripts/build.sh` with a browser callback.
+The dedicated Kafes callback always selects the broker build. To use
+[MSAL with Company Portal](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin#applications-that-use-msal)
+on macOS 14 or later, use a managed Mac with Enterprise SSO enabled for the
+work account and the system browser.
+
+1. Use a dedicated Kafes public client approved for the
+   [Remote Desktop resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2).
+   The registered [callback must match the Kafes bundle](https://learn.microsoft.com/en-us/entra/msal/objc/redirect-uris-ios).
+   In the build's [Info.plist](app/Info.plist), `KafesEntraClientID` must
+   identify that registration and `KafesEntraRedirectURI` must be exactly
+   `msauth.dev.kafes.Kafes://auth`. The build script leaves both settings
+   unchanged.
+2. Export `KAFES_SIGN_IDENTITY` with the signing certificate name or hash
+   and `KAFES_PROVISIONING_PROFILE` with the path to a macOS profile covering
+   `dev.kafes.Kafes` and the team's `com.microsoft.identity.universalstorage`
+   Keychain group.
+3. Run `KAFES_TAILCAT=1 scripts/build.sh`. Generated Dock apps use a separate executable
+   without MSAL or its Keychain entitlement.
+
+Kafes tries an existing RDP renewal credential first. Browser and broker
+credentials have separate bindings. When a new grant is needed, MSAL checks
+the account and verifies a fresh [HTTP proof](https://github.com/AzureAD/microsoft-authentication-library-for-objc/blob/2.19.2/docs/access_token-pop.md).
+Interactive requests include `webauthn=1`. MSAL can use the Enterprise SSO
+extension and requests a shared `ASWebAuthenticationSession` for browser UI.
+IronRDP must sign the Windows and Entra challenges with its own key. Kafes
+opens a system authorization session with `prompt=none` and PKCE for this
+second grant. The [system session](https://developer.apple.com/documentation/authenticationservices/authenticating-a-user-through-a-web-service)
+receives the callback directly using its `callbackURLScheme` parameter.
+The broker and RDP identities must match before Kafes connects.
+If browser SSO cannot complete that request, Kafes stops. No tokens or
+cookies are copied between the two flows.
+
+## Check Company Portal sign-in separately
+
+The [standalone check](broker/) shares the broker implementation with Kafes.
+For offline checks, leave the signing settings unset. The first command also
+tests the app with MSAL linked, without activating it for browser callbacks.
+
+```sh
+KAFES_ENTRA_BROKER=1 swift test --package-path app --scratch-path app/.build/broker
+swift test --package-path broker
+scripts/build-entra-broker.sh
+build/broker/KafesBroker.app/Contents/MacOS/KafesBroker --check
+```
+
+The last command checks the local configuration without contacting Microsoft.
+It exits nonzero for the default ad hoc build. For a live check, use the
+registration and signing settings above and rebuild the check. Quit Kafes
+before launching `build/broker/KafesBroker.app`. Both use the same bundle ID.
+
+Enter the tenant UUID, Windows computer name and work email. Choose **Sign In**
+and check which authentication methods Microsoft offers. Quit and reopen the
+check, enter the same values and choose **Check Silent Renewal**. This requests
+a fresh proof without interactive fallback. The check uses MSAL's account cache
+and never writes a Kafes RDP credential or connects to Windows.
+
 ## Tests
 
 ```sh
@@ -42,6 +107,11 @@ cargo test --locked -p ironrdp-egfx --lib            # patched graphics composit
 cargo build --release --locked -p kafes-mockhost
 scripts/build.sh && swift test --package-path app   # the app against the mock host
 ```
+
+After building with Tailcat, run `scripts/test-tailcat.sh`. It starts a Tailcat
+0.6.0 server with a local relay and temporary keys, interrupts a mock session,
+and checks that the same window returns and accepts input. The PC name is
+deliberately unresolvable so a direct connection cannot pass the test.
 
 The app tests open real windows briefly. To measure an overlapping scroll in
 a padded RemoteApp surface, AVC420 and AVC444v2 conversion, and the final BGRA
@@ -70,18 +140,36 @@ last scroll separately. Enabling Reduce Motion on the Mac bypasses interpolation
 app/                    Swift/AppKit app: windows, input, connection window
 crates/kafes-core/      Rust session core on IronRDP, behind a small C interface (include/kafes.h)
 crates/kafes-mockhost/  A fake Windows host for development and tests
+tailcat/                Optional Swift helper that bridges one TailcatKit connection
 windows/                One-time setup for the Windows side
 docs/                   Design and the research behind it
 ```
 
-The part that parses data from the network is written in Rust on
-[the Kafes fork of IronRDP](https://github.com/sozercan/IronRDP/tree/kafes/media-redirection).
+Kafes parses RDP in Rust using
+[the Kafes fork of IronRDP](https://github.com/sozercan/IronRDP/tree/kafes/tailcat-stream).
 The fork copies adjacent pixels in runs when scaling RemoteApp windows and
-moves overlapping scroll rectangles in place. It also handles microphone setup
+moves overlapping scroll rectangles in place. It handles microphone setup
 off the session thread, bounds audio backlog and lets Kafes register native
-camera channels. To update it, test the fork
-first, then pin every IronRDP dependency in `Cargo.toml` to the same full
-commit SHA and refresh `Cargo.lock`.
+camera channels. It also accepts a fresh stream for each connection and retry.
+In Tailcat mode the core opens a private socket
+pair to the helper, keeping the PC name for TLS and sign-in. For Entra,
+the fork accepts either an administrator-pinned issuer or an exact server
+certificate obtained through an authenticated Tailcat connection to the PC.
+
+The fork stacks `kafes/remoteapp-scroll`, `kafes/media-redirection`, then
+`kafes/tailcat-stream`. Start new work at the top. When a lower branch changes,
+merge it forward in order. Check the published ancestry in the fork before
+updating Kafes. Both checks should exit successfully.
+
+```sh
+git fetch origin 'refs/heads/kafes/*:refs/remotes/origin/kafes/*'
+git merge-base --is-ancestor origin/kafes/remoteapp-scroll origin/kafes/media-redirection
+git merge-base --is-ancestor origin/kafes/media-redirection origin/kafes/tailcat-stream
+```
+
+Test the combined revision, pin every IronRDP dependency in `Cargo.toml` to
+its full commit SHA and refresh `Cargo.lock`.
+
 The Mac side is plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this
 split, and [docs/design.md](docs/design.md) covers the design and what is planned.
 
@@ -128,8 +216,26 @@ shows the window where the server put it, and the Dock app quits when Kafes does
   the other way round.
 - Asking to trust a PC's changed certificate.
 
+To test Entra credential storage on a Mac with an unlocked login Keychain,
+run `cargo test --locked -p kafes-core keychain_saves_rotates_and_forgets_one_account -- --ignored`.
+The test uses a synthetic credential in a separate test service. It launches
+new processes to verify that the item survives a restart, rotates and is removed.
+
 **Needs a real Windows PC, which the tests do not have:**
 
+- Entra sign-in with Company Portal, an authorized Kafes registration with the
+  [native-client redirect](README.md#microsoft-entra-sign-in-through-tailcat)
+  and the PC's P2P certificate. Check cancellation and sign-in in the WebKit
+  window. Launch a RemoteApp with **Keep me signed in** selected,
+  quit Kafes and reconnect. When the tenant permits renewal, verify the app
+  opens without a browser. After **Forget Sign-In**, check that the next
+  connection opens Microsoft sign-in. Also test a fresh connection after
+  Windows renews its certificate. Local tests use generated certificates and
+  synthetic sign-in responses.
+- With a signed broker build, confirm the offered sign-in methods in Company
+  Portal, authorize the same account through browser SSO and launch a RemoteApp.
+  Repeat after restarting Kafes. Check that cancellation, unavailable browser
+  SSO and a different browser account all stop the connection.
 - Reconnecting after sleep.
 - Dock apps with real Windows apps: how Windows names apps, their icons, and focus moving
   between Dock apps.

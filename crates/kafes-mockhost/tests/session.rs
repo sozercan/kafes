@@ -263,6 +263,8 @@ fn start_mock_host(graphics: bool) -> MockHost {
 fn settings(port: u16, server_trust: ServerTrust) -> Settings {
     Settings {
         host: format!("127.0.0.1:{port}"),
+        tailcat: None,
+        entra: None,
         username: "kafes".to_owned(),
         password: "kafes".to_owned(),
         domain: None,
@@ -653,13 +655,60 @@ fn graphics_surfaces_preserve_alpha_and_partial_updates_across_a_reset() {
 #[test]
 fn reconnect_recreates_the_same_window_without_relaunching() {
     let host = start_mock_host(true);
+    exercise_reconnect(&host, settings(host.port, ServerTrust::FirstUse));
+}
+
+#[test]
+#[ignore = "requires the bundled helper and a Tailcat CLI with its local test relay"]
+fn tailcat_reconnect() {
+    use std::io::{BufRead as _, BufReader};
+    use std::process::{Child, Command, Stdio};
+
+    struct Server(Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let host = start_mock_host(true);
+    let helper = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/Kafes.app/Contents/Helpers/KafesTailcat");
+    let client = Command::new(&helper).arg("generate").output().unwrap();
+    assert!(client.status.success());
+    let identity: serde_json::Value = serde_json::from_slice(&client.stdout).unwrap();
+    let key = identity["public_key"].as_str().unwrap();
+    let mut server = Server(
+        Command::new(std::env::var_os("KAFES_TEST_TAILCAT").unwrap())
+            .env("TS_DEBUG_TAILCAT_LOCAL_DERP", "1")
+            .args(["--json", "serve", "--key=new"])
+            .arg(format!("--allow={key}"))
+            .arg(host.port.to_string())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(server.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let info: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let address = info["listenAddr"].as_str().unwrap();
+    let mut config = settings(host.port, ServerTrust::FirstUse);
+    // Neither attempt can succeed by dialing the logical name directly.
+    config.host = format!("pc.invalid:{}", host.port);
+    config.tailcat = Some(kafes_core::tailcat::Tunnel {
+        helper,
+        input: format!("{address}\n{identity}\n"),
+    });
+    exercise_reconnect(&host, config);
+}
+
+fn exercise_reconnect(host: &MockHost, config: Settings) {
     let (sender, events) = channel();
-    let session = Session::start(
-        settings(host.port, ServerTrust::FirstUse),
-        Some(launch("resume.exe")),
-        ChannelSink(sender),
-    )
-    .unwrap();
+    let session = Session::start(config, Some(launch("resume.exe")), ChannelSink(sender)).unwrap();
     let mut screen = Screen {
         graphics: true,
         ..Screen::default()

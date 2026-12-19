@@ -66,6 +66,35 @@ final class MockHostTests: XCTestCase {
         try exerciseWindow(graphics: true)
     }
 
+    func testMissingTailcatHelperStopsBeforeDirectSignIn() throws {
+        _ = NSApplication.shared
+        let address = try startMockHost(graphics: false)
+        Thread.sleep(forTimeInterval: 1)
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/missing-helper"), input: "private-input")
+        var failure: String?
+        var connected = false
+        let session = try RemoteSession(
+            settings: ConnectionSettings(
+                host: address, username: "kafes", password: "kafes", domain: "",
+                commandAsControl: true, insecure: true, tunnel: tunnel
+            ),
+            geometry: DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2),
+            workArea: KafesRect(x: 0, y: 0, width: 1600, height: 1000)
+        ) { event in
+            switch event {
+            case .connected: connected = true
+            case let .failed(message): failure = message
+            default: break
+            }
+        }
+        defer { session.close() }
+        wait(for: "Tailcat failure") { connected || failure != nil }
+        XCTAssertFalse(connected)
+        let message = try XCTUnwrap(failure)
+        XCTAssertTrue(message.contains("Tailcat"), message)
+        XCTAssertFalse(message.contains(tunnel.input))
+    }
+
     private func exerciseWindow(graphics: Bool) throws {
         _ = NSApplication.shared
         let address = try startMockHost(graphics: graphics)
