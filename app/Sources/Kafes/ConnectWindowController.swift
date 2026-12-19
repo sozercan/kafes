@@ -285,6 +285,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         }
         try tailcat.rememberPairing(tunnel, host: settings.host)
         defaults.set(true, forKey: "entraLogin." + settings.accountKey)
+        // Keep future account lookups in sync with the verified Entra account.
+        domainField.stringValue = settings.domain
         choseEntra = false
         defaults.set(profile, forKey: "entraProfile." + settings.accountKey)
         defaults.set(setup, forKey: "entraSetup." + settings.host.lowercased())

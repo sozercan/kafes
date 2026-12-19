@@ -555,6 +555,8 @@ final class ConnectWindowTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("desk-42", forKey: "host")
         defaults.set("user@example.com", forKey: "username")
+        defaults.set("WORK", forKey: "domain")
+        defaults.set(true, forKey: "audio") // The saved password is already scoped to the domain.
         defaults.set(true, forKey: "tailcat.desk-42")
         defaults.set(true, forKey: "savePassword")
         var secrets: [String: String] = [:]
@@ -575,6 +577,7 @@ final class ConnectWindowTests: XCTestCase {
         }
         let password = try XCTUnwrap(field("Password"))
         XCTAssertEqual(password.stringValue, "existing")
+        XCTAssertEqual(field("Domain")?.stringValue, "WORK")
         let toggle = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
             $0.title == "Sign in with Microsoft Entra"
         })
@@ -631,6 +634,14 @@ final class ConnectWindowTests: XCTestCase {
         try controller.verifyProfile("account-one", for: settings)
         settings.entraProfileID = "account-one"
         try controller.rememberEnrollment(for: settings)
+        // Returning to the paired account must ignore the previous Windows domain.
+        let username = try XCTUnwrap(field("User name"))
+        for name in ["other@example.com", settings.username] {
+            username.stringValue = name
+            controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: username))
+            XCTAssertEqual(toggle.state, name == settings.username ? .on : .off)
+        }
+        XCTAssertNil(field("Password"))
         XCTAssertEqual(secrets["Server desk-42"], pairing)
         XCTAssertNoThrow(try controller.verifyProfile("account-one", for: settings))
         XCTAssertThrowsError(try controller.verifyProfile("reassigned", for: settings))
