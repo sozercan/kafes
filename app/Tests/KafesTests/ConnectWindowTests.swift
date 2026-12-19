@@ -982,7 +982,7 @@ final class ConnectWindowTests: XCTestCase {
         ))
     }
 
-    func testEntraSignInRequiresTailcatAndLeavesPasswordAccountsAlone() throws {
+    private func entraHelper() throws -> URL {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -990,6 +990,45 @@ final class ConnectWindowTests: XCTestCase {
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
             throw XCTSkip("Build with KAFES_TAILCAT=1 to exercise TailcatKit.")
         }
+        return helper
+    }
+
+    func testCancelledEntraSignInRestoresTheOriginalDomainAccountOnRestart() throws {
+        let helper = try entraHelper()
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("office-pc", forKey: "host")
+        defaults.set("alice", forKey: "username")
+        defaults.set("WORK", forKey: "domain")
+        defaults.set(true, forKey: "audio") // Already migrated to domain-specific accounts.
+        defaults.set(true, forKey: "tailcat.desk-42")
+        var reads: [String] = []
+        let keychain = Keychain.Operations(read: { reads.append($0); return "existing" })
+        var secrets = ["Server desk-42": "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"]
+        let tailcat = Tailcat(helper: helper, read: { secrets[$0] }, save: { secrets[$0] = $1 })
+        let controller = ConnectWindowController(defaults: defaults, keychain: keychain, tailcat: tailcat)
+        controller.fill(host: "desk-42", username: "alice@example.com", password: "")
+        let content = try XCTUnwrap(controller.window?.contentView)
+        let toggle = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Sign in with Microsoft Entra"
+        })
+        toggle.performClick(nil)
+        var pending: ConnectionSettings?
+        controller.onConnect = { pending = $0 }
+        controller.connectClicked()
+        XCTAssertNotNil(pending?.entraSetup)
+        XCTAssertEqual(pending?.domain, "")
+        controller.close() // Cancel before Windows reports a successful connection.
+
+        let restored = ConnectWindowController(
+            defaults: try XCTUnwrap(UserDefaults(suiteName: suite)), keychain: keychain, tailcat: tailcat)
+        defer { restored.close() }
+        XCTAssertEqual(reads, [#"WORK\alice@office-pc"#, #"WORK\alice@office-pc"#])
+    }
+
+    func testEntraSignInRequiresTailcatAndLeavesPasswordAccountsAlone() throws {
+        let helper = try entraHelper()
         let suite = "KafesTest-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -1053,6 +1092,7 @@ final class ConnectWindowTests: XCTestCase {
         let plain = try XCTUnwrap(attempts.popLast())
         XCTAssertEqual(plain.password, "")
         XCTAssertEqual(plain.domain, "")
+        XCTAssertEqual(defaults.string(forKey: "domain"), "WORK")
         let first = try XCTUnwrap(plain.entraSetup)
         let data = try XCTUnwrap(Data(base64Encoded: first))
         var fields = try JSONDecoder().decode([String: String].self, from: data)
@@ -1145,6 +1185,7 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertThrowsError(try controller.verifyProfile(nil, for: settings))
         settings.entraProfiles = try controller.verifyProfile("account-one", for: settings).finish()
         try controller.rememberEnrollment(for: settings)
+        XCTAssertEqual(defaults.string(forKey: "domain"), "")
         // Returning to the paired account must ignore the previous Windows domain.
         let username = try XCTUnwrap(field("User name"))
         for name in ["other@example.com", settings.username] {

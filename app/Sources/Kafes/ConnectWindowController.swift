@@ -478,12 +478,13 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             saveCaptureChoices(for: settings)
             loadDeviceSharing()
         }
+        try profiles.save(for: settings, defaults: defaults)
+        defaults.set(setup, forKey: "entraSetup." + settings.host.lowercased())
         defaults.set(true, forKey: "entraLogin." + settings.accountKey)
+        saveAccount(for: settings)
         // Keep future account lookups in sync with the verified Entra account.
         domainField.stringValue = settings.domain
         choseEntra = false
-        try profiles.save(for: settings, defaults: defaults)
-        defaults.set(setup, forKey: "entraSetup." + settings.host.lowercased())
         loadRememberChoice()
         updateRoute()
     }
@@ -844,16 +845,22 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             loadRememberChoice()
         } else {
             preparePassword(for: &settings)
+            saveAccount(for: settings)
         }
-        defaults.set(settings.host, forKey: "host")
-        defaults.set(settings.username, forKey: "username")
-        defaults.set(settings.domain, forKey: "domain")
         settings.clipboard.save(for: settings.host, defaults: defaults)
         defaults.set(settings.audio, forKey: "audio")
         defaults.set(settings.video, forKey: "video")
         if settings.tunnel?.pendingPairing == nil { saveCaptureChoices(for: settings) }
         defaults.set(settings.commandAsControl, forKey: "commandAsControl")
         onConnect?(settings)
+    }
+
+    // These three fields select one Keychain account on launch. An Entra
+    // attempt has an empty domain, so save it only after Windows connects.
+    private func saveAccount(for settings: ConnectionSettings) {
+        defaults.set(settings.host, forKey: "host")
+        defaults.set(settings.username, forKey: "username")
+        defaults.set(settings.domain, forKey: "domain")
     }
 
     private func preparePassword(for settings: inout ConnectionSettings) {
