@@ -73,6 +73,16 @@ typedef struct {
     uint32_t clipboard_mode;
     bool audio;
     bool video;
+    /* Independent input devices, shared only with macOS permission. */
+    bool microphone;
+    bool camera;
+    /* Absolute path to one read/write directory, or NULL/empty to disable. */
+    const char *shared_folder;
+    /* Forward print jobs to the default Mac printer. */
+    bool printer;
+    /* Optional process-lifetime function. Called on a worker thread, possibly
+     * after disconnect. Must return promptly and must not use the session. */
+    void (*print_failed)(void);
     uint32_t keyboard_layout;
     /* Connect without Network Level Authentication. Only for the mock host. */
     bool insecure;

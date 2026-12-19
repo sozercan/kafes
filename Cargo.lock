@@ -1879,6 +1879,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironrdp-rdpdr-native"
+version = "0.9.1"
+source = "git+https://github.com/sozercan/IronRDP?rev=0eb5c2c031f90504ddd9f1b4d722ae25992f3f79#0eb5c2c031f90504ddd9f1b4d722ae25992f3f79"
+dependencies = [
+ "ironrdp-core",
+ "ironrdp-pdu",
+ "ironrdp-rdpdr",
+ "ironrdp-rdpexps",
+ "ironrdp-svc",
+ "nix",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "ironrdp-rdpeai"
 version = "0.3.0"
 source = "git+https://github.com/sozercan/IronRDP?rev=0eb5c2c031f90504ddd9f1b4d722ae25992f3f79#0eb5c2c031f90504ddd9f1b4d722ae25992f3f79"
@@ -1888,6 +1903,19 @@ dependencies = [
  "ironrdp-pdu",
  "ironrdp-rdpsnd",
  "ironrdp-svc",
+ "tracing",
+]
+
+[[package]]
+name = "ironrdp-rdpecam"
+version = "0.2.1"
+source = "git+https://github.com/sozercan/IronRDP?rev=0eb5c2c031f90504ddd9f1b4d722ae25992f3f79#0eb5c2c031f90504ddd9f1b4d722ae25992f3f79"
+dependencies = [
+ "ironrdp-core",
+ "ironrdp-dvc",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "spin",
  "tracing",
 ]
 
@@ -1992,6 +2020,18 @@ dependencies = [
  "ironrdp-rdpsnd-native",
  "tracing",
  "windows",
+]
+
+[[package]]
+name = "ironrdp-rdpexps"
+version = "0.1.0"
+source = "git+https://github.com/sozercan/IronRDP?rev=0eb5c2c031f90504ddd9f1b4d722ae25992f3f79#0eb5c2c031f90504ddd9f1b4d722ae25992f3f79"
+dependencies = [
+ "ironrdp-core",
+ "ironrdp-dvc",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "tracing",
 ]
 
 [[package]]
@@ -2265,8 +2305,13 @@ dependencies = [
  "ironrdp",
  "ironrdp-client",
  "ironrdp-cliprdr-native",
+ "ironrdp-core",
+ "ironrdp-dvc",
  "ironrdp-egfx",
+ "ironrdp-pdu",
  "ironrdp-rail",
+ "ironrdp-rdpdr-native",
+ "ironrdp-rdpecam",
  "ironrdp-tls",
  "rcgen",
  "security-framework",

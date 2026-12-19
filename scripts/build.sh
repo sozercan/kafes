@@ -33,5 +33,5 @@ else
     echo "Building without Tailcat. Set KAFES_TAILCAT=1 to require it."
 fi
 # Ad-hoc signature: enough to run on this Mac. Distribution needs a Developer ID.
-codesign --force --sign - "$app"
+codesign --force --sign - --entitlements app/Kafes.entitlements "$app"
 echo "Built $root/$app"

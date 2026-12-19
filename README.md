@@ -29,7 +29,8 @@ a borderless Mac window that moves, resizes, minimizes and closes like any other
   app menu and place in ⌘-Tab.
 - **Mac shortcuts carry over.** ⌘C, ⌘V, ⌘S and the rest arrive in Windows as Ctrl.
 - **Clipboard controls.** Share text, opt into images and files, or turn sharing off.
-- **Windows audio.** Play remote sound through your Mac. Microphone input stays off.
+- **Windows audio.** Play remote sound through your Mac, with optional microphone input.
+- **Device sharing.** Choose whether to share your camera, a folder or the default Mac printer.
 - **Optional [Tailcat](#connect-through-tailcat).** Reach a PC without opening its
   Remote Desktop port to the internet.
 - **VideoToolbox.** Decode H.264 on supported Macs when Windows offers it.
@@ -224,6 +225,34 @@ your original client ID once before switching. Kafes remembers each binding
 only after Windows connects. **Forget Sign-In** removes the renewal credential
 but preserves these identity checks.
 
+## Share devices with Windows
+
+Enter the PC name, then open **Sharing** before connecting. All four options
+start off. A shared device is available to Windows apps throughout the session.
+Disconnect and change the settings before starting a new session.
+
+- **Microphone and camera.** Kafes remembers these switches for each PC and
+  port, separately for Direct and Tailcat. Enter the Tailcat address before
+  choosing devices. A new address starts with sharing off, and Kafes saves
+  the choices for a new Entra pairing only after Windows connects.
+  Allow access when macOS asks. You can change the permissions in
+  **System Settings → Privacy & Security**. You can share the microphone with
+  playback off. If Windows doesn't list a recording device, try reconnecting
+  with playback enabled. Use headphones to avoid echo. The camera uses the
+  Mac's default device and requires 720p capture and hardware H.264 encoding.
+- **Folder.** Click **Choose…** and pick one folder. In Windows File Explorer,
+  open `\\tsclient\Mac`. Windows apps can read, change and delete files there.
+- **Printer.** Set a default printer on the Mac. Windows needs the **Microsoft
+  Print to PDF** driver installed to render jobs for the redirected printer.
+  In the Windows print dialog, select **Mac Printer**. Kafes sends the PDF
+  to the Mac's default queue and alerts you if submission fails. Check Print
+  Center for the status of jobs the Mac accepted.
+
+Folder and printer sharing apply only to this connection, including automatic
+reconnects. Choose them again the next time you sign in. If a device is missing,
+check that Windows allows redirection for that device and that the remote app
+has microphone or camera access in Windows privacy settings.
+
 ## Start menu
 
 Click the four-pane **Windows Start** icon in the Mac menu bar, even when another
@@ -280,11 +309,11 @@ defaults write dev.kafes.Kafes dockIconPerApp -bool false
 
 - **One display.** The Windows session uses your main display at the size it had when
   you connected.
-- **File transfers use the clipboard.** Drive sharing and drag and drop are unavailable.
-- **Server support varies.** Windows policies can disable clipboard transfer or audio.
+- **No generic USB passthrough or file drag and drop.** Use a shared folder or the clipboard for files.
+- **Server support varies.** Windows policies can disable clipboard transfer, audio or device sharing.
   Some Windows app IDs cannot be matched to a pinned launcher.
-- **Keychain prompts after rebuilding.** The app is signed ad hoc, so macOS may ask for
-  Keychain access again after each build.
+- **Permission prompts after rebuilding.** The app is signed ad hoc, so macOS may ask
+  for Keychain, microphone or camera access again after each build.
 
 Found something broken? [Open an issue](https://github.com/sozercan/kafes/issues). Want to
 help? See [CONTRIBUTING.md](CONTRIBUTING.md).

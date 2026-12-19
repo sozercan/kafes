@@ -619,12 +619,20 @@ mod tests {
             clipboard: ClipboardMode::Off,
             audio: false,
             video: false,
+            sharing: crate::session::Sharing {
+                microphone: true,
+                camera: true,
+                printer: true,
+                ..Default::default()
+            },
             keyboard_layout: 0x0409,
             insecure: false,
             server_trust: ServerTrust::FirstUse,
         };
         let trust = crate::trust::TrustGuard::new(ServerTrust::FirstUse);
         let config = crate::session::build_config(&settings, &trust).unwrap();
+        assert!(config.channels().audio_capture);
+        assert!(config.channels().rdpdr.printers);
         assert!(config.connector().enable_tls);
         assert!(!config.connector().enable_credssp);
         assert!(config.certificate_validation_callback().is_none());

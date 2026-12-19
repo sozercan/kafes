@@ -1,7 +1,8 @@
 import AppKit
+import AVFoundation
 
 /// Sign in to a Windows PC, optionally on behalf of Dock or Spotlight launchers.
-final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
+final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
     var onConnect: ((ConnectionSettings) -> Void)?
     var confirmRegistration: (String, String, UUID, UUID?) -> Bool = { host, username, client, previous in
         let alert = NSAlert()
@@ -36,6 +37,24 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         return alert.runModal() == .alertSecondButtonReturn
     }
 
+    struct SharingPrompts {
+        var status: (AVMediaType) -> AVAuthorizationStatus = AVCaptureDevice.authorizationStatus
+        var request: (AVMediaType, @escaping (Bool) -> Void) -> Void = { type, reply in
+            AVCaptureDevice.requestAccess(for: type) { granted in
+                DispatchQueue.main.async { reply(granted) }
+            }
+        }
+        var chooseFolder: @MainActor () -> URL? = {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.prompt = "Share Folder"
+            panel.message = "Windows apps can read, change and delete files in this folder for this connection."
+            return panel.runModal() == .OK ? panel.url : nil
+        }
+    }
+
     private static let formWidth: CGFloat = 364
     private static let margin: CGFloat = 24
 
@@ -57,6 +76,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private let domainField = NSTextField()
     private let launcherLabel = NSTextField(labelWithString: "")
     private let optionsButton = NSButton(title: "Options", target: nil, action: nil)
+    private let sharingButton = NSButton(title: "Sharing", target: nil, action: nil)
+    private let sharingSummary = NSTextField(labelWithString: "")
     private lazy var domainRow = fieldRow("Domain", symbol: "network", field: domainField, placeholder: "Optional")
     private let domainLine = NSBox()
     private let savePasswordBox = NSButton(checkboxWithTitle: "Save password in Keychain", target: nil, action: nil)
@@ -70,6 +91,21 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         optionRow("Play Windows audio on this Mac", control: audioSwitch),
         optionRow("Hardware H.264 decoding", control: videoSwitch),
     ])
+    private let microphoneSwitch = NSSwitch()
+    private let cameraSwitch = NSSwitch()
+    private let printerSwitch = NSSwitch()
+    private let folderLabel = NSTextField(labelWithString: "")
+    private let folderButton = NSButton(title: "Choose…", target: nil, action: nil)
+    private var sharedFolder: URL?
+    private lazy var sharing = group([
+        optionRow("Share microphone", control: microphoneSwitch),
+        optionRow("Share camera", control: cameraSwitch),
+        optionRow("Share default Mac printer", control: printerSwitch),
+        optionRow(folderLabel, control: folderButton),
+    ])
+    private let sharingNote = NSTextField(wrappingLabelWithString: "")
+    private let prompts: SharingPrompts
+    private var pendingPermission: UUID?
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
     private let connectButton = NSButton(title: "Connect", target: nil, action: nil)
@@ -83,10 +119,14 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     private var launchers: [ProgramLaunchers.Target] = []
     var pendingLauncher: ProgramLaunchers.Target? { launchers.first }
 
-    init(defaults: UserDefaults = .standard, keychain: Keychain.Operations = .init(), tailcat: Tailcat = Tailcat()) {
+    init(
+        defaults: UserDefaults = .standard, keychain: Keychain.Operations = .init(),
+        tailcat: Tailcat = Tailcat(), prompts: SharingPrompts = .init()
+    ) {
         self.defaults = defaults
         self.keychain = keychain
         self.tailcat = tailcat
+        self.prompts = prompts
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: Self.formWidth + 2 * Self.margin, height: 10),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
@@ -96,6 +136,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         window.title = "Kafes"
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        window.delegate = self
         buildContent()
         loadSavedSettings()
         window.center()
@@ -153,7 +194,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             fieldRow("User name", symbol: "person", field: usernameField, placeholder: "Name or email"),
             passwordRow,
         ])
-        let account = NSStackView(views: [route, credentials, entraBox, rememberRow, savePasswordBox])
+        sharingSummary.font = .systemFont(ofSize: 12)
+        sharingSummary.textColor = .secondaryLabelColor
+        sharingSummary.lineBreakMode = .byTruncatingTail
+        sharingSummary.widthAnchor.constraint(equalToConstant: Self.formWidth).isActive = true
+        let account = NSStackView(views: [route, credentials, entraBox, rememberRow, savePasswordBox, sharingSummary])
         account.orientation = .vertical
         account.alignment = .leading
         account.spacing = 12
@@ -161,16 +206,26 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         clipboardMenu.addItems(withTitles: ClipboardMode.allCases.map(\.title))
         clipboardMenu.toolTip = "Choose what can be copied between this Mac and Windows in either direction."
         commandSwitch.toolTip = "⌘C, ⌘V, ⌘S and other shortcuts work in Windows apps as they do on a Mac."
-        optionsButton.isBordered = false
-        optionsButton.setButtonType(.pushOnPushOff)
-        optionsButton.imagePosition = .imageLeading
-        optionsButton.target = self
-        optionsButton.action = #selector(updateOptions)
+        for button in [optionsButton, sharingButton] {
+            button.isBordered = false
+            button.setButtonType(.pushOnPushOff)
+            button.imagePosition = .imageLeading
+            button.target = self
+            button.action = #selector(toggleSection)
+        }
+        folderLabel.lineBreakMode = .byTruncatingMiddle
+        folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        folderButton.target = self
+        folderButton.action = #selector(chooseFolder)
+        sharingNote.font = .systemFont(ofSize: 12)
+        sharingNote.textColor = .secondaryLabelColor
+        sharingNote.widthAnchor.constraint(equalToConstant: Self.formWidth).isActive = true
         connectButton.controlSize = .large
         connectButton.keyEquivalent = "\r"
         connectButton.target = self
         connectButton.action = #selector(connectClicked)
-        let actions = NSStackView(views: [optionsButton, NSView(), connectButton])
+        let actions = NSStackView(views: [optionsButton, sharingButton, NSView(), connectButton])
+        actions.spacing = 16
 
         spinner.style = .spinning
         spinner.controlSize = .small
@@ -182,10 +237,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         statusRow.addArrangedSubview(statusLabel)
         statusRow.isHidden = true
 
-        let stack = NSStackView(views: [header, account, statusRow, actions, options])
+        let stack = NSStackView(views: [header, account, statusRow, actions, options, sharing, sharingNote])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 20
+        stack.setCustomSpacing(8, after: sharing)
         stack.edgeInsets = NSEdgeInsets(top: 40, left: Self.margin, bottom: Self.margin, right: Self.margin)
         stack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
@@ -225,8 +281,12 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
 
     private func optionRow(_ title: String, control: NSControl) -> NSStackView {
         control.setAccessibilityLabel(title)
+        return optionRow(NSTextField(labelWithString: title), control: control)
+    }
+
+    private func optionRow(_ label: NSTextField, control: NSControl) -> NSStackView {
         if control is NSSwitch { control.controlSize = .small }
-        let row = NSStackView(views: [NSTextField(labelWithString: title), NSView(), control])
+        let row = NSStackView(views: [label, NSView(), control])
         row.heightAnchor.constraint(equalToConstant: 36).isActive = true
         return row
     }
@@ -262,13 +322,23 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         return box
     }
 
-    @objc private func updateOptions() {
+    @objc private func toggleSection(_ sender: NSButton) {
+        if sender === optionsButton { sharingButton.state = .off } else { optionsButton.state = .off }
+        updateOptions()
+    }
+
+    private func updateOptions() {
         options.isHidden = optionsButton.state == .off
-        let chevron = options.isHidden ? "chevron.right" : "chevron.down"
-        optionsButton.image = NSImage(systemSymbolName: chevron, accessibilityDescription: nil)
+        sharing.isHidden = sharingButton.state == .off
+        sharingNote.isHidden = sharing.isHidden
+        for button in [optionsButton, sharingButton] {
+            let chevron = button.state == .off ? "chevron.right" : "chevron.down"
+            button.image = NSImage(systemSymbolName: chevron, accessibilityDescription: nil)
+        }
         // Never hide which account a saved password or launcher belongs to.
         domainRow.isHidden = usingEntra || (options.isHidden && domainField.stringValue.isEmpty)
         domainLine.isHidden = domainRow.isHidden
+        updateSharingSummary()
         window?.recalculateKeyViewLoop()
         sizeToFit()
     }
@@ -389,6 +459,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             return
         }
         try tailcat.rememberPairing(tunnel, host: settings.host)
+        if tunnel.pendingPairing != nil {
+            saveCaptureChoices(for: settings)
+            loadDeviceSharing()
+        }
         defaults.set(true, forKey: "entraLogin." + settings.accountKey)
         // Keep future account lookups in sync with the verified Entra account.
         domainField.stringValue = settings.domain
@@ -442,6 +516,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
 
     @objc private func routeChanged() {
         addressField.stringValue = ""
+        loadDeviceSharing()
         let leavingEntra = passwordRow.isHidden && !usingEntra
         updateRoute()
         if leavingEntra { loadSavedPassword() }
@@ -459,12 +534,85 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         }
     }
 
-    // File sharing is an opt-in for one PC. Don't carry it into a new
-    // connection when a launcher or an edit changes the destination.
-    private func loadClipboardMode() {
+    private func updateSharingControls() {
+        let hasHost = !hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        for control in [microphoneSwitch, cameraSwitch, printerSwitch, folderButton] {
+            control.isEnabled = hasHost && connectButton.isEnabled
+        }
+        sharingNote.stringValue = hasHost
+            ? "Microphone and camera choices are saved for this PC. Printer and folder sharing last for this connection only."
+            : "Enter a PC name or address to choose what to share."
+    }
+
+    private func updateSharingSummary() {
+        var names: [String] = []
+        if microphoneSwitch.state == .on { names.append("microphone") }
+        if cameraSwitch.state == .on { names.append("camera") }
+        if printerSwitch.state == .on { names.append("printer") }
+        if sharedFolder != nil { names.append("folder") }
+        sharingSummary.stringValue = "Sharing " + ListFormatter.localizedString(byJoining: names)
+        sharingSummary.isHidden = !sharing.isHidden || names.isEmpty
+        folderLabel.stringValue = sharedFolder?.path ?? "Folder (read and write)"
+        folderLabel.toolTip = sharedFolder?.path
+        folderButton.title = sharedFolder == nil ? "Choose…" : "Stop Sharing"
+        folderButton.setAccessibilityLabel(sharedFolder == nil ? "Choose shared folder" : "Stop sharing folder")
+    }
+
+    @objc private func chooseFolder() {
+        if sharedFolder == nil {
+            let host = hostField.stringValue
+            let connection = route.selectedSegment
+            let address = addressField.stringValue
+            guard let folder = prompts.chooseFolder(), host == hostField.stringValue,
+                  connection == route.selectedSegment, address == addressField.stringValue else { return }
+            sharedFolder = folder
+        } else {
+            sharedFolder = nil
+        }
+        updateSharingSummary()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        resetTemporarySharing()
+    }
+
+    // Don't carry a grant to a new destination after an edit or a launcher request.
+    private func loadSharing() {
         let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let mode = ClipboardMode.saved(for: host, defaults: defaults)
         clipboardMenu.selectItem(at: Int(mode.rawValue))
+        loadDeviceSharing()
+    }
+
+    private func captureKeys(for host: String, tailcat: Bool) -> (microphone: String, camera: String) {
+        // Keep the existing Direct preferences separate from the saved Tailcat peer.
+        let prefix = tailcat ? "tailcatCapture." : ""
+        let pc = host.lowercased()
+        return (prefix + "microphone." + pc, prefix + "camera." + pc)
+    }
+
+    private func saveCaptureChoices(for settings: ConnectionSettings) {
+        let keys = captureKeys(for: settings.host, tailcat: settings.tunnel != nil)
+        defaults.set(settings.sharing.microphone, forKey: keys.microphone)
+        defaults.set(settings.sharing.camera, forKey: keys.camera)
+    }
+
+    private func loadDeviceSharing() {
+        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keys = captureKeys(for: host, tailcat: route.selectedSegment == 1)
+        // A newly entered address may lead to a different PC with the same name.
+        let saved = addressField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        microphoneSwitch.state = saved && defaults.bool(forKey: keys.microphone) ? .on : .off
+        cameraSwitch.state = saved && defaults.bool(forKey: keys.camera) ? .on : .off
+        resetTemporarySharing()
+    }
+
+    private func resetTemporarySharing() {
+        if pendingPermission != nil { show(status: "") }
+        printerSwitch.state = .off
+        sharedFolder = nil
+        updateSharingControls()
+        updateOptions()
     }
 
     private func loadSavedSettings() {
@@ -473,7 +621,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         usernameField.stringValue = defaults.string(forKey: "username") ?? ""
         domainField.stringValue = defaults.string(forKey: "domain") ?? ""
         loadRoute()
-        loadClipboardMode()
+        loadSharing()
         audioSwitch.state = defaults.object(forKey: "audio") as? Bool ?? true ? .on : .off
         videoSwitch.state = defaults.object(forKey: "video") as? Bool ?? true ? .on : .off
         commandSwitch.state = defaults.object(forKey: "commandAsControl") as? Bool ?? true ? .on : .off
@@ -518,7 +666,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         usernameField.stringValue = target.username
         domainField.stringValue = target.domain
         loadRoute()
-        loadClipboardMode()
+        loadSharing()
         loadSavedPassword()
     }
 
@@ -539,15 +687,16 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if field === addressField {
             addressHost = host.isEmpty ? nil : host
+            loadDeviceSharing()
         }
         if field === hostField {
-            loadClipboardMode()
             if let addressHost, addressHost.lowercased() != host.lowercased() {
                 addressField.stringValue = ""
                 self.addressHost = nil
             }
             // Never silently switch from a tunnel to a direct connection while typing.
             if defaults.bool(forKey: routeKey) { route.selectedSegment = 1 }
+            loadSharing()
         }
         if field === hostField || field === usernameField || field === domainField {
             retryPasswordLookup = nil
@@ -556,7 +705,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             let saved = savedEntra
             let active = saved || choseEntra
             if field === hostField || active != usingEntra {
-                if saved { route.selectedSegment = 1 }
+                if saved, route.selectedSegment != 1 {
+                    route.selectedSegment = 1
+                    loadDeviceSharing()
+                }
                 entraBox.state = active ? .on : .off
                 updateRoute()
             }
@@ -583,11 +735,44 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         hostField.stringValue = host
         usernameField.stringValue = username
         loadRoute()
-        loadClipboardMode()
+        loadSharing()
         passwordField.stringValue = usingEntra ? "" : password
     }
 
+    /// Request only devices explicitly selected for this PC, before starting RDP.
+    /// A new launcher or a closed window cancels the pending sign-in.
+    private func allowCapture(_ type: AVMediaType, control: NSSwitch, name: String) -> Bool {
+        guard control.state == .on else { return true }
+        switch prompts.status(type) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            show(status: "Waiting for \(name.lowercased()) access…", busy: true)
+            let id = UUID()
+            pendingPermission = id
+            prompts.request(type) { [weak self] granted in
+                guard let self, self.pendingPermission == id else { return }
+                self.show(status: "")
+                if granted, self.prompts.status(type) == .authorized {
+                    self.connectClicked()
+                } else {
+                    self.captureDenied(control, name: name)
+                }
+            }
+        default:
+            captureDenied(control, name: name)
+        }
+        return false
+    }
+
+    private func captureDenied(_ control: NSSwitch, name: String) {
+        control.state = .off
+        updateSharingSummary()
+        show(status: "\(name) sharing turned off. Allow access in System Settings → Privacy & Security or connect without it.")
+    }
+
     @objc func connectClicked() {
+        guard connectButton.isEnabled else { return }
         let trimmed = { (field: NSTextField) in field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
         var settings = ConnectionSettings(
             host: trimmed(hostField),
@@ -598,7 +783,13 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             insecure: false,
             clipboard: ClipboardMode(rawValue: UInt32(clamping: clipboardMenu.indexOfSelectedItem)) ?? .text,
             audio: audioSwitch.state == .on,
-            video: videoSwitch.state == .on
+            video: videoSwitch.state == .on,
+            sharing: DeviceSharing(
+                microphone: microphoneSwitch.state == .on,
+                camera: cameraSwitch.state == .on,
+                folder: sharedFolder,
+                printer: printerSwitch.state == .on
+            )
         )
         guard !settings.host.isEmpty, !settings.username.isEmpty else {
             show(status: "Enter a PC name or address and your Windows user name.")
@@ -608,6 +799,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             show(status: "Enter the Windows name in PC and paste the secret address in the Tailcat field.")
             return
         }
+        guard allowCapture(.audio, control: microphoneSwitch, name: "Microphone"),
+              allowCapture(.video, control: cameraSwitch, name: "Camera") else { return }
         if route.selectedSegment == 1 {
             do {
                 settings.tunnel = try tailcat.tunnel(
@@ -620,6 +813,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
             }
             defaults.set(true, forKey: routeKey)
             addressField.stringValue = ""
+            // A blank retry after failed Entra enrollment goes back to the saved peer.
+            if settings.tunnel?.pendingPairing != nil { loadDeviceSharing() }
             updateRoute()
         } else if defaults.bool(forKey: routeKey) {
             defaults.set(false, forKey: routeKey)
@@ -641,6 +836,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         settings.clipboard.save(for: settings.host, defaults: defaults)
         defaults.set(settings.audio, forKey: "audio")
         defaults.set(settings.video, forKey: "video")
+        if settings.tunnel?.pendingPairing == nil { saveCaptureChoices(for: settings) }
         defaults.set(settings.commandAsControl, forKey: "commandAsControl")
         onConnect?(settings)
     }
@@ -667,6 +863,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     func show(status: String, busy: Bool = false) {
+        pendingPermission = nil
         launcherLabel.isHidden = launchers.isEmpty
         if !launchers.isEmpty {
             let names = launchers.map { StartMenuShortcuts.Entry(program: $0.program).name }
@@ -679,9 +876,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate {
         let controls: [NSControl] = [
             hostField, usernameField, domainField, passwordField, savePasswordBox, clipboardMenu,
             route, addressField, copyKey, entraBox, rememberBox, forgetButton,
-            commandSwitch, audioSwitch, videoSwitch, optionsButton, connectButton,
+            commandSwitch, audioSwitch, videoSwitch, optionsButton, connectButton, sharingButton,
         ]
         for control in controls { control.isEnabled = !busy }
+        updateSharingControls()
         spinner.isHidden = !busy
         if busy {
             spinner.startAnimation(nil)

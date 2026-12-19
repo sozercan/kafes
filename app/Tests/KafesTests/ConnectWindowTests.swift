@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Security
 import XCTest
 
@@ -350,6 +351,217 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(ClipboardMode.saved(for: "office", defaults: defaults), .off)
     }
 
+    private func sharingForm(
+        tailcat: Tailcat = Tailcat(),
+        prompts: ConnectWindowController.SharingPrompts
+    ) throws -> (ConnectWindowController, NSView) {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(false, forKey: "savePassword")
+        let controller = ConnectWindowController(
+            defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound }), tailcat: tailcat, prompts: prompts
+        )
+        addTeardownBlock {
+            controller.close()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        controller.fill(host: "pc", username: "me", password: "typed")
+        let content = try XCTUnwrap(controller.window?.contentView)
+        let button = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Sharing"
+        })
+        button.performClick(nil)
+        return (controller, content)
+    }
+
+    private func sharingSwitch(_ title: String, in content: NSView) throws -> NSSwitch {
+        try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSSwitch }.first {
+            $0.accessibilityLabel() == title
+        })
+    }
+
+    func testSharingScopeAndLifetime() throws {
+        let folder = URL(fileURLWithPath: "/Users/me/" + String(repeating: "work", count: 30), isDirectory: true)
+        let (controller, content) = try sharingForm(prompts: .init(
+            status: { _ in .authorized }, chooseFolder: { folder }
+        ))
+        var attempt: ConnectionSettings?
+        controller.onConnect = { attempt = $0 }
+        controller.connectClicked()
+        XCTAssertEqual(attempt?.sharing, DeviceSharing())
+
+        let mic = try sharingSwitch("Share microphone", in: content)
+        let printer = try sharingSwitch("Share default Mac printer", in: content)
+        let choose = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Choose…"
+        })
+        mic.state = .on
+        printer.state = .on
+        let originalSize = content.bounds.size
+        choose.performClick(nil)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(content.bounds.size, originalSize)
+        XCTAssertEqual(choose.title, "Stop Sharing")
+        try checkLayout(content, snapshot: "KAFES_SHARING_SNAPSHOT")
+        let sharing = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Sharing"
+        })
+        sharing.performClick(nil)
+        XCTAssertTrue(visibleControls(in: content).compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue.contains("microphone") && $0.stringValue.contains("folder")
+        })
+        try checkLayout(content, snapshot: "KAFES_SUMMARY_SNAPSHOT")
+        sharing.performClick(nil)
+        choose.performClick(nil)
+        controller.connectClicked()
+        XCTAssertNil(attempt?.sharing.folder)
+        choose.performClick(nil)
+        controller.connectClicked()
+        XCTAssertEqual(attempt?.sharing, DeviceSharing(microphone: true, folder: folder, printer: true))
+        controller.showWindow(nil)
+        controller.close()
+        controller.connectClicked()
+        XCTAssertEqual(attempt?.sharing, DeviceSharing(microphone: true))
+
+        printer.state = .on
+        choose.performClick(nil)
+        controller.prepareLaunchers([.init(host: "pc:3390", username: "me", domain: "", program: "paint.exe")])
+        controller.connectClicked()
+        XCTAssertEqual(attempt?.sharing, DeviceSharing())
+        controller.fill(host: "PC", username: "me", password: "")
+        controller.connectClicked()
+        XCTAssertEqual(attempt?.sharing, DeviceSharing(microphone: true))
+    }
+
+    func testChangingRouteOrTailcatAddressScopesDeviceSharing() throws {
+        let (controller, content) = try sharingForm(
+            tailcat: Tailcat(helper: URL(fileURLWithPath: "/unused")),
+            prompts: .init(status: { _ in .authorized }, chooseFolder: { URL(fileURLWithPath: "/tmp") })
+        )
+        let controls = visibleControls(in: content)
+        let route = try XCTUnwrap(controls.compactMap { $0 as? NSSegmentedControl }.first)
+        let camera = try sharingSwitch("Share camera", in: content)
+        camera.state = .on
+        controller.connectClicked()
+        let printer = try sharingSwitch("Share default Mac printer", in: content)
+        let choose = try XCTUnwrap(controls.compactMap { $0 as? NSButton }.first { $0.title == "Choose…" })
+        func share() {
+            printer.state = .on
+            choose.performClick(nil)
+            XCTAssertEqual(choose.title, "Stop Sharing")
+        }
+        share()
+        route.selectedSegment = 1
+        route.sendAction(route.action, to: route.target)
+        XCTAssertEqual(camera.state, .off)
+        XCTAssertEqual(printer.state, .off)
+        XCTAssertEqual(choose.title, "Choose…")
+        let address = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSSecureTextField }.first {
+            $0.accessibilityLabel() == "Tailcat"
+        })
+        share()
+        camera.state = .on
+        address.stringValue = "replacement"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
+        XCTAssertEqual(camera.state, .off)
+        XCTAssertEqual(printer.state, .off)
+        XCTAssertEqual(choose.title, "Choose…")
+        route.selectedSegment = 0
+        route.sendAction(route.action, to: route.target)
+        XCTAssertEqual(camera.state, .on)
+    }
+
+    func testCaptureAccessIsExplicitAndDenialDoesNotGrantOtherDevices() throws {
+        var grants: [AVMediaType: AVAuthorizationStatus] = [:]
+        var requested: [AVMediaType] = []
+        var reply: ((Bool) -> Void)?
+        let (controller, content) = try sharingForm(prompts: .init(
+            status: { grants[$0] ?? .notDetermined },
+            request: { type, callback in requested.append(type); reply = callback }
+        ))
+        var attempt: ConnectionSettings?
+        controller.onConnect = { attempt = $0 }
+        controller.connectClicked()
+        XCTAssertTrue(requested.isEmpty)
+        XCTAssertEqual(attempt?.sharing, DeviceSharing())
+        attempt = nil
+        let mic = try sharingSwitch("Share microphone", in: content)
+        let camera = try sharingSwitch("Share camera", in: content)
+        mic.state = .on
+        camera.state = .on
+        controller.connectClicked()
+        XCTAssertFalse(mic.isEnabled)
+        XCTAssertEqual(requested, [.audio])
+        grants[.audio] = .authorized
+        reply?(true)
+        XCTAssertEqual(requested, [.audio, .video])
+        grants[.video] = .denied
+        reply?(false)
+        XCTAssertNil(attempt)
+        XCTAssertEqual(camera.state, .off)
+        XCTAssertTrue(mic.isEnabled)
+        controller.connectClicked()
+        XCTAssertEqual(attempt?.sharing, DeviceSharing(microphone: true))
+        XCTAssertEqual(attempt?.allowedSharing(status: { _ in .denied }), DeviceSharing())
+    }
+
+    func testLauncherDoesNotInheritAPendingPermissionRequest() throws {
+        var reply: ((Bool) -> Void)?
+        let (controller, content) = try sharingForm(prompts: .init(
+            status: { _ in .notDetermined },
+            request: { type, callback in XCTAssertEqual(type, .video); reply = callback }
+        ))
+        var attempt: ConnectionSettings?
+        controller.onConnect = { attempt = $0 }
+        try sharingSwitch("Share camera", in: content).state = .on
+        controller.connectClicked()
+        XCTAssertNotNil(reply)
+        controller.prepareLaunchers([.init(host: "other", username: "me", domain: "", program: "paint.exe")])
+        reply?(true)
+        XCTAssertNil(attempt)
+        controller.connectClicked()
+        XCTAssertEqual(attempt?.host, "other")
+        XCTAssertEqual(attempt?.sharing, DeviceSharing())
+    }
+
+    func testEditingTheHostReloadsOnlyThatPCsCameraChoice() throws {
+        var approved = false
+        let (controller, content) = try sharingForm(prompts: .init(
+            status: { _ in approved ? .authorized : .notDetermined },
+            request: { type, reply in
+                XCTAssertEqual(type, .video)
+                approved = true
+                reply(true)
+            }
+        ))
+        let pc = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSTextField }.first {
+            $0.isEditable && $0.accessibilityLabel() == "PC"
+        })
+        let camera = try sharingSwitch("Share camera", in: content)
+        camera.state = .on
+        var attempt: ConnectionSettings?
+        controller.onConnect = { attempt = $0 }
+        controller.connectClicked()
+        XCTAssertEqual(attempt?.sharing, DeviceSharing(camera: true))
+        for host in ["", "pc:3390", " PC "] {
+            pc.stringValue = host
+            controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: pc))
+            XCTAssertEqual(camera.isEnabled, !host.isEmpty)
+            XCTAssertEqual(camera.state, host == " PC " ? .on : .off)
+        }
+    }
+
+    func testMockConnectionsNeverShareDevices() {
+        let settings = ConnectionSettings(
+            host: "pc", username: "me", password: "", domain: "", commandAsControl: true, insecure: true,
+            sharing: DeviceSharing(microphone: true, camera: true, folder: URL(fileURLWithPath: "/tmp"), printer: true)
+        )
+        XCTAssertEqual(settings.allowedSharing { _ in
+            XCTFail("A mock session must not access recording devices")
+            return .authorized
+        }, DeviceSharing())
+    }
+
     func testPlainSignInIgnoresTheOldProgramAndKeepsCollapsedSettings() throws {
         let suite = "KafesTest-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -424,7 +636,15 @@ final class ConnectWindowTests: XCTestCase {
         var secrets: [String: String] = [:]
         let tailcat = Tailcat(helper: helper, read: { secrets[$0] }, save: { secrets[$0] = $1 })
         let keychain = Keychain.Operations(remove: { _ in errSecItemNotFound })
-        let controller = ConnectWindowController(defaults: defaults, keychain: keychain, tailcat: tailcat)
+        var cameraAllowed = false
+        var reply: ((Bool) -> Void)?
+        let controller = ConnectWindowController(
+            defaults: defaults, keychain: keychain, tailcat: tailcat,
+            prompts: .init(
+                status: { _ in cameraAllowed ? .authorized : .notDetermined },
+                request: { type, callback in XCTAssertEqual(type, .video); reply = callback }
+            )
+        )
         defer { controller.close() }
         let content = try XCTUnwrap(controller.window?.contentView)
         let route = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSSegmentedControl }.first)
@@ -450,10 +670,19 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(secrets.count, 1)
         // TailcatKit's public README example. Parsing it does no network I/O.
         let sample = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
+        let sharing = try XCTUnwrap(controls.compactMap { $0 as? NSButton }.first { $0.title == "Sharing" })
+        sharing.performClick(nil)
+        try sharingSwitch("Share camera", in: content).state = .on
         address.stringValue = sample
         controller.connectClicked()
+        XCTAssertTrue(attempts.isEmpty)
+        XCTAssertEqual(address.stringValue, sample)
+        XCTAssertEqual(secrets.count, 1)
+        cameraAllowed = true
+        try XCTUnwrap(reply)(true)
         XCTAssertEqual(address.stringValue, "")
         let first = try XCTUnwrap(attempts.first)
+        XCTAssertEqual(first.sharing, DeviceSharing(camera: true))
         XCTAssertEqual(first.host, host)
         XCTAssertEqual(first.password, "typed")
         XCTAssertFalse(first.insecure)
@@ -474,6 +703,7 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(attempts.count, 2)
         let second = try XCTUnwrap(attempts.last)
         XCTAssertTrue(second.tunnel?.input == input)
+        XCTAssertEqual(second.sharing, DeviceSharing(camera: true))
         XCTAssertEqual(controller.takeLaunchers(for: second), [target])
         XCTAssertEqual(try tailcat.publicKey(), key)
     }
@@ -728,7 +958,9 @@ final class ConnectWindowTests: XCTestCase {
             read: { _ in reads += 1; return "existing" },
             save: { _, account in savedAccounts.append(account); return true }
         )
-        let controller = ConnectWindowController(defaults: defaults, keychain: keychain, tailcat: tailcat)
+        let controller = ConnectWindowController(
+            defaults: defaults, keychain: keychain, tailcat: tailcat, prompts: .init(status: { _ in .authorized })
+        )
         defer { controller.close() }
         let content = try XCTUnwrap(controller.window?.contentView)
         func field(_ label: String) -> NSTextField? {
@@ -906,12 +1138,20 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertTrue(defaults.bool(forKey: "savePassword"))
         // A PC paired before single-field enrollment has a plain address in Keychain.
         secrets["Server desk-42"] = sample
+        let sharing = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Sharing"
+        })
+        sharing.performClick(nil)
+        let microphone = try sharingSwitch("Share microphone", in: content)
+        microphone.state = .on
         controller.connectClicked()
         XCTAssertEqual(attempts.count, 5)
         XCTAssertEqual(attempts.last?.entraSetup, setup)
         let enrolled = try EntraEnrollment.verified(setup, host: settings.host)
         let replacement = sample + "#" + (try enrollment(tenant: enrolled.tenant))
         address.stringValue = replacement
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
+        XCTAssertEqual(microphone.state, .off)
         var confirmations = 0
         controller.confirmReplacement = { _ in
             confirmations += 1
@@ -922,14 +1162,18 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(attempts.count, 5)
         XCTAssertEqual(secrets["Server desk-42"], sample)
         controller.confirmReplacement = { _ in true }
+        try sharingSwitch("Share camera", in: content).state = .on
+        try sharingSwitch("Share default Mac printer", in: content).state = .on
         controller.connectClicked()
         var candidate = try XCTUnwrap(attempts.last)
+        XCTAssertEqual(candidate.sharing, DeviceSharing(camera: true, printer: true))
         XCTAssertNotEqual(candidate.entraSetup, setup)
         XCTAssertEqual(secrets["Server desk-42"], sample)
         XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), setup)
         // If the handshake fails, a blank retry must still use the previous enrollment.
         controller.connectClicked()
         XCTAssertEqual(attempts.last?.entraSetup, setup)
+        XCTAssertEqual(attempts.last?.sharing, DeviceSharing(microphone: true))
         candidate.entraProfiles = try controller.verifyProfile("account-one", for: candidate).finish()
         try controller.rememberEnrollment(for: candidate)
         XCTAssertEqual(secrets["Server desk-42"], replacement)
@@ -937,6 +1181,7 @@ final class ConnectWindowTests: XCTestCase {
         controller.confirmReplacement = { _ in XCTFail("Unexpected repeat confirmation"); return false }
         controller.connectClicked()
         XCTAssertEqual(attempts.last?.entraSetup, candidate.entraSetup)
+        XCTAssertEqual(attempts.last?.sharing, DeviceSharing(camera: true))
         options.performClick(nil)
         if let path = ProcessInfo.processInfo.environment["KAFES_SNAPSHOT"] {
             controller.show(status: "")
@@ -1004,6 +1249,10 @@ final class ConnectWindowTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         let content = try XCTUnwrap(window.contentView)
         controller.show(status: String(repeating: "The disconnection was initiated by the server. ", count: 3))
+        try checkLayout(content, snapshot: "KAFES_SNAPSHOT")
+    }
+
+    private func checkLayout(_ content: NSView, snapshot: String) throws {
         content.layoutSubtreeIfNeeded()
 
         let controls = visibleControls(in: content)
@@ -1020,7 +1269,7 @@ final class ConnectWindowTests: XCTestCase {
         }
 
         // KAFES_SNAPSHOT=/path/to.png saves a picture of the window for a look by eye.
-        if let path = ProcessInfo.processInfo.environment["KAFES_SNAPSHOT"],
+        if let path = ProcessInfo.processInfo.environment[snapshot],
            let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
             content.cacheDisplay(in: content.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))

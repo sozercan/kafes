@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use ironrdp::client::config::{ClipboardType, Config, ConfigBuilder, Destination};
@@ -26,6 +27,7 @@ use ironrdp_rail::pdu::{
     MinMaxInfoPdu, RailGuid, Rectangle, SystemCommand, SystemCommandPdu, SystemParameterRectangle,
     WindowMovePdu,
 };
+use ironrdp_rdpdr_native::{backend::NixRdpdrBackendFactory, printer::PrintTarget};
 use tracing::{debug, info, warn};
 
 pub use ironrdp_rail::pdu::MoveSizeType;
@@ -62,12 +64,62 @@ pub struct Settings {
     pub clipboard: ClipboardMode,
     pub audio: bool,
     pub video: bool,
+    pub sharing: Sharing,
     /// Windows keyboard layout or 0 to keep the server's choice.
     pub keyboard_layout: u32,
     /// Connect without NLA. Only for the mock host.
     pub insecure: bool,
     /// The server certificates to accept.
     pub server_trust: ServerTrust,
+}
+
+/// Local devices that the user chose to share with this PC.
+#[derive(Default, Clone, Debug)]
+pub struct Sharing {
+    pub microphone: bool,
+    pub camera: bool,
+    pub folder: Option<String>,
+    pub printer: bool,
+    /// Print jobs may finish after the RDP session and its sink have gone away.
+    pub print_failed: Option<extern "C" fn()>,
+}
+
+impl Sharing {
+    fn backend(&self) -> anyhow::Result<Option<NixRdpdrBackendFactory>> {
+        if self.folder.is_none() && !self.printer {
+            return Ok(None);
+        }
+        // No drive is announced for a printer-only connection.
+        let mut factory = NixRdpdrBackendFactory::new(self.folder.clone().unwrap_or_default());
+        if let Some(folder) = &self.folder {
+            let path = std::path::Path::new(folder);
+            anyhow::ensure!(
+                path.is_absolute() && path.is_dir(),
+                "the shared folder is unavailable"
+            );
+            factory = factory.with_drive(1, "Mac".to_owned());
+        }
+        if self.printer {
+            let report = self.print_failed;
+            let target = PrintTarget::DefaultPdfPrinter(Arc::new(move || {
+                if let Some(report) = report {
+                    report();
+                }
+            }));
+            factory = factory.with_printer("Mac Printer".to_owned(), target);
+        }
+        Ok(Some(factory))
+    }
+}
+
+impl Settings {
+    fn sharing(&self) -> Sharing {
+        if self.insecure {
+            Sharing::default()
+        } else {
+            self.sharing.clone()
+        }
+    }
 }
 
 /// A program to start in the session.
@@ -246,6 +298,9 @@ impl Session {
         let mut client = RdpClient::new(config, output_sender)
             .with_auto_reconnect(MAX_RECONNECT_ATTEMPTS)
             .with_desktop_updates();
+        if let Some(factory) = settings.sharing().backend()? {
+            client = client.with_rdpdr_backend_factory(Box::new(factory));
+        }
         if let Some(tunnel) = settings.tailcat {
             client = client.with_direct_stream_factory(move || tunnel.clone().open(port));
         }
@@ -511,6 +566,8 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         settings.desktop_width != 0 && settings.desktop_height != 0,
         "the desktop size is empty"
     );
+    let sharing = settings.sharing();
+    let playback = settings.audio && !settings.insecure;
     let mut builder = ConfigBuilder::new()
         .with_destination(Destination::new(settings.host.as_str()).context("invalid host")?)
         .with_username(settings.username.clone())
@@ -535,18 +592,19 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         )
         // Windows 11 ends RemoteApp sessions that do not use the graphics pipeline.
         .with_graphics_pipeline(true)
+        .with_background_graphics(true)
         .with_h264_decoder(if settings.video {
             crate::video::decoder_factory()
         } else {
             None
         })
-        .with_sound(settings.audio)
-        .with_audio_capture(false)
-        // Windows needs RDPDR to create the Remote Audio device. IronRDP's
-        // no-op backend completes the handshake without sharing Mac devices.
-        .with_rdpdr(settings.audio)
+        .with_sound(playback)
+        .with_audio_latency(Duration::from_millis(60))
+        .with_audio_capture(sharing.microphone)
+        // Keep the Remote Audio handshake even for recording without playback.
+        .with_rdpdr(playback || sharing.microphone || sharing.printer || sharing.folder.is_some())
         .with_ports(false)
-        .with_printers(false)
+        .with_printers(sharing.printer)
         .with_keyboard_layout(settings.keyboard_layout)
         .with_rail_support_level(
             RailSupportLevel::SUPPORTED | RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED,
@@ -559,6 +617,9 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         })
         // The Mac draws the pointer itself, from the shapes the server sends.
         .with_pointer_software_rendering(false);
+    if sharing.camera {
+        builder = builder.with_dvc_setup(crate::camera::attach);
+    }
     if let Some(authorization) = &settings.entra {
         // Only RDS AAD. IronRDP requires TLS, checks the enrolled peer on every
         // connection, and rejects a server that negotiates any other mode.
@@ -1136,6 +1197,7 @@ mod tests {
             clipboard: ClipboardMode::Text,
             audio: true,
             video: false,
+            sharing: Sharing::default(),
             keyboard_layout: 0x0407,
             insecure: false,
             server_trust: ServerTrust::FirstUse,
@@ -1143,6 +1205,10 @@ mod tests {
         let trust = TrustGuard::new(ServerTrust::FirstUse);
         let config = build_config(&settings, &trust).unwrap();
         assert!(config.channels().sound);
+        assert_eq!(
+            config.channels().audio.latency,
+            Some(Duration::from_millis(60))
+        );
         let devices = &config.channels().rdpdr;
         assert!(devices.enabled);
         assert_eq!(devices.drives, Default::default());
@@ -1161,6 +1227,21 @@ mod tests {
         let config = build_config(&settings, &trust).unwrap();
         assert!(!config.channels().rdpdr.enabled);
         assert!(matches!(config.channels().clipboard, ClipboardType::Enable));
+        settings.sharing.microphone = true;
+        let capture = build_config(&settings, &trust).unwrap();
+        assert!(capture.channels().audio_capture && capture.channels().rdpdr.enabled);
+        assert!(!capture.channels().sound);
+        assert!(settings.sharing().backend().unwrap().is_none());
+
+        settings.sharing.camera = true;
+        settings.sharing.printer = true;
+        settings.insecure = true;
+        let mock = build_config(&settings, &trust).unwrap();
+        assert!(!mock.channels().audio_capture && !mock.channels().rdpdr.enabled);
+        assert!(!mock.channels().rdpdr.printers && !settings.sharing().camera);
+        assert!(settings.sharing().backend().unwrap().is_none());
+        settings.insecure = false;
+        settings.sharing = Sharing::default();
         settings.clipboard = ClipboardMode::Off;
         let config = build_config(&settings, &trust).unwrap();
         assert!(!config.channels().sound);
@@ -1169,6 +1250,34 @@ mod tests {
             config.channels().clipboard,
             ClipboardType::Disable
         ));
+    }
+
+    #[test]
+    fn only_explicitly_shared_devices_are_announced() {
+        use ironrdp::client::rdp::RdpdrBackendFactory;
+        let mut sharing = Sharing::default();
+        assert!(sharing.backend().unwrap().is_none());
+        sharing.folder = Some("relative".into());
+        assert!(sharing.backend().is_err());
+        for (folder, printer) in [(false, true), (true, false), (true, true)] {
+            sharing.folder = folder.then(|| std::env::temp_dir().to_str().unwrap().to_owned());
+            sharing.printer = printer;
+            let devices = sharing
+                .backend()
+                .unwrap()
+                .unwrap()
+                .build_rdpdr_backend()
+                .unwrap();
+            assert_eq!(devices.printers().len(), usize::from(printer));
+            if let Some(queue) = devices.printer() {
+                assert_eq!(queue.driver_name(), "Microsoft Print to PDF");
+                assert!(queue.explicit_driver());
+            }
+            assert_eq!(devices.initial_drives().len(), usize::from(folder));
+            if let Some(drive) = devices.initial_drives().first() {
+                assert_eq!(drive.name(), "Mac");
+            }
+        }
     }
 
     #[derive(Debug, PartialEq, Eq)]
