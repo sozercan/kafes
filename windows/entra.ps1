@@ -2,11 +2,11 @@
 .SYNOPSIS
     Print the public Kafes enrollment for this Entra joined Windows PC.
 .DESCRIPTION
-    Run on the PC through a trusted administrator channel. Without -ClientId,
-    setup uses an all-zero placeholder. Supply the approved Kafes ID to sign in.
+    Run on the PC through a trusted administrator channel. Kafes supplies the
+    client ID unless you specify an approved Kafes registration with -ClientId.
     Reads only public certificate data. No client secrets or user certificates.
 #>
-param([Guid]$ClientId = [Guid]::Empty)
+param([Guid]$ClientId)
 
 $ErrorActionPreference = 'Stop'
 
@@ -31,9 +31,10 @@ if ($issuers.Count -ne 1) { throw 'Expected one current Entra P2P issuer for thi
 
 $public = @{
     pc = $env:COMPUTERNAME
-    client = $ClientId.ToString()
     tenant = $tenant.ToString()
     device = $device.ToString()
     issuer = [Convert]::ToBase64String($issuers[0].RawData)
-} | ConvertTo-Json -Compress
-[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($public))
+}
+if ($PSBoundParameters.ContainsKey('ClientId')) { $public.client = $ClientId.ToString() }
+$json = $public | ConvertTo-Json -Compress
+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))

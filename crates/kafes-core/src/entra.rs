@@ -10,9 +10,11 @@ use ironrdp_client::config::Destination;
 use ironrdp_client::entra::{EntraAuthSession, EntraAuthorization, EntraPeer, RdpResource};
 use serde::Deserialize;
 use url::Url;
+use uuid::Uuid;
 
 use crate::session::Settings;
 
+const CLIENT_ID: Uuid = uuid::uuid!("63896e48-3d27-4ce2-9968-610b4af62c5d");
 const REDIRECT: &str = "dev.kafes.kafes://auth";
 
 /// The public enrollment data exported by windows/entra.ps1.
@@ -20,7 +22,7 @@ const REDIRECT: &str = "dev.kafes.kafes://auth";
 #[serde(deny_unknown_fields)]
 struct Enrollment {
     pc: String,
-    client: String,
+    client: Option<String>,
     tenant: String,
     device: String,
     issuer: String,
@@ -95,12 +97,15 @@ impl SignIn {
                     .any(|c| c.is_whitespace() || c.is_control()),
             "Enter your work email address for Microsoft Entra."
         );
-        let client =
-            uuid::Uuid::parse_str(&enrollment.client).context("Invalid Entra client ID.")?;
-        ensure!(
-            !client.is_nil(),
-            "Setup uses a placeholder client ID. Rerun windows/entra.ps1 with -ClientId and paste the new setup."
-        );
+        // Older exports used a nil UUID when no client was specified.
+        let client = enrollment
+            .client
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .context("Invalid Entra client ID.")?
+            .filter(|id| !id.is_nil())
+            .unwrap_or(CLIENT_ID);
         let issuer = STANDARD
             .decode(enrollment.issuer)
             .context("Invalid Entra issuer.")?;
@@ -192,7 +197,6 @@ mod tests {
         let setup = STANDARD.encode(
             serde_json::json!({
                 "pc": "DESK-42",
-                "client": "91de3cee-eb02-4901-bcdb-499f60d96563",
                 "device": "1d9df62c-8ef8-4c7a-9d87-351776ab4186",
                 "tenant": tenant,
                 "issuer": STANDARD.encode(issuer.cert.der()),
@@ -208,6 +212,7 @@ mod tests {
         assert_eq!(url.host_str(), Some("login.microsoftonline.com"));
         assert_eq!(url.path(), format!("/{tenant}/oauth2/v2.0/authorize"));
         let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(pairs["client_id"], CLIENT_ID.to_string());
         assert_eq!(
             pairs["scope"],
             "ms-device-service://termsrv.wvd.microsoft.com/name/desk-42/user_impersonation openid profile"
