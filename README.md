@@ -116,11 +116,13 @@ Kafes leaves existing firewall rules unchanged.
 2. On Windows, allow that key on the [Tailcat 0.6.0 server](https://github.com/tailscale/tailcat/tree/v0.6.0).
    For an existing server, keep its saved key and add the Mac to its allowlist.
    For a new server, replace `nodekey:…` below with the copied value and run
-   these commands in PowerShell. Arrange for the second command to run at
-   startup under the same account so the server is available before sign-in.
+   these commands in PowerShell. `--fixed-region` pins the relay region so
+   the saved address still works after a restart. Arrange for the second
+   command to run at startup under the same account so the server is
+   available before sign-in.
 
    ```powershell
-   tailcat genkey --key=kafes
+   tailcat genkey --key=kafes --fixed-region
    tailcat serve --key=kafes --allow=nodekey:… 3389
    ```
 
