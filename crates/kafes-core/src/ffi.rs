@@ -68,6 +68,9 @@ pub struct KafesConfig {
     insecure: bool,
     server_trust: u32,
     server_certificate_sha256: *const c_char,
+    tailcat_helper: *const c_char,
+    tailcat_input: *const c_char,
+    entra: *const KafesEntra,
 }
 
 const TRUST_FIRST_USE: u32 = 0;
@@ -485,6 +488,153 @@ unsafe fn write_error(error: *mut c_char, error_len: usize, message: &str) {
     }
 }
 
+pub struct KafesEntra(crate::entra::SignIn);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kafes_entra_default_client_id() -> *const c_char {
+    static ID: std::sync::LazyLock<CString> = std::sync::LazyLock::new(|| {
+        CString::new(crate::entra::CLIENT_ID.to_string()).expect("UUID contains no NUL")
+    });
+    ID.as_ptr()
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_begin(
+    host: *const c_char,
+    username: *const c_char,
+    setup: *const c_char,
+    redirect: *const c_char,
+    broker: bool,
+    tailcat_helper: *const c_char,
+    tailcat_input: *const c_char,
+    remember: bool,
+    saved_profile: *const c_char,
+    error: *mut c_char,
+    error_len: usize,
+) -> *mut KafesEntra {
+    // SAFETY: all inputs are NUL-terminated as required by the header.
+    match unsafe {
+        crate::entra::SignIn::begin(
+            text(host),
+            text(username),
+            &text(setup),
+            text(redirect),
+            broker,
+            crate::tailcat::Tunnel {
+                helper: text(tailcat_helper).into(),
+                input: text(tailcat_input),
+            },
+            crate::entra::CacheOptions {
+                remember,
+                saved_profile: (!saved_profile.is_null())
+                    .then(|| text(saved_profile))
+                    .as_deref(),
+            },
+        )
+    } {
+        Ok(request) => Box::into_raw(Box::new(KafesEntra(request))),
+        Err(failure) => {
+            // SAFETY: forwarded from the caller.
+            unsafe { write_error(error, error_len, &failure.to_string()) };
+            core::ptr::null_mut()
+        }
+    }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_setup(handle: *const KafesEntra) -> *const c_char {
+    // SAFETY: the caller holds a live handle throughout the borrow.
+    unsafe { (*handle).0.setup.as_ptr() }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_url(handle: *const KafesEntra) -> *const c_char {
+    // SAFETY: the caller holds a live handle throughout the borrow.
+    unsafe { (*handle).0.url.as_ptr() }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_complete(
+    handle: *mut KafesEntra,
+    callback: *const c_char,
+    error: *mut c_char,
+    error_len: usize,
+) -> bool {
+    // SAFETY: the caller holds exclusive access and the callback is a C string.
+    match unsafe { (*handle).0.complete(&text(callback)) } {
+        Ok(()) => true,
+        Err(failure) => {
+            // SAFETY: forwarded from the caller.
+            unsafe { write_error(error, error_len, &failure.to_string()) };
+            false
+        }
+    }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_profile_id(handle: *const KafesEntra) -> *const c_char {
+    // SAFETY: the caller holds a live handle throughout the borrow.
+    unsafe { &(*handle).0.ready }
+        .as_ref()
+        .map_or(core::ptr::null(), |auth| auth.profile_id.as_ptr())
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_remember(handle: *mut KafesEntra) -> bool {
+    // SAFETY: the caller owns the live sign-in until this call returns.
+    unsafe { (*handle).0.remember() }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_forget(host: *const c_char, username: *const c_char) -> bool {
+    // SAFETY: both strings are NUL-terminated as required by the header.
+    unsafe { crate::entra::SignIn::forget(&text(host), &text(username)) }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_forget_status(
+    host: *const c_char,
+    username: *const c_char,
+) -> i32 {
+    // SAFETY: both strings are NUL-terminated as required by the header.
+    unsafe { crate::entra::SignIn::forget_status(&text(host), &text(username)) }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_free(handle: *mut KafesEntra) {
+    if !handle.is_null() {
+        // SAFETY: the caller returns the handle exactly once.
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
 /// # Safety
 ///
 /// See `include/kafes.h`.
@@ -520,10 +670,30 @@ pub unsafe extern "C" fn kafes_session_new(
             return core::ptr::null_mut();
         }
     };
+    // SAFETY: the handle is NULL or borrowed for the duration of session creation.
+    let entra = if let Some(sign_in) = unsafe { config.entra.as_ref() } {
+        let Some(authorization) = sign_in.0.ready.clone() else {
+            // SAFETY: forwarded from the caller.
+            unsafe { write_error(error, error_len, "Microsoft Entra sign-in is incomplete.") };
+            return core::ptr::null_mut();
+        };
+        Some(authorization)
+    } else {
+        None
+    };
     // SAFETY: the header requires each string to be NULL or NUL-terminated.
     let settings = unsafe {
         Settings {
             host: text(config.host),
+            entra,
+            tailcat: if config.tailcat_helper.is_null() && config.tailcat_input.is_null() {
+                None
+            } else {
+                Some(crate::tailcat::Tunnel {
+                    helper: text(config.tailcat_helper).into(),
+                    input: text(config.tailcat_input),
+                })
+            },
             username: text(config.username),
             password: text(config.password),
             domain: Some(text(config.domain)).filter(|domain| !domain.is_empty()),

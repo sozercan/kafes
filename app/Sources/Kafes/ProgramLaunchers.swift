@@ -34,7 +34,7 @@ struct ProgramLaunchers {
     init(
         defaults: UserDefaults = .standard,
         root: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Kafes"),
-        executable: String? = Bundle.main.executablePath
+        executable: String? = DockAppBundle.proxyExecutable
     ) {
         self.defaults = defaults
         self.root = root

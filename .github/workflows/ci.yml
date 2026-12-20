@@ -25,6 +25,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+
       - name: Check formatting
         run: cargo fmt --all --check
 
@@ -40,7 +45,21 @@ jobs:
         run: cargo build --release --locked -p kafes-mockhost
 
       - name: Build the app
-        run: scripts/build.sh
+        run: |
+          KAFES_ENTRA_BROKER=1 KAFES_TAILCAT=1 scripts/build.sh
+          otool -L build/Kafes.app/Contents/MacOS/Kafes | grep -F MSAL.framework
+          if otool -L build/Kafes.app/Contents/Helpers/KafesDock | grep -F MSAL.framework; then
+            exit 1
+          fi
+
+      - name: Reconnect through Tailcat 0.6.0
+        run: scripts/test-tailcat.sh
 
       - name: App tests
         run: swift test --package-path app
+
+      - name: Native Entra broker checks
+        run: |
+          swift test --package-path broker
+          scripts/build-entra-broker.sh
+          KAFES_ENTRA_BROKER=1 swift test --package-path app --scratch-path app/.build/broker

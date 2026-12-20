@@ -3,10 +3,12 @@
 
 mod camera;
 mod clipboard;
+pub mod entra;
 mod ffi;
 mod input;
 pub mod keymap;
 pub mod session;
+pub mod tailcat;
 pub mod trust;
 mod video;
 pub mod windows;

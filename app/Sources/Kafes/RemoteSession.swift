@@ -57,6 +57,15 @@ struct ConnectionSettings {
     var audio = true
     var video = true
     var sharing = DeviceSharing()
+    var tunnel: Tailcat.Tunnel?
+    /// Public enrollment data only. Sign-in credentials never become connection preferences.
+    var entraSetup: String? { tunnel?.entraSetup }
+    var entraProfiles: EntraProfiles?
+    var rememberEntra = false
+
+    var accountKey: String {
+        Keychain.account(host: host, username: username, domain: domain).lowercased()
+    }
 
     /// A retry may reuse the settings after an app permission has changed.
     func allowedSharing(
@@ -217,8 +226,13 @@ final class RemoteSession: RemoteControl {
         settings: ConnectionSettings,
         geometry: DesktopGeometry,
         workArea: KafesRect,
+        authorization: EntraRequest? = nil,
         handler: @escaping (SessionEvent) -> Void
     ) throws {
+        guard settings.entraSetup == authorization?.setup else {
+            throw SessionError(message: "Microsoft Entra sign-in is incomplete.")
+        }
+        defer { withExtendedLifetime(authorization) {} }
         relay.handler = handler
         var callbacks = KafesCallbacks()
         callbacks.context = Unmanaged.passUnretained(relay).toOpaque()
@@ -376,10 +390,22 @@ final class RemoteSession: RemoteControl {
                                 keyboard_layout: KeyboardLayout.currentWindowsID,
                                 insecure: settings.insecure,
                                 server_trust: settings.serverTrust.kind,
-                                server_certificate_sha256: sha256
+                                server_certificate_sha256: sha256,
+                                tailcat_helper: nil,
+                                tailcat_input: nil,
+                                entra: authorization?.handle
                             )
                             return (sharing.folder?.path ?? "").withCString { folder in
                                 config.shared_folder = folder
+                                if let tunnel = settings.tunnel {
+                                    return tunnel.helper.path.withCString { helper in
+                                        tunnel.input.withCString { input in
+                                            config.tailcat_helper = helper
+                                            config.tailcat_input = input
+                                            return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
+                                        }
+                                    }
+                                }
                                 return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
                             }
                         }

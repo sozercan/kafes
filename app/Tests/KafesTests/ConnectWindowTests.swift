@@ -184,11 +184,8 @@ final class ConnectWindowTests: XCTestCase {
             let controller = ConnectWindowController(defaults: defaults, keychain: keychain)
             defer { controller.close() }
             if edited {
-                func passwordField(in view: NSView) -> NSSecureTextField? {
-                    if let field = view as? NSSecureTextField { return field }
-                    return view.subviews.compactMap { passwordField(in: $0) }.first
-                }
-                let field = try XCTUnwrap(passwordField(in: XCTUnwrap(controller.window?.contentView)))
+                let controls = visibleControls(in: try XCTUnwrap(controller.window?.contentView))
+                let field = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Password" && $0 is NSSecureTextField })
                 controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
             }
             var attempt: ConnectionSettings?
@@ -355,13 +352,14 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     private func sharingForm(
+        tailcat: Tailcat = Tailcat(),
         prompts: ConnectWindowController.SharingPrompts
     ) throws -> (ConnectWindowController, NSView) {
         let suite = "KafesTest-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.set(false, forKey: "savePassword")
         let controller = ConnectWindowController(
-            defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound }), prompts: prompts
+            defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound }), tailcat: tailcat, prompts: prompts
         )
         addTeardownBlock {
             controller.close()
@@ -433,6 +431,44 @@ final class ConnectWindowTests: XCTestCase {
         controller.fill(host: "PC", username: "me", password: "")
         controller.connectClicked()
         XCTAssertEqual(attempt?.sharing, DeviceSharing(microphone: true))
+    }
+
+    func testChangingRouteOrTailcatAddressScopesDeviceSharing() throws {
+        let (controller, content) = try sharingForm(
+            tailcat: Tailcat(helper: URL(fileURLWithPath: "/unused")),
+            prompts: .init(status: { _ in .authorized }, chooseFolder: { URL(fileURLWithPath: "/tmp") })
+        )
+        let controls = visibleControls(in: content)
+        let route = try XCTUnwrap(controls.compactMap { $0 as? NSSegmentedControl }.first)
+        let camera = try sharingSwitch("Share camera", in: content)
+        camera.state = .on
+        controller.connectClicked()
+        let printer = try sharingSwitch("Share default Mac printer", in: content)
+        let choose = try XCTUnwrap(controls.compactMap { $0 as? NSButton }.first { $0.title == "Choose…" })
+        func share() {
+            printer.state = .on
+            choose.performClick(nil)
+            XCTAssertEqual(choose.title, "Stop Sharing")
+        }
+        share()
+        route.selectedSegment = 1
+        route.sendAction(route.action, to: route.target)
+        XCTAssertEqual(camera.state, .off)
+        XCTAssertEqual(printer.state, .off)
+        XCTAssertEqual(choose.title, "Choose…")
+        let address = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSSecureTextField }.first {
+            $0.accessibilityLabel() == "Tailcat"
+        })
+        share()
+        camera.state = .on
+        address.stringValue = "replacement"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
+        XCTAssertEqual(camera.state, .off)
+        XCTAssertEqual(printer.state, .off)
+        XCTAssertEqual(choose.title, "Choose…")
+        route.selectedSegment = 0
+        route.sendAction(route.action, to: route.target)
+        XCTAssertEqual(camera.state, .on)
     }
 
     func testCaptureAccessIsExplicitAndDenialDoesNotGrantOtherDevices() throws {
@@ -585,11 +621,1104 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertGreaterThan(content.bounds.height, compact.height)
     }
 
+    func testTailcatPairingAndLauncherKeepTheWindowsHost() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let helper = root.appendingPathComponent("build/Kafes.app/Contents/Helpers/KafesTailcat")
+        if !FileManager.default.isExecutableFile(atPath: helper.path), ProcessInfo.processInfo.environment["CI"] == nil {
+            throw XCTSkip("Build with KAFES_TAILCAT=1 to exercise TailcatKit.")
+        }
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "savePassword")
+        var secrets: [String: String] = [:]
+        let tailcat = Tailcat(helper: helper, read: { secrets[$0] }, save: { secrets[$0] = $1 })
+        let keychain = Keychain.Operations(remove: { _ in errSecItemNotFound })
+        var cameraAllowed = false
+        var reply: ((Bool) -> Void)?
+        let controller = ConnectWindowController(
+            defaults: defaults, keychain: keychain, tailcat: tailcat,
+            prompts: .init(
+                status: { _ in cameraAllowed ? .authorized : .notDetermined },
+                request: { type, callback in XCTAssertEqual(type, .video); reply = callback }
+            )
+        )
+        defer { controller.close() }
+        let content = try XCTUnwrap(controller.window?.contentView)
+        let route = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSSegmentedControl }.first)
+        let host = "PC.example:3390"
+        controller.fill(host: host, username: "me", password: "typed")
+        XCTAssertEqual(route.selectedSegment, 0)
+        let compact = content.bounds.size
+        route.selectedSegment = 1
+        route.sendAction(route.action, to: route.target)
+        XCTAssertGreaterThan(content.bounds.height, compact.height)
+        let controls = visibleControls(in: content)
+        let address = try XCTUnwrap(controls.compactMap { $0 as? NSSecureTextField }.first {
+            $0.accessibilityLabel() == "Tailcat"
+        })
+        XCTAssertTrue(controls.contains { ($0 as? NSButton)?.title == "Copy Mac key" })
+        let key = try tailcat.publicKey()
+        XCTAssertTrue(key.hasPrefix("nodekey:"))
+        var attempts: [ConnectionSettings] = []
+        controller.onConnect = { attempts.append($0) }
+        address.stringValue = "tcgarbage"
+        controller.connectClicked()
+        XCTAssertTrue(attempts.isEmpty)
+        XCTAssertEqual(secrets.count, 1)
+        // TailcatKit's public README example. Parsing it does no network I/O.
+        let sample = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
+        let sharing = try XCTUnwrap(controls.compactMap { $0 as? NSButton }.first { $0.title == "Sharing" })
+        sharing.performClick(nil)
+        try sharingSwitch("Share camera", in: content).state = .on
+        address.stringValue = sample
+        controller.connectClicked()
+        XCTAssertTrue(attempts.isEmpty)
+        XCTAssertEqual(address.stringValue, sample)
+        XCTAssertEqual(secrets.count, 1)
+        cameraAllowed = true
+        try XCTUnwrap(reply)(true)
+        XCTAssertEqual(address.stringValue, "")
+        let first = try XCTUnwrap(attempts.first)
+        XCTAssertEqual(first.sharing, DeviceSharing(camera: true))
+        XCTAssertEqual(first.host, host)
+        XCTAssertEqual(first.password, "typed")
+        XCTAssertFalse(first.insecure)
+        let input = try XCTUnwrap(first.tunnel?.input)
+        XCTAssertTrue(input.hasPrefix(sample + "\n"))
+        XCTAssertTrue(input.contains(key))
+        XCTAssertEqual(secrets.count, 2)
+        let prefs = try XCTUnwrap(defaults.persistentDomain(forName: suite))
+        for value in secrets.values { XCTAssertFalse(prefs.description.contains(value)) }
+        XCTAssertFalse(prefs.description.contains("private_key"))
+        XCTAssertThrowsError(try tailcat.tunnel(host: "PC.example:3391", address: ""))
+        controller.fill(host: "other", username: "me", password: "")
+        XCTAssertEqual(route.selectedSegment, 0)
+        let target = ProgramLaunchers.Target(host: host.lowercased(), username: "me", domain: "", program: "one.exe")
+        controller.prepareLaunchers([target])
+        XCTAssertEqual(route.selectedSegment, 1)
+        controller.connectClicked()
+        XCTAssertEqual(attempts.count, 2)
+        let second = try XCTUnwrap(attempts.last)
+        XCTAssertTrue(second.tunnel?.input == input)
+        XCTAssertEqual(second.sharing, DeviceSharing(camera: true))
+        XCTAssertEqual(controller.takeLaunchers(for: second), [target])
+        XCTAssertEqual(try tailcat.publicKey(), key)
+    }
+
+    // Self-signed test issuer, with no private key.
+    private func enrollment(
+        tenant: UUID = UUID(), device: UUID = UUID(), issuer: String? = nil, client: UUID = UUID()
+    ) throws -> String {
+        let certificate = """
+        MIIBezCCASKgAwIBAgIUT3ma8wNiCBh8Mov+I1ic9XKnNxswCgYIKoZIzj0EAwIwIzEhMB8GA1UE
+        AwwYVGVzdCBTaWduaW5nIENlcnRpZmljYXRlMCAXDTI2MTIxOTAwNTQwMVoYDzIxMDkwMjA3MDA1
+        NDAxWjAjMSEwHwYDVQQDDBhUZXN0IFNpZ25pbmcgQ2VydGlmaWNhdGUwWTATBgcqhkjOPQIBBggq
+        hkjOPQMBBwNCAATXcWsnH4jW7jsUlAcdFTMEeHzV+fZ3Aix9t7MwFKb7VbDC91foxFGzIu3u7QqB
+        8Gq/IhmneehmmpQ7hgo2EzNvozIwMDAdBgNVHQ4EFgQUrvVByV2nwG5IHaoY3Rl1GZiTq+cwDwYD
+        VR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBlxlbGlicUrfoNn1e17DG4Pr4UcOq3wlU0
+        BSlUfYULUgIgSIuknF97+Eu0RAz7YiGjDZFh5/asuJ2+10E8njm/n9s=
+        """
+        return try JSONEncoder().encode([
+            "pc": "DESK-42", "tenant": tenant.uuidString, "device": device.uuidString,
+            "issuer": issuer ?? certificate.replacingOccurrences(of: "\n", with: ""), "client": client.uuidString,
+        ]).base64EncodedString()
+    }
+
+    func testPairingBindsPCAndUsesOnlyTheLocalClientID() throws {
+        let tenant = UUID(), device = UUID(), client = UUID()
+        let identity = try enrollment(tenant: tenant, device: device)
+        func setup(_ value: String?, host: String = "desk-42:3390", saved: String? = nil) throws -> String {
+            try EntraEnrollment.setup(host: host, supplied: value, saved: saved, clientID: client.uuidString)
+        }
+        let normalized = try setup(identity)
+        let data = try XCTUnwrap(Data(base64Encoded: normalized))
+        let fields = try JSONDecoder().decode([String: String].self, from: data)
+        XCTAssertEqual(fields["client"], client.uuidString)
+        XCTAssertEqual(try setup(nil, saved: identity), normalized)
+        XCTAssertEqual(try setup(identity, saved: normalized), normalized)
+        for host in ["", "desk-43", "desk-42:0", "desk-42:65536", "desk-42:1:2", "desk-42.local", "127.0.0.1"] {
+            XCTAssertThrowsError(try setup(identity, host: host))
+        }
+        for id in ["invalid", "00000000-0000-0000-0000-000000000000"] {
+            XCTAssertThrowsError(try EntraEnrollment.setup(host: "desk-42", supplied: identity, saved: nil, clientID: id))
+        }
+        XCTAssertThrowsError(try setup(enrollment(issuer: "AQID")))
+        XCTAssertThrowsError(try setup(enrollment(tenant: tenant), saved: identity))
+        XCTAssertThrowsError(try setup(enrollment(device: device), saved: identity))
+        XCTAssertThrowsError(try setup("invalid", saved: identity))
+    }
+
+    func testDefaultPairingDefersToCoreExceptForVerifiedRegistrationOnSameDevice() throws {
+        let tenant = UUID(), device = UUID(), client = UUID()
+        let pairing = try enrollment(tenant: tenant, device: device)
+        let saved = try EntraEnrollment.setup(host: "desk-42", supplied: pairing, saved: nil, clientID: client.uuidString)
+        func registration(_ value: String?, saved: String?) throws -> String? {
+            let setup = try EntraEnrollment.setup(
+                host: "desk-42", supplied: value, saved: saved, clientID: nil, confirmReplacement: { _ in true }
+            )
+            return try JSONDecoder().decode([String: String].self, from: XCTUnwrap(Data(base64Encoded: setup)))["client"]
+        }
+        XCTAssertNil(try registration(pairing, saved: nil))
+        for id in ["12345678-1234-1234-1234-123456789012", "00000000-0000-0000-0000-000000000000"] {
+            let legacy = try enrollment(client: XCTUnwrap(UUID(uuidString: id)))
+            XCTAssertNil(try registration(nil, saved: legacy))
+        }
+        XCTAssertEqual(try registration(nil, saved: saved), client.uuidString)
+        XCTAssertEqual(try registration(pairing, saved: saved), client.uuidString)
+        XCTAssertNil(try registration(enrollment(tenant: tenant), saved: saved))
+        XCTAssertNil(try registration(enrollment(device: device), saved: saved))
+    }
+
+    func testClientChangeRequiresConsentAndKeepsEachProfileBound() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = UUID(), second = UUID()
+        let oldSetup = try enrollment(client: first)
+        let newSetup = try EntraEnrollment.setup(host: "desk-42", supplied: nil, saved: oldSetup, clientID: second.uuidString)
+        var settings = ConnectionSettings(
+            host: "desk-42", username: "user@example.com", password: "", domain: "", commandAsControl: false,
+            insecure: false, tunnel: Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: newSetup)
+        )
+        defaults.set(oldSetup, forKey: "entraSetup.desk-42")
+        let key = "entraProfile." + settings.accountKey
+        defaults.set("first-subject", forKey: key)
+        defaults.set("other-subject", forKey: "entraProfile.other@example.com@desk-42")
+        defaults.set("unrelated", forKey: "entraProfile.user@example.com@desk-43")
+        let controller = ConnectWindowController(defaults: defaults)
+        defer { controller.close() }
+        let launcher = ProgramLaunchers.Target(host: settings.host, username: settings.username, domain: "", program: "app.exe")
+        controller.prepareLaunchers([launcher], connecting: true)
+        var consent = false
+        var confirmations = 0
+        controller.confirmRegistration = { host, username, client, previous in
+            confirmations += 1
+            XCTAssertEqual(host, "desk-42")
+            XCTAssertEqual(username, "user@example.com")
+            XCTAssertEqual(client, second)
+            XCTAssertEqual(previous, first)
+            return consent
+        }
+        XCTAssertNil(controller.savedProfile(for: settings))
+        XCTAssertThrowsError(try controller.verifyProfile("second-subject", for: settings, broker: true)) {
+            XCTAssertTrue($0.localizedDescription.contains("original client ID and callback"))
+        }
+        XCTAssertEqual(confirmations, 0)
+        XCTAssertNil(defaults.data(forKey: "entraProfiles." + settings.accountKey))
+        XCTAssertEqual(controller.pendingLauncher, launcher)
+        XCTAssertThrowsError(try controller.verifyProfile("second-subject", for: settings, broker: false))
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(controller.pendingLauncher, launcher)
+        XCTAssertEqual(defaults.string(forKey: key), "first-subject")
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), oldSetup)
+
+        consent = true
+        let check = try controller.verifyProfile("second-subject", for: settings, broker: false)
+        let proof = try EntraEnrollment.verified(XCTUnwrap(check.verificationSetup), host: settings.host)
+        XCTAssertEqual(proof.registration, first)
+        XCTAssertThrowsError(try check.finish())
+        XCTAssertThrowsError(try check.finish(previousSubject: "wrong-account"))
+        settings.entraProfiles = try check.finish(previousSubject: "first-subject")
+        XCTAssertEqual(confirmations, 2)
+        // A failed RDP connection must leave the original registration in place.
+        XCTAssertNil(controller.savedProfile(for: settings))
+        XCTAssertEqual(defaults.string(forKey: key), "first-subject")
+        try controller.rememberEnrollment(for: settings)
+        XCTAssertEqual(controller.takeLaunchers(for: settings), [launcher])
+        XCTAssertEqual(defaults.string(forKey: key), "first-subject") // Previous builds read this string.
+
+        let restored = ConnectWindowController(defaults: defaults)
+        defer { restored.close() }
+        restored.confirmRegistration = { _, _, _, _ in XCTFail("No consent override for an existing registration"); return true }
+        XCTAssertEqual(restored.savedProfile(for: settings), "second-subject")
+        XCTAssertThrowsError(try restored.verifyProfile("reassigned", for: settings))
+        settings.tunnel?.entraSetup = oldSetup
+        XCTAssertEqual(restored.savedProfile(for: settings), "first-subject")
+        XCTAssertNoThrow(try restored.verifyProfile("first-subject", for: settings))
+        XCTAssertThrowsError(try restored.verifyProfile("reassigned", for: settings))
+        settings.tunnel?.entraSetup = try enrollment()
+        XCTAssertThrowsError(try restored.verifyProfile("another-tenant", for: settings))
+
+        // Another user last signed in with the first client. The shared setup
+        // now names the second client and cannot prove who owns that legacy hash.
+        settings.username = "other@example.com"
+        settings.tunnel?.entraSetup = oldSetup
+        XCTAssertNil(defaults.data(forKey: "entraProfiles." + settings.accountKey))
+        restored.confirmRegistration = { _, _, _, _ in true }
+        let reassigned = try restored.verifyProfile("different-user", for: settings)
+        XCTAssertThrowsError(try reassigned.finish(previousSubject: "second-client-subject"))
+        settings.entraProfiles = try restored.verifyProfile("other-subject", for: settings).finish()
+        try restored.rememberEnrollment(for: settings)
+        XCTAssertEqual(restored.savedProfile(for: settings), "other-subject")
+        settings.tunnel?.entraSetup = newSetup
+        XCTAssertNil(restored.savedProfile(for: settings))
+        var confirmed = false
+        restored.confirmRegistration = { _, _, client, previous in
+            XCTAssertEqual(client, second)
+            XCTAssertNil(previous)
+            confirmed = true
+            return true
+        }
+        let linked = try restored.verifyProfile("other-second", for: settings, broker: true)
+        XCTAssertTrue(confirmed)
+        XCTAssertNil(linked.verificationSetup)
+        XCTAssertNoThrow(try linked.finish())
+        XCTAssertEqual(defaults.string(forKey: "entraProfile.user@example.com@desk-43"), "unrelated")
+    }
+
+    func testImplicitAndExplicitDefaultClientShareTheLegacyBinding() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let implicit = try EntraEnrollment.setup(host: "desk-42", supplied: enrollment(), saved: nil, clientID: nil)
+        let explicit = try EntraEnrollment.setup(
+            host: "desk-42", supplied: nil, saved: implicit, clientID: EntraEnrollment.defaultClient.uuidString
+        )
+        let settings = ConnectionSettings(
+            host: "desk-42", username: "user@example.com", password: "", domain: "", commandAsControl: false,
+            insecure: false, tunnel: Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: explicit)
+        )
+        defaults.set(implicit, forKey: "entraSetup.desk-42")
+        defaults.set("original", forKey: "entraProfile." + settings.accountKey)
+        let controller = ConnectWindowController(defaults: defaults)
+        defer { controller.close() }
+        controller.confirmRegistration = { _, _, _, _ in XCTFail("Same client"); return true }
+        XCTAssertEqual(controller.savedProfile(for: settings), "original")
+        XCTAssertNoThrow(try controller.verifyProfile("original", for: settings))
+        XCTAssertThrowsError(try controller.verifyProfile("another-person", for: settings))
+        defaults.removeObject(forKey: "entraSetup.desk-42")
+        XCTAssertThrowsError(try controller.verifyProfile("another-person", for: settings))
+    }
+
+    func testForgetEntraSignInIsScopedAndPreservesTheEnrolledIdentity() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("Desk-42", forKey: "host")
+        defaults.set("user@example.com", forKey: "username")
+        let account = "user@example.com@desk-42"
+        defaults.set(true, forKey: "entraLogin." + account)
+        defaults.set("profile-one", forKey: "entraProfile." + account)
+        defaults.set("pc-identity", forKey: "entraSetup.desk-42")
+        defaults.set(false, forKey: "savePassword")
+        func button(_ title: String, in controller: ConnectWindowController) throws -> NSButton {
+            let content = try XCTUnwrap(controller.window?.contentView)
+            return try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first { $0.title == title })
+        }
+        let controller = ConnectWindowController(defaults: defaults)
+        defer { controller.close() }
+        let remember = try button("Keep me signed in", in: controller)
+        let forget = try button("Forget Sign-In", in: controller)
+        XCTAssertEqual(remember.state, .on)
+        controller.show(status: "", busy: true)
+        XCTAssertFalse(remember.isEnabled)
+        XCTAssertFalse(forget.isEnabled)
+        controller.show(status: "")
+        controller.forgetSignIn = { _, _ in errSecInteractionNotAllowed }
+        forget.performClick(nil)
+        XCTAssertEqual(remember.state, .on)
+        controller.forgetSignIn = { host, username in
+            XCTAssertEqual(host, "Desk-42")
+            XCTAssertEqual(username, "user@example.com")
+            return errSecSuccess
+        }
+        forget.performClick(nil)
+        XCTAssertEqual(remember.state, .off)
+        XCTAssertEqual(defaults.string(forKey: "entraProfile." + account), "profile-one")
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), "pc-identity")
+        let restored = ConnectWindowController(defaults: defaults)
+        defer { restored.close() }
+        XCTAssertEqual(try button("Keep me signed in", in: restored).state, .off)
+        defaults.set(true, forKey: "entraLogin.someone@example.com@desk-42")
+        restored.fill(host: "Desk-42", username: "someone@example.com", password: "")
+        XCTAssertEqual(try button("Keep me signed in", in: restored).state, .on)
+    }
+
+    func testOptingOutStillSignsInWhenKeychainRemovalFailsAndCanRetry() throws {
+        let helper = try entraHelper()
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = "desk-42"
+        let username = "user@example.com"
+        let account = "\(username)@\(host)"
+        defaults.set(host, forKey: "host")
+        defaults.set(username, forKey: "username")
+        defaults.set(true, forKey: "entraLogin." + account)
+        defaults.set("profile", forKey: "entraProfile." + account)
+        defaults.set(true, forKey: "tailcat." + host)
+        let sample = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
+        let tailcat = Tailcat(helper: helper, read: { $0 == "Server " + host ? sample : nil }, save: { _, _ in })
+        let controller = ConnectWindowController(defaults: defaults, tailcat: tailcat)
+        defer { controller.close() }
+        let content = try XCTUnwrap(controller.window?.contentView)
+        func button(_ title: String) throws -> NSButton {
+            try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first { $0.title == title })
+        }
+        let remember = try button("Keep me signed in")
+        remember.performClick(nil)
+        var attempts: [ConnectionSettings] = []
+        controller.onConnect = { attempts.append($0) }
+        var removals = 0
+        controller.forgetSignIn = { host, user in
+            XCTAssertEqual(host, "desk-42")
+            XCTAssertEqual(user, "user@example.com")
+            removals += 1
+            return removals > 1 ? errSecSuccess : errSecAuthFailed
+        }
+        controller.connectClicked()
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertEqual(attempts.first?.rememberEntra, false)
+        XCTAssertEqual(defaults.object(forKey: "rememberEntra." + account) as? Bool, false)
+        XCTAssertTrue(try button("Forget Sign-In").isEnabled)
+        controller.show(status: "Signing in…", busy: true)
+        let status = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSTextField }.first {
+            $0.stringValue.contains("Could not remove the sign-in")
+        })
+        XCTAssertTrue(status.stringValue.contains("Signing in…"))
+        XCTAssertTrue(status.stringValue.contains("Allow Kafes access"))
+        controller.show(status: "")
+        try button("Forget Sign-In").performClick(nil)
+        XCTAssertEqual(removals, 2)
+        XCTAssertEqual(try button("Keep me signed in").state, .off)
+        XCTAssertFalse(defaults.bool(forKey: "entraForget." + account))
+        XCTAssertFalse(visibleControls(in: content).contains { $0 is NSButton && ($0 as? NSButton)?.title == "Forget Sign-In" })
+    }
+
+    func testKeychainRemovalReportsSpecificFailuresWithoutLeakingAccountData() {
+        XCTAssertNil(EntraRequest.forgetError(errSecSuccess))
+        XCTAssertNil(EntraRequest.forgetError(errSecItemNotFound))
+        XCTAssertTrue(EntraRequest.forgetError(errSecInteractionNotAllowed)?.localizedDescription.contains("Unlock Keychain") == true)
+        XCTAssertTrue(EntraRequest.forgetError(errSecAuthFailed)?.localizedDescription.contains("Allow Kafes") == true)
+        XCTAssertTrue(EntraRequest.forgetError(errSecUserCanceled)?.localizedDescription.contains("Allow Kafes") == true)
+        XCTAssertTrue(EntraRequest.forgetError(errSecNoSuchKeychain)?.localizedDescription.contains("login Keychain") == true)
+        XCTAssertTrue(EntraRequest.forgetError(-12345)?.localizedDescription.contains("-12345") == true)
+    }
+
+    func testBrokerRequiresTheExactKafesCallbackAndSilentRDPAuthorization() throws {
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        let bundle = "com.microsoft.rdc.macos"
+        let info: [String: Any] = ["CFBundleIdentifier": bundle, "KafesEntraRedirectURI": redirect]
+        XCTAssertTrue(EntraSignIn.usesBroker(redirect, info: info))
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: ["CFBundleIdentifier": bundle]))
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: ["CFBundleIdentifier": "dev.kafes.Kafes",
+                                                               "KafesEntraRedirectURI": redirect]))
+        XCTAssertTrue(EntraSignIn.usesBroker(redirect, info: info.merging(["KafesEntraBroker": true]) { _, new in new }))
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info.merging(["KafesEntraBroker": false]) { _, new in new }))
+        XCTAssertTrue(EntraSignIn.usesBroker(EntraBrowser.nativeRedirect,
+                                             info: ["KafesEntraBroker": true]))
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: ["KafesEntraRedirectURI": redirect]))
+        for browser in [EntraBrowser.nativeRedirect, redirect + "/extra"] {
+            XCTAssertFalse(EntraSignIn.usesBroker(browser, info: info))
+        }
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
+        let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel,
+                                       redirect: redirect, broker: true)
+        let url = try XCTUnwrap(request.url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertTrue(request.broker)
+        XCTAssertEqual(query.filter { $0.name == "prompt" }.compactMap(\.value), ["none"])
+        XCTAssertFalse(query.contains { $0.name == "webauthn" })
+        XCTAssertEqual(query.filter { $0.name == "login_hint" }.compactMap(\.value), ["user@example.com"])
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [redirect])
+        let state = try XCTUnwrap(query.first { $0.name == "state" }?.value)
+        let rejected = try XCTUnwrap(URL(string: "\(redirect)?state=\(state)&error=login_required&error_description=secret"))
+        XCTAssertThrowsError(try request.complete(rejected)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("SSO"))
+            XCTAssertFalse(error.localizedDescription.contains("secret"))
+        }
+        XCTAssertNil(request.profileID)
+    }
+
+    func testSafariModeSelectsTheSystemBrowserWithoutEnablingTheNativeBroker() throws {
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        let info: [String: Any] = [
+            "CFBundleIdentifier": "com.microsoft.rdc.macos",
+            "KafesEntraRedirectURI": redirect,
+            "KafesEntraBrowser": "safari",
+        ]
+        XCTAssertTrue(EntraSignIn.usesSystemBrowser(info))
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info))
+        XCTAssertTrue(EntraSignIn.status(for: info).contains("Safari"))
+        XCTAssertTrue(EntraSignIn.status(for: info).contains("Checking the PC"))
+        XCTAssertTrue(EntraSignIn.browserStatus(for: info).contains("Sign in with your work account in Safari"))
+        XCTAssertNoThrow(try EntraSignIn.validateMode(info))
+        XCTAssertThrowsError(try EntraSignIn.validateMode(
+            info.merging(["KafesEntraBroker": true]) { _, new in new }))
+        XCTAssertThrowsError(try EntraSignIn.validateMode(["KafesEntraBrowser": "invalid"]))
+        XCTAssertFalse(EntraSignIn.usesSystemBrowser([:]))
+    }
+
+    func testSafariNativeModeUsesTheSystemBrowserWithoutTheBroker() throws {
+        let info = ["CFBundleIdentifier": "com.microsoft.rdc.macos",
+                    "KafesEntraRedirectURI": "msauth.com.microsoft.rdc.macos://auth",
+                    "KafesEntraBrowser": "safari-native"]
+        XCTAssertTrue(EntraSignIn.usesSystemBrowser(info))
+        XCTAssertTrue(EntraSignIn.usesNativeCallback(info))
+        XCTAssertFalse(EntraSignIn.usesBroker("msauth.com.microsoft.rdc.macos://auth", info: info))
+        XCTAssertNoThrow(try EntraSignIn.validateMode(info))
+        XCTAssertTrue(EntraSignIn.browserStatus(for: info).contains("Paste Safari URL"))
+        XCTAssertFalse(EntraSignIn.usesNativeCallback(["KafesEntraBrowser": "safari"]))
+    }
+
+    func testSafariSystemSessionUsesConfiguredCallbackWithoutTheBroker() throws {
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        let info = ["CFBundleIdentifier": "com.microsoft.rdc.macos", "KafesEntraRedirectURI": redirect,
+                    "KafesEntraBrowser": "safari-session"]
+        XCTAssertTrue(EntraSignIn.usesSystemBrowser(info))
+        XCTAssertTrue(EntraSignIn.usesSystemSession(info))
+        XCTAssertEqual(EntraSignIn.systemRedirect(info), redirect)
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info))
+        XCTAssertNoThrow(try EntraSignIn.validateMode(info))
+        XCTAssertThrowsError(try EntraSignIn.validateMode(["KafesEntraBrowser": "safari-session"]))
+        XCTAssertThrowsError(try EntraSignIn.validateMode([
+            "KafesEntraBrowser": "safari-session", "KafesEntraRedirectURI": "https://example.com/callback",
+        ]))
+    }
+
+    func testConfiguredSafariClientOverridesThePreviousRegistrationAndKeepsTheSystemRedirect() throws {
+        let plist = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Info.plist")
+        let data = try Data(contentsOf: plist)
+        let info = try XCTUnwrap(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        let client = "a85cf173-4192-42f8-81fa-777a763e6e2c"
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        XCTAssertEqual(info["CFBundleIdentifier"] as? String, "dev.kafes.Kafes")
+        XCTAssertEqual(info["KafesEntraClientID"] as? String, client)
+        XCTAssertTrue(EntraSignIn.usesSystemSession(info))
+        XCTAssertEqual(EntraSignIn.systemRedirect(info), redirect)
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info))
+        XCTAssertTrue(EntraSignIn.usesBroker("msauth.dev.kafes.Kafes://auth", info: [
+            "CFBundleIdentifier": "dev.kafes.Kafes", "KafesEntraRedirectURI": "msauth.dev.kafes.Kafes://auth",
+        ]))
+        let saved = try enrollment(client: try XCTUnwrap(UUID(uuidString: "63896e48-3d27-4ce2-9968-610b4af62c5d")))
+        let setup = try EntraEnrollment.setup(host: "desk-42", supplied: nil, saved: saved, clientID: info["KafesEntraClientID"] as? String)
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: setup)
+        let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel,
+                                       redirect: redirect, broker: false)
+        let url = try XCTUnwrap(request.url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "client_id" }.compactMap(\.value), [client])
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [redirect])
+        XCTAssertEqual(query.filter { $0.name == "webauthn" }.compactMap(\.value), ["1"])
+        XCTAssertFalse(query.contains { $0.name == "prompt" })
+    }
+
+    func testEmbeddedBrowserDoesNotRequireTheCompanyPortalSSOExtension() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false },
+                                 info: ["KafesEntraBrowser": "embedded"], ssoAvailable: {
+            XCTFail("An embedded browser does not need the Company Portal extension")
+            return false
+        })
+        defer { signIn.cancel() }
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: "invalid")
+        let completed = expectation(description: "The embedded flow reaches core validation without SSO")
+        signIn.start(host: "desk-42", username: "user@example.com", tunnel: tunnel, remember: false,
+                     savedProfile: nil) { result in
+            switch result {
+            case .success: XCTFail("Unexpected sign-in")
+            case .failure(let error):
+                XCTAssertTrue(error.localizedDescription.contains("Invalid Microsoft Entra PC identity"))
+            }
+            completed.fulfill()
+        }
+        wait(for: [completed], timeout: 5)
+        XCTAssertNil(window.attachedSheet)
+    }
+
+    private final class FakeAuthenticationSession: EntraAuthenticationSession {
+        let completion: (URL?, Error?) -> Void
+        var starts = true
+        var cancelled = false
+        init(_ completion: @escaping (URL?, Error?) -> Void) { self.completion = completion }
+        func start() -> Bool { starts }
+        func cancel() { cancelled = true }
+    }
+
+    func testSafariSystemSessionReceivesTheCallbackWithoutNativePageOrMSAL() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        let client = try XCTUnwrap(UUID(uuidString: "a85cf173-4192-42f8-81fa-777a763e6e2c"))
+        let opened = expectation(description: "The macOS authentication session starts")
+        var session: FakeAuthenticationSession?
+        var url: URL?
+        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false }, info: [
+            "KafesEntraBrowser": "safari-session", "KafesEntraRedirectURI": redirect,
+        ], sessionFactory: { value, scheme, completion in
+            url = value
+            XCTAssertEqual(scheme, "msauth.com.microsoft.rdc.macos")
+            let fake = FakeAuthenticationSession(completion)
+            session = fake
+            return fake
+        }, onBrowserReady: { opened.fulfill() })
+        defer { signIn.cancel() }
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment(client: client))
+        let completed = expectation(description: "The matching callback reaches the core")
+        signIn.start(host: "desk-42", username: "user@example.com", tunnel: tunnel, remember: false,
+                     savedProfile: nil) { result in
+            switch result {
+            case .success: XCTFail("Unexpected sign-in")
+            case .failure(let error):
+                XCTAssertTrue(error.localizedDescription.contains("Microsoft did not authorize"))
+                XCTAssertFalse(error.localizedDescription.contains("secret"))
+                completed.fulfill()
+            }
+        }
+        wait(for: [opened], timeout: 5)
+        let authorization = try XCTUnwrap(url)
+        let query = try XCTUnwrap(URLComponents(url: authorization, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [redirect])
+        XCTAssertEqual(query.filter { $0.name == "client_id" }.compactMap(\.value), [client.uuidString.lowercased()])
+        XCTAssertEqual(query.filter { $0.name == "webauthn" }.compactMap(\.value), ["1"])
+        XCTAssertFalse(query.contains { $0.name == "prompt" })
+        let state = try XCTUnwrap(query.first { $0.name == "state" }?.value)
+        let callback = try XCTUnwrap(URL(string: redirect + "/?state=\(state)&error=access_denied&error_description=secret"))
+        try XCTUnwrap(session).completion(callback, nil)
+        wait(for: [completed], timeout: 5)
+        XCTAssertFalse(try XCTUnwrap(session).cancelled)
+    }
+
+    func testSafariNativeSignInUsesNativeRedirectAndAcceptsMatchingCallback() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let opened = expectation(description: "Safari opens the native authorization URL")
+        var url: URL?
+        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false },
+                                 info: ["KafesEntraBrowser": "safari-native"], openURL: { value, reply in
+            url = value
+            reply(true)
+        }, onBrowserReady: { opened.fulfill() })
+        defer { signIn.cancel() }
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
+        let completed = expectation(description: "The pasted OAuth error reaches the core without private details")
+        signIn.start(host: "desk-42", username: "user@example.com", tunnel: tunnel, remember: false,
+                     savedProfile: nil) { result in
+            switch result {
+            case .success: XCTFail("Unexpected sign-in")
+            case .failure(let error):
+                XCTAssertTrue(error.localizedDescription.contains("Microsoft did not authorize"))
+                XCTAssertFalse(error.localizedDescription.contains("secret"))
+                completed.fulfill()
+            }
+        }
+        wait(for: [opened], timeout: 5)
+        let authorization = try XCTUnwrap(url)
+        let query = try XCTUnwrap(URLComponents(url: authorization, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [EntraBrowser.nativeRedirect])
+        XCTAssertEqual(query.filter { $0.name == "webauthn" }.compactMap(\.value), ["1"])
+        XCTAssertFalse(query.contains { $0.name == "prompt" })
+        let state = try XCTUnwrap(query.first { $0.name == "state" }?.value)
+        XCTAssertThrowsError(try signIn.pasteSafariURL(nil))
+        XCTAssertThrowsError(try signIn.pasteSafariURL(EntraBrowser.nativeRedirect + "?code=secret&state=wrong"))
+        XCTAssertNoThrow(try signIn.pasteSafariURL(
+            EntraBrowser.nativeRedirect + "?state=\(state)&error=access_denied&error_description=secret"))
+        wait(for: [completed], timeout: 5)
+        XCTAssertThrowsError(try signIn.pasteSafariURL(EntraBrowser.nativeRedirect + "?code=secret&state=\(state)"))
+    }
+
+    func testSafariPasteButtonOnlyReadsTheClipboardOnUserAction() throws {
+        var value: String?
+        var reads = 0
+        var received: String?
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = ConnectWindowController(defaults: defaults, safariClipboard: {
+            reads += 1
+            return value
+        })
+        defer { controller.close() }
+        controller.show(status: "Waiting for Safari", busy: true)
+        controller.showSafariPaste { text in
+            guard let text else { throw SessionError(message: "Copy the callback URL") }
+            received = text
+        }
+        let content = try XCTUnwrap(controller.window?.contentView)
+        func button() -> NSButton? {
+            visibleControls(in: content).compactMap { $0 as? NSButton }.first { $0.title == "Paste Safari URL" }
+        }
+        let paste = try XCTUnwrap(button())
+        XCTAssertEqual(reads, 0)
+        paste.performClick(nil)
+        XCTAssertEqual(reads, 1)
+        XCTAssertNotNil(button())
+        value = "callback"
+        paste.performClick(nil)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(received, "callback")
+        XCTAssertNil(button())
+    }
+
+    func testSafariSignInReportsOpenOnlyAfterThePCIsReady() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let info = ["KafesEntraBrowser": "safari"]
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
+        for (setup, launch, expectsOpen) in [(tunnel.entraSetup, true, true), (tunnel.entraSetup, false, false),
+                                             ("invalid", true, false)] {
+            let done = expectation(description: "The Safari status is accurate")
+            var opened = false
+            var launched = false
+            let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false }, info: info, openURL: { url, reply in
+                XCTAssertEqual(url.host, "login.microsoftonline.com")
+                launched = true
+                reply(launch)
+            }, onBrowserReady: {
+                opened = true
+                done.fulfill()
+            })
+            var attempt = tunnel
+            attempt.entraSetup = setup
+            signIn.start(host: "desk-42", username: "user@example.com", tunnel: attempt, remember: false,
+                         savedProfile: nil) { result in
+                if case .success = result { XCTFail("Unexpected sign-in") }
+                if !expectsOpen { done.fulfill() }
+            }
+            XCTAssertFalse(opened)
+            wait(for: [done], timeout: 5)
+            XCTAssertEqual(opened, expectsOpen)
+            XCTAssertEqual(launched, setup == tunnel.entraSetup)
+            signIn.cancel()
+        }
+    }
+
+    func testSafariRequestUsesTheLoopbackRedirectAndWebAuthn() throws {
+        let opened = expectation(description: "The Rust authorization URL opens Safari")
+        var safariURL: URL?
+        let browser = try EntraSystemBrowser { url, completion in
+            safariURL = url
+            completion(true)
+            opened.fulfill()
+        }
+        defer { browser.cancel() }
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
+        let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel,
+                                       redirect: browser.redirect.absoluteString, broker: false)
+        let url = try XCTUnwrap(request.url)
+        browser.open(url) { _ in }
+        wait(for: [opened], timeout: 5)
+        XCTAssertEqual(safariURL, url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertFalse(request.broker)
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [browser.redirect.absoluteString])
+        XCTAssertEqual(query.filter { $0.name == "webauthn" }.compactMap(\.value), ["1"])
+        XCTAssertFalse(query.contains { $0.name == "prompt" })
+        let wrong = try XCTUnwrap(URL(string: browser.redirect.absoluteString + "?state=wrong&code=unused"))
+        XCTAssertThrowsError(try request.complete(wrong))
+    }
+
+    func testBrowserWebAuthnKeepsTheConfiguredRegistrationAndRedirect() throws {
+        let client = UUID()
+        let tunnel = Tailcat.Tunnel(
+            helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment(client: client))
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        for callback in [EntraBrowser.nativeRedirect, redirect, "msauth.dev.kafes.Kafes://auth"] {
+            let request = try EntraRequest(
+                host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: callback, broker: false)
+            let url = try XCTUnwrap(request.url)
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertFalse(request.broker)
+            XCTAssertEqual(query.filter { $0.name == "client_id" }.map(\.value), [client.uuidString.lowercased()])
+            XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [callback])
+            XCTAssertEqual(query.filter { $0.name == "webauthn" }.map(\.value), ["1"])
+            XCTAssertFalse(query.contains { $0.name == "prompt" })
+            XCTAssertEqual(request.redirect, callback)
+        }
+        XCTAssertThrowsError(try EntraRequest(
+            host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: redirect + ".example.org"
+        ))
+    }
+
+    func testUnconfiguredBrokerDoesNotFallBackToTheEmbeddedPasskeyWindow() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false }, broker: true)
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: "unused")
+        var outcome: Result<EntraRequest, Error>?
+        signIn.start(host: "desk-42", username: "user@example.com", tunnel: tunnel, remember: false,
+                     savedProfile: nil) { outcome = $0 }
+        let result = try XCTUnwrap(outcome)
+        XCTAssertThrowsError(try result.get()) { error in
+            XCTAssertTrue(error.localizedDescription.contains("KafesEntraClientID")
+                          || error.localizedDescription.contains("Rebuild Kafes with Company Portal"),
+                          error.localizedDescription)
+        }
+        XCTAssertNil(window.attachedSheet)
+    }
+
+    private func entraHelper() throws -> URL {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let helper = root.appendingPathComponent("build/Kafes.app/Contents/Helpers/KafesTailcat")
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            throw XCTSkip("Build with KAFES_TAILCAT=1 to exercise TailcatKit.")
+        }
+        return helper
+    }
+
+    func testCancelledEntraSignInRestoresTheOriginalDomainAccountOnRestart() throws {
+        let helper = try entraHelper()
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("office-pc", forKey: "host")
+        defaults.set("alice", forKey: "username")
+        defaults.set("WORK", forKey: "domain")
+        defaults.set(true, forKey: "audio") // Already migrated to domain-specific accounts.
+        defaults.set(true, forKey: "tailcat.desk-42")
+        var reads: [String] = []
+        let keychain = Keychain.Operations(read: { reads.append($0); return "existing" })
+        var secrets = ["Server desk-42": "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"]
+        let tailcat = Tailcat(helper: helper, read: { secrets[$0] }, save: { secrets[$0] = $1 })
+        let controller = ConnectWindowController(defaults: defaults, keychain: keychain, tailcat: tailcat)
+        controller.fill(host: "desk-42", username: "alice@example.com", password: "")
+        let content = try XCTUnwrap(controller.window?.contentView)
+        let toggle = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Sign in with Microsoft Entra"
+        })
+        toggle.performClick(nil)
+        var pending: ConnectionSettings?
+        controller.onConnect = { pending = $0 }
+        controller.connectClicked()
+        XCTAssertNotNil(pending?.entraSetup)
+        XCTAssertEqual(pending?.domain, "")
+        controller.close() // Cancel before Windows reports a successful connection.
+
+        let restored = ConnectWindowController(
+            defaults: try XCTUnwrap(UserDefaults(suiteName: suite)), keychain: keychain, tailcat: tailcat)
+        defer { restored.close() }
+        XCTAssertEqual(reads, [#"WORK\alice@office-pc"#, #"WORK\alice@office-pc"#])
+    }
+
+    func testEntraSignInRequiresTailcatAndLeavesPasswordAccountsAlone() throws {
+        let helper = try entraHelper()
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("desk-42", forKey: "host")
+        defaults.set("user@example.com", forKey: "username")
+        defaults.set("WORK", forKey: "domain")
+        defaults.set(true, forKey: "audio") // The saved password is already scoped to the domain.
+        defaults.set(true, forKey: "tailcat.desk-42")
+        defaults.set(true, forKey: "savePassword")
+        var secrets: [String: String] = [:]
+        let client = UUID().uuidString
+        let tailcat = Tailcat(helper: helper, read: { secrets[$0] }, save: { secrets[$0] = $1 }, clientID: client)
+        var reads = 0
+        var savedAccounts: [String] = []
+        let keychain = Keychain.Operations(
+            remove: { _ in XCTFail("Unexpected deletion"); return errSecSuccess },
+            read: { _ in reads += 1; return "existing" },
+            save: { _, account in savedAccounts.append(account); return true }
+        )
+        let controller = ConnectWindowController(
+            defaults: defaults, keychain: keychain, tailcat: tailcat, prompts: .init(status: { _ in .authorized })
+        )
+        defer { controller.close() }
+        let content = try XCTUnwrap(controller.window?.contentView)
+        func field(_ label: String) -> NSTextField? {
+            visibleControls(in: content).compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == label }
+        }
+        let password = try XCTUnwrap(field("Password"))
+        XCTAssertEqual(password.stringValue, "existing")
+        XCTAssertEqual(field("Domain")?.stringValue, "WORK")
+        let toggle = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Sign in with Microsoft Entra"
+        })
+        toggle.performClick(nil)
+        XCTAssertNil(field("Password"))
+        XCTAssertEqual(password.stringValue, "")
+        XCTAssertNil(field("Domain"))
+        var attempts: [ConnectionSettings] = []
+        controller.onConnect = { attempts.append($0) }
+        controller.connectClicked()
+        XCTAssertTrue(attempts.isEmpty)
+        let address = try XCTUnwrap(field("Tailcat"))
+        let sample = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
+        let identity = try enrollment()
+        let pairing = sample + "#" + identity
+        XCTAssertThrowsError(try tailcat.tunnel(host: "desk-42", address: pairing))
+        for value in [sample + "#", sample + "#invalid", pairing + "#", "tcgarbage#" + identity] {
+            address.stringValue = value
+            controller.connectClicked()
+            XCTAssertTrue(attempts.isEmpty)
+            XCTAssertTrue(secrets.isEmpty)
+        }
+        let options = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Options"
+        })
+        options.performClick(nil)
+        XCTAssertNil(field("Entra setup"))
+        XCTAssertEqual(address.placeholderString, "tc… address")
+        address.stringValue = sample
+        controller.connectClicked()
+        let plain = try XCTUnwrap(attempts.popLast())
+        XCTAssertEqual(plain.password, "")
+        XCTAssertEqual(plain.domain, "")
+        XCTAssertEqual(defaults.string(forKey: "domain"), "WORK")
+        let first = try XCTUnwrap(plain.entraSetup)
+        let data = try XCTUnwrap(Data(base64Encoded: first))
+        var fields = try JSONDecoder().decode([String: String].self, from: data)
+        XCTAssertEqual(fields["pc"], "desk-42")
+        XCTAssertEqual(fields["client"], client)
+        XCTAssertEqual(Set(fields.keys), ["pc", "client", "serverKey"])
+        let key = try XCTUnwrap(fields["serverKey"])
+        XCTAssertTrue(key.hasPrefix("nodekey:"))
+        XCTAssertFalse(fields.description.contains(sample))
+        XCTAssertNil(secrets["Server desk-42"])
+        XCTAssertNil(defaults.string(forKey: "entraSetup.desk-42"))
+        // Only the native core may fill in the device identity for a plain address.
+        fields["tenant"] = UUID().uuidString
+        fields["device"] = UUID().uuidString
+        let discovered = try JSONEncoder().encode(fields).base64EncodedString()
+        var savedTailcat = tailcat
+        savedTailcat.read = { $0 == "Server desk-42" ? sample : secrets[$0] }
+        let next = try savedTailcat.tunnel(host: "desk-42", address: "", useEntra: true, savedSetup: discovered)
+        let nextData = try XCTUnwrap(Data(base64Encoded: XCTUnwrap(next.entraSetup)))
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: nextData), fields)
+        XCTAssertNil(next.previousDevice)
+        XCTAssertThrowsError(try tailcat.tunnel(host: "desk-42", address: sample + "#" + discovered, useEntra: true))
+        XCTAssertThrowsError(try tailcat.tunnel(host: "desk-42", address: sample, useEntra: true, savedSetup: first))
+
+        // An explicit address can replace a rebuilt PC, including one that kept its Tailcat key.
+        let replacementID = UUID()
+        var rebuilt = fields
+        rebuilt["device"] = replacementID.uuidString
+        let candidateSetup = try JSONEncoder().encode(rebuilt).base64EncodedString()
+        for savedKey in [key, "nodekey:" + String(repeating: "1", count: 64)] {
+            fields["serverKey"] = savedKey
+            let saved = try JSONEncoder().encode(fields).base64EncodedString()
+            let pasted = try tailcat.tunnel(host: "desk-42", address: sample, useEntra: true, savedSetup: saved)
+            XCTAssertEqual(pasted.entraSetup, first)
+            let previous = try XCTUnwrap(pasted.previousDevice)
+            XCTAssertThrowsError(try previous.verifyDiscovery(candidateSetup) { _ in false })
+            var confirmed: UUID?
+            try previous.verifyDiscovery(candidateSetup) { pc in
+                confirmed = pc.device
+                XCTAssertEqual(pc.serverKey, key)
+                return true
+            }
+            XCTAssertEqual(confirmed, replacementID)
+            if savedKey == key {
+                try previous.verifyDiscovery(discovered) { _ in XCTFail("Unchanged PC"); return false }
+            } else {
+                XCTAssertThrowsError(try previous.verifyDiscovery(discovered) { _ in false })
+                XCTAssertThrowsError(try savedTailcat.tunnel(host: "desk-42", address: "", useEntra: true, savedSetup: saved))
+            }
+        }
+        XCTAssertNil(secrets["Server desk-42"])
+        XCTAssertNil(defaults.string(forKey: "entraSetup.desk-42"))
+        XCTAssertThrowsError(try tailcat.tunnel(host: "192.0.2.1", address: sample, useEntra: true))
+        address.stringValue = pairing
+        controller.connectClicked()
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertNil(secrets["Server desk-42"])
+        XCTAssertEqual(address.stringValue, "")
+        var settings = try XCTUnwrap(attempts.last)
+        XCTAssertEqual(settings.password, "")
+        XCTAssertEqual(settings.domain, "")
+        XCTAssertNotNil(settings.tunnel)
+        let setup = try XCTUnwrap(settings.entraSetup)
+        let input = try XCTUnwrap(settings.tunnel?.input)
+        XCTAssertTrue(input.hasPrefix(sample + "\n"))
+        XCTAssertFalse(input.contains(identity))
+        var tunnel = try XCTUnwrap(settings.tunnel)
+        XCTAssertTrue(settings.rememberEntra)
+        let request = try EntraRequest(
+            host: settings.host, username: settings.username, tunnel: tunnel, remember: settings.rememberEntra
+        )
+        XCTAssertEqual(request.setup, setup)
+        let url = try XCTUnwrap(request.url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [EntraBrowser.nativeRedirect])
+        XCTAssertTrue(url.absoluteString.contains("offline_access"))
+        XCTAssertNil(request.profileID)
+        XCTAssertFalse(request.remember())
+        XCTAssertFalse(url.absoluteString.contains(sample))
+        XCTAssertTrue(url.absoluteString.lowercased().contains(client.lowercased()))
+        XCTAssertNil(defaults.string(forKey: "entraSetup.desk-42"))
+        XCTAssertFalse(defaults.bool(forKey: "entraLogin." + settings.accountKey))
+        tunnel.entraSetup = "invalid"
+        XCTAssertThrowsError(try EntraRequest(host: settings.host, username: settings.username, tunnel: tunnel))
+        XCTAssertThrowsError(try RemoteSession(
+            settings: settings,
+            geometry: DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2),
+            workArea: .init(x: 0, y: 0, width: 1600, height: 1000)
+        ) { _ in XCTFail("Must not start RDP before sign-in completes") })
+        XCTAssertThrowsError(try controller.verifyProfile(nil, for: settings))
+        settings.entraProfiles = try controller.verifyProfile("account-one", for: settings).finish()
+        try controller.rememberEnrollment(for: settings)
+        XCTAssertEqual(defaults.string(forKey: "domain"), "")
+        // Returning to the paired account must ignore the previous Windows domain.
+        let username = try XCTUnwrap(field("User name"))
+        for name in ["other@example.com", settings.username] {
+            username.stringValue = name
+            controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: username))
+            XCTAssertEqual(toggle.state, name == settings.username ? .on : .off)
+        }
+        XCTAssertNil(field("Password"))
+        XCTAssertEqual(secrets["Server desk-42"], pairing)
+        XCTAssertNoThrow(try controller.verifyProfile("account-one", for: settings))
+        XCTAssertThrowsError(try controller.verifyProfile("reassigned", for: settings))
+        XCTAssertFalse(try XCTUnwrap(defaults.persistentDomain(forName: suite)).description.contains(sample))
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), setup)
+        let restored = ConnectWindowController(defaults: defaults, keychain: keychain, tailcat: tailcat)
+        defer { restored.close() }
+        restored.onConnect = { attempts.append($0) }
+        restored.connectClicked()
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertEqual(attempts.last?.entraSetup, setup)
+        XCTAssertEqual(attempts.last?.rememberEntra, true)
+        XCTAssertEqual(restored.savedProfile(for: settings), "account-one")
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(savedAccounts.isEmpty)
+        let passwordTarget = ProgramLaunchers.Target(
+            host: "desk-42", username: "local", domain: "WORK", program: "one.exe"
+        )
+        restored.prepareLaunchers([passwordTarget])
+        restored.connectClicked()
+        XCTAssertEqual(attempts.last?.password, "existing")
+        XCTAssertEqual(attempts.last?.domain, "WORK")
+        XCTAssertNil(attempts.last?.entraSetup)
+        XCTAssertNotNil(attempts.last?.tunnel)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(savedAccounts, [Keychain.account(host: "desk-42", username: "local", domain: "WORK")])
+        _ = restored.takeLaunchers(for: try XCTUnwrap(attempts.last))
+        restored.prepareLaunchers([ProgramLaunchers.Target(
+            host: settings.host, username: settings.username, domain: "", program: "two.exe"
+        )])
+        restored.connectClicked()
+        XCTAssertEqual(attempts.last?.entraSetup, setup)
+        XCTAssertEqual(attempts.last?.password, "")
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(savedAccounts.count, 1)
+        XCTAssertTrue(defaults.bool(forKey: "savePassword"))
+        // A PC paired before single-field enrollment has a plain address in Keychain.
+        secrets["Server desk-42"] = sample
+        let sharing = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Sharing"
+        })
+        sharing.performClick(nil)
+        let microphone = try sharingSwitch("Share microphone", in: content)
+        microphone.state = .on
+        controller.connectClicked()
+        XCTAssertEqual(attempts.count, 5)
+        XCTAssertEqual(attempts.last?.entraSetup, setup)
+        let enrolled = try EntraEnrollment.verified(setup, host: settings.host)
+        let replacement = sample + "#" + (try enrollment(tenant: enrolled.tenant))
+        address.stringValue = replacement
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
+        XCTAssertEqual(microphone.state, .off)
+        var confirmations = 0
+        controller.confirmReplacement = { _ in
+            confirmations += 1
+            return false
+        }
+        controller.connectClicked()
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(attempts.count, 5)
+        XCTAssertEqual(secrets["Server desk-42"], sample)
+        controller.confirmReplacement = { _ in true }
+        try sharingSwitch("Share camera", in: content).state = .on
+        try sharingSwitch("Share default Mac printer", in: content).state = .on
+        controller.connectClicked()
+        var candidate = try XCTUnwrap(attempts.last)
+        XCTAssertEqual(candidate.sharing, DeviceSharing(camera: true, printer: true))
+        XCTAssertNotEqual(candidate.entraSetup, setup)
+        XCTAssertEqual(secrets["Server desk-42"], sample)
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), setup)
+        // If the handshake fails, a blank retry must still use the previous enrollment.
+        controller.connectClicked()
+        XCTAssertEqual(attempts.last?.entraSetup, setup)
+        XCTAssertEqual(attempts.last?.sharing, DeviceSharing(microphone: true))
+        candidate.entraProfiles = try controller.verifyProfile("account-one", for: candidate).finish()
+        try controller.rememberEnrollment(for: candidate)
+        XCTAssertEqual(secrets["Server desk-42"], replacement)
+        XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), candidate.entraSetup)
+        controller.confirmReplacement = { _ in XCTFail("Unexpected repeat confirmation"); return false }
+        controller.connectClicked()
+        XCTAssertEqual(attempts.last?.entraSetup, candidate.entraSetup)
+        XCTAssertEqual(attempts.last?.sharing, DeviceSharing(camera: true))
+        options.performClick(nil)
+        if let path = ProcessInfo.processInfo.environment["KAFES_SNAPSHOT"] {
+            controller.show(status: "")
+            content.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".entra.png"))
+        }
+        let remember = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Keep me signed in"
+        })
+        remember.performClick(nil)
+        var removed = false
+        controller.forgetSignIn = { host, user in
+            removed = host == settings.host && user == settings.username
+            return removed ? errSecSuccess : errSecAuthFailed
+        }
+        controller.connectClicked()
+        XCTAssertTrue(removed)
+        let once = try XCTUnwrap(attempts.last)
+        XCTAssertFalse(once.rememberEntra)
+        let interactive = try EntraRequest(
+            host: once.host, username: once.username, tunnel: try XCTUnwrap(once.tunnel), remember: once.rememberEntra
+        )
+        XCTAssertFalse(try XCTUnwrap(interactive.url).absoluteString.contains("offline_access"))
+        let route = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSSegmentedControl }.first)
+        route.selectedSegment = 0
+        route.sendAction(route.action, to: route.target)
+        XCTAssertNil(field("Entra setup"))
+        XCTAssertEqual(field("Password")?.stringValue, "existing")
+        XCTAssertFalse(visibleControls(in: content).contains(toggle))
+        controller.connectClicked()
+        XCTAssertNil(attempts.last?.tunnel)
+        XCTAssertEqual(attempts.last?.password, "existing")
+    }
+
+    func testSavedTailcatNeverFallsBackToDirect() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("pc", forKey: "host")
+        defaults.set("me", forKey: "username")
+        defaults.set(false, forKey: "savePassword")
+        defaults.set(true, forKey: "tailcat.pc")
+        for helper: URL? in [nil, URL(fileURLWithPath: "/missing-helper")] {
+            let tailcat = Tailcat(helper: helper, read: { _ in throw SessionError(message: "Locked") },
+                                  save: { _, _ in XCTFail("Never replace a locked identity") })
+            XCTAssertThrowsError(try tailcat.publicKey())
+            let controller = ConnectWindowController(defaults: defaults, tailcat: tailcat)
+            defer { controller.close() }
+            controller.onConnect = { _ in XCTFail("Unexpected direct connection") }
+            controller.connectClicked()
+            XCTAssertTrue(defaults.bool(forKey: "tailcat.pc"))
+        }
+    }
+
     /// Every control stays inside the window, even with a long error message.
     func testControlsFitInsideTheWindow() throws {
         let suite = "KafesTest-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("windows.example", forKey: "host")
+        defaults.set(true, forKey: "tailcat.windows.example")
         let controller = ConnectWindowController(defaults: defaults)
         let window = try XCTUnwrap(controller.window)
         let content = try XCTUnwrap(window.contentView)

@@ -840,6 +840,49 @@ final class DockAppBundleTests: XCTestCase {
         let other = try prepare("PC", "App!Two", "Paint")
         XCTAssertNotEqual(other.bundleID, first.bundleID)
     }
+
+    func testLauncherResolvesItsKafesOriginWithoutOpeningAnotherAppWithTheSameID() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func app(_ name: String, id: String, executable: String) throws -> URL {
+            let url = root.appendingPathComponent(name + ".app", isDirectory: true)
+            let contents = url.appendingPathComponent("Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            let info = ["CFBundleIdentifier": id, "CFBundleExecutable": executable,
+                        "CFBundleName": name, "CFBundlePackageType": "APPL"]
+            let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            try data.write(to: contents.appendingPathComponent("Info.plist"))
+            return url
+        }
+        let shared = "com.microsoft.rdc.macos"
+        let own = try app("OwnKafes", id: DockAppBundle.mainBundleID, executable: "Kafes")
+        let origin = try app("Origin", id: shared, executable: "Kafes")
+        let foreign = try app("Windows App", id: shared, executable: "Windows App")
+        let launcher = try DockAppBundle.prepare(host: "pc", appID: "notepad", name: "Notepad",
+                                                 launcher: true, root: root, executable: nil, origin: origin)
+        let plist = try XCTUnwrap(NSDictionary(contentsOf: launcher.url.appendingPathComponent("Contents/Info.plist")))
+        XCTAssertEqual(plist[DockAppBundle.originPathKey] as? String, origin.path)
+        XCTAssertEqual(plist[DockAppBundle.originBundleKey] as? String, shared)
+        let info = [DockAppBundle.originPathKey: origin.path, DockAppBundle.originBundleKey: shared]
+        let chosen = try XCTUnwrap(DockAppBundle.mainApplication(info: info, running: [(shared, foreign)]) { _ in foreign })
+        XCTAssertEqual(chosen.url, origin)
+        XCTAssertFalse(chosen.running)
+        let active = try XCTUnwrap(DockAppBundle.mainApplication(info: info, running: [(shared, origin)]) { _ in foreign })
+        XCTAssertTrue(active.running)
+        XCTAssertNil(DockAppBundle.mainApplication(info: [DockAppBundle.originBundleKey: shared],
+                                                   running: [(shared, foreign)]) { _ in foreign })
+        let moved = try XCTUnwrap(DockAppBundle.mainApplication(info: [
+            DockAppBundle.originPathKey: root.appendingPathComponent("missing.app").path,
+            DockAppBundle.originBundleKey: shared,
+        ], running: [(shared, foreign), (shared, origin)]) { _ in foreign })
+        XCTAssertEqual(moved.url, origin)
+        XCTAssertTrue(moved.running)
+        let fallback = try XCTUnwrap(DockAppBundle.mainApplication(info: [:], running: [(shared, foreign)]) {
+            $0 == DockAppBundle.mainBundleID ? own : foreign
+        })
+        XCTAssertEqual(fallback.url, own)
+        XCTAssertFalse(fallback.running)
+    }
 }
 
 final class DeliveryTests: XCTestCase {
