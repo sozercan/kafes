@@ -148,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         var verified = settings
         verified.tunnel?.entraSetup = authorization.setup
         verified.tunnel?.previousDevice = nil
-        let check = try connectWindow.verifyProfile(authorization.profileID, for: verified)
+        let check = try connectWindow.verifyProfile(authorization.profileID, for: verified, broker: authorization.broker)
         guard let setup = check.verificationSetup, var tunnel = verified.tunnel else {
             verified.entraProfiles = try check.finish()
             self.settings = verified

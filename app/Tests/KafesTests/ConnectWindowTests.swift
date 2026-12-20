@@ -803,21 +803,20 @@ final class ConnectWindowTests: XCTestCase {
             return consent
         }
         XCTAssertNil(controller.savedProfile(for: settings))
-        let brokerCallback = "msauth.com.microsoft.rdc.macos://auth"
-        XCTAssertThrowsError(try controller.verifyProfile("second-subject", for: settings, redirect: brokerCallback)) {
+        XCTAssertThrowsError(try controller.verifyProfile("second-subject", for: settings, broker: true)) {
             XCTAssertTrue($0.localizedDescription.contains("original client ID and callback"))
         }
         XCTAssertEqual(confirmations, 0)
         XCTAssertNil(defaults.data(forKey: "entraProfiles." + settings.accountKey))
         XCTAssertEqual(controller.pendingLauncher, launcher)
-        XCTAssertThrowsError(try controller.verifyProfile("second-subject", for: settings))
+        XCTAssertThrowsError(try controller.verifyProfile("second-subject", for: settings, broker: false))
         XCTAssertEqual(confirmations, 1)
         XCTAssertEqual(controller.pendingLauncher, launcher)
         XCTAssertEqual(defaults.string(forKey: key), "first-subject")
         XCTAssertEqual(defaults.string(forKey: "entraSetup.desk-42"), oldSetup)
 
         consent = true
-        let check = try controller.verifyProfile("second-subject", for: settings)
+        let check = try controller.verifyProfile("second-subject", for: settings, broker: false)
         let proof = try EntraEnrollment.verified(XCTUnwrap(check.verificationSetup), host: settings.host)
         XCTAssertEqual(proof.registration, first)
         XCTAssertThrowsError(try check.finish())
@@ -863,7 +862,7 @@ final class ConnectWindowTests: XCTestCase {
             confirmed = true
             return true
         }
-        let linked = try restored.verifyProfile("other-second", for: settings, redirect: brokerCallback)
+        let linked = try restored.verifyProfile("other-second", for: settings, broker: true)
         XCTAssertTrue(confirmed)
         XCTAssertNil(linked.verificationSetup)
         XCTAssertNoThrow(try linked.finish())

@@ -439,7 +439,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     // Verify before starting RDP. Commit the candidate only after Windows connects.
     func verifyProfile(
-        _ id: String?, for settings: ConnectionSettings, redirect: String = EntraRequest.configuredRedirect
+        _ id: String?, for settings: ConnectionSettings, broker: Bool = EntraSignIn.usesBroker(EntraRequest.configuredRedirect)
     ) throws -> EntraProfiles.Check {
         guard let id, !id.isEmpty, let setup = settings.entraSetup else {
             throw SessionError(message: "Missing Microsoft Entra account identity.")
@@ -470,7 +470,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             guard old.tenant == identity.tenant, old.registration != client else { throw EntraProfiles.mismatch }
             // A legacy profile doesn't record its callback. A broker build cannot
             // authenticate the old client or safely guess its browser callback.
-            if EntraSignIn.usesBroker(redirect) {
+            if broker {
                 throw SessionError(message: "Connect once with the current Kafes version using the original client ID and callback, then retry with Company Portal.")
             }
             // Use the verified current PC. Only the registration comes from the prior enrollment.
