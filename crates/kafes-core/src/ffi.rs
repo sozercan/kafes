@@ -527,10 +527,12 @@ pub unsafe extern "C" fn kafes_entra_begin(
                 helper: text(tailcat_helper).into(),
                 input: text(tailcat_input),
             },
-            remember,
-            (!saved_profile.is_null())
-                .then(|| text(saved_profile))
-                .as_deref(),
+            crate::entra::CacheOptions {
+                remember,
+                saved_profile: (!saved_profile.is_null())
+                    .then(|| text(saved_profile))
+                    .as_deref(),
+            },
         )
     } {
         Ok(request) => Box::into_raw(Box::new(KafesEntra(request))),

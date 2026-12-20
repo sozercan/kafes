@@ -168,6 +168,12 @@ pub(crate) struct SignIn {
     pub ready: Option<Authorization>,
 }
 
+#[derive(Default)]
+pub(crate) struct CacheOptions<'a> {
+    pub remember: bool,
+    pub saved_profile: Option<&'a str>,
+}
+
 fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -198,8 +204,7 @@ impl SignIn {
         redirect: String,
         broker: bool,
         tunnel: Tunnel,
-        remember: bool,
-        saved_profile: Option<&str>,
+        cache_options: CacheOptions<'_>,
     ) -> anyhow::Result<Self> {
         ensure!(
             matches!(
@@ -288,6 +293,7 @@ impl SignIn {
             .as_deref()
             .or(enrollment.server_key.as_deref())
             .context("Missing Entra PC identity.")?;
+        let remember = cache_options.remember;
         let cache = remember.then(|| {
             let cache = cache::Cache::new(&host, &username, &peer, client, trust);
             if broker { cache.for_broker() } else { cache }
@@ -304,7 +310,7 @@ impl SignIn {
                 request.with_peer_account(peer.clone(), &username)
             })
         };
-        let renewed = if let (Some(cache), Some(profile)) = (&cache, saved_profile)
+        let renewed = if let (Some(cache), Some(profile)) = (&cache, cache_options.saved_profile)
             && let Some(credential) = cache.read(profile)?
         {
             runtime.block_on(new_request()?.try_refresh(&credential, profile))
@@ -613,8 +619,7 @@ mod tests {
                     NATIVE_REDIRECT.into(),
                     false,
                     test_tunnel(),
-                    false,
-                    None
+                    CacheOptions::default()
                 )
                 .is_err()
             );
@@ -626,8 +631,7 @@ mod tests {
             NATIVE_REDIRECT.into(),
             false,
             test_tunnel(),
-            false,
-            None,
+            CacheOptions::default(),
         )
         .unwrap();
         let url = Url::parse(flow.url.to_str().unwrap()).unwrap();
@@ -684,8 +688,7 @@ mod tests {
                 redirect.into(),
                 broker,
                 test_tunnel(),
-                false,
-                None,
+                CacheOptions::default(),
             )
         };
         let redirect = "http://localhost:54321/";
@@ -752,8 +755,7 @@ mod tests {
                 redirect.into(),
                 broker,
                 test_tunnel(),
-                false,
-                None,
+                CacheOptions::default(),
             )
         };
         assert!(
