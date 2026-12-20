@@ -83,6 +83,9 @@ jobs:
           scripts/build.sh
           scripts/check-bundle.sh safari
 
+      - name: Launch the packaged app and verify the Notepad Dock window
+        run: swift scripts/test-packaged-app.swift
+
       - name: Reconnect through Tailcat 0.6.0
         run: scripts/test-tailcat.sh
 

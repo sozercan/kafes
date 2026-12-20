@@ -257,9 +257,9 @@ so the lists below describe what those tests cover, not what works.
 - Popups such as menus are recognized, and a second program starts in the same session.
 - Windows are grouped by the application the server reports, each group goes to its own
   Dock app, and window events and input cross the link between Kafes and a Dock app.
-
-**Checked by hand against the mock host:** Kafes starts a separate "Notepad" Dock app that
-shows the window where the server put it, and the Dock app quits when Kafes does.
+- On a Mac with Kafes closed, `swift scripts/test-packaged-app.swift` starts the
+  packaged app against the release mock host, checks that the separate Notepad
+  Dock app shows a window, and verifies both processes quit together.
 
 **Written but not exercised by a test or by hand yet:**
 
