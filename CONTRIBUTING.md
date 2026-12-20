@@ -206,8 +206,9 @@ Kafes parses RDP in Rust using
 [the Kafes fork of IronRDP](https://github.com/sozercan/IronRDP/tree/kafes/tailcat-stream).
 The fork copies adjacent pixels in runs when scaling RemoteApp windows and
 moves overlapping scroll rectangles in place. It handles microphone setup
-off the session thread, bounds audio backlog and lets Kafes register native
-camera channels. It also accepts a fresh stream for each connection and retry.
+off the session thread, bounds audio backlog, adapts playback latency to late
+audio and lets Kafes register native camera channels. It also accepts a fresh
+stream for each connection and retry.
 In Tailcat mode the core opens a private socket
 pair to the helper, keeping the PC name for TLS and sign-in. For Entra,
 the fork accepts either an administrator-pinned issuer or an exact server

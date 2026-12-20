@@ -4,6 +4,7 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ironrdp::client::rdp::RdpInputSender;
@@ -107,6 +108,8 @@ unsafe impl Send for Stream {}
 
 impl Drop for Stream {
     fn drop(&mut self) {
+        let pictures = self.context.sent.load(Ordering::Relaxed);
+        tracing::info!(pictures, "Camera stream stopped");
         self.failures.abort();
         // SAFETY: Each retained native handle is returned exactly once.
         unsafe { kafes_camera_stop(self.handle.as_ptr()) };
@@ -118,6 +121,7 @@ struct Context {
     slot: Arc<Semaphore>,
     failed: Notify,
     requested: Notify,
+    sent: AtomicU64,
 }
 
 impl Context {
@@ -154,7 +158,11 @@ unsafe extern "C" fn deliver(context: *mut c_void, bytes: *const u8, len: usize)
     let sample = unsafe { std::slice::from_raw_parts(bytes, len) };
     // If the session queue was full, IronRDP retains the request and the
     // encoder sends a keyframe next to avoid a broken reference chain.
-    ctx.sink.send_sample(0, sample.to_vec()) == SampleDelivery::Sent
+    let sent = ctx.sink.send_sample(0, sample.to_vec()) == SampleDelivery::Sent;
+    if sent && ctx.sent.fetch_add(1, Ordering::Relaxed) == 0 {
+        tracing::info!(bytes = len, "Camera sent its first picture");
+    }
+    sent
 }
 
 unsafe extern "C" fn release(context: *mut c_void) {
@@ -211,12 +219,14 @@ impl CameraBackend for Camera {
             slot: self.slot.clone(),
             failed: Notify::new(),
             requested: Notify::new(),
+            sent: AtomicU64::new(0),
         });
         let raw = Arc::into_raw(context.clone()).cast_mut().cast();
         // SAFETY: The context is thread-safe and the native stream takes one
         // strong reference, regardless of whether it accepts this request.
         let handle = unsafe { kafes_camera_start(raw, pending, deliver, release) };
         let handle = NonNull::new(handle).ok_or(ErrorCode::NotInitialized)?;
+        tracing::info!("Camera stream started");
         let failures = tokio::spawn(context.clone().report_failure());
         self.stream = Some(Stream {
             handle,

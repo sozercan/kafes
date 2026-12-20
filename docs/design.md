@@ -60,9 +60,12 @@ Text-only mode restricts offers and requests to Unicode text. File and image sha
 requires opting in for the selected host. Keyboard layout changes use RAIL when
 negotiated. The text input channel supplies the location for Mac composition.
 
-Playback targets a 60 ms buffer. When trimming a burst after an underrun,
-the player keeps 60 ms queued after filling the current device callback.
-Device buffering and network delay add to that target.
+Playback starts from a 60 ms buffer. When audio arrives late enough to starve
+the device, as it can through a relay or under graphics load, the target grows
+by the time the device went without audio, up to 400 ms. It returns toward
+60 ms while the buffer keeps unused headroom. When trimming a burst after an
+underrun, the player keeps the current target queued after filling the current
+device callback. Device buffering and network delay add to that target.
 Microphone setup runs on a worker so a slow device open leaves the session
 responsive. If both workers are still closing earlier devices, a new channel can
 queue its negotiation until a worker is free. Windows chooses the packet size.
