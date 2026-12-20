@@ -62,7 +62,7 @@ final class DockRouterTests: XCTestCase {
         local = WindowManager(control: control, geometry: geometry)
         router = DockRouter(
             local: local,
-            ownBundleID: "com.microsoft.rdc.macos",
+            ownBundleID: "dev.kafes.Kafes",
             requestApplicationID: { [unowned self] in requested.append($0) },
             makeApp: { [unowned self] appID, name in
                 let link = FakeLink(bundleID: "app.\(appID)", name: name)
@@ -131,7 +131,7 @@ final class DockRouterTests: XCTestCase {
     }
 
     func testLateAppIDReplaysFocusAndLatestPaintWithOwnedDialog() throws {
-        front = "com.microsoft.rdc.macos"
+        front = "dev.kafes.Kafes"
         router.handle(window(1))
         router.handle(window(2, owner: 1))
         for _ in 0..<50 { router.handle(pixels(1)) }
@@ -436,7 +436,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertFalse(paint.received.contains(.activate))
 
         // The user is in Kafes: Kafes lets the Dock app come forward.
-        front = "com.microsoft.rdc.macos"
+        front = "dev.kafes.Kafes"
         router.handle(.activeWindow(1))
         XCTAssertEqual(yielded, ["app.paint"])
         XCTAssertEqual(paint.received.last, .activate)
@@ -560,7 +560,7 @@ final class DockRouterTests: XCTestCase {
     }
 
     func testFailureDuringFocusReplayDoesNotYieldToTheFailedDockApp() throws {
-        front = "com.microsoft.rdc.macos"
+        front = "dev.kafes.Kafes"
         router.handle(window(1))
         router.handle(.applicationID(window: 1, id: "paint"))
         let link = try XCTUnwrap(links.first)
@@ -625,7 +625,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(NSApp.setActivationPolicy(.regular))
         defer { NSApp.setActivationPolicy(policy) }
         router.recoveryLimit = 0
-        front = "com.microsoft.rdc.macos"
+        front = "dev.kafes.Kafes"
         router.handle(window(1))
         router.handle(.activeWindow(1))
         var dialog = try XCTUnwrap(windowInfo(window(2, owner: 1)))
@@ -656,7 +656,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(NSApp.setActivationPolicy(.regular))
         defer { NSApp.setActivationPolicy(policy) }
         router.recoveryLimit = 0
-        front = "com.microsoft.rdc.macos"
+        front = "dev.kafes.Kafes"
         for id: UInt32 in [2, 3] {
             var info = try XCTUnwrap(windowInfo(window(id, shown: false)))
             info.showState = RemoteWindowInfo.showMinimized
@@ -839,6 +839,49 @@ final class DockAppBundleTests: XCTestCase {
 
         let other = try prepare("PC", "App!Two", "Paint")
         XCTAssertNotEqual(other.bundleID, first.bundleID)
+    }
+
+    func testLauncherResolvesItsKafesOriginWithoutOpeningAnotherAppWithTheSameID() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func app(_ name: String, id: String, executable: String) throws -> URL {
+            let url = root.appendingPathComponent(name + ".app", isDirectory: true)
+            let contents = url.appendingPathComponent("Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            let info = ["CFBundleIdentifier": id, "CFBundleExecutable": executable,
+                        "CFBundleName": name, "CFBundlePackageType": "APPL"]
+            let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            try data.write(to: contents.appendingPathComponent("Info.plist"))
+            return url
+        }
+        let shared = "com.microsoft.rdc.macos"
+        let own = try app("OwnKafes", id: DockAppBundle.mainBundleID, executable: "Kafes")
+        let origin = try app("Origin", id: shared, executable: "Kafes")
+        let foreign = try app("Windows App", id: shared, executable: "Windows App")
+        let launcher = try DockAppBundle.prepare(host: "pc", appID: "notepad", name: "Notepad",
+                                                 launcher: true, root: root, executable: nil, origin: origin)
+        let plist = try XCTUnwrap(NSDictionary(contentsOf: launcher.url.appendingPathComponent("Contents/Info.plist")))
+        XCTAssertEqual(plist[DockAppBundle.originPathKey] as? String, origin.path)
+        XCTAssertEqual(plist[DockAppBundle.originBundleKey] as? String, shared)
+        let info = [DockAppBundle.originPathKey: origin.path, DockAppBundle.originBundleKey: shared]
+        let chosen = try XCTUnwrap(DockAppBundle.mainApplication(info: info, running: [(shared, foreign)]) { _ in foreign })
+        XCTAssertEqual(chosen.url, origin)
+        XCTAssertFalse(chosen.running)
+        let active = try XCTUnwrap(DockAppBundle.mainApplication(info: info, running: [(shared, origin)]) { _ in foreign })
+        XCTAssertTrue(active.running)
+        XCTAssertNil(DockAppBundle.mainApplication(info: [DockAppBundle.originBundleKey: shared],
+                                                   running: [(shared, foreign)]) { _ in foreign })
+        let moved = try XCTUnwrap(DockAppBundle.mainApplication(info: [
+            DockAppBundle.originPathKey: root.appendingPathComponent("missing.app").path,
+            DockAppBundle.originBundleKey: shared,
+        ], running: [(shared, foreign), (shared, origin)]) { _ in foreign })
+        XCTAssertEqual(moved.url, origin)
+        XCTAssertTrue(moved.running)
+        let fallback = try XCTUnwrap(DockAppBundle.mainApplication(info: [:], running: [(shared, foreign)]) {
+            $0 == DockAppBundle.mainBundleID ? own : foreign
+        })
+        XCTAssertEqual(fallback.url, own)
+        XCTAssertFalse(fallback.running)
     }
 }
 

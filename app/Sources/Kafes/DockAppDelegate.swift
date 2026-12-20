@@ -106,15 +106,13 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
 
     private func openKafes(quitAfterOpening: Bool) {
         let workspace = NSWorkspace.shared
-        let mainID = "com.microsoft.rdc.macos"
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: mainID).first
         let finish = { (_: NSRunningApplication?, error: Error?) in
             DispatchQueue.main.async {
                 if let error { NSApp.presentError(error) }
                 if quitAfterOpening { NSApp.terminate(nil) }
             }
         }
-        guard let url = running?.bundleURL ?? workspace.urlForApplication(withBundleIdentifier: mainID) else {
+        guard let main = DockAppBundle.mainApplication(info: Bundle.main.infoDictionary ?? [:]) else {
             let alert = NSAlert()
             alert.messageText = "Open Kafes once to register it on this Mac."
             alert.runModal()
@@ -124,12 +122,12 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.addsToRecentItems = false
         // This app and Kafes share an executable. Don't reactivate this launcher.
-        configuration.createsNewApplicationInstance = running == nil
+        configuration.createsNewApplicationInstance = !main.running
         if Bundle.main.bundleIdentifier?.hasPrefix(DockAppBundle.launcherPrefix) == true {
             let document = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
-            workspace.open([document], withApplicationAt: url, configuration: configuration, completionHandler: finish)
+            workspace.open([document], withApplicationAt: main.url, configuration: configuration, completionHandler: finish)
         } else {
-            workspace.openApplication(at: url, configuration: configuration, completionHandler: finish)
+            workspace.openApplication(at: main.url, configuration: configuration, completionHandler: finish)
         }
     }
 

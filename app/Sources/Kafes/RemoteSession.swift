@@ -6,7 +6,7 @@ import os
 /// Local Instruments events across the session and Dock processes. A scroll
 /// can produce many paints, so don't pair each input with an arbitrary frame.
 enum FrameTrace {
-    private static let log = OSSignposter(subsystem: "com.microsoft.rdc.macos", category: "Frame pacing")
+    private static let log = OSSignposter(subsystem: "dev.kafes.Kafes", category: "Frame pacing")
 
     static func mark(_ name: StaticString, windowID: @autoclosure () -> UInt32? = nil) {
         guard log.isEnabled else { return }

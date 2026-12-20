@@ -118,7 +118,7 @@ struct Tailcat {
         static func query(_ account: String) -> [CFString: Any] {
             [
                 kSecClass: kSecClassGenericPassword,
-                kSecAttrService: "com.microsoft.rdc.macos.Tailcat",
+                kSecAttrService: "dev.kafes.Kafes.Tailcat",
                 kSecAttrAccount: account,
             ]
         }

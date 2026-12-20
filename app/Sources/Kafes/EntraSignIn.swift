@@ -162,6 +162,7 @@ final class EntraSignIn: NSObject {
     private let openURL: ((URL, @escaping (Bool) -> Void) -> Void)?
     private let sessionFactory: ((URL, String, @escaping (URL?, Error?) -> Void) -> any EntraAuthenticationSession)?
     private let onBrowserReady: (() -> Void)?
+    private let ssoAvailable: () -> Bool
     private var browser: EntraBrowser?
     private var systemBrowser: EntraSystemBrowser?
     private var nativeRequest: (request: EntraRequest, state: String)?
@@ -176,7 +177,10 @@ final class EntraSignIn: NSObject {
         info: [String: Any] = Bundle.main.infoDictionary ?? [:],
         openURL: ((URL, @escaping (Bool) -> Void) -> Void)? = nil,
         sessionFactory: ((URL, String, @escaping (URL?, Error?) -> Void) -> any EntraAuthenticationSession)? = nil,
-        onBrowserReady: (() -> Void)? = nil
+        onBrowserReady: (() -> Void)? = nil,
+        ssoAvailable: @escaping () -> Bool = {
+            ASAuthorizationSingleSignOnProvider(identityProvider: EntraSignIn.providerURL).canPerformAuthorization
+        }
     ) {
         self.window = window
         self.confirmReplacement = confirmReplacement
@@ -188,6 +192,7 @@ final class EntraSignIn: NSObject {
         self.openURL = openURL
         self.sessionFactory = sessionFactory
         self.onBrowserReady = onBrowserReady
+        self.ssoAvailable = ssoAvailable
     }
 
     func start(
@@ -227,7 +232,7 @@ final class EntraSignIn: NSObject {
             return finish(.failure(SessionError(message: "Rebuild Kafes with Company Portal support for this registration.")))
             #endif
         }
-        if !safari && !ASAuthorizationSingleSignOnProvider(identityProvider: Self.providerURL).canPerformAuthorization {
+        if broker && !ssoAvailable() {
             return finish(.failure(SessionError(message: "Set up Microsoft Enterprise SSO in Company Portal on this Mac.")))
         }
         let broker = broker

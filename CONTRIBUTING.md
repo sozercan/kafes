@@ -58,8 +58,10 @@ control.
 | `embedded` (or unset) | Legacy WebKit window; handles the configured callback internally |
 
 For `safari-session`, register the exact callback for the selected client.
-The checked-in bundle uses `msauth.com.microsoft.rdc.macos://auth`; the
-supported Kafes alternative is `msauth.dev.kafes.Kafes://auth`. For `safari`,
+The checked-in standalone evaluation configuration uses
+`msauth.com.microsoft.rdc.macos://auth`; this is separate from Kafes's own
+bundle ID, `dev.kafes.Kafes`. A Kafes-owned broker registration should use
+the matching `msauth.dev.kafes.Kafes://auth` instead. For `safari`,
 register `http://localhost` without a port or path and set `KafesEntraClientID`
 to your public registration. The native HTTPS callback must also be registered
 for `safari-native` and older `embedded` builds. The native HTTPS page
@@ -103,14 +105,13 @@ work account and the system browser.
    The registered [callback must match the Kafes bundle](https://learn.microsoft.com/en-us/entra/msal/objc/redirect-uris-ios).
    In the build's [Info.plist](app/Info.plist), `KafesEntraClientID` must
    identify that registration and `KafesEntraRedirectURI` must match the bundle.
-   The checked-in evaluation bundle is `com.microsoft.rdc.macos`; for a
-   distribution you control, use your own bundle and matching callback and
-   signing settings. The core also supports `msauth.dev.kafes.Kafes://auth`.
+   Kafes's own bundle is `dev.kafes.Kafes`; its matching callback is
+   `msauth.dev.kafes.Kafes://auth`. The checked-in standalone evaluation
+   callback is separate and must not be used to configure a Kafes-owned broker.
 2. Export `KAFES_SIGN_IDENTITY` with the signing certificate name or hash
    and `KAFES_PROVISIONING_PROFILE` with the path to a macOS profile covering
    your bundle and the team's `com.microsoft.identity.universalstorage` Keychain
-   group. The checked-in Microsoft bundle cannot be signed with another team's
-   identity.
+   group. Do not use a Microsoft-owned bundle or signing identity for Kafes.
 3. Run `KAFES_TAILCAT=1 scripts/build.sh`. Generated Dock apps use a separate executable
    without MSAL or its Keychain entitlement.
 

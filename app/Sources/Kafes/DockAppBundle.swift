@@ -10,6 +10,9 @@ import CryptoKit
 struct DockAppBundle {
     /// Info.plist key that marks a Dock app bundle.
     static let markerKey = "KafesDockApp"
+    static let mainBundleID = "dev.kafes.Kafes"
+    static let originPathKey = "KafesOriginPath"
+    static let originBundleKey = "KafesOriginBundleID"
     static let proxyArgument = "--kafes-dock"
     static let launcherPrefix = "dev.kafes.launch."
 
@@ -54,7 +57,8 @@ struct DockAppBundle {
         name: String,
         launcher: Bool = false,
         root: URL? = nil,
-        executable: String? = DockAppBundle.proxyExecutable
+        executable: String? = DockAppBundle.proxyExecutable,
+        origin: URL? = Bundle.main.bundleURL
     ) throws -> DockAppBundle {
         let digest = SHA256.hash(data: Data("\(host.lowercased())\n\(appID.lowercased())".utf8))
         let id = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
@@ -73,8 +77,39 @@ struct DockAppBundle {
             bundleID: (launcher ? launcherPrefix : "dev.kafes.app.") + id,
             name: url.deletingPathExtension().lastPathComponent
         )
-        try bundle.write(executable: executable)
+        try bundle.write(executable: executable, origin: origin)
         return bundle
+    }
+
+    /// Older launchers have no origin. Only fall back to Kafes's own ID, never
+    /// another application that happens to share a recorded identifier.
+    static func mainApplication(
+        info: [String: Any],
+        running: [(id: String, url: URL)] = NSWorkspace.shared.runningApplications
+            .compactMap { app in
+                guard let id = app.bundleIdentifier, let url = app.bundleURL else { return nil }
+                return (id, url)
+            },
+        lookup: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    ) -> (url: URL, running: Bool)? {
+        let origin = (info[originPathKey] as? String).flatMap { path in
+            path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true) : nil
+        }
+        let id = (info[originBundleKey] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? mainBundleID
+        if let origin, isMainApplication(origin, id: id) {
+            let active = running.contains { $0.id == id && $0.url.resolvingSymlinksInPath() == origin.resolvingSymlinksInPath() }
+            return (origin, active)
+        }
+        if let candidate = running.first(where: { $0.id == id && isMainApplication($0.url, id: id) }) {
+            return (candidate.url, true)
+        }
+        if let candidate = lookup(id), isMainApplication(candidate, id: id) { return (candidate, false) }
+        return nil
+    }
+
+    private static func isMainApplication(_ url: URL, id: String) -> Bool {
+        guard let bundle = Bundle(url: url) else { return false }
+        return bundle.bundleIdentifier == id && bundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String == "Kafes"
     }
 
     /// A display name for a Windows app, from its window title and application ID.
@@ -109,13 +144,13 @@ struct DockAppBundle {
         return cleaned.isEmpty ? "Windows App" : String(cleaned.prefix(64))
     }
 
-    private func write(executable source: String?) throws {
+    private func write(executable source: String?, origin: URL?) throws {
         let fileManager = FileManager.default
         let contents = url.appendingPathComponent("Contents", isDirectory: true)
         let macOS = contents.appendingPathComponent("MacOS", isDirectory: true)
         try fileManager.createDirectory(at: macOS, withIntermediateDirectories: true)
 
-        let info: [String: Any] = [
+        var info: [String: Any] = [
             "CFBundleExecutable": "Kafes",
             "CFBundleIdentifier": bundleID,
             "CFBundleName": name,
@@ -129,6 +164,11 @@ struct DockAppBundle {
             "NSPrincipalClass": "NSApplication",
             Self.markerKey: true,
         ]
+        if let origin, let bundle = Bundle(url: origin), let id = bundle.bundleIdentifier,
+           bundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String == "Kafes" {
+            info[Self.originPathKey] = origin.path
+            info[Self.originBundleKey] = id
+        }
         let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         let plistURL = contents.appendingPathComponent("Info.plist")
         if (try? Data(contentsOf: plistURL)) != plist {

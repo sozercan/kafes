@@ -46,7 +46,7 @@ jobs:
 
       - name: Build the app
         run: |
-          KAFES_TAILCAT=1 scripts/build.sh
+          KAFES_ENTRA_BROKER=1 KAFES_TAILCAT=1 scripts/build.sh
           otool -L build/Kafes.app/Contents/MacOS/Kafes | grep -F MSAL.framework
           if otool -L build/Kafes.app/Contents/Helpers/KafesDock | grep -F MSAL.framework; then
             exit 1

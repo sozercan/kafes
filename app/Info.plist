@@ -9,7 +9,7 @@
     <key>CFBundleIconFile</key>
     <string>Kafes.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>com.microsoft.rdc.macos</string>
+    <string>dev.kafes.Kafes</string>
     <key>KafesEntraClientID</key>
     <string>a85cf173-4192-42f8-81fa-777a763e6e2c</string>
     <key>KafesEntraBrowser</key>

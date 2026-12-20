@@ -188,7 +188,7 @@ final class DockRouter {
 
     init(
         local: WindowManager,
-        ownBundleID: String = Bundle.main.bundleIdentifier ?? "com.microsoft.rdc.macos",
+        ownBundleID: String = Bundle.main.bundleIdentifier ?? DockAppBundle.mainBundleID,
         requestApplicationID: @escaping (UInt32) -> Void,
         makeApp: @escaping (_ appID: String, _ name: String) -> DockAppLink?,
         frontmostBundleID: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },

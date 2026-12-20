@@ -13,9 +13,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 #[cfg(not(test))]
-const SERVICE: &str = "com.microsoft.rdc.macos.Entra";
+const SERVICE: &str = "dev.kafes.Kafes.Entra";
 #[cfg(test)]
-const SERVICE: &str = "com.microsoft.rdc.macos.Entra.Tests";
+const SERVICE: &str = "dev.kafes.Kafes.Entra.Tests";
 
 fn account(host: &str, username: &str) -> String {
     let identity = format!(

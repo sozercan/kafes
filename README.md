@@ -170,10 +170,12 @@ Set `KafesEntraBrowser` in [app/Info.plist](app/Info.plist) to select the flow:
 | `embedded` | Uses a temporary WebKit window and handles the callback internally. This is the legacy mode; it does not provide Microsoft's platform passkeys directly. |
 
 For `safari-session`, register the exact custom redirect with the selected client
-and set `KafesEntraRedirectURI` to that value. The checked-in bundle uses
-`msauth.com.microsoft.rdc.macos://auth`; the alternative Kafes bundle uses
-`msauth.dev.kafes.Kafes://auth`. The broker and legacy embedded browser also use
-`KafesEntraRedirectURI`. The embedded browser handles the callback internally
+and set `KafesEntraRedirectURI` to that value. The checked-in standalone
+evaluation configuration uses `msauth.com.microsoft.rdc.macos://auth`; this
+callback is separate from Kafes's own bundle ID, `dev.kafes.Kafes`. For a
+Kafes-owned broker registration, use the bundle-matching
+`msauth.dev.kafes.Kafes://auth`. The broker and legacy embedded browser also
+use `KafesEntraRedirectURI`. The embedded browser handles the callback internally
 without registering the scheme with macOS.
 
 For `safari`, register `http://localhost` (without a port or path) under
@@ -386,7 +388,7 @@ itself.
 To keep every window in Kafes instead:
 
 ```sh
-defaults write com.microsoft.rdc.macos dockIconPerApp -bool false
+defaults write dev.kafes.Kafes dockIconPerApp -bool false
 ```
 
 ## Limitations

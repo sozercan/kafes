@@ -1087,9 +1087,14 @@ final class ConnectWindowTests: XCTestCase {
         let info = try XCTUnwrap(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
         let client = "a85cf173-4192-42f8-81fa-777a763e6e2c"
         let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        XCTAssertEqual(info["CFBundleIdentifier"] as? String, "dev.kafes.Kafes")
         XCTAssertEqual(info["KafesEntraClientID"] as? String, client)
         XCTAssertTrue(EntraSignIn.usesSystemSession(info))
         XCTAssertEqual(EntraSignIn.systemRedirect(info), redirect)
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info))
+        XCTAssertTrue(EntraSignIn.usesBroker("msauth.dev.kafes.Kafes://auth", info: [
+            "CFBundleIdentifier": "dev.kafes.Kafes", "KafesEntraRedirectURI": "msauth.dev.kafes.Kafes://auth",
+        ]))
         let saved = try enrollment(client: try XCTUnwrap(UUID(uuidString: "63896e48-3d27-4ce2-9968-610b4af62c5d")))
         let setup = try EntraEnrollment.setup(host: "desk-42", supplied: nil, saved: saved, clientID: info["KafesEntraClientID"] as? String)
         let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: setup)
@@ -1101,6 +1106,32 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [redirect])
         XCTAssertEqual(query.filter { $0.name == "webauthn" }.compactMap(\.value), ["1"])
         XCTAssertFalse(query.contains { $0.name == "prompt" })
+    }
+
+    func testEmbeddedBrowserDoesNotRequireTheCompanyPortalSSOExtension() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false },
+                                 info: ["KafesEntraBrowser": "embedded"], ssoAvailable: {
+            XCTFail("An embedded browser does not need the Company Portal extension")
+            return false
+        })
+        defer { signIn.cancel() }
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: "invalid")
+        let completed = expectation(description: "The embedded flow reaches core validation without SSO")
+        signIn.start(host: "desk-42", username: "user@example.com", tunnel: tunnel, remember: false,
+                     savedProfile: nil) { result in
+            switch result {
+            case .success: XCTFail("Unexpected sign-in")
+            case .failure(let error):
+                XCTAssertTrue(error.localizedDescription.contains("Invalid Microsoft Entra PC identity"))
+            }
+            completed.fulfill()
+        }
+        wait(for: [completed], timeout: 5)
+        XCTAssertNil(window.attachedSheet)
     }
 
     private final class FakeAuthenticationSession: EntraAuthenticationSession {
