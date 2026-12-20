@@ -9,6 +9,12 @@ protocol DockAppLink: AnyObject {
     func end()
 }
 
+private extension RemoteWindowInfo {
+    var keepsDockAppOpen: Bool {
+        visible != nil || showState == Self.showMinimized
+    }
+}
+
 extension SessionEvent {
     /// The window event a Dock app applies for `command`, if it is one.
     init?(_ command: DockCommand, payload: Data) {
@@ -147,8 +153,7 @@ final class DockRouter {
         var windows: [UInt32: BufferedWindow] = [:]
         var hasIcon = false
         var hasBigIcon = false
-        /// Bumped whenever the app gains a window, so a pending shutdown can tell.
-        var generation = 0
+        var pendingEnd: DispatchWorkItem?
 
         init(appID: String, link: DockAppLink) {
             self.appID = appID
@@ -158,8 +163,8 @@ final class DockRouter {
 
     /// How long a new window waits for its application before Kafes shows it.
     var resolveTimeout: TimeInterval = 1
-    /// How long an app with no windows left keeps its Dock icon, in case another opens.
-    var emptyAppGrace: TimeInterval = 3
+    /// Allow a window replacement without keeping a closed app in the Dock for seconds.
+    private let emptyAppGrace: TimeInterval = 0.2
     /// Total bitmap memory retained for recovery across all running Dock apps.
     var recoveryLimit = 256 << 20
     private var recoveryBytes = 0
@@ -254,9 +259,7 @@ final class DockRouter {
             guard let destination = destinations.removeValue(forKey: id) else { return }
             if case let .app(app) = destination {
                 recoveryBytes -= app.windows.removeValue(forKey: id)?.surface?.allocationSize ?? 0
-                if app.windows.isEmpty {
-                    endWhenStillEmpty(app)
-                }
+                endWhenStillEmpty(app)
             }
             deliver(event, to: destination, window: id)
         case let .windowPixels(id, _, _, _, _), let .windowScroll(id, _, _), let .windowIcon(id, _, _, _, _):
@@ -407,7 +410,6 @@ final class DockRouter {
         if case let .app(app) = destination, apps[Self.key(app.appID)] === app {
             destinations[id] = destination
             app.windows[id] = window
-            app.generation += 1
             recoveryBytes += window.surface?.allocationSize ?? 0
             if recoveryBytes > recoveryLimit {
                 dockAppFailed(bundleID: app.link.bundleID)
@@ -460,8 +462,16 @@ final class DockRouter {
         case .local:
             local.handle(event)
         case let .app(app):
-            if case let .windowUpserted(info) = event, let visible = info.visible {
-                app.windows[id]?.lastPlacement = (info.frame, visible)
+            if case let .windowUpserted(info) = event {
+                if let visible = info.visible {
+                    app.windows[id]?.lastPlacement = (info.frame, visible)
+                }
+                if info.keepsDockAppOpen {
+                    app.pendingEnd?.cancel()
+                    app.pendingEnd = nil
+                } else if info.showState == UInt32(KAFES_SHOW_HIDDEN) {
+                    endWhenStillEmpty(app)
+                }
             }
             if case let .windowIcon(_, big, _, _, _) = event {
                 // The first icon, then the first big one, is the app's Dock icon.
@@ -496,16 +506,23 @@ final class DockRouter {
     }
 
     private func endWhenStillEmpty(_ app: DockApp) {
-        let generation = app.generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + emptyAppGrace) { [weak self, weak app] in
-            guard let self, let app, app.windows.isEmpty, app.generation == generation,
-                  self.apps[app.appID.lowercased()] === app
-            else {
-                return
+        guard app.pendingEnd == nil,
+              !app.windows.keys.contains(where: { infos[$0]?.keepsDockAppOpen == true }) else { return }
+        let end = DispatchWorkItem { [weak self, weak app] in
+            guard let self, let app, self.apps[Self.key(app.appID)] === app else { return }
+            // Tray helpers may outlive the last window. Keep their contents in case
+            // Windows shows them again without sending a fresh bitmap or app ID.
+            for (id, window) in app.windows {
+                self.destinations[id] = nil
+                self.recoveryBytes -= window.surface?.allocationSize ?? 0
+                window.appID = app.appID
+                self.parked[id] = window
             }
-            self.apps[app.appID.lowercased()] = nil
+            self.apps[Self.key(app.appID)] = nil
             app.link.end()
         }
+        app.pendingEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + emptyAppGrace, execute: end)
     }
 
     static func yieldOwnActivation(to bundleID: String) {

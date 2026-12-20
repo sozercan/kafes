@@ -224,6 +224,19 @@ struct DockAppBundle {
         return "\(info.st_dev):\(info.st_ino)"
     }
 
+    /// Windows artwork can fill the bitmap edge to edge. Leave the same transparent
+    /// margin as a Mac app icon, both while running and on a saved Dock tile.
+    static func icon(width: Int, height: Int, rgba: Data) -> NSImage? {
+        guard let image = WindowManager.image(width: width, height: height, rgba: rgba, scale: 1) else { return nil }
+        return NSImage(size: NSSize(width: 512, height: 512), flipped: false) { rect in
+            let scale = 0.8 * min(rect.width / image.size.width, rect.height / image.size.height)
+            let width = image.size.width * scale
+            let height = image.size.height * scale
+            image.draw(in: CGRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height))
+            return true
+        }
+    }
+
     /// Shows `image` as the bundle's icon in Finder and in the Dock while it is not running.
     func setIcon(_ image: NSImage) {
         NSWorkspace.shared.setIcon(image, forFile: url.path, options: [])

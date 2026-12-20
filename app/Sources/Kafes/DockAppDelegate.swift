@@ -85,7 +85,7 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
                 appName: name
             )
         case let .icon(width, height):
-            if let image = WindowManager.image(width: width, height: height, rgba: payload, scale: 1) {
+            if let image = DockAppBundle.icon(width: width, height: height, rgba: payload) {
                 NSApp.applicationIconImage = image
             }
         case .activate:

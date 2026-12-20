@@ -73,7 +73,6 @@ final class DockRouterTests: XCTestCase {
             yieldActivation: { [unowned self] in yielded.append($0) }
         )
         router.resolveTimeout = 0.05
-        router.emptyAppGrace = 0.05
     }
 
     override func tearDown() {
@@ -418,11 +417,51 @@ final class DockRouterTests: XCTestCase {
         // A new window within the grace period keeps the app.
         router.handle(window(2, title: "B - Paint"))
         router.handle(.applicationID(window: 2, id: "paint"))
-        wait(0.2)
+        wait(0.4)
         XCTAssertFalse(paint.ended)
 
         router.handle(.windowDeleted(2))
-        wait(0.2)
+        wait(0.4)
+        XCTAssertTrue(paint.ended)
+    }
+
+    func testHiddenHelperDoesNotKeepDockAppAliveAndCanReturnWithItsPixels() throws {
+        router.handle(window(1, title: "A - Paint"))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        let paint = try XCTUnwrap(links.first)
+        router.handle(window(2, title: "Helper", owner: 1, shown: false))
+        router.handle(pixels(2))
+        router.handle(.windowDeleted(1))
+        wait(0.4)
+        XCTAssertTrue(paint.ended)
+        XCTAssertTrue(router.appBundleIDs.isEmpty)
+
+        router.handle(window(2, title: "Helper"))
+        XCTAssertEqual(links.count, 2)
+        let reopened = try XCTUnwrap(links.last)
+        XCTAssertEqual(reopened.bundleID, paint.bundleID)
+        XCTAssertEqual(reopened.windowIDs, [2])
+        XCTAssertEqual(reopened.received.last, .pixels(
+            id: 2, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1)
+        ))
+    }
+
+    func testMinimizedWindowKeepsDockAppUntilHidden() throws {
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        router.handle(window(2))
+        router.handle(.applicationID(window: 2, id: "paint"))
+        let paint = try XCTUnwrap(links.first)
+        var info = try XCTUnwrap(windowInfo(window(2, shown: false)))
+        info.showState = RemoteWindowInfo.showMinimized
+        router.handle(.windowUpserted(info))
+        router.handle(.windowDeleted(1))
+        wait(0.4)
+        XCTAssertFalse(paint.ended)
+
+        info.showState = UInt32(KAFES_SHOW_HIDDEN)
+        router.handle(.windowUpserted(info))
+        wait(0.4)
         XCTAssertTrue(paint.ended)
     }
 
@@ -795,6 +834,25 @@ final class DockChannelTests: XCTestCase {
 }
 
 final class DockAppBundleTests: XCTestCase {
+    func testDockIconFitsMacMarginsWithoutStretchingArtwork() throws {
+        let icon = try XCTUnwrap(DockAppBundle.icon(width: 32, height: 16, rgba: Data(repeating: 255, count: 32 * 16 * 4)))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 100, pixelsHigh: 100, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        icon.draw(in: CGRect(x: 0, y: 0, width: 100, height: 100))
+
+        // A 2:1 image occupies the centered 80 x 40 area of a 100 x 100 tile.
+        for x in [5, 95] { XCTAssertEqual(bitmap.colorAt(x: x, y: 50)?.alphaComponent, 0) }
+        for y in [25, 75] { XCTAssertEqual(bitmap.colorAt(x: 50, y: y)?.alphaComponent, 0) }
+        for x in [12, 88] {
+            for y in [32, 68] { XCTAssertEqual(bitmap.colorAt(x: x, y: y)?.alphaComponent, 1) }
+        }
+    }
+
     func testNamesComeFromTheTitleOrTheProgram() {
         XCTAssertEqual(DockAppBundle.displayName(title: "Untitled - Notepad", appID: "x"), "Notepad")
         XCTAssertEqual(
