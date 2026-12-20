@@ -106,7 +106,7 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
 
     private func openKafes(quitAfterOpening: Bool) {
         let workspace = NSWorkspace.shared
-        let mainID = "dev.kafes.Kafes"
+        let mainID = "com.microsoft.rdc.macos"
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: mainID).first
         let finish = { (_: NSRunningApplication?, error: Error?) in
             DispatchQueue.main.async {

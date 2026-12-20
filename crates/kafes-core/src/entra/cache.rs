@@ -13,9 +13,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 #[cfg(not(test))]
-const SERVICE: &str = "dev.kafes.Kafes.Entra";
+const SERVICE: &str = "com.microsoft.rdc.macos.Entra";
 #[cfg(test)]
-const SERVICE: &str = "dev.kafes.Kafes.Entra.Tests";
+const SERVICE: &str = "com.microsoft.rdc.macos.Entra.Tests";
 
 fn account(host: &str, username: &str) -> String {
     let identity = format!(
@@ -27,13 +27,22 @@ fn account(host: &str, username: &str) -> String {
 }
 
 pub(super) fn forget(host: &str, username: &str) -> bool {
-    remove(&account(host, username))
+    forget_status(host, username) == 0
+}
+
+pub(super) fn forget_status(host: &str, username: &str) -> i32 {
+    removal_status(delete_generic_password(SERVICE, &account(host, username)))
 }
 
 fn remove(slot: &str) -> bool {
-    match delete_generic_password(SERVICE, slot) {
-        Ok(()) => true,
-        Err(error) => error.code() == errSecItemNotFound,
+    removal_status(delete_generic_password(SERVICE, slot)) == 0
+}
+
+fn removal_status(result: security_framework::base::Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(error) if error.code() == errSecItemNotFound => 0,
+        Err(error) => error.code(),
     }
 }
 
@@ -105,6 +114,18 @@ mod tests {
     const TENANT: &str = "52b2fcb2-eb2f-42ee-b548-3028953e6d8d";
     const DEVICE: &str = "6901cee4-adbc-45eb-a743-df38eb64910e";
     const CLIENT: Uuid = uuid::uuid!("d2471654-85d1-483f-b0ea-bede1fc6230e");
+
+    #[test]
+    fn keychain_removal_preserves_failure_status_but_treats_missing_as_success() {
+        use security_framework::base::Error;
+        use security_framework_sys::base::errSecAuthFailed;
+
+        assert_eq!(removal_status(Ok(())), 0);
+        assert_eq!(removal_status(Err(Error::from_code(errSecItemNotFound))), 0);
+        for code in [-25308, errSecAuthFailed] {
+            assert_eq!(removal_status(Err(Error::from_code(code))), code);
+        }
+    }
 
     #[test]
     fn only_the_same_pc_account_registration_and_trust_can_renew() -> anyhow::Result<()> {

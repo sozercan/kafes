@@ -62,7 +62,7 @@ final class DockRouterTests: XCTestCase {
         local = WindowManager(control: control, geometry: geometry)
         router = DockRouter(
             local: local,
-            ownBundleID: "dev.kafes.Kafes",
+            ownBundleID: "com.microsoft.rdc.macos",
             requestApplicationID: { [unowned self] in requested.append($0) },
             makeApp: { [unowned self] appID, name in
                 let link = FakeLink(bundleID: "app.\(appID)", name: name)
@@ -131,7 +131,7 @@ final class DockRouterTests: XCTestCase {
     }
 
     func testLateAppIDReplaysFocusAndLatestPaintWithOwnedDialog() throws {
-        front = "dev.kafes.Kafes"
+        front = "com.microsoft.rdc.macos"
         router.handle(window(1))
         router.handle(window(2, owner: 1))
         for _ in 0..<50 { router.handle(pixels(1)) }
@@ -436,7 +436,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertFalse(paint.received.contains(.activate))
 
         // The user is in Kafes: Kafes lets the Dock app come forward.
-        front = "dev.kafes.Kafes"
+        front = "com.microsoft.rdc.macos"
         router.handle(.activeWindow(1))
         XCTAssertEqual(yielded, ["app.paint"])
         XCTAssertEqual(paint.received.last, .activate)
@@ -560,7 +560,7 @@ final class DockRouterTests: XCTestCase {
     }
 
     func testFailureDuringFocusReplayDoesNotYieldToTheFailedDockApp() throws {
-        front = "dev.kafes.Kafes"
+        front = "com.microsoft.rdc.macos"
         router.handle(window(1))
         router.handle(.applicationID(window: 1, id: "paint"))
         let link = try XCTUnwrap(links.first)
@@ -625,7 +625,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(NSApp.setActivationPolicy(.regular))
         defer { NSApp.setActivationPolicy(policy) }
         router.recoveryLimit = 0
-        front = "dev.kafes.Kafes"
+        front = "com.microsoft.rdc.macos"
         router.handle(window(1))
         router.handle(.activeWindow(1))
         var dialog = try XCTUnwrap(windowInfo(window(2, owner: 1)))
@@ -656,7 +656,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(NSApp.setActivationPolicy(.regular))
         defer { NSApp.setActivationPolicy(policy) }
         router.recoveryLimit = 0
-        front = "dev.kafes.Kafes"
+        front = "com.microsoft.rdc.macos"
         for id: UInt32 in [2, 3] {
             var info = try XCTUnwrap(windowInfo(window(id, shown: false)))
             info.showState = RemoteWindowInfo.showMinimized

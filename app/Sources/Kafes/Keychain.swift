@@ -3,7 +3,7 @@ import Security
 
 /// Saved Windows passwords, one per domain, user and host, in the login keychain.
 enum Keychain {
-    private static let service = "dev.kafes.Kafes"
+    private static let service = "com.microsoft.rdc.macos"
     private static let migrationKey = "domainAccountMigration"
     private static let deletionKey = "pendingPasswordDeletions"
 

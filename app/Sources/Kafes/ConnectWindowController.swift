@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Security
 
 /// Sign in to a Windows PC, optionally on behalf of Dock or Spotlight launchers.
 final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
@@ -70,7 +71,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private let rememberBox = NSButton(checkboxWithTitle: "Keep me signed in", target: nil, action: nil)
     private let forgetButton = NSButton(title: "Forget Sign-In", target: nil, action: nil)
     private lazy var rememberRow = NSStackView(views: [rememberBox, forgetButton])
-    var forgetSignIn: (String, String) -> Bool = EntraRequest.forget
+    var forgetSignIn: (String, String) -> OSStatus = EntraRequest.forget
     private let credentialLine = NSBox()
     private lazy var passwordRow = fieldRow("Password", symbol: "key", field: passwordField, placeholder: "Enter password")
     private let domainField = NSTextField()
@@ -108,11 +109,16 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private var pendingPermission: UUID?
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
+    private let safariPaste = NSButton(title: "Paste Safari URL", target: nil, action: nil)
     private let connectButton = NSButton(title: "Connect", target: nil, action: nil)
     private let statusRow = NSStackView()
+    private let statusMessage = NSStackView()
     private let defaults: UserDefaults
     private let keychain: Keychain.Operations
     private let tailcat: Tailcat
+    private let safariClipboard: () -> String?
+    private var safariCallback: ((String?) throws -> Void)?
+    private var forgetWarning: (account: String, message: String)?
     private var retryPasswordLookup: String?
     private var addressHost: String?
     private var choseEntra = false
@@ -121,12 +127,14 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     init(
         defaults: UserDefaults = .standard, keychain: Keychain.Operations = .init(),
-        tailcat: Tailcat = Tailcat(), prompts: SharingPrompts = .init()
+        tailcat: Tailcat = Tailcat(), prompts: SharingPrompts = .init(),
+        safariClipboard: @escaping () -> String? = { NSPasteboard.general.string(forType: .string) }
     ) {
         self.defaults = defaults
         self.keychain = keychain
         self.tailcat = tailcat
         self.prompts = prompts
+        self.safariClipboard = safariClipboard
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: Self.formWidth + 2 * Self.margin, height: 10),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
@@ -188,7 +196,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         addressRow.addArrangedSubview(copyKey)
         entraBox.target = self
         entraBox.action = #selector(signInChanged)
-        entraBox.toolTip = "Use your work account and Company Portal in the Microsoft sign-in window."
+        entraBox.toolTip = EntraSignIn.browserStatus
         rememberBox.toolTip = "Save a Microsoft renewal credential in Keychain for this PC and account."
         forgetButton.controlSize = .small
         forgetButton.toolTip = "Remove this Microsoft sign-in from Kafes without changing Company Portal or Tailcat."
@@ -241,8 +249,17 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.preferredMaxLayoutWidth = Self.formWidth - 24
         spinner.isHidden = true
-        statusRow.addArrangedSubview(spinner)
-        statusRow.addArrangedSubview(statusLabel)
+        statusMessage.addArrangedSubview(spinner)
+        statusMessage.addArrangedSubview(statusLabel)
+        safariPaste.controlSize = .small
+        safariPaste.target = self
+        safariPaste.action = #selector(pasteSafariURL)
+        safariPaste.isHidden = true
+        statusRow.orientation = .vertical
+        statusRow.alignment = .leading
+        statusRow.spacing = 8
+        statusRow.addArrangedSubview(statusMessage)
+        statusRow.addArrangedSubview(safariPaste)
         statusRow.isHidden = true
 
         let stack = NSStackView(views: [header, account, statusRow, actions, options, sharing, sharingNote])
@@ -381,18 +398,24 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     }
 
     private var rememberKey: String { "rememberEntra." + entraAccount }
+    private var pendingForgetKey: String { "entraForget." + entraAccount }
 
     private func loadRememberChoice() {
         rememberBox.state = defaults.object(forKey: rememberKey) as? Bool == false ? .off : .on
-        forgetButton.isHidden = rememberBox.state == .off || defaults.object(forKey: "entraProfile." + entraAccount) == nil
+        forgetButton.isHidden = !defaults.bool(forKey: pendingForgetKey)
+            && (rememberBox.state == .off || defaults.object(forKey: "entraProfile." + entraAccount) == nil)
+        if forgetWarning?.account != entraAccount { forgetWarning = nil }
     }
 
     @objc private func forgetClicked() {
         let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let username = usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard forgetSignIn(host, username) else {
-            return show(status: "Could not remove the sign-in. Unlock Keychain and try again.")
+        forgetWarning = nil
+        if let error = EntraRequest.forgetError(forgetSignIn(host, username)) {
+            defaults.set(true, forKey: pendingForgetKey)
+            return show(status: error.localizedDescription)
         }
+        defaults.removeObject(forKey: pendingForgetKey)
         defaults.set(false, forKey: rememberKey)
         loadRememberChoice()
         show(status: "Removed the saved Microsoft sign-in for this PC and account.")
@@ -837,11 +860,23 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         }
         if usingEntra {
             settings.rememberEntra = rememberBox.state == .on
-            if !settings.rememberEntra, defaults.object(forKey: rememberKey) as? Bool != false,
-               defaults.object(forKey: "entraProfile." + settings.accountKey) != nil, !forgetSignIn(settings.host, settings.username) {
-                return show(status: "Could not remove the sign-in. Unlock Keychain and try again.")
+            if !settings.rememberEntra {
+                let shouldForget = defaults.bool(forKey: pendingForgetKey)
+                    || (defaults.object(forKey: rememberKey) as? Bool != false
+                        && defaults.object(forKey: "entraProfile." + settings.accountKey) != nil)
+                defaults.set(false, forKey: rememberKey)
+                if shouldForget {
+                    if let error = EntraRequest.forgetError(forgetSignIn(settings.host, settings.username)) {
+                        defaults.set(true, forKey: pendingForgetKey)
+                        forgetWarning = (entraAccount, error.localizedDescription)
+                    } else {
+                        defaults.removeObject(forKey: pendingForgetKey)
+                        forgetWarning = nil
+                    }
+                }
+            } else {
+                defaults.set(true, forKey: rememberKey)
             }
-            defaults.set(settings.rememberEntra, forKey: rememberKey)
             loadRememberChoice()
         } else {
             preparePassword(for: &settings)
@@ -884,8 +919,30 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         }
     }
 
+    func showSafariPaste(_ action: @escaping (String?) throws -> Void) {
+        safariCallback = action
+        safariPaste.isHidden = false
+        sizeToFit()
+    }
+
+    @objc private func pasteSafariURL() {
+        guard let safariCallback else { return }
+        do {
+            try safariCallback(safariClipboard())
+            self.safariCallback = nil
+            safariPaste.isHidden = true
+            show(status: "Completing Microsoft sign-in…", busy: true)
+        } catch {
+            show(status: error.localizedDescription, busy: true)
+        }
+    }
+
     func show(status: String, busy: Bool = false) {
         pendingPermission = nil
+        if !busy {
+            safariCallback = nil
+            safariPaste.isHidden = true
+        }
         launcherLabel.isHidden = launchers.isEmpty
         if !launchers.isEmpty {
             let names = launchers.map { StartMenuShortcuts.Entry(program: $0.program).name }
@@ -893,8 +950,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             launcherLabel.stringValue = prefix + names.joined(separator: ", ")
             launcherLabel.toolTip = launchers.map(\.program).joined(separator: "\n")
         }
-        statusLabel.stringValue = status
-        statusRow.isHidden = status.isEmpty && !busy
+        let warning = forgetWarning?.account == entraAccount ? forgetWarning?.message : nil
+        let message = warning.map { status.isEmpty ? $0 : (status.contains($0) ? status : "\(status)\n\($0)") } ?? status
+        statusLabel.stringValue = message
+        statusRow.isHidden = message.isEmpty && !busy
         let controls: [NSControl] = [
             hostField, usernameField, domainField, passwordField, savePasswordBox, clipboardMenu,
             route, addressField, copyKey, entraBox, rememberBox, forgetButton,

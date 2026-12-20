@@ -803,7 +803,7 @@ final class ConnectWindowTests: XCTestCase {
             return consent
         }
         XCTAssertNil(controller.savedProfile(for: settings))
-        let brokerCallback = "msauth.dev.kafes.Kafes://auth"
+        let brokerCallback = "msauth.com.microsoft.rdc.macos://auth"
         XCTAssertThrowsError(try controller.verifyProfile("second-subject", for: settings, redirect: brokerCallback)) {
             XCTAssertTrue($0.localizedDescription.contains("original client ID and callback"))
         }
@@ -918,13 +918,13 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertFalse(remember.isEnabled)
         XCTAssertFalse(forget.isEnabled)
         controller.show(status: "")
-        controller.forgetSignIn = { _, _ in false }
+        controller.forgetSignIn = { _, _ in errSecInteractionNotAllowed }
         forget.performClick(nil)
         XCTAssertEqual(remember.state, .on)
         controller.forgetSignIn = { host, username in
             XCTAssertEqual(host, "Desk-42")
             XCTAssertEqual(username, "user@example.com")
-            return true
+            return errSecSuccess
         }
         forget.performClick(nil)
         XCTAssertEqual(remember.state, .off)
@@ -938,16 +938,89 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(try button("Keep me signed in", in: restored).state, .on)
     }
 
+    func testOptingOutStillSignsInWhenKeychainRemovalFailsAndCanRetry() throws {
+        let helper = try entraHelper()
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = "desk-42"
+        let username = "user@example.com"
+        let account = "\(username)@\(host)"
+        defaults.set(host, forKey: "host")
+        defaults.set(username, forKey: "username")
+        defaults.set(true, forKey: "entraLogin." + account)
+        defaults.set("profile", forKey: "entraProfile." + account)
+        defaults.set(true, forKey: "tailcat." + host)
+        let sample = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
+        let tailcat = Tailcat(helper: helper, read: { $0 == "Server " + host ? sample : nil }, save: { _, _ in })
+        let controller = ConnectWindowController(defaults: defaults, tailcat: tailcat)
+        defer { controller.close() }
+        let content = try XCTUnwrap(controller.window?.contentView)
+        func button(_ title: String) throws -> NSButton {
+            try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first { $0.title == title })
+        }
+        let remember = try button("Keep me signed in")
+        remember.performClick(nil)
+        var attempts: [ConnectionSettings] = []
+        controller.onConnect = { attempts.append($0) }
+        var removals = 0
+        controller.forgetSignIn = { host, user in
+            XCTAssertEqual(host, "desk-42")
+            XCTAssertEqual(user, "user@example.com")
+            removals += 1
+            return removals > 1 ? errSecSuccess : errSecAuthFailed
+        }
+        controller.connectClicked()
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertEqual(attempts.first?.rememberEntra, false)
+        XCTAssertEqual(defaults.object(forKey: "rememberEntra." + account) as? Bool, false)
+        XCTAssertTrue(try button("Forget Sign-In").isEnabled)
+        controller.show(status: "Signing in…", busy: true)
+        let status = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSTextField }.first {
+            $0.stringValue.contains("Could not remove the sign-in")
+        })
+        XCTAssertTrue(status.stringValue.contains("Signing in…"))
+        XCTAssertTrue(status.stringValue.contains("Allow Kafes access"))
+        controller.show(status: "")
+        try button("Forget Sign-In").performClick(nil)
+        XCTAssertEqual(removals, 2)
+        XCTAssertEqual(try button("Keep me signed in").state, .off)
+        XCTAssertFalse(defaults.bool(forKey: "entraForget." + account))
+        XCTAssertFalse(visibleControls(in: content).contains { $0 is NSButton && ($0 as? NSButton)?.title == "Forget Sign-In" })
+    }
+
+    func testKeychainRemovalReportsSpecificFailuresWithoutLeakingAccountData() {
+        XCTAssertNil(EntraRequest.forgetError(errSecSuccess))
+        XCTAssertNil(EntraRequest.forgetError(errSecItemNotFound))
+        XCTAssertTrue(EntraRequest.forgetError(errSecInteractionNotAllowed)?.localizedDescription.contains("Unlock Keychain") == true)
+        XCTAssertTrue(EntraRequest.forgetError(errSecAuthFailed)?.localizedDescription.contains("Allow Kafes") == true)
+        XCTAssertTrue(EntraRequest.forgetError(errSecUserCanceled)?.localizedDescription.contains("Allow Kafes") == true)
+        XCTAssertTrue(EntraRequest.forgetError(errSecNoSuchKeychain)?.localizedDescription.contains("login Keychain") == true)
+        XCTAssertTrue(EntraRequest.forgetError(-12345)?.localizedDescription.contains("-12345") == true)
+    }
+
     func testBrokerRequiresTheExactKafesCallbackAndSilentRDPAuthorization() throws {
-        let redirect = "msauth.dev.kafes.Kafes://auth"
-        XCTAssertTrue(EntraSignIn.usesBroker(redirect))
-        for browser in [EntraBrowser.nativeRedirect, "msauth.com.microsoft.rdc.macos://auth", redirect + "/extra"] {
-            XCTAssertFalse(EntraSignIn.usesBroker(browser))
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        let bundle = "com.microsoft.rdc.macos"
+        let info: [String: Any] = ["CFBundleIdentifier": bundle, "KafesEntraRedirectURI": redirect]
+        XCTAssertTrue(EntraSignIn.usesBroker(redirect, info: info))
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: ["CFBundleIdentifier": bundle]))
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: ["CFBundleIdentifier": "dev.kafes.Kafes",
+                                                               "KafesEntraRedirectURI": redirect]))
+        XCTAssertTrue(EntraSignIn.usesBroker(redirect, info: info.merging(["KafesEntraBroker": true]) { _, new in new }))
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info.merging(["KafesEntraBroker": false]) { _, new in new }))
+        XCTAssertTrue(EntraSignIn.usesBroker(EntraBrowser.nativeRedirect,
+                                             info: ["KafesEntraBroker": true]))
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: ["KafesEntraRedirectURI": redirect]))
+        for browser in [EntraBrowser.nativeRedirect, redirect + "/extra"] {
+            XCTAssertFalse(EntraSignIn.usesBroker(browser, info: info))
         }
         let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
-        let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: redirect)
+        let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel,
+                                       redirect: redirect, broker: true)
         let url = try XCTUnwrap(request.url)
         let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertTrue(request.broker)
         XCTAssertEqual(query.filter { $0.name == "prompt" }.compactMap(\.value), ["none"])
         XCTAssertFalse(query.contains { $0.name == "webauthn" })
         XCTAssertEqual(query.filter { $0.name == "login_hint" }.compactMap(\.value), ["user@example.com"])
@@ -961,16 +1034,274 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertNil(request.profileID)
     }
 
+    func testSafariModeSelectsTheSystemBrowserWithoutEnablingTheNativeBroker() throws {
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        let info: [String: Any] = [
+            "CFBundleIdentifier": "com.microsoft.rdc.macos",
+            "KafesEntraRedirectURI": redirect,
+            "KafesEntraBrowser": "safari",
+        ]
+        XCTAssertTrue(EntraSignIn.usesSystemBrowser(info))
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info))
+        XCTAssertTrue(EntraSignIn.status(for: info).contains("Safari"))
+        XCTAssertTrue(EntraSignIn.status(for: info).contains("Checking the PC"))
+        XCTAssertTrue(EntraSignIn.browserStatus(for: info).contains("Sign in with your work account in Safari"))
+        XCTAssertNoThrow(try EntraSignIn.validateMode(info))
+        XCTAssertThrowsError(try EntraSignIn.validateMode(
+            info.merging(["KafesEntraBroker": true]) { _, new in new }))
+        XCTAssertThrowsError(try EntraSignIn.validateMode(["KafesEntraBrowser": "invalid"]))
+        XCTAssertFalse(EntraSignIn.usesSystemBrowser([:]))
+    }
+
+    func testSafariNativeModeUsesTheSystemBrowserWithoutTheBroker() throws {
+        let info = ["CFBundleIdentifier": "com.microsoft.rdc.macos",
+                    "KafesEntraRedirectURI": "msauth.com.microsoft.rdc.macos://auth",
+                    "KafesEntraBrowser": "safari-native"]
+        XCTAssertTrue(EntraSignIn.usesSystemBrowser(info))
+        XCTAssertTrue(EntraSignIn.usesNativeCallback(info))
+        XCTAssertFalse(EntraSignIn.usesBroker("msauth.com.microsoft.rdc.macos://auth", info: info))
+        XCTAssertNoThrow(try EntraSignIn.validateMode(info))
+        XCTAssertTrue(EntraSignIn.browserStatus(for: info).contains("Paste Safari URL"))
+        XCTAssertFalse(EntraSignIn.usesNativeCallback(["KafesEntraBrowser": "safari"]))
+    }
+
+    func testSafariSystemSessionUsesConfiguredCallbackWithoutTheBroker() throws {
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        let info = ["CFBundleIdentifier": "com.microsoft.rdc.macos", "KafesEntraRedirectURI": redirect,
+                    "KafesEntraBrowser": "safari-session"]
+        XCTAssertTrue(EntraSignIn.usesSystemBrowser(info))
+        XCTAssertTrue(EntraSignIn.usesSystemSession(info))
+        XCTAssertEqual(EntraSignIn.systemRedirect(info), redirect)
+        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info))
+        XCTAssertNoThrow(try EntraSignIn.validateMode(info))
+        XCTAssertThrowsError(try EntraSignIn.validateMode(["KafesEntraBrowser": "safari-session"]))
+        XCTAssertThrowsError(try EntraSignIn.validateMode([
+            "KafesEntraBrowser": "safari-session", "KafesEntraRedirectURI": "https://example.com/callback",
+        ]))
+    }
+
+    func testConfiguredSafariClientOverridesThePreviousRegistrationAndKeepsTheSystemRedirect() throws {
+        let plist = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Info.plist")
+        let data = try Data(contentsOf: plist)
+        let info = try XCTUnwrap(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        let client = "a85cf173-4192-42f8-81fa-777a763e6e2c"
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        XCTAssertEqual(info["KafesEntraClientID"] as? String, client)
+        XCTAssertTrue(EntraSignIn.usesSystemSession(info))
+        XCTAssertEqual(EntraSignIn.systemRedirect(info), redirect)
+        let saved = try enrollment(client: try XCTUnwrap(UUID(uuidString: "63896e48-3d27-4ce2-9968-610b4af62c5d")))
+        let setup = try EntraEnrollment.setup(host: "desk-42", supplied: nil, saved: saved, clientID: info["KafesEntraClientID"] as? String)
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: setup)
+        let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel,
+                                       redirect: redirect, broker: false)
+        let url = try XCTUnwrap(request.url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "client_id" }.compactMap(\.value), [client])
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [redirect])
+        XCTAssertEqual(query.filter { $0.name == "webauthn" }.compactMap(\.value), ["1"])
+        XCTAssertFalse(query.contains { $0.name == "prompt" })
+    }
+
+    private final class FakeAuthenticationSession: EntraAuthenticationSession {
+        let completion: (URL?, Error?) -> Void
+        var starts = true
+        var cancelled = false
+        init(_ completion: @escaping (URL?, Error?) -> Void) { self.completion = completion }
+        func start() -> Bool { starts }
+        func cancel() { cancelled = true }
+    }
+
+    func testSafariSystemSessionReceivesTheCallbackWithoutNativePageOrMSAL() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let redirect = "msauth.com.microsoft.rdc.macos://auth"
+        let client = try XCTUnwrap(UUID(uuidString: "a85cf173-4192-42f8-81fa-777a763e6e2c"))
+        let opened = expectation(description: "The macOS authentication session starts")
+        var session: FakeAuthenticationSession?
+        var url: URL?
+        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false }, info: [
+            "KafesEntraBrowser": "safari-session", "KafesEntraRedirectURI": redirect,
+        ], sessionFactory: { value, scheme, completion in
+            url = value
+            XCTAssertEqual(scheme, "msauth.com.microsoft.rdc.macos")
+            let fake = FakeAuthenticationSession(completion)
+            session = fake
+            return fake
+        }, onBrowserReady: { opened.fulfill() })
+        defer { signIn.cancel() }
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment(client: client))
+        let completed = expectation(description: "The matching callback reaches the core")
+        signIn.start(host: "desk-42", username: "user@example.com", tunnel: tunnel, remember: false,
+                     savedProfile: nil) { result in
+            switch result {
+            case .success: XCTFail("Unexpected sign-in")
+            case .failure(let error):
+                XCTAssertTrue(error.localizedDescription.contains("Microsoft did not authorize"))
+                XCTAssertFalse(error.localizedDescription.contains("secret"))
+                completed.fulfill()
+            }
+        }
+        wait(for: [opened], timeout: 5)
+        let authorization = try XCTUnwrap(url)
+        let query = try XCTUnwrap(URLComponents(url: authorization, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [redirect])
+        XCTAssertEqual(query.filter { $0.name == "client_id" }.compactMap(\.value), [client.uuidString.lowercased()])
+        XCTAssertEqual(query.filter { $0.name == "webauthn" }.compactMap(\.value), ["1"])
+        XCTAssertFalse(query.contains { $0.name == "prompt" })
+        let state = try XCTUnwrap(query.first { $0.name == "state" }?.value)
+        let callback = try XCTUnwrap(URL(string: redirect + "/?state=\(state)&error=access_denied&error_description=secret"))
+        try XCTUnwrap(session).completion(callback, nil)
+        wait(for: [completed], timeout: 5)
+        XCTAssertFalse(try XCTUnwrap(session).cancelled)
+    }
+
+    func testSafariNativeSignInUsesNativeRedirectAndAcceptsMatchingCallback() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let opened = expectation(description: "Safari opens the native authorization URL")
+        var url: URL?
+        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false },
+                                 info: ["KafesEntraBrowser": "safari-native"], openURL: { value, reply in
+            url = value
+            reply(true)
+        }, onBrowserReady: { opened.fulfill() })
+        defer { signIn.cancel() }
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
+        let completed = expectation(description: "The pasted OAuth error reaches the core without private details")
+        signIn.start(host: "desk-42", username: "user@example.com", tunnel: tunnel, remember: false,
+                     savedProfile: nil) { result in
+            switch result {
+            case .success: XCTFail("Unexpected sign-in")
+            case .failure(let error):
+                XCTAssertTrue(error.localizedDescription.contains("Microsoft did not authorize"))
+                XCTAssertFalse(error.localizedDescription.contains("secret"))
+                completed.fulfill()
+            }
+        }
+        wait(for: [opened], timeout: 5)
+        let authorization = try XCTUnwrap(url)
+        let query = try XCTUnwrap(URLComponents(url: authorization, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [EntraBrowser.nativeRedirect])
+        XCTAssertEqual(query.filter { $0.name == "webauthn" }.compactMap(\.value), ["1"])
+        XCTAssertFalse(query.contains { $0.name == "prompt" })
+        let state = try XCTUnwrap(query.first { $0.name == "state" }?.value)
+        XCTAssertThrowsError(try signIn.pasteSafariURL(nil))
+        XCTAssertThrowsError(try signIn.pasteSafariURL(EntraBrowser.nativeRedirect + "?code=secret&state=wrong"))
+        XCTAssertNoThrow(try signIn.pasteSafariURL(
+            EntraBrowser.nativeRedirect + "?state=\(state)&error=access_denied&error_description=secret"))
+        wait(for: [completed], timeout: 5)
+        XCTAssertThrowsError(try signIn.pasteSafariURL(EntraBrowser.nativeRedirect + "?code=secret&state=\(state)"))
+    }
+
+    func testSafariPasteButtonOnlyReadsTheClipboardOnUserAction() throws {
+        var value: String?
+        var reads = 0
+        var received: String?
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = ConnectWindowController(defaults: defaults, safariClipboard: {
+            reads += 1
+            return value
+        })
+        defer { controller.close() }
+        controller.show(status: "Waiting for Safari", busy: true)
+        controller.showSafariPaste { text in
+            guard let text else { throw SessionError(message: "Copy the callback URL") }
+            received = text
+        }
+        let content = try XCTUnwrap(controller.window?.contentView)
+        func button() -> NSButton? {
+            visibleControls(in: content).compactMap { $0 as? NSButton }.first { $0.title == "Paste Safari URL" }
+        }
+        let paste = try XCTUnwrap(button())
+        XCTAssertEqual(reads, 0)
+        paste.performClick(nil)
+        XCTAssertEqual(reads, 1)
+        XCTAssertNotNil(button())
+        value = "callback"
+        paste.performClick(nil)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(received, "callback")
+        XCTAssertNil(button())
+    }
+
+    func testSafariSignInReportsOpenOnlyAfterThePCIsReady() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let info = ["KafesEntraBrowser": "safari"]
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
+        for (setup, launch, expectsOpen) in [(tunnel.entraSetup, true, true), (tunnel.entraSetup, false, false),
+                                             ("invalid", true, false)] {
+            let done = expectation(description: "The Safari status is accurate")
+            var opened = false
+            var launched = false
+            let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false }, info: info, openURL: { url, reply in
+                XCTAssertEqual(url.host, "login.microsoftonline.com")
+                launched = true
+                reply(launch)
+            }, onBrowserReady: {
+                opened = true
+                done.fulfill()
+            })
+            var attempt = tunnel
+            attempt.entraSetup = setup
+            signIn.start(host: "desk-42", username: "user@example.com", tunnel: attempt, remember: false,
+                         savedProfile: nil) { result in
+                if case .success = result { XCTFail("Unexpected sign-in") }
+                if !expectsOpen { done.fulfill() }
+            }
+            XCTAssertFalse(opened)
+            wait(for: [done], timeout: 5)
+            XCTAssertEqual(opened, expectsOpen)
+            XCTAssertEqual(launched, setup == tunnel.entraSetup)
+            signIn.cancel()
+        }
+    }
+
+    func testSafariRequestUsesTheLoopbackRedirectAndWebAuthn() throws {
+        let opened = expectation(description: "The Rust authorization URL opens Safari")
+        var safariURL: URL?
+        let browser = try EntraSystemBrowser { url, completion in
+            safariURL = url
+            completion(true)
+            opened.fulfill()
+        }
+        defer { browser.cancel() }
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
+        let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel,
+                                       redirect: browser.redirect.absoluteString, broker: false)
+        let url = try XCTUnwrap(request.url)
+        browser.open(url) { _ in }
+        wait(for: [opened], timeout: 5)
+        XCTAssertEqual(safariURL, url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertFalse(request.broker)
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [browser.redirect.absoluteString])
+        XCTAssertEqual(query.filter { $0.name == "webauthn" }.compactMap(\.value), ["1"])
+        XCTAssertFalse(query.contains { $0.name == "prompt" })
+        let wrong = try XCTUnwrap(URL(string: browser.redirect.absoluteString + "?state=wrong&code=unused"))
+        XCTAssertThrowsError(try request.complete(wrong))
+    }
+
     func testBrowserWebAuthnKeepsTheConfiguredRegistrationAndRedirect() throws {
         let client = UUID()
         let tunnel = Tailcat.Tunnel(
             helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment(client: client))
         let redirect = "msauth.com.microsoft.rdc.macos://auth"
-        for callback in [EntraBrowser.nativeRedirect, redirect] {
+        for callback in [EntraBrowser.nativeRedirect, redirect, "msauth.dev.kafes.Kafes://auth"] {
             let request = try EntraRequest(
-                host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: callback)
+                host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: callback, broker: false)
             let url = try XCTUnwrap(request.url)
             let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertFalse(request.broker)
             XCTAssertEqual(query.filter { $0.name == "client_id" }.map(\.value), [client.uuidString.lowercased()])
             XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [callback])
             XCTAssertEqual(query.filter { $0.name == "webauthn" }.map(\.value), ["1"])
@@ -980,6 +1311,25 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertThrowsError(try EntraRequest(
             host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: redirect + ".example.org"
         ))
+    }
+
+    func testUnconfiguredBrokerDoesNotFallBackToTheEmbeddedPasskeyWindow() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false }, broker: true)
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: "unused")
+        var outcome: Result<EntraRequest, Error>?
+        signIn.start(host: "desk-42", username: "user@example.com", tunnel: tunnel, remember: false,
+                     savedProfile: nil) { outcome = $0 }
+        let result = try XCTUnwrap(outcome)
+        XCTAssertThrowsError(try result.get()) { error in
+            XCTAssertTrue(error.localizedDescription.contains("KafesEntraClientID")
+                          || error.localizedDescription.contains("Rebuild Kafes with Company Portal"),
+                          error.localizedDescription)
+        }
+        XCTAssertNil(window.attachedSheet)
     }
 
     private func entraHelper() throws -> URL {
@@ -1291,7 +1641,7 @@ final class ConnectWindowTests: XCTestCase {
         var removed = false
         controller.forgetSignIn = { host, user in
             removed = host == settings.host && user == settings.username
-            return removed
+            return removed ? errSecSuccess : errSecAuthFailed
         }
         controller.connectClicked()
         XCTAssertTrue(removed)

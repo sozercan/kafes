@@ -119,7 +119,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard !settings.insecure, let window = connectWindow.window else {
                 return sessionStopped(status: "Microsoft Entra sign-in requires Tailcat.")
             }
-            let attempt = EntraSignIn(window: window, confirmReplacement: connectWindow.confirmReplacement)
+            let attempt = EntraSignIn(
+                window: window, confirmReplacement: connectWindow.confirmReplacement,
+                onBrowserReady: { [weak self] in self?.safariOpened() })
             signIn = attempt
             host = settings.host
             state = .connecting
@@ -155,7 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // Authenticate the legacy profile without replacing the authorization
         // or saving credentials under the old client.
         tunnel.entraSetup = setup
-        let proof = EntraSignIn(window: window, confirmReplacement: connectWindow.confirmReplacement)
+        let proof = EntraSignIn(
+            window: window, confirmReplacement: connectWindow.confirmReplacement,
+            onBrowserReady: { [weak self] in self?.safariOpened() })
         signIn = proof
         connectWindow.show(status: "Verifying the previous Microsoft sign-in…", busy: true)
         proof.start(
@@ -170,6 +174,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             } catch {
                 self.sessionStopped(status: error.localizedDescription)
             }
+        }
+    }
+
+    private func safariOpened() {
+        connectWindow.show(status: EntraSignIn.browserStatus, busy: true)
+        guard EntraSignIn.usesNativeCallback() else { return }
+        connectWindow.showSafariPaste { [weak self] text in
+            guard let signIn = self?.signIn else { return }
+            try signIn.pasteSafariURL(text)
         }
     }
 

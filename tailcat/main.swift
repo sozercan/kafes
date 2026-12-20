@@ -51,6 +51,11 @@ do {
         exit(1)
     }
 } catch {
-    // Library errors can contain details of a private connection.
+    // The core maps this status to a public message. Never forward library
+    // errors: they can include private connection details.
+    if let error = error as? TailcatError, case .timeout = error {
+        NSLog("KafesTailcat: timed out waiting for the server to acknowledge this Mac.")
+        try? FileHandle.standardOutput.write(contentsOf: Data([1]))
+    }
     exit(1)
 }

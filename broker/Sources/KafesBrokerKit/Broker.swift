@@ -14,8 +14,10 @@ public struct BrokerConfiguration {
         let bundle = info["CFBundleIdentifier"] as? String ?? ""
         let redirect = info["KafesEntraRedirectURI"] as? String
         var issues = [String]()
-        if id == nil || id == .zero || id == UUID(uuidString: "63896e48-3d27-4ce2-9968-610b4af62c5d") {
+        if id == nil || id == .zero {
             issues.append("Set KafesEntraClientID to an approved Kafes public client ID.")
+        } else if id == UUID(uuidString: "63896e48-3d27-4ce2-9968-610b4af62c5d") {
+            issues.append("The Windows App client is browser-only. Set KafesEntraClientID to a dedicated Kafes registration for Company Portal.")
         }
         if bundle.isEmpty || redirect != "msauth.\(bundle)://auth" {
             issues.append("The configured callback is incompatible with this app’s native MSAL broker.")

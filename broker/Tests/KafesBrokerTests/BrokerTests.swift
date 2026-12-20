@@ -51,7 +51,12 @@ final class BrokerTests: XCTestCase {
         for id in ["", "00000000-0000-0000-0000-000000000000", "63896e48-3d27-4ce2-9968-610b4af62c5d"] {
             var other = info
             other["KafesEntraClientID"] = id
-            XCTAssertThrowsError(try BrokerConfiguration(info: other, keychainGroups: groups))
+            XCTAssertThrowsError(try BrokerConfiguration(info: other, keychainGroups: groups)) { error in
+                if id == "63896e48-3d27-4ce2-9968-610b4af62c5d" {
+                    XCTAssertTrue(error.localizedDescription.contains("Windows App client is browser-only"))
+                    XCTAssertTrue(error.localizedDescription.contains("Company Portal"))
+                }
+            }
         }
         for redirect in ["https://example.org", "msauth.org.other.Test://auth", callback + "/extra", callback + "?x=1"]
         {

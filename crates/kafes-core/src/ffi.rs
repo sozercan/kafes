@@ -507,6 +507,7 @@ pub unsafe extern "C" fn kafes_entra_begin(
     username: *const c_char,
     setup: *const c_char,
     redirect: *const c_char,
+    broker: bool,
     tailcat_helper: *const c_char,
     tailcat_input: *const c_char,
     remember: bool,
@@ -521,6 +522,7 @@ pub unsafe extern "C" fn kafes_entra_begin(
             text(username),
             &text(setup),
             text(redirect),
+            broker,
             crate::tailcat::Tunnel {
                 helper: text(tailcat_helper).into(),
                 input: text(tailcat_input),
@@ -606,6 +608,18 @@ pub unsafe extern "C" fn kafes_entra_remember(handle: *mut KafesEntra) -> bool {
 pub unsafe extern "C" fn kafes_entra_forget(host: *const c_char, username: *const c_char) -> bool {
     // SAFETY: both strings are NUL-terminated as required by the header.
     unsafe { crate::entra::SignIn::forget(&text(host), &text(username)) }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_forget_status(
+    host: *const c_char,
+    username: *const c_char,
+) -> i32 {
+    // SAFETY: both strings are NUL-terminated as required by the header.
+    unsafe { crate::entra::SignIn::forget_status(&text(host), &text(username)) }
 }
 
 /// # Safety

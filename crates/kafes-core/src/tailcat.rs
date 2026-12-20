@@ -45,12 +45,20 @@ impl Tunnel {
             stream.socket.read_u8().await
         })
         .await;
-        if !matches!(ready, Ok(Ok(0))) {
-            return Err(io::Error::other(
-                "Tailcat could not connect. Check the address, the PC and its list of allowed Mac keys",
-            ));
-        }
+        ready_status(ready)?;
         Ok((stream, SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
+    }
+}
+
+fn ready_status(ready: Result<io::Result<u8>, tokio::time::error::Elapsed>) -> io::Result<()> {
+    match ready {
+        Ok(Ok(0)) => Ok(()),
+        Ok(Ok(1)) => Err(io::Error::other(
+            "Tailcat timed out waiting for the PC to respond. Check that the Tailcat server is running, the address is current and this Mac key is allowed.",
+        )),
+        _ => Err(io::Error::other(
+            "Tailcat could not connect. Check the address, the PC and its list of allowed Mac keys",
+        )),
     }
 }
 
@@ -92,5 +100,24 @@ impl AsyncWrite for Stream {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.socket).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_reports_only_safe_tailcat_failure_reasons() {
+        assert!(ready_status(Ok(Ok(0))).is_ok());
+        let timeout = ready_status(Ok(Ok(1))).unwrap_err().to_string();
+        assert!(timeout.contains("timed out waiting for the PC"));
+        assert!(timeout.contains("Mac key"));
+        assert!(!timeout.contains("secret"));
+        for ready in [Ok(Ok(2)), Ok(Err(io::Error::other("secret")))] {
+            let generic = ready_status(ready).unwrap_err().to_string();
+            assert!(generic.contains("Tailcat could not connect"));
+            assert!(!generic.contains("secret"));
+        }
     }
 }

@@ -38,29 +38,86 @@ type to draw squares, and click the red box to close it. Graphics mode uses a tr
 border, small dirty rectangles and a graphics reset on resize. Mock sessions disable
 clipboard sharing, audio playback, device sharing and persistent launchers.
 
+## Build Safari passkey sign-in
+
+Set `KafesEntraBrowser` to `safari-session` in [app/Info.plist](app/Info.plist).
+It is the configured mode in this checkout. Kafes uses a standalone macOS
+[authentication session](https://developer.apple.com/documentation/authenticationservices/authenticating-a-user-through-a-web-service)
+with `msauth.com.microsoft.rdc.macos://auth`. The session delivers the
+response automatically and does not use Company Portal or MSAL. The registration
+must allow that redirect and the RDP resource; this checkout explicitly selects Microsoft's
+[Azure Virtual Desktop Client](https://learn.microsoft.com/en-us/azure/virtual-desktop/service-principal-assign-roles)
+(`a85cf173-4192-42f8-81fa-777a763e6e2c`), not a Kafes registration, and it
+cannot be modified by you. Direct-RDP access and tenant policy still need
+verification.
+
+For automatic localhost delivery in Safari, set `KafesEntraBrowser` to `safari`.
+Kafes explicitly opens Safari, listens only on `127.0.0.1` and uses `http://localhost:<ephemeral-port>/`.
+Register `http://localhost` without a port or path on your own public Kafes
+registration and set `KafesEntraClientID` to it. The Windows App client rejected
+both localhost and the native redirect in this checkout.
+
+The manual `safari-native` fallback opens Safari at
+`https://login.microsoftonline.com/common/oauth2/nativeclient`. Copy the full
+callback URL and click **Paste Safari URL** in Kafes; the app verifies the
+current OAuth state and reads the clipboard only for that action. Microsoft's
+native callback page runs JavaScript that replaces the URL with
+`https://login.microsoftonline.com/common/wrongplace` after about three seconds.
+That URL is not an OAuth callback; do not copy it. Both automatic modes avoid
+the native page. `KafesEntraRedirectURI` configures the system-session,
+native-broker and legacy embedded-browser callbacks; it does not configure
+`safari` or `safari-native`.
+
+Build without Apple signing or MSAL:
+
+```sh
+KAFES_TAILCAT=1 scripts/build.sh
+```
+
+Safari uses Enterprise SSO when available on a managed Mac; an interactive
+passkey is offered when your tenant enables it and you registered one. This
+is separate from the native broker and does not share its Keychain token cache.
+To test callback validation and the real loopback callback without opening Safari
+or contacting Microsoft:
+
+```sh
+swift test --package-path app --filter 'EntraSystemBrowserTests|ConnectWindowTests.test(Safari|ConfiguredSafari|UnconfiguredBroker)'
+```
+
 ## Build with the Company Portal broker
 
-Tailcat builds include MSAL by default and preserve the configured client ID
-and callback. For a browser-only build without MSAL, use
-`KAFES_ENTRA_BROKER=0 KAFES_TAILCAT=1 scripts/build.sh` with a browser callback.
-The dedicated Kafes callback always selects the broker build. To use
+Tailcat builds include MSAL by default unless Safari mode is selected, and
+preserve the configured client ID and callback. For a browser-only build
+without MSAL, use
+`KAFES_ENTRA_BROKER=0 KAFES_TAILCAT=1 scripts/build.sh` with the native HTTPS
+callback, or explicitly set `KafesEntraBroker` to `false` in the plist to use
+the custom browser callback. An explicitly configured callback matching the
+bundle selects the broker by default when Safari is not selected. Set
+`KafesEntraBrowser` to `embedded` or remove it before enabling the broker. To use
 [MSAL with Company Portal](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin#applications-that-use-msal)
 on macOS 14 or later, use a managed Mac with Enterprise SSO enabled for the
 work account and the system browser.
 
 1. Use a dedicated Kafes public client approved for the
    [Remote Desktop resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2).
+   The legacy core default Windows App for macOS client
+   `63896e48-3d27-4ce2-9968-610b4af62c5d` is for legacy browser sign-in;
+   replace it with your Kafes registration for Company Portal.
    The registered [callback must match the Kafes bundle](https://learn.microsoft.com/en-us/entra/msal/objc/redirect-uris-ios).
    In the build's [Info.plist](app/Info.plist), `KafesEntraClientID` must
    identify that registration and `KafesEntraRedirectURI` must be exactly
-   `msauth.dev.kafes.Kafes://auth`. The build script leaves both settings
+   `msauth.com.microsoft.rdc.macos://auth`. The build script leaves both settings
    unchanged.
 2. Export `KAFES_SIGN_IDENTITY` with the signing certificate name or hash
    and `KAFES_PROVISIONING_PROFILE` with the path to a macOS profile covering
-   `dev.kafes.Kafes` and the team's `com.microsoft.identity.universalstorage`
+   `com.microsoft.rdc.macos` and the team's `com.microsoft.identity.universalstorage`
    Keychain group.
 3. Run `KAFES_TAILCAT=1 scripts/build.sh`. Generated Dock apps use a separate executable
    without MSAL or its Keychain entitlement.
+
+An ad hoc build can run offline tests but cannot use Company Portal. The
+application reports missing client or signing settings; it does not silently
+fall back to the embedded passkey window.
 
 Kafes tries an existing RDP renewal credential first. Browser and broker
 credentials have separate bindings. When a new grant is needed, MSAL checks

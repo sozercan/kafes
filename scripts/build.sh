@@ -16,11 +16,18 @@ if [ "$tailcat" = auto ]; then
     fi
 fi
 
-# Tailcat supports Entra on macOS 14+. Ship MSAL with it, but only activate
-# the broker for a signed Kafes registration. Dock helpers stay standalone.
+# Tailcat supports Entra on macOS 14+. Ship MSAL with it unless Safari is
+# selected, but only activate the broker for a signed Kafes registration.
+# Dock helpers stay standalone.
+bundle=$(plutil -extract CFBundleIdentifier raw app/Info.plist)
 redirect=$(plutil -extract KafesEntraRedirectURI raw app/Info.plist 2>/dev/null || true)
+mode=$(plutil -extract KafesEntraBroker raw app/Info.plist 2>/dev/null || true)
+browser=$(plutil -extract KafesEntraBrowser raw app/Info.plist 2>/dev/null || true)
 broker=${KAFES_ENTRA_BROKER:-$tailcat}
-if [ "$redirect" = "msauth.dev.kafes.Kafes://auth" ]; then
+case "$browser" in
+    safari|safari-native|safari-session) if [ -z "${KAFES_ENTRA_BROKER:-}" ]; then broker=0; fi ;;
+esac
+if [ "$mode" = true ] || { [ -z "$mode" ] && [ "$browser" != safari ] && [ "$browser" != safari-native ] && [ "$browser" != safari-session ] && [ "$redirect" = "msauth.$bundle://auth" ]; }; then
     broker=1
 fi
 KAFES_ENTRA_BROKER=0 swift build --package-path app -c release
