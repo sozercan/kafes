@@ -68,7 +68,7 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         // A proxy can outlive its last window during the Dock icon grace period.
         if let windows, !hasVisibleWindows, windows.remoteWindows.allSatisfy({ $0.info.visible == nil && !$0.isMiniaturized }),
-           Bundle.main.bundleIdentifier?.hasPrefix(DockAppBundle.launcherPrefix) == true {
+           isLauncher {
             openKafes(quitAfterOpening: false)
             return false
         }
@@ -104,6 +104,11 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
         }
     }
 
+    private var isLauncher: Bool {
+        Bundle.main.object(forInfoDictionaryKey: DockAppBundle.launchableKey) as? Bool == true
+            || Bundle.main.bundleIdentifier?.hasPrefix(DockAppBundle.launcherPrefix) == true
+    }
+
     private func openKafes(quitAfterOpening: Bool) {
         let workspace = NSWorkspace.shared
         let finish = { (_: NSRunningApplication?, error: Error?) in
@@ -123,7 +128,7 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
         configuration.addsToRecentItems = false
         // This app and Kafes share an executable. Don't reactivate this launcher.
         configuration.createsNewApplicationInstance = !main.running
-        if Bundle.main.bundleIdentifier?.hasPrefix(DockAppBundle.launcherPrefix) == true {
+        if isLauncher {
             let document = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
             workspace.open([document], withApplicationAt: main.url, configuration: configuration, completionHandler: finish)
         } else {

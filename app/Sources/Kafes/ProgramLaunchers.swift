@@ -4,6 +4,15 @@ import Foundation
 /// The bundle identifies a local record. A window title, remote app ID, or file opened
 /// with Kafes can never supply the command to run.
 struct ProgramLaunchers {
+    // Windows reports these application IDs instead of the requested executable.
+    // Match only the exact built-in command, never a similarly named path.
+    static let programsByAppID = [
+        "microsoft.windows.explorer": "explorer.exe",
+        "microsoft.windowscalculator_8wekyb3d8bbwe!app": "calc.exe",
+        "microsoft.windowsnotepad_8wekyb3d8bbwe!app": "notepad.exe",
+        "microsoft.paint_8wekyb3d8bbwe!app": "mspaint.exe",
+    ]
+
     struct Target: Codable, Equatable {
         let host: String
         let username: String
@@ -13,6 +22,10 @@ struct ProgramLaunchers {
         // Saved launchers still represent a program alone.
         var arguments = ""
         private enum CodingKeys: String, CodingKey { case host, username, domain, program }
+
+        var builtInAppID: String? {
+            programsByAppID.first { $0.value == program.lowercased() }?.key
+        }
 
         func matches(_ session: ConnectionSettings) -> Bool {
             !session.insecure && matches(host: session.host, username: session.username, domain: session.domain)
@@ -27,6 +40,7 @@ struct ProgramLaunchers {
 
     private let defaults: UserDefaults
     private let root: URL
+    private let proxyRoot: URL?
     private let executable: String?
     private var pending: [(program: String, save: Bool)] = []
     private var bundles: [String: DockAppBundle] = [:]
@@ -34,10 +48,12 @@ struct ProgramLaunchers {
     init(
         defaults: UserDefaults = .standard,
         root: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Kafes"),
+        proxyRoot: URL? = nil,
         executable: String? = DockAppBundle.proxyExecutable
     ) {
         self.defaults = defaults
         self.root = root
+        self.proxyRoot = proxyRoot
         self.executable = executable
     }
 
@@ -62,13 +78,24 @@ struct ProgramLaunchers {
         )
         let data = try PropertyListEncoder().encode(target)
         defaults.set(data, forKey: Self.key(for: bundle.url))
-        bundles[requested.lowercased()] = bundle
+        let program = requested.lowercased()
+        bundles[program] = bundle
+        guard let id = target.builtInAppID else { return }
+        // A window may have arrived before its launch result. Keep its Dock identity
+        // only if the pin can unambiguously reopen this account's launcher.
+        bundles[id] = bundle
+        if let proxy = DockAppBundle.existingProxy(host: target.host, appID: id, root: proxyRoot),
+           Self.target(for: proxy.document, defaults: defaults, proxyRoot: proxyRoot) == target {
+            try proxy.refreshPin(executable: executable)
+            bundles[id] = proxy
+        }
     }
 
     /// Different paths can end in the same executable name. Never guess between
     /// them or substitute a different full path for the one Windows reported.
     func bundle(for appID: String) -> DockAppBundle? {
         let id = appID.lowercased()
+        if Self.programsByAppID[id] != nil { return bundles[id] }
         let last = { (path: String) in path.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last }
         guard let name = last(id) else { return nil }
         if name != id, let exact = bundles[id] { return exact }
@@ -83,16 +110,40 @@ struct ProgramLaunchers {
     static func savedPrograms(for session: ConnectionSettings, defaults: UserDefaults = .standard) -> [String: URL] {
         guard !session.insecure else { return [:] }
         var programs: [String: URL] = [:]
-        for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(keyPrefix) {
-            guard let data = value as? Data,
-                  let target = try? PropertyListDecoder().decode(Target.self, from: data),
-                  target.matches(session) else { continue }
-            let path = String(key.dropFirst(keyPrefix.count))
-            if FileManager.default.fileExists(atPath: path + "/Contents/Info.plist") {
-                programs[target.program] = URL(fileURLWithPath: path, isDirectory: true)
-            }
+        for (url, target) in saved(defaults) where target.matches(session) {
+            programs[target.program] = url
         }
         return programs
+    }
+
+    private static func saved(_ defaults: UserDefaults) -> [(URL, Target)] {
+        defaults.dictionaryRepresentation().compactMap { key, value in
+            guard key.hasPrefix(keyPrefix), let data = value as? Data,
+                  let target = try? PropertyListDecoder().decode(Target.self, from: data) else { return nil }
+            let path = String(key.dropFirst(keyPrefix.count))
+            guard FileManager.default.fileExists(atPath: path + "/Contents/Info.plist") else { return nil }
+            return (URL(fileURLWithPath: path, isDirectory: true), target)
+        }
+    }
+
+    private static func savedProxies(_ defaults: UserDefaults, root: URL?) -> [(DockAppBundle, Target)] {
+        saved(defaults).compactMap { _, target in
+            guard let id = target.builtInAppID,
+                  let proxy = DockAppBundle.existingProxy(host: target.host, appID: id, root: root) else { return nil }
+            return (proxy, target)
+        }
+    }
+
+    /// Older pins run an executable that opens Kafes without identifying the app.
+    /// Refresh those in place without creating proxies for unpinned launchers.
+    func refreshDockPins() {
+        for (proxy, _) in Self.savedProxies(defaults, root: proxyRoot) {
+            do {
+                try proxy.refreshPin(executable: executable)
+            } catch {
+                NSLog("Kafes: could not refresh %@: %@", proxy.url.path, error.localizedDescription)
+            }
+        }
     }
 
     /// Kafes can open one Windows session at a time. Without an active session,
@@ -114,13 +165,21 @@ struct ProgramLaunchers {
     }
 
     /// A launcher opens its own Info.plist with Kafes, including when Kafes is already
-    /// running. Consult local preferences by path without reading the file's contents.
-    static func target(for document: URL, defaults: UserDefaults = .standard) -> Target? {
+    /// running. Only the local record supplies the program and account.
+    static func target(
+        for document: URL, defaults: UserDefaults = .standard, proxyRoot: URL? = nil
+    ) -> Target? {
         guard document.isFileURL, document.lastPathComponent == "Info.plist" else { return nil }
         let contents = document.deletingLastPathComponent()
-        guard contents.lastPathComponent == "Contents",
-              let data = defaults.data(forKey: key(for: contents.deletingLastPathComponent())) else { return nil }
-        return try? PropertyListDecoder().decode(Target.self, from: data)
+        guard contents.lastPathComponent == "Contents" else { return nil }
+        let bundle = contents.deletingLastPathComponent()
+        let record = key(for: bundle)
+        if let data = defaults.data(forKey: record) {
+            return try? PropertyListDecoder().decode(Target.self, from: data)
+        }
+        // A legacy proxy is scoped to a PC, not a user. Never guess between accounts.
+        let matches = savedProxies(defaults, root: proxyRoot).filter { key(for: $0.0.url) == record }
+        return matches.count == 1 ? matches[0].1 : nil
     }
 
     private static let keyPrefix = "launcher."
