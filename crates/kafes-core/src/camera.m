@@ -144,7 +144,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
     NSDictionary *properties = @{
         (__bridge NSString *)kVTCompressionPropertyKey_RealTime: @YES,
         (__bridge NSString *)kVTCompressionPropertyKey_ExpectedFrameRate: @(FPS),
-        (__bridge NSString *)kVTCompressionPropertyKey_AverageBitRate: @2000000,
+        (__bridge NSString *)kVTCompressionPropertyKey_AverageBitRate: @1000000,
     };
     return !VTSessionSetProperties(_encoder, (__bridge CFDictionaryRef)properties)
         && !VTCompressionSessionPrepareToEncodeFrames(_encoder);

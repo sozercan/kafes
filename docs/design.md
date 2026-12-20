@@ -63,10 +63,13 @@ negotiated. The text input channel supplies the location for Mac composition.
 Playback starts from a 60 ms buffer. When audio arrives late enough to starve
 the device, as it can through a relay or under graphics load, the target grows
 to keep the burst that ends the stall, up to 400 ms. It returns toward 60 ms
-while the buffer keeps unused headroom. When a burst exceeds that limit, the
-player keeps the current target queued after filling the current device
-callback and discards the rest. Device buffering and network delay add to that
-target.
+while the buffer keeps unused headroom. The first second of a stream never
+grows the target, because Windows starts a sound with a burst of its own.
+When a burst exceeds the limit, the player keeps the current target queued
+after filling the current device callback and discards the rest. Windows also
+changes codec during the first seconds of a sound. The player keeps its
+device stream and buffered audio when the sample rate and channels stay the
+same. Device buffering and network delay add to the target.
 Microphone setup runs on a worker so a slow device open leaves the session
 responsive. If both workers are still closing earlier devices, a new channel can
 queue its negotiation until a worker is free. Windows chooses the packet size.

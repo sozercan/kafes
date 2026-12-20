@@ -109,7 +109,9 @@ unsafe impl Send for Stream {}
 impl Drop for Stream {
     fn drop(&mut self) {
         let pictures = self.context.sent.load(Ordering::Relaxed);
-        tracing::info!(pictures, "Camera stream stopped");
+        let dropped = self.context.dropped.load(Ordering::Relaxed);
+        let kilobytes = self.context.bytes.load(Ordering::Relaxed) / 1000;
+        tracing::info!(pictures, dropped, kilobytes, "Camera stream stopped");
         self.failures.abort();
         // SAFETY: Each retained native handle is returned exactly once.
         unsafe { kafes_camera_stop(self.handle.as_ptr()) };
@@ -122,6 +124,9 @@ struct Context {
     failed: Notify,
     requested: Notify,
     sent: AtomicU64,
+    /// Pictures encoded for a request that the session queue then had no room for.
+    dropped: AtomicU64,
+    bytes: AtomicU64,
 }
 
 impl Context {
@@ -159,10 +164,15 @@ unsafe extern "C" fn deliver(context: *mut c_void, bytes: *const u8, len: usize)
     // If the session queue was full, IronRDP retains the request and the
     // encoder sends a keyframe next to avoid a broken reference chain.
     let sent = ctx.sink.send_sample(0, sample.to_vec()) == SampleDelivery::Sent;
-    if sent && ctx.sent.fetch_add(1, Ordering::Relaxed) == 0 {
+    if !sent {
+        ctx.dropped.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    ctx.bytes.fetch_add(len as u64, Ordering::Relaxed);
+    if ctx.sent.fetch_add(1, Ordering::Relaxed) == 0 {
         tracing::info!(bytes = len, "Camera sent its first picture");
     }
-    sent
+    true
 }
 
 unsafe extern "C" fn release(context: *mut c_void) {
@@ -220,6 +230,8 @@ impl CameraBackend for Camera {
             failed: Notify::new(),
             requested: Notify::new(),
             sent: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
         });
         let raw = Arc::into_raw(context.clone()).cast_mut().cast();
         // SAFETY: The context is thread-safe and the native stream takes one
