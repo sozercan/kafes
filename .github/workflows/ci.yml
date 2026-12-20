@@ -2,8 +2,10 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore: &docs [README.md, CONTRIBUTING.md, 'docs/**']
   push:
     branches: [main]
+    paths-ignore: *docs
 
 permissions:
   contents: read
@@ -11,6 +13,13 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # Omit debug info from cached builds. Stripping can break proc-macro dylibs on macOS.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_DEV_STRIP: none
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_STRIP: none
 
 jobs:
   lint:
@@ -57,7 +66,10 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.4'
-          cache: false
+          # These scripts pin the Tailcat client and test server in lieu of a root go.mod.
+          cache-dependency-path: |
+            scripts/build-tailcat.sh
+            scripts/test-tailcat.sh
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -68,10 +80,9 @@ jobs:
       - name: Rust tests
         run: |
           cargo test --workspace --locked
+          # Cargo builds the mock host for its integration tests. Reuse it below.
+          test -x target/debug/kafes-mockhost
           cargo test --locked -p ironrdp-egfx --lib
-
-      - name: Build the mock host
-        run: cargo build --release --locked -p kafes-mockhost
 
       - name: Check the direct-only app
         run: |
@@ -91,6 +102,25 @@ jobs:
 
       - name: App tests
         run: swift test --package-path app
+
+  broker:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: scripts/build-tailcat.sh
+
+      - name: Build the mock host for app tests
+        run: cargo build --locked -p kafes-mockhost
 
       - name: Check the app with the native Entra broker
         run: |

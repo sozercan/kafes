@@ -29,7 +29,11 @@ func smokeTest() throws {
     }
     let port = Int.random(in: 40000...60000)
     let host = Process()
-    host.executableURL = URL(fileURLWithPath: "target/release/kafes-mockhost")
+    let candidates = ["release", "debug"].map { URL(fileURLWithPath: "target/\($0)/kafes-mockhost") }
+    guard let binary = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+        throw SmokeFailure("Build the mock host first with cargo build --locked -p kafes-mockhost")
+    }
+    host.executableURL = binary
     host.arguments = [String(port)]
     try host.run()
     defer { if host.isRunning { host.terminate() } }
