@@ -62,10 +62,11 @@ negotiated. The text input channel supplies the location for Mac composition.
 
 Playback starts from a 60 ms buffer. When audio arrives late enough to starve
 the device, as it can through a relay or under graphics load, the target grows
-by the time the device went without audio, up to 400 ms. It returns toward
-60 ms while the buffer keeps unused headroom. When trimming a burst after an
-underrun, the player keeps the current target queued after filling the current
-device callback. Device buffering and network delay add to that target.
+to keep the burst that ends the stall, up to 400 ms. It returns toward 60 ms
+while the buffer keeps unused headroom. When a burst exceeds that limit, the
+player keeps the current target queued after filling the current device
+callback and discards the rest. Device buffering and network delay add to that
+target.
 Microphone setup runs on a worker so a slow device open leaves the session
 responsive. If both workers are still closing earlier devices, a new channel can
 queue its negotiation until a worker is free. Windows chooses the packet size.
@@ -73,7 +74,7 @@ At most four microphone packets per channel wait for the session, and packets
 expire after 60 ms in that queue.
 
 The optional camera answers Windows sample requests with 720p H.264 at up to
-30 fps. Discovery, startup and teardown run separately from frame delivery.
+30 fps. A camera that delivers another size is scaled to fit. Discovery, startup and teardown run separately from frame delivery.
 AVFoundation discards late frames. VideoToolbox encodes only when a
 request and a queue slot are available. A failed send forces a keyframe on the
 next attempt. The folder and printer use the native RDPDR backend. Kafes never

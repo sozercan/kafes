@@ -78,6 +78,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
     AVCaptureVideoDataOutput *_output;
     dispatch_queue_t _frames;
     VTCompressionSessionRef _encoder;
+    VTPixelTransferSessionRef _scaler;
     int64_t _frameIndex;
     bool _forceKey;
     bool _encodingFailed;
@@ -104,6 +105,11 @@ static NSData *annexB(CMSampleBufferRef sample) {
         VTCompressionSessionInvalidate(_encoder);
         CFRelease(_encoder);
         _encoder = NULL;
+    }
+    if (_scaler) {
+        VTPixelTransferSessionInvalidate(_scaler);
+        CFRelease(_scaler);
+        _scaler = NULL;
     }
 }
 
@@ -157,9 +163,9 @@ static NSData *annexB(CMSampleBufferRef sample) {
     if (!input || ![_session canAddInput:input])
         return [NSString stringWithFormat:@"cannot open %@ (%@)", device.localizedName, error.localizedDescription];
     [_session addInput:input];
-    if (![_session canSetSessionPreset:AVCaptureSessionPreset1280x720])
-        return [NSString stringWithFormat:@"%@ has no 720p mode", device.localizedName];
-    _session.sessionPreset = AVCaptureSessionPreset1280x720;
+    // The preset is a request. The camera may still deliver another size, which encoding fits.
+    if ([_session canSetSessionPreset:AVCaptureSessionPreset1280x720])
+        _session.sessionPreset = AVCaptureSessionPreset1280x720;
     _output = [AVCaptureVideoDataOutput new];
     if (![_session canAddOutput:_output]) return @"cannot add the video output";
     [_session addOutput:_output];
@@ -189,12 +195,32 @@ static NSData *annexB(CMSampleBufferRef sample) {
     return _session.running ? nil : @"capture session did not start";
 }
 
+// Windows was promised 1280x720. Scale any other size to it, with black bars
+// when the shape differs. Returns NULL when scaling fails.
+- (CVPixelBufferRef)fit:(CVPixelBufferRef)image CF_RETURNS_RETAINED {
+    if (CVPixelBufferGetWidth(image) == Width && CVPixelBufferGetHeight(image) == Height)
+        return CVPixelBufferRetain(image);
+    if (!_scaler) {
+        if (VTPixelTransferSessionCreate(NULL, &_scaler)) return NULL;
+        VTSessionSetProperty(_scaler, kVTPixelTransferPropertyKey_ScalingMode, kVTScalingMode_Letterbox);
+    }
+    CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(_encoder);
+    CVPixelBufferRef fitted = NULL;
+    if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &fitted)) return NULL;
+    if (VTPixelTransferSessionTransferImage(_scaler, image, fitted)) {
+        CFRelease(fitted);
+        return NULL;
+    }
+    return fitted;
+}
+
 // Returns nil when the picture was handled, or why encoding cannot continue.
-- (NSString *)encode:(CVPixelBufferRef)image {
-    if (!image) return @"capture delivered no image";
-    if (CVPixelBufferGetWidth(image) != Width || CVPixelBufferGetHeight(image) != Height)
-        return [NSString stringWithFormat:@"capture delivered %zux%zu instead of %dx%d",
-                CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image), Width, Height];
+- (NSString *)encode:(CVPixelBufferRef)source {
+    if (!source) return @"capture delivered no image";
+    CVPixelBufferRef image = [self fit:source];
+    if (!image)
+        return [NSString stringWithFormat:@"cannot scale a %zux%zu picture to %dx%d",
+                CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source), Width, Height];
     NSDictionary *options = nil;
     if (_forceKey || _frameIndex % (FPS * 2) == 0)
         options = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
@@ -214,6 +240,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
             }
             dispatch_semaphore_signal(completed);
         });
+    CFRelease(image);
     if (result) return [NSString stringWithFormat:@"encoder rejected a frame (%d)", (int)result];
     if (info & kVTEncodeInfo_FrameDropped) return nil;
     // Keep one picture in flight while AVFoundation discards late raw frames.
@@ -238,13 +265,13 @@ static NSData *annexB(CMSampleBufferRef sample) {
 }
 
 // Exercise the same encode and recovery path in tests without camera access.
-- (int)encodeSyntheticFrames {
+- (int)encodeSyntheticFrames:(size_t)width height:(size_t)height {
     if (![self prepareEncoder]) return _encoder ? -1 : 1;
-    CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(_encoder);
-    if (!pool) return -1;
+    NSDictionary *attributes = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
     for (int i = 0; i < 3; i++) {
         CVPixelBufferRef image;
-        if (CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &image)) return -1;
+        if (CVPixelBufferCreate(NULL, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                (__bridge CFDictionaryRef)attributes, &image)) return -1;
         if (CVPixelBufferGetPlaneCount(image) != 2 || CVPixelBufferLockBaseAddress(image, 0)) {
             CFRelease(image);
             return -1;
@@ -263,12 +290,12 @@ static NSData *annexB(CMSampleBufferRef sample) {
 
 @end
 
-int kafes_camera_test_encode(void *context, Deliver deliver) {
+int kafes_camera_test_encode(void *context, Deliver deliver, size_t width, size_t height) {
     @autoreleasepool {
         KafesCamera *camera = [KafesCamera new];
         camera.context = context;
         camera.deliver = deliver;
-        int result = [camera encodeSyntheticFrames];
+        int result = [camera encodeSyntheticFrames:width height:height];
         [camera shutdown];
         return result;
     }

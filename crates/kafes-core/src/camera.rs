@@ -353,7 +353,12 @@ mod tests {
     }
 
     unsafe extern "C" {
-        fn kafes_camera_test_encode(context: *mut c_void, deliver: Deliver) -> i32;
+        fn kafes_camera_test_encode(
+            context: *mut c_void,
+            deliver: Deliver,
+            width: usize,
+            height: usize,
+        ) -> i32;
     }
 
     unsafe extern "C" fn collect(raw: *mut c_void, bytes: *const u8, len: usize) -> bool {
@@ -365,9 +370,21 @@ mod tests {
 
     #[test]
     fn camera_recovers_with_a_decodable_keyframe_after_a_dropped_sample() {
+        assert_decodable_720p(1280, 720);
+    }
+
+    // The built-in camera of a MacBook Pro delivered 1920x1080 under the 720p preset.
+    #[test]
+    fn camera_fits_other_picture_sizes_to_the_advertised_720p() {
+        assert_decodable_720p(1920, 1080);
+        assert_decodable_720p(640, 480);
+    }
+
+    fn assert_decodable_720p(width: usize, height: usize) {
         let mut frames: Vec<Vec<u8>> = Vec::new();
         // SAFETY: The probe uses synthetic NV12 frames and does not retain the pointer.
-        let status = unsafe { kafes_camera_test_encode((&raw mut frames).cast(), collect) };
+        let status =
+            unsafe { kafes_camera_test_encode((&raw mut frames).cast(), collect, width, height) };
         if status == 1 {
             return; // No hardware encoder on this Mac.
         }
