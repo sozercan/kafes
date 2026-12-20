@@ -11,7 +11,7 @@ protocol DockAppLink: AnyObject {
 
 private extension RemoteWindowInfo {
     var keepsDockAppOpen: Bool {
-        visible != nil || showState == Self.showMinimized
+        visible != nil || (showState == Self.showMinimized && !isTransient)
     }
 }
 
@@ -130,6 +130,15 @@ final class DockRouter {
         /// window never makes one oversized message or a second copy of itself.
         func replay(id: UInt32, info: RemoteWindowInfo?, to deliver: (SessionEvent) -> Void) {
             if let info {
+                // Give a new proxy the restore geometry before the minimized state.
+                // Pixels follow both updates, so the window never appears as open.
+                if info.showState == RemoteWindowInfo.showMinimized, !info.isTransient, let lastPlacement {
+                    var placement = info
+                    placement.showState = UInt32(KAFES_SHOW_NORMAL)
+                    placement.frame = lastPlacement.frame
+                    placement.visible = lastPlacement.visible
+                    deliver(.windowUpserted(placement))
+                }
                 deliver(.windowUpserted(info))
             }
             [false, true].compactMap { icons[$0] }.forEach(deliver)
@@ -219,7 +228,7 @@ final class DockRouter {
         case let .windowUpserted(info):
             let previous = infos.updateValue(info, forKey: info.id)
             if parked[info.id] != nil {
-                if info.visible != nil {
+                if info.keepsDockAppOpen {
                     unpark(info.id)
                 }
             } else if let window = pending[info.id] {
@@ -366,7 +375,10 @@ final class DockRouter {
         }
         window.appID = appID ?? ""
         let key = Self.key(window.appID)
-        if !key.isEmpty, apps[key] == nil, info.visible == nil {
+        // A minimize can arrive while waiting for the app ID. Keep initially
+        // invisible helpers parked until they have a window to restore.
+        if !key.isEmpty, apps[key] == nil, info.visible == nil,
+           window.lastPlacement == nil || !info.keepsDockAppOpen {
             parked[id] = window
             cacheParkedSurface(window)
             // A visible dialog can be the first visible window of a hidden app.
@@ -460,7 +472,7 @@ final class DockRouter {
         } else {
             destinations[id] = .local
             if let info = infos[id] {
-                local.restore(info, surface: window.surface, lastPlacement: window.lastPlacement)
+                local.windowUpserted(info, surface: window.surface, lastPlacement: window.lastPlacement)
             }
         }
         // State may have arrived before the proxy existed.

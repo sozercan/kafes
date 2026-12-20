@@ -27,7 +27,7 @@ private final class FakeLink: DockAppLink {
     let bundleID: String
     let name: String
     var received: [DockCommand] = []
-    var onSend: ((DockCommand) -> Void)?
+    var onSend: ((DockCommand, Data) -> Void)?
     var ended = false
 
     init(bundleID: String, name: String) {
@@ -37,7 +37,7 @@ private final class FakeLink: DockAppLink {
 
     func send(_ command: DockCommand, payload: Data) {
         received.append(command)
-        onSend?(command)
+        onSend?(command, payload)
     }
     func end() { ended = true }
 
@@ -513,6 +513,51 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(resized.windowIDs, [2])
     }
 
+    func testParkedWindowReturningMinimizedCanBeRestoredFromTheDock() throws {
+        let policy = NSApp.activationPolicy()
+        XCTAssertTrue(NSApp.setActivationPolicy(.regular))
+        defer { NSApp.setActivationPolicy(policy) }
+        let original = FakeLink(bundleID: "app.paint", name: "Paint")
+        let replacement = FakeLink(bundleID: original.bundleID, name: original.name)
+        let proxy = WindowManager(control: control, geometry: geometry)
+        defer { proxy.closeAll() }
+        replacement.onSend = { command, payload in
+            if let event = SessionEvent(command, payload: payload) { proxy.handle(event) }
+        }
+        router = DockRouter(local: local, requestApplicationID: { _ in }, makeApp: { _, _ in
+            original.ended ? replacement : original
+        })
+
+        var info = try XCTUnwrap(windowInfo(window(1)))
+        info.visible = KafesRect(x: 16, y: 12, width: 188, height: 96)
+        let expected = geometry.screenRect(for: try XCTUnwrap(info.visible))
+        router.handle(.windowUpserted(info))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        router.handle(pixels(1))
+        info.visible = nil
+        router.handle(.windowUpserted(info))
+        wait(0.4)
+        XCTAssertTrue(original.ended)
+
+        info.showState = RemoteWindowInfo.showMinimized
+        info.frame = KafesRect(x: -32000, y: -32000, width: 160, height: 28)
+        let minimized = expectation(forNotification: NSWindow.didMiniaturizeNotification, object: nil) {
+            ($0.object as? RemoteWindow)?.info.id == 1
+        }
+        router.handle(.windowUpserted(info))
+        wait(for: [minimized], timeout: 5)
+        let window = try XCTUnwrap(proxy.remoteWindows.first)
+        XCTAssertTrue(window.isMiniaturized)
+        XCTAssertEqual(window.frame, expected)
+        XCTAssertEqual(window.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
+        XCTAssertFalse(control.calls.contains { $0.hasPrefix("restore ") || $0.hasPrefix("activate ") })
+
+        let reopened = expectation(forNotification: NSWindow.didDeminiaturizeNotification, object: window)
+        window.deminiaturize(nil)
+        wait(for: [reopened], timeout: 5)
+        XCTAssertEqual(control.calls.filter { $0 == "restore 1" }.count, 1)
+    }
+
     func testMinimizedWindowKeepsDockAppUntilHidden() throws {
         router.handle(window(1))
         router.handle(.applicationID(window: 1, id: "paint"))
@@ -675,7 +720,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(.activeWindow(2))
 
         // A full startup queue can fail synchronously inside send.
-        link.onSend = { [weak router, bundleID = link.bundleID] command in
+        link.onSend = { [weak router, bundleID = link.bundleID] command, _ in
             if case .active(2) = command { router?.dockAppFailed(bundleID: bundleID) }
         }
         router.handle(.applicationID(window: 2, id: "paint"))
