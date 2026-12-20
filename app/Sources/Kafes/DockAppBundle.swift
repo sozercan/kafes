@@ -10,6 +10,7 @@ import CryptoKit
 struct DockAppBundle {
     /// Info.plist key that marks a Dock app bundle.
     static let markerKey = "KafesDockApp"
+    static let launchableKey = "KafesLaunchable"
     static let mainBundleID = "dev.kafes.Kafes"
     static let originPathKey = "KafesOriginPath"
     static let originBundleKey = "KafesOriginBundleID"
@@ -30,6 +31,8 @@ struct DockAppBundle {
     let url: URL
     let bundleID: String
     let name: String
+
+    var document: URL { url.appendingPathComponent("Contents/Info.plist") }
 
     // Broker builds carry a self-contained executable for the generated
     // bundles. Hard-linking their main executable would strand its MSAL dependency.
@@ -60,12 +63,8 @@ struct DockAppBundle {
         executable: String? = DockAppBundle.proxyExecutable,
         origin: URL? = Bundle.main.bundleURL
     ) throws -> DockAppBundle {
-        let digest = SHA256.hash(data: Data("\(host.lowercased())\n\(appID.lowercased())".utf8))
-        let id = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        let (folder, id) = try location(host: host, appID: appID, root: root)
         let fileManager = FileManager.default
-        let folder = try (root ?? defaultRoot())
-        .appendingPathComponent(fileName(host), isDirectory: true)
-        .appendingPathComponent(id, isDirectory: true)
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
 
         // Keep the name an existing bundle was given, so the Dock entry stays the same.
@@ -77,8 +76,31 @@ struct DockAppBundle {
             bundleID: (launcher ? launcherPrefix : "dev.kafes.app.") + id,
             name: url.deletingPathExtension().lastPathComponent
         )
-        try bundle.write(executable: executable, origin: origin)
+        let launchable = ProgramLaunchers.programsByAppID[appID.lowercased()] != nil
+        try bundle.write(executable: executable, origin: origin, launchable: launchable)
         return bundle
+    }
+
+    private static func location(host: String, appID: String, root: URL?) throws -> (URL, String) {
+        let digest = SHA256.hash(data: Data("\(host.lowercased())\n\(appID.lowercased())".utf8))
+        let id = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        let folder = try (root ?? defaultRoot())
+            .appendingPathComponent(fileName(host), isDirectory: true)
+            .appendingPathComponent(id, isDirectory: true)
+        return (folder, id)
+    }
+
+    /// A pin made before we recognized the Windows app ID points at this bundle.
+    /// Keep its original path, name and bundle ID, including localized names.
+    static func existingProxy(host: String, appID: String, root: URL? = nil) -> DockAppBundle? {
+        guard let (folder, id) = try? location(host: host, appID: appID, root: root),
+              let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil),
+              let url = files.first(where: { $0.pathExtension == "app" }),
+              let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
+              info[markerKey] as? Bool == true, info["CFBundleExecutable"] as? String == "Kafes",
+              let bundleID = info["CFBundleIdentifier"] as? String, bundleID == "dev.kafes.app." + id
+        else { return nil }
+        return DockAppBundle(url: url, bundleID: bundleID, name: url.deletingPathExtension().lastPathComponent)
     }
 
     /// Older launchers have no origin. Only fall back to Kafes's own ID, never
@@ -144,7 +166,11 @@ struct DockAppBundle {
         return cleaned.isEmpty ? "Windows App" : String(cleaned.prefix(64))
     }
 
-    private func write(executable source: String?, origin: URL?) throws {
+    func refreshPin(executable: String?) throws {
+        try write(executable: executable, origin: Bundle.main.bundleURL, launchable: true)
+    }
+
+    private func write(executable source: String?, origin: URL?, launchable: Bool) throws {
         let fileManager = FileManager.default
         let contents = url.appendingPathComponent("Contents", isDirectory: true)
         let macOS = contents.appendingPathComponent("MacOS", isDirectory: true)
@@ -164,13 +190,14 @@ struct DockAppBundle {
             "NSPrincipalClass": "NSApplication",
             Self.markerKey: true,
         ]
+        if launchable { info[Self.launchableKey] = true }
         if let origin, let bundle = Bundle(url: origin), let id = bundle.bundleIdentifier,
            bundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String == "Kafes" {
             info[Self.originPathKey] = origin.path
             info[Self.originBundleKey] = id
         }
         let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
-        let plistURL = contents.appendingPathComponent("Info.plist")
+        let plistURL = document
         if (try? Data(contentsOf: plistURL)) != plist {
             try plist.write(to: plistURL, options: .atomic)
         }
@@ -195,6 +222,19 @@ struct DockAppBundle {
         var info = stat()
         guard stat(path, &info) == 0 else { return nil }
         return "\(info.st_dev):\(info.st_ino)"
+    }
+
+    /// Windows artwork can fill the bitmap edge to edge. Leave the same transparent
+    /// margin as a Mac app icon, both while running and on a saved Dock tile.
+    static func icon(width: Int, height: Int, rgba: Data) -> NSImage? {
+        guard let image = WindowManager.image(width: width, height: height, rgba: rgba, scale: 1) else { return nil }
+        return NSImage(size: NSSize(width: 512, height: 512), flipped: false) { rect in
+            let scale = 0.8 * min(rect.width / image.size.width, rect.height / image.size.height)
+            let width = image.size.width * scale
+            let height = image.size.height * scale
+            image.draw(in: CGRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height))
+            return true
+        }
     }
 
     /// Shows `image` as the bundle's icon in Finder and in the Dock while it is not running.

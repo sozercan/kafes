@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let environment = ProcessInfo.processInfo.environment
         kafes_init_logging(environment["KAFES_LOG"] ?? "warn")
+        ProgramLaunchers().refreshDockPins()
         NSApp.mainMenu = makeMainMenu()
         startMenu.install(delegate: self)
         startMenu.onSelect = { [weak self] command in self?.perform(command) }

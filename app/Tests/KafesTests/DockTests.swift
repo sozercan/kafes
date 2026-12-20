@@ -27,7 +27,7 @@ private final class FakeLink: DockAppLink {
     let bundleID: String
     let name: String
     var received: [DockCommand] = []
-    var onSend: ((DockCommand) -> Void)?
+    var onSend: ((DockCommand, Data) -> Void)?
     var ended = false
 
     init(bundleID: String, name: String) {
@@ -37,7 +37,7 @@ private final class FakeLink: DockAppLink {
 
     func send(_ command: DockCommand, payload: Data) {
         received.append(command)
-        onSend?(command)
+        onSend?(command, payload)
     }
     func end() { ended = true }
 
@@ -73,7 +73,6 @@ final class DockRouterTests: XCTestCase {
             yieldActivation: { [unowned self] in yielded.append($0) }
         )
         router.resolveTimeout = 0.05
-        router.emptyAppGrace = 0.05
     }
 
     override func tearDown() {
@@ -418,11 +417,163 @@ final class DockRouterTests: XCTestCase {
         // A new window within the grace period keeps the app.
         router.handle(window(2, title: "B - Paint"))
         router.handle(.applicationID(window: 2, id: "paint"))
-        wait(0.2)
+        wait(0.4)
         XCTAssertFalse(paint.ended)
 
         router.handle(.windowDeleted(2))
-        wait(0.2)
+        wait(0.4)
+        XCTAssertTrue(paint.ended)
+    }
+
+    func testHiddenHelperDoesNotKeepDockAppAliveAndCanReturnWithItsPixels() throws {
+        router.handle(window(1, title: "A - Paint"))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        let paint = try XCTUnwrap(links.first)
+        router.handle(window(2, title: "Helper", owner: 1, shown: false))
+        router.handle(pixels(2))
+        router.handle(.windowDeleted(1))
+        wait(0.4)
+        XCTAssertTrue(paint.ended)
+        XCTAssertTrue(router.appBundleIDs.isEmpty)
+
+        router.handle(window(2, title: "Helper"))
+        XCTAssertEqual(links.count, 2)
+        let reopened = try XCTUnwrap(links.last)
+        XCTAssertEqual(reopened.bundleID, paint.bundleID)
+        XCTAssertEqual(reopened.windowIDs, [2])
+        XCTAssertEqual(reopened.received.last, .pixels(
+            id: 2, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1)
+        ))
+    }
+
+    func testCloakedWindowEndsDockAppUnlessItReturnsDuringGracePeriod() throws {
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        let paint = try XCTUnwrap(links.first)
+        var cloaked = try XCTUnwrap(windowInfo(window(1)))
+        cloaked.visible = nil // Cloaking leaves the normal show state intact.
+        router.handle(.windowUpserted(cloaked))
+        router.handle(window(1))
+        wait(0.4)
+        XCTAssertFalse(paint.ended)
+
+        router.handle(.windowUpserted(cloaked))
+        wait(0.4)
+        XCTAssertTrue(paint.ended)
+    }
+
+    func testParkedHelpersShareTheRecoveryBudgetWithLiveApps() throws {
+        router.recoveryLimit = try XCTUnwrap(WindowSurface(width: 1, height: 1)).allocationSize
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        router.handle(window(2, owner: 1, shown: false))
+        router.handle(pixels(2))
+        router.handle(.windowDeleted(1))
+        wait(0.4)
+        XCTAssertTrue(try XCTUnwrap(links.first).ended)
+
+        // The new visible window needs the only slot. Reopening the helper
+        // should still route it, but its old bitmap should have been evicted.
+        router.handle(window(3))
+        router.handle(.applicationID(window: 3, id: "other"))
+        router.handle(pixels(3))
+        router.handle(.windowDeleted(3))
+        router.handle(window(2))
+        let reopened = try XCTUnwrap(links.last)
+        XCTAssertEqual(reopened.windowIDs, [2])
+        XCTAssertEqual(reopened.received.count, 1, "only window metadata should be replayed")
+        router.handle(pixels(2))
+        XCTAssertFalse(reopened.ended)
+    }
+
+    func testParkedBitmapResizeDeletionAndReattachmentBalanceTheBudget() throws {
+        router.recoveryLimit = try XCTUnwrap(WindowSurface(width: 1, height: 1)).allocationSize
+        for id: UInt32 in [1, 2, 3] {
+            router.handle(window(id, shown: false))
+            router.handle(pixels(id))
+            router.handle(.applicationID(window: id, id: "app-\(id)"))
+            if id == 1 {
+                router.handle(.windowDeleted(id))
+            } else if id == 2 {
+                router.handle(.windowPixels(
+                    id: id, contentWidth: 256, contentHeight: 256, region: KafesRect(x: 0, y: 0, width: 1, height: 1),
+                    bgra: Data([1, 2, 3, 255])
+                ))
+            }
+        }
+        router.handle(window(3))
+        let app = try XCTUnwrap(links.first)
+        XCTAssertFalse(app.ended)
+        XCTAssertEqual(app.received.last, .pixels(
+            id: 3, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1)
+        ))
+        router.handle(window(2))
+        let resized = try XCTUnwrap(links.last)
+        XCTAssertFalse(resized.ended)
+        XCTAssertEqual(resized.windowIDs, [2])
+    }
+
+    func testParkedWindowReturningMinimizedCanBeRestoredFromTheDock() throws {
+        let policy = NSApp.activationPolicy()
+        XCTAssertTrue(NSApp.setActivationPolicy(.regular))
+        defer { NSApp.setActivationPolicy(policy) }
+        let original = FakeLink(bundleID: "app.paint", name: "Paint")
+        let replacement = FakeLink(bundleID: original.bundleID, name: original.name)
+        let proxy = WindowManager(control: control, geometry: geometry)
+        defer { proxy.closeAll() }
+        replacement.onSend = { command, payload in
+            if let event = SessionEvent(command, payload: payload) { proxy.handle(event) }
+        }
+        router = DockRouter(local: local, requestApplicationID: { _ in }, makeApp: { _, _ in
+            original.ended ? replacement : original
+        })
+
+        var info = try XCTUnwrap(windowInfo(window(1)))
+        info.visible = KafesRect(x: 16, y: 12, width: 188, height: 96)
+        let expected = geometry.screenRect(for: try XCTUnwrap(info.visible))
+        router.handle(.windowUpserted(info))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        router.handle(pixels(1))
+        info.visible = nil
+        router.handle(.windowUpserted(info))
+        wait(0.4)
+        XCTAssertTrue(original.ended)
+
+        info.showState = RemoteWindowInfo.showMinimized
+        info.frame = KafesRect(x: -32000, y: -32000, width: 160, height: 28)
+        let minimized = expectation(forNotification: NSWindow.didMiniaturizeNotification, object: nil) {
+            ($0.object as? RemoteWindow)?.info.id == 1
+        }
+        router.handle(.windowUpserted(info))
+        wait(for: [minimized], timeout: 5)
+        let window = try XCTUnwrap(proxy.remoteWindows.first)
+        XCTAssertTrue(window.isMiniaturized)
+        XCTAssertEqual(window.frame, expected)
+        XCTAssertEqual(window.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
+        XCTAssertFalse(control.calls.contains { $0.hasPrefix("restore ") || $0.hasPrefix("activate ") })
+
+        let reopened = expectation(forNotification: NSWindow.didDeminiaturizeNotification, object: window)
+        window.deminiaturize(nil)
+        wait(for: [reopened], timeout: 5)
+        XCTAssertEqual(control.calls.filter { $0 == "restore 1" }.count, 1)
+    }
+
+    func testMinimizedWindowKeepsDockAppUntilHidden() throws {
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        router.handle(window(2))
+        router.handle(.applicationID(window: 2, id: "paint"))
+        let paint = try XCTUnwrap(links.first)
+        var info = try XCTUnwrap(windowInfo(window(2, shown: false)))
+        info.showState = RemoteWindowInfo.showMinimized
+        router.handle(.windowUpserted(info))
+        router.handle(.windowDeleted(1))
+        wait(0.4)
+        XCTAssertFalse(paint.ended)
+
+        info.showState = UInt32(KAFES_SHOW_HIDDEN)
+        router.handle(.windowUpserted(info))
+        wait(0.4)
         XCTAssertTrue(paint.ended)
     }
 
@@ -569,7 +720,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(.activeWindow(2))
 
         // A full startup queue can fail synchronously inside send.
-        link.onSend = { [weak router, bundleID = link.bundleID] command in
+        link.onSend = { [weak router, bundleID = link.bundleID] command, _ in
             if case .active(2) = command { router?.dockAppFailed(bundleID: bundleID) }
         }
         router.handle(.applicationID(window: 2, id: "paint"))
@@ -655,7 +806,7 @@ final class DockRouterTests: XCTestCase {
         let policy = NSApp.activationPolicy()
         XCTAssertTrue(NSApp.setActivationPolicy(.regular))
         defer { NSApp.setActivationPolicy(policy) }
-        router.recoveryLimit = 0
+        router.recoveryLimit = try 2 * XCTUnwrap(WindowSurface(width: 1, height: 1)).allocationSize
         front = "dev.kafes.Kafes"
         for id: UInt32 in [2, 3] {
             var info = try XCTUnwrap(windowInfo(window(id, shown: false)))
@@ -666,12 +817,13 @@ final class DockRouterTests: XCTestCase {
         }
         XCTAssertTrue(links.isEmpty)
 
-        // The first parked bitmap exceeds the budget, whichever is attached first.
+        // Both parked windows fit. Their newly visible sibling exceeds the shared budget.
         let minimized = expectation(forNotification: NSWindow.didMiniaturizeNotification, object: nil) {
             ($0.object as? RemoteWindow)?.isMiniaturized == true
         }
         minimized.expectedFulfillmentCount = 2
         router.handle(window(1))
+        router.handle(pixels(1))
         router.handle(.activeWindow(1))
         router.handle(.applicationID(window: 1, id: "paint"))
         XCTAssertTrue(yielded.isEmpty, "the parked windows failed before the group was ready for activation")
@@ -795,6 +947,25 @@ final class DockChannelTests: XCTestCase {
 }
 
 final class DockAppBundleTests: XCTestCase {
+    func testDockIconFitsMacMarginsWithoutStretchingArtwork() throws {
+        let icon = try XCTUnwrap(DockAppBundle.icon(width: 32, height: 16, rgba: Data(repeating: 255, count: 32 * 16 * 4)))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 100, pixelsHigh: 100, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        icon.draw(in: CGRect(x: 0, y: 0, width: 100, height: 100))
+
+        // A 2:1 image occupies the centered 80 x 40 area of a 100 x 100 tile.
+        for x in [5, 95] { XCTAssertEqual(bitmap.colorAt(x: x, y: 50)?.alphaComponent, 0) }
+        for y in [25, 75] { XCTAssertEqual(bitmap.colorAt(x: 50, y: y)?.alphaComponent, 0) }
+        for x in [12, 88] {
+            for y in [32, 68] { XCTAssertEqual(bitmap.colorAt(x: x, y: y)?.alphaComponent, 1) }
+        }
+    }
+
     func testNamesComeFromTheTitleOrTheProgram() {
         XCTAssertEqual(DockAppBundle.displayName(title: "Untitled - Notepad", appID: "x"), "Notepad")
         XCTAssertEqual(
