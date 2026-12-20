@@ -101,6 +101,7 @@ final class DockRouter {
         var appID = ""
         var icons: [Bool: SessionEvent] = [:]
         var surface: WindowSurface?
+        var surfaceBytes: Int { surface?.allocationSize ?? 0 }
         // A minimized window can report an offscreen sentinel instead of its restore frame.
         var lastPlacement: (frame: KafesRect, visible: KafesRect)?
 
@@ -165,7 +166,7 @@ final class DockRouter {
     var resolveTimeout: TimeInterval = 1
     /// Allow a window replacement without keeping a closed app in the Dock for seconds.
     private let emptyAppGrace: TimeInterval = 0.2
-    /// Total bitmap memory retained for recovery across all running Dock apps.
+    /// Shared bitmap budget for running Dock apps and parked windows.
     var recoveryLimit = 256 << 20
     private var recoveryBytes = 0
 
@@ -254,17 +255,26 @@ final class DockRouter {
             infos[id] = nil
             if activeID == id { activeID = nil }
             stacking.removeAll { $0 == id }
-            if parked.removeValue(forKey: id) != nil { return }
+            if takeParked(id) != nil { return }
             if pending.removeValue(forKey: id) != nil { return }
             guard let destination = destinations.removeValue(forKey: id) else { return }
             if case let .app(app) = destination {
-                recoveryBytes -= app.windows.removeValue(forKey: id)?.surface?.allocationSize ?? 0
+                recoveryBytes -= app.windows.removeValue(forKey: id)?.surfaceBytes ?? 0
                 endWhenStillEmpty(app)
             }
             deliver(event, to: destination, window: id)
         case let .windowPixels(id, _, _, _, _), let .windowScroll(id, _, _), let .windowIcon(id, _, _, _, _):
-            if parked[id] != nil {
-                parked[id]?.absorb(event)
+            if let buffer = parked[id] {
+                recoveryBytes -= buffer.surfaceBytes
+                // Avoid allocating an oversized hidden bitmap for every incoming
+                // tile. Check the actual allocation, including row padding, below.
+                if case let .windowPixels(_, width, height, _, _) = event, height > 0,
+                   width > (recoveryLimit - recoveryBytes) / 4 / height {
+                    buffer.surface = nil
+                    return
+                }
+                buffer.absorb(event)
+                cacheParkedSurface(buffer)
             } else if pending[id] != nil {
                 pending[id]?.absorb(event)
             } else if let destination = destinations[id] {
@@ -272,10 +282,9 @@ final class DockRouter {
                     app.windows[id]?.absorb(event)
                 }
                 if case .windowPixels = event, case let .app(app) = destination, let buffer = app.windows[id] {
-                    recoveryBytes -= buffer.surface?.allocationSize ?? 0
+                    recoveryBytes -= buffer.surfaceBytes
                     buffer.absorb(event)
-                    recoveryBytes += buffer.surface?.allocationSize ?? 0
-                    if recoveryBytes > recoveryLimit {
+                    if !retainForRecovery(buffer, in: app) {
                         dockAppFailed(bundleID: app.link.bundleID)
                         return
                     }
@@ -333,7 +342,7 @@ final class DockRouter {
         local.control.releaseAll()
         local.recover(activeID: activeID) {
             for (id, buffer) in app.windows {
-                recoveryBytes -= buffer.surface?.allocationSize ?? 0
+                recoveryBytes -= buffer.surfaceBytes
                 // A budget failure can interrupt attachment before the owner's
                 // dialogs are routed. Include them before recovery restores focus.
                 attach(id, buffer, to: .local)
@@ -359,6 +368,7 @@ final class DockRouter {
         let key = Self.key(window.appID)
         if !key.isEmpty, apps[key] == nil, info.visible == nil {
             parked[id] = window
+            cacheParkedSurface(window)
             // A visible dialog can be the first visible window of a hidden app.
             for child in waitingChildren(of: id) {
                 resolve(child, appID: appID)
@@ -372,8 +382,37 @@ final class DockRouter {
         pending.keys.filter { infos[$0]?.ownerID == id }
     }
 
+    /// Keep the window's routing information even when its hidden bitmap won't fit.
+    private func cacheParkedSurface(_ window: BufferedWindow) {
+        if window.surfaceBytes > recoveryLimit - recoveryBytes {
+            window.surface = nil
+        }
+        recoveryBytes += window.surfaceBytes
+    }
+
+    private func takeParked(_ id: UInt32) -> BufferedWindow? {
+        guard let window = parked.removeValue(forKey: id) else { return nil }
+        recoveryBytes -= window.surfaceBytes
+        return window
+    }
+
+    /// Prefer a live app over cached pixels from dormant apps. During attachment
+    /// its own parked windows are about to join it and must recover as a group.
+    private func retainForRecovery(_ window: BufferedWindow, in app: DockApp) -> Bool {
+        recoveryBytes += window.surfaceBytes
+        guard recoveryBytes > recoveryLimit else { return true }
+        guard window.surfaceBytes <= recoveryLimit else { return false }
+        let key = Self.key(app.appID)
+        for buffer in parked.values where buffer.surface != nil && Self.key(buffer.appID) != key {
+            recoveryBytes -= buffer.surfaceBytes
+            buffer.surface = nil
+            if recoveryBytes <= recoveryLimit { return true }
+        }
+        return false
+    }
+
     private func unpark(_ id: UInt32) {
-        guard let window = parked.removeValue(forKey: id) else { return }
+        guard let window = takeParked(id) else { return }
         route(id, window)
     }
 
@@ -400,7 +439,7 @@ final class DockRouter {
         let ids = parked.compactMap { Self.key($0.value.appID) == key ? $0.key : nil }
         for id in ids {
             // Attaching one window can trigger recovery and drain the rest.
-            if let buffer = parked.removeValue(forKey: id) {
+            if let buffer = takeParked(id) {
                 attach(id, buffer, to: destination)
             }
         }
@@ -410,8 +449,7 @@ final class DockRouter {
         if case let .app(app) = destination, apps[Self.key(app.appID)] === app {
             destinations[id] = destination
             app.windows[id] = window
-            recoveryBytes += window.surface?.allocationSize ?? 0
-            if recoveryBytes > recoveryLimit {
+            if !retainForRecovery(window, in: app) {
                 dockAppFailed(bundleID: app.link.bundleID)
                 return
             }
@@ -469,7 +507,7 @@ final class DockRouter {
                 if info.keepsDockAppOpen {
                     app.pendingEnd?.cancel()
                     app.pendingEnd = nil
-                } else if info.showState == UInt32(KAFES_SHOW_HIDDEN) {
+                } else {
                     endWhenStillEmpty(app)
                 }
             }
@@ -514,7 +552,7 @@ final class DockRouter {
             // Windows shows them again without sending a fresh bitmap or app ID.
             for (id, window) in app.windows {
                 self.destinations[id] = nil
-                self.recoveryBytes -= window.surface?.allocationSize ?? 0
+                // The surface stays charged as it moves into the parked cache.
                 window.appID = app.appID
                 self.parked[id] = window
             }

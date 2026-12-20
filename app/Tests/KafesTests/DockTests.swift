@@ -446,6 +446,73 @@ final class DockRouterTests: XCTestCase {
         ))
     }
 
+    func testCloakedWindowEndsDockAppUnlessItReturnsDuringGracePeriod() throws {
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        let paint = try XCTUnwrap(links.first)
+        var cloaked = try XCTUnwrap(windowInfo(window(1)))
+        cloaked.visible = nil // Cloaking leaves the normal show state intact.
+        router.handle(.windowUpserted(cloaked))
+        router.handle(window(1))
+        wait(0.4)
+        XCTAssertFalse(paint.ended)
+
+        router.handle(.windowUpserted(cloaked))
+        wait(0.4)
+        XCTAssertTrue(paint.ended)
+    }
+
+    func testParkedHelpersShareTheRecoveryBudgetWithLiveApps() throws {
+        router.recoveryLimit = try XCTUnwrap(WindowSurface(width: 1, height: 1)).allocationSize
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        router.handle(window(2, owner: 1, shown: false))
+        router.handle(pixels(2))
+        router.handle(.windowDeleted(1))
+        wait(0.4)
+        XCTAssertTrue(try XCTUnwrap(links.first).ended)
+
+        // The new visible window needs the only slot. Reopening the helper
+        // should still route it, but its old bitmap should have been evicted.
+        router.handle(window(3))
+        router.handle(.applicationID(window: 3, id: "other"))
+        router.handle(pixels(3))
+        router.handle(.windowDeleted(3))
+        router.handle(window(2))
+        let reopened = try XCTUnwrap(links.last)
+        XCTAssertEqual(reopened.windowIDs, [2])
+        XCTAssertEqual(reopened.received.count, 1, "only window metadata should be replayed")
+        router.handle(pixels(2))
+        XCTAssertFalse(reopened.ended)
+    }
+
+    func testParkedBitmapResizeDeletionAndReattachmentBalanceTheBudget() throws {
+        router.recoveryLimit = try XCTUnwrap(WindowSurface(width: 1, height: 1)).allocationSize
+        for id: UInt32 in [1, 2, 3] {
+            router.handle(window(id, shown: false))
+            router.handle(pixels(id))
+            router.handle(.applicationID(window: id, id: "app-\(id)"))
+            if id == 1 {
+                router.handle(.windowDeleted(id))
+            } else if id == 2 {
+                router.handle(.windowPixels(
+                    id: id, contentWidth: 256, contentHeight: 256, region: KafesRect(x: 0, y: 0, width: 1, height: 1),
+                    bgra: Data([1, 2, 3, 255])
+                ))
+            }
+        }
+        router.handle(window(3))
+        let app = try XCTUnwrap(links.first)
+        XCTAssertFalse(app.ended)
+        XCTAssertEqual(app.received.last, .pixels(
+            id: 3, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1)
+        ))
+        router.handle(window(2))
+        let resized = try XCTUnwrap(links.last)
+        XCTAssertFalse(resized.ended)
+        XCTAssertEqual(resized.windowIDs, [2])
+    }
+
     func testMinimizedWindowKeepsDockAppUntilHidden() throws {
         router.handle(window(1))
         router.handle(.applicationID(window: 1, id: "paint"))
@@ -694,7 +761,7 @@ final class DockRouterTests: XCTestCase {
         let policy = NSApp.activationPolicy()
         XCTAssertTrue(NSApp.setActivationPolicy(.regular))
         defer { NSApp.setActivationPolicy(policy) }
-        router.recoveryLimit = 0
+        router.recoveryLimit = try 2 * XCTUnwrap(WindowSurface(width: 1, height: 1)).allocationSize
         front = "dev.kafes.Kafes"
         for id: UInt32 in [2, 3] {
             var info = try XCTUnwrap(windowInfo(window(id, shown: false)))
@@ -705,12 +772,13 @@ final class DockRouterTests: XCTestCase {
         }
         XCTAssertTrue(links.isEmpty)
 
-        // The first parked bitmap exceeds the budget, whichever is attached first.
+        // Both parked windows fit. Their newly visible sibling exceeds the shared budget.
         let minimized = expectation(forNotification: NSWindow.didMiniaturizeNotification, object: nil) {
             ($0.object as? RemoteWindow)?.isMiniaturized == true
         }
         minimized.expectedFulfillmentCount = 2
         router.handle(window(1))
+        router.handle(pixels(1))
         router.handle(.activeWindow(1))
         router.handle(.applicationID(window: 1, id: "paint"))
         XCTAssertTrue(yielded.isEmpty, "the parked windows failed before the group was ready for activation")

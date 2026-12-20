@@ -94,9 +94,11 @@ The session and Dock reader each bound queued deliveries to 64 MiB, admitting la
 updates individually. An unresolved window holds its latest state and one accumulated
 bitmap. A slow Dock app gets one batch of writes at a time. Kafes merges successive
 paints of the same region. It retains each proxy window's complete bitmap so local
-rendering can resume even if the server never repaints the window. If the write
-backlog grows too large or the combined recovery bitmaps exceed 256 MiB, Kafes
-takes over the affected app's windows and reuses those bitmaps.
+rendering can resume even if the server never repaints the window. Hidden windows
+parked after a proxy exits share the 256 MiB recovery budget. Kafes can discard
+their cached pixels to make room for a running app, retaining the window identity
+for the next paint. If a running app still exceeds the budget or its write backlog
+grows too large, Kafes takes over its windows and reuses their bitmaps.
 
 ## Architecture sketch (including planned features)
 
