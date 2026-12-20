@@ -40,33 +40,33 @@ clipboard sharing, audio playback, device sharing and persistent launchers.
 
 ## Build Safari passkey sign-in
 
-Set `KafesEntraBrowser` to `safari-session` in [app/Info.plist](app/Info.plist).
-It is the configured mode in this checkout. Kafes uses a standalone macOS
-[authentication session](https://developer.apple.com/documentation/authenticationservices/authenticating-a-user-through-a-web-service)
-with `msauth.com.microsoft.rdc.macos://auth`. The session delivers the
-response automatically and does not use Company Portal or MSAL. The registration
-must allow that redirect and the RDP resource; this checkout explicitly selects Microsoft's
-[Azure Virtual Desktop Client](https://learn.microsoft.com/en-us/azure/virtual-desktop/service-principal-assign-roles)
-(`a85cf173-4192-42f8-81fa-777a763e6e2c`), not a Kafes registration, and it
-cannot be modified by you. Direct-RDP access and tenant policy still need
-verification.
+Set `KafesEntraBrowser` in [app/Info.plist](app/Info.plist) to select the
+authentication UI. The checked-in mode is `safari-session`, which uses a
+standalone macOS [authentication session](https://developer.apple.com/documentation/authenticationservices/authenticating-a-user-through-a-web-service),
+not Company Portal or MSAL. It receives the configured custom callback
+automatically. Browser sign-in does not require Apple signing, but the selected
+public client must permit the callback and your tenant must authorize RDP access.
+The checked-in client is Microsoft-owned and intended for evaluation; it is not
+a Kafes registration. Use your own approved registration for a deployment you
+control.
 
-For automatic localhost delivery in Safari, set `KafesEntraBrowser` to `safari`.
-Kafes explicitly opens Safari, listens only on `127.0.0.1` and uses `http://localhost:<ephemeral-port>/`.
-Register `http://localhost` without a port or path on your own public Kafes
-registration and set `KafesEntraClientID` to it. The Windows App client rejected
-both localhost and the native redirect in this checkout.
+| `KafesEntraBrowser` | Callback and UI |
+| --- | --- |
+| `safari-session` | macOS system browser; automatic delivery at `KafesEntraRedirectURI` |
+| `safari` | Explicit Safari; automatic delivery at `http://localhost:<ephemeral-port>/`, bound to `127.0.0.1` |
+| `safari-native` | Explicit Safari; manual paste of `https://login.microsoftonline.com/common/oauth2/nativeclient` |
+| `embedded` (or unset) | Legacy WebKit window; handles the configured callback internally |
 
-The manual `safari-native` fallback opens Safari at
-`https://login.microsoftonline.com/common/oauth2/nativeclient`. Copy the full
-callback URL and click **Paste Safari URL** in Kafes; the app verifies the
-current OAuth state and reads the clipboard only for that action. Microsoft's
-native callback page runs JavaScript that replaces the URL with
-`https://login.microsoftonline.com/common/wrongplace` after about three seconds.
-That URL is not an OAuth callback; do not copy it. Both automatic modes avoid
-the native page. `KafesEntraRedirectURI` configures the system-session,
-native-broker and legacy embedded-browser callbacks; it does not configure
-`safari` or `safari-native`.
+For `safari-session`, register the exact callback for the selected client.
+The checked-in bundle uses `msauth.com.microsoft.rdc.macos://auth`; the
+supported Kafes alternative is `msauth.dev.kafes.Kafes://auth`. For `safari`,
+register `http://localhost` without a port or path and set `KafesEntraClientID`
+to your public registration. The native HTTPS callback must also be registered
+for `safari-native` and older `embedded` builds. The native HTTPS page
+redirects to `wrongplace` after about three seconds; do not copy that URL.
+`safari-session` and `safari` avoid that page. Manual pasting reads the
+clipboard only on the user action and verifies the current OAuth state.
+`embedded` can also use the configured custom callback internally.
 
 Build without Apple signing or MSAL:
 
@@ -77,8 +77,8 @@ KAFES_TAILCAT=1 scripts/build.sh
 Safari uses Enterprise SSO when available on a managed Mac; an interactive
 passkey is offered when your tenant enables it and you registered one. This
 is separate from the native broker and does not share its Keychain token cache.
-To test callback validation and the real loopback callback without opening Safari
-or contacting Microsoft:
+To test callback handling and the real loopback listener without contacting
+Microsoft:
 
 ```sh
 swift test --package-path app --filter 'EntraSystemBrowserTests|ConnectWindowTests.test(Safari|ConfiguredSafari|UnconfiguredBroker)'
@@ -86,32 +86,31 @@ swift test --package-path app --filter 'EntraSystemBrowserTests|ConnectWindowTes
 
 ## Build with the Company Portal broker
 
-Tailcat builds include MSAL by default unless Safari mode is selected, and
-preserve the configured client ID and callback. For a browser-only build
-without MSAL, use
-`KAFES_ENTRA_BROKER=0 KAFES_TAILCAT=1 scripts/build.sh` with the native HTTPS
-callback, or explicitly set `KafesEntraBroker` to `false` in the plist to use
-the custom browser callback. An explicitly configured callback matching the
-bundle selects the broker by default when Safari is not selected. Set
-`KafesEntraBrowser` to `embedded` or remove it before enabling the broker. To use
+Tailcat builds include MSAL by default unless a Safari mode is selected. Set
+`KafesEntraBroker` to `true` to select it explicitly, or to `false` to use
+the configured custom callback in the legacy embedded browser. A custom callback
+matching the bundle ID selects the broker by default when Safari is not selected.
+The native HTTPS callback is browser-only. To build without linking MSAL, use
+`KAFES_ENTRA_BROKER=0 KAFES_TAILCAT=1 scripts/build.sh`. To use
 [MSAL with Company Portal](https://learn.microsoft.com/en-us/entra/identity-platform/apple-sso-plugin#applications-that-use-msal)
 on macOS 14 or later, use a managed Mac with Enterprise SSO enabled for the
 work account and the system browser.
 
 1. Use a dedicated Kafes public client approved for the
    [Remote Desktop resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2).
-   The legacy core default Windows App for macOS client
-   `63896e48-3d27-4ce2-9968-610b4af62c5d` is for legacy browser sign-in;
-   replace it with your Kafes registration for Company Portal.
+   The legacy core default is a Microsoft-owned Windows App client for browser
+   sign-in; it is rejected by Company Portal. Replace it with your registration.
    The registered [callback must match the Kafes bundle](https://learn.microsoft.com/en-us/entra/msal/objc/redirect-uris-ios).
    In the build's [Info.plist](app/Info.plist), `KafesEntraClientID` must
-   identify that registration and `KafesEntraRedirectURI` must be exactly
-   `msauth.com.microsoft.rdc.macos://auth`. The build script leaves both settings
-   unchanged.
+   identify that registration and `KafesEntraRedirectURI` must match the bundle.
+   The checked-in evaluation bundle is `com.microsoft.rdc.macos`; for a
+   distribution you control, use your own bundle and matching callback and
+   signing settings. The core also supports `msauth.dev.kafes.Kafes://auth`.
 2. Export `KAFES_SIGN_IDENTITY` with the signing certificate name or hash
    and `KAFES_PROVISIONING_PROFILE` with the path to a macOS profile covering
-   `com.microsoft.rdc.macos` and the team's `com.microsoft.identity.universalstorage`
-   Keychain group.
+   your bundle and the team's `com.microsoft.identity.universalstorage` Keychain
+   group. The checked-in Microsoft bundle cannot be signed with another team's
+   identity.
 3. Run `KAFES_TAILCAT=1 scripts/build.sh`. Generated Dock apps use a separate executable
    without MSAL or its Keychain entitlement.
 
@@ -148,7 +147,7 @@ build/broker/KafesBroker.app/Contents/MacOS/KafesBroker --check
 The last command checks the local configuration without contacting Microsoft.
 It exits nonzero for the default ad hoc build. For a live check, use the
 registration and signing settings above and rebuild the check. Quit Kafes
-before launching `build/broker/KafesBroker.app`. Both use the same bundle ID.
+before launching `build/broker/KafesBroker.app`; both use the same bundle ID.
 
 Enter the tenant UUID, Windows computer name and work email. Choose **Sign In**
 and check which authentication methods Microsoft offers. Quit and reopen the
@@ -273,22 +272,29 @@ shows the window where the server put it, and the Dock app quits when Kafes does
   the other way round.
 - Asking to trust a PC's changed certificate.
 
-To test Entra credential storage on a Mac with an unlocked login Keychain,
-run `cargo test --locked -p kafes-core keychain_saves_rotates_and_forgets_one_account -- --ignored`.
-The test uses a synthetic credential in a separate test service. It launches
-new processes to verify that the item survives a restart, rotates and is removed.
+To test Entra credential storage on a Mac with an unlocked login Keychain, run:
+
+```sh
+cargo test --locked -p kafes-core keychain_saves_rotates_and_forgets_one_account -- --ignored
+```
+
+The test uses a synthetic credential in a separate service. It launches new
+processes to verify that the item survives a restart, rotates and is removed.
+Browser and broker credentials have separate bindings. The focused app tests
+cover opt-out when Keychain denies deletion and retrying cleanup without blocking
+sign-in. They do not require a Microsoft account.
 
 **Needs a real Windows PC, which the tests do not have:**
 
-- Entra sign-in with Company Portal, an authorized Kafes registration with the
-  [native-client redirect](README.md#microsoft-entra-sign-in-through-tailcat)
-  and the PC's P2P certificate. Check cancellation and sign-in in the WebKit
-  window. Launch a RemoteApp with **Keep me signed in** selected,
-  quit Kafes and reconnect. When the tenant permits renewal, verify the app
-  opens without a browser. After **Forget Sign-In**, check that the next
-  connection opens Microsoft sign-in. Also test a fresh connection after
-  Windows renews its certificate. Local tests use generated certificates and
-  synthetic sign-in responses.
+- [Entra sign-in through Tailcat](README.md#microsoft-entra-sign-in-through-tailcat):
+  use an authorized public client and the PC's P2P certificate. Check that the
+  system browser or Safari can sign in and that an authorized RemoteApp launches.
+  Test cancellation and a fresh connection after Windows renews its certificate.
+  Local tests use generated certificates and synthetic sign-in responses.
+- With **Keep me signed in** selected, quit Kafes and reconnect through a saved
+  launcher. When the tenant permits renewal, verify the app opens without a
+  browser. After **Forget Sign-In**, check that the next connection opens
+  Microsoft sign-in again.
 - With a signed broker build, confirm the offered sign-in methods in Company
   Portal, authorize the same account through browser SSO and launch a RemoteApp.
   Repeat after restarting Kafes. Check that cancellation, unavailable browser
