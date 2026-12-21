@@ -4,7 +4,7 @@ on:
   pull_request:
     paths-ignore: &docs [README.md, CONTRIBUTING.md, 'docs/**']
   push:
-    branches: [main]
+    branches: [ci/kafes-av-live]
     paths-ignore: *docs
 
 permissions:
@@ -159,7 +159,7 @@ jobs:
           KAFES_TEST_WINDOWS_USER=kafes \
           KAFES_TEST_WINDOWS_PASSWORD="$(cat "$host/password")" \
           KAFES_LOG=info \
-            cargo test --locked -p kafes-mockhost --test session real_windows_starts_notepad_through_tailcat -- --ignored --nocapture
+            cargo test --release --locked -p kafes-mockhost --test session real_windows_starts_notepad_through_tailcat -- --ignored --nocapture
 
   # A real Windows PC for the test job: Remote Desktop with RemoteApp, served
   # through Tailcat to that job's key only. Tailcat needs no account or
@@ -212,6 +212,14 @@ jobs:
           Set-Content "$env:RUNNER_TEMP\host\name" $env:COMPUTERNAME -NoNewline
           $listening = Test-NetConnection localhost -Port 3389
           if (-not $listening.TcpTestSucceeded) { throw 'Remote Desktop is not listening' }
+
+      - name: Prepare the test pattern and generated tone
+        shell: powershell
+        run: |
+          Add-Type -TypeDefinition (Get-Content .\windows\KafesMediaCheck.cs -Raw) -ReferencedAssemblies System,System.Drawing,System.Windows.Forms -OutputAssembly C:\KafesMediaCheck.exe -OutputType WindowsApplication
+          Set-Service AudioEndpointBuilder -StartupType Manual
+          Set-Service Audiosrv -StartupType Manual
+          Start-Service Audiosrv
 
       - name: Wait for the Mac's Tailcat key
         shell: bash

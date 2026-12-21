@@ -711,7 +711,21 @@ fn tailcat_reconnect() {
 #[test]
 #[ignore = "requires a Windows host serving Remote Desktop through Tailcat"]
 fn real_windows_starts_notepad_through_tailcat() {
-    init_logging();
+    use tracing_subscriber::prelude::*;
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .compact()
+                .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
+        )
+        .with(
+            AudioTiming.with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+                meta.target().starts_with("ironrdp_rdpsnd")
+                    && (meta.fields().field("delay_ms").is_some()
+                        || meta.fields().field("target_ms").is_some())
+            })),
+        )
+        .init();
     let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
     let helper = std::path::PathBuf::from(var("KAFES_TEST_TAILCAT_HELPER"))
         .canonicalize()
@@ -720,6 +734,8 @@ fn real_windows_starts_notepad_through_tailcat() {
         serde_json::from_str(&std::fs::read_to_string(var("KAFES_TEST_TAILCAT_IDENTITY")).unwrap())
             .unwrap();
     let mut config = settings(3389, Some("notepad.exe"));
+    config.audio = true;
+    config.video = true;
     // The tunnel carries the connection. TLS and NLA still use the PC's own name.
     config.host = var("KAFES_TEST_WINDOWS_HOST");
     config.username = var("KAFES_TEST_WINDOWS_USER");
@@ -778,7 +794,11 @@ fn real_windows_starts_notepad_through_tailcat() {
             })
         },
     );
+    eprintln!("KAFES_LIVE Notepad repainted after typing");
+    measure_windows_media(&session, &events, &mut screen);
 }
+
+include!("runner_media.inc");
 
 /// Whether two pixels differ by more than a lossy codec or font smoothing would.
 fn differ(before: Option<u32>, after: Option<u32>) -> bool {
