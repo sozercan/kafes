@@ -75,7 +75,7 @@ final class SurfaceView: NSView {
 
     // Keep the writable bitmap separate from the layers the compositor may
     // still be reading. Each spare only needs changes since its last use.
-    private struct Buffer {
+    struct Buffer {
         let storage: IOSurface
         var dirty: [CGRect]
 
@@ -90,7 +90,9 @@ final class SurfaceView: NSView {
                     return
                 }
             }
-            if dirty.count < 8 {
+            // Two presentations of a grid of small updates can touch a spare
+            // before reuse. Bound the search without copying the entire grid.
+            if dirty.count < 32 {
                 dirty.append(rect)
             } else {
                 dirty = [dirty.reduce(rect) { $0.union($1) }]
