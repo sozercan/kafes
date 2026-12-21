@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check IronRDP manifests and lockfile
-        run: python3 scripts/check-ironrdp.py
+        run: go -C scripts run check-ironrdp.go
       - name: Check shell scripts
         run: shellcheck scripts/*.sh
       - name: Check GitHub Actions workflows
