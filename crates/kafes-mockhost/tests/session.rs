@@ -772,11 +772,50 @@ fn real_windows_starts_notepad_through_tailcat() {
         },
     );
     let id = notepad(&screen).unwrap();
+    eprintln!(
+        "KAFES_LIVE initial Notepad canvas {:?}",
+        screen.canvases[&id].size
+    );
+    // Windows can replace the initial desktop-sized image with a mapped
+    // window surface while Notepad opens. Let it acknowledge a first edit
+    // before taking the reference image for the actual repaint check.
+    screen.canvases.get_mut(&id).unwrap().last_region = None;
+    session.text("Ready ");
+    wait_for(
+        &events,
+        &mut screen,
+        "Notepad to acknowledge the first edit",
+        Duration::from_secs(30),
+        |screen| {
+            screen
+                .windows
+                .get(&id)
+                .is_some_and(|(window, _)| window.title.starts_with('*'))
+                && screen
+                    .canvases
+                    .get(&id)
+                    .is_some_and(|c| c.last_region.is_some())
+        },
+    );
+    // Drain any remaining tiles from the first edit. Bound the wait even
+    // when other windows keep painting.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut quiet = Instant::now() + Duration::from_millis(250);
+    while let Some(wait) = quiet.min(deadline).checked_duration_since(Instant::now()) {
+        let Ok(event) = events.recv_timeout(wait) else {
+            break;
+        };
+        if matches!(&event, Event::Pixels { id: target, .. } if *target == id) {
+            quiet = Instant::now() + Duration::from_millis(250);
+        }
+        screen.apply(event);
+    }
     // A new window starts with the cached desktop behind it. Only a change larger
     // than a blinking caret shows that Notepad's own graphics arrive.
     let before = &screen.canvases[&id];
     let (size, before) = (before.size, before.pixels.clone());
-    session.text("Kafes on real Windows");
+    eprintln!("KAFES_LIVE edited Notepad canvas {size:?}");
+    session.text("Kafes on real Windows. Testing freshly typed text.");
     wait_for(
         &events,
         &mut screen,
