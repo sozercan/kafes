@@ -102,6 +102,91 @@ final class DockRouterTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
+    func testDesktopLayoutChangesUseUnicodeForTypingAndPreserveShortcuts() throws {
+        let us = "com.apple.keylayout.US"
+        let manager = WindowManager(control: control, geometry: geometry, initialKeyboardSource: us)
+        defer { manager.closeAll() }
+        let host = manager.takeWorkspace()
+        manager.showDesktop(in: host, onClose: {})
+        manager.handle(pixels(0))
+        let view = try XCTUnwrap(host.firstResponder as? RemoteContentView)
+        func type(_ code: UInt16, _ text: String, flags: NSEvent.ModifierFlags = [], base: String? = nil) throws {
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = try XCTUnwrap(NSEvent.keyEvent(
+                    with: kind, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: host.windowNumber,
+                    context: nil, characters: text, charactersIgnoringModifiers: base ?? text, isARepeat: false, keyCode: code
+                ))
+                if kind == .keyDown { view.keyDown(with: event) } else { view.keyUp(with: event) }
+            }
+        }
+        control.calls.removeAll()
+        manager.updateInputSource("com.apple.keylayout.German", inputMethod: false)
+        try type(16, "z") // The physical US Y key
+        try type(16, "Z", flags: .shift)
+        try type(41, "ö")
+        XCTAssertEqual(control.calls, ["text z", "text Z", "text ö"])
+
+        func option(_ down: Bool, right: Bool = true) throws {
+            view.flagsChanged(with: try XCTUnwrap(NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero,
+                modifierFlags: down ? [.option, .init(rawValue: right ? 0x0040 : 0x0020)] : [],
+                timestamp: 0, windowNumber: host.windowNumber, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: right ? 0x3D : 0x3A
+            )))
+        }
+        control.calls.removeAll()
+        try option(true)
+        try type(37, "@", flags: .option, base: "l")
+        try option(false)
+        XCTAssertEqual(control.calls, ["text @"])
+        control.calls.removeAll()
+        try option(true)
+        try type(123, "\u{F702}", flags: .option)
+        try option(false)
+        XCTAssertEqual(control.calls, ["key 61 true", "key 123 true", "key 123 false", "key 61 false"])
+        control.calls.removeAll()
+        try option(true)
+        try option(false)
+        XCTAssertEqual(control.calls, ["key 61 true", "key 61 false"])
+        control.calls.removeAll()
+        try option(true, right: false)
+        try type(37, "@", flags: .option, base: "l")
+        try option(false, right: false)
+        try type(49, " ", flags: .shift)
+        XCTAssertEqual(control.calls, ["key 58 true", "key 37 true", "key 37 false", "key 58 false",
+                                       "key 49 true", "key 49 false"])
+
+        control.calls.removeAll()
+        try type(16, "z", flags: .command)
+        try type(16, "z", flags: .control)
+        try type(123, "\u{F702}")
+        try type(36, "\r")
+        try type(0x54, "2", flags: .numericPad)
+        XCTAssertEqual(control.calls, ["key 16 true", "key 16 false", "key 16 true", "key 16 false",
+                                       "key 123 true", "key 123 false", "key 36 true", "key 36 false",
+                                       "key 84 true", "key 84 false"])
+        control.calls.removeAll()
+        func startAccent() {
+            view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        startAccent()
+        try option(true, right: false)
+        try type(0x33, "\u{7f}", flags: .option)
+        try option(false, right: false)
+        XCTAssertEqual(control.calls, ["key 58 true", "key 51 true", "key 51 false", "key 58 false"])
+        control.calls.removeAll()
+        for (code, text) in [(UInt16(0x33), "\u{7f}"), (0x35, "\u{1b}")] {
+            startAccent()
+            try type(code, text)
+            XCTAssertFalse(view.hasMarkedText())
+        }
+        XCTAssertTrue(control.calls.isEmpty)
+        manager.updateInputSource(us, inputMethod: false)
+        try type(16, "y")
+        XCTAssertEqual(control.calls, ["key 16 true", "key 16 false"])
+    }
+
     func testDesktopWaitsForFullScreenTransitionsAndCancelsStaleResizes() throws {
         let host = local.takeWorkspace()
         var requests: [DesktopGeometry] = []

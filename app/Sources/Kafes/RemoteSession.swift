@@ -223,6 +223,7 @@ final class RemoteSession: RemoteControl {
 
     private var handle: OpaquePointer?
     private let relay = Relay()
+    let keyboardSource = KeyboardLayout.currentSourceID
 
     init(
         settings: ConnectionSettings,
@@ -368,6 +369,7 @@ final class RemoteSession: RemoteControl {
         let errorCapacity = errorBuffer.count
         let size = geometry.pixelSize
         let sharing = settings.allowedSharing()
+        let layout = KeyboardLayout.windowsID(for: keyboardSource)
         let created: OpaquePointer? = settings.host.withCString { host in
             settings.username.withCString { username in
                 settings.password.withCString { password in
@@ -394,7 +396,7 @@ final class RemoteSession: RemoteControl {
                                 print_failed: {
                                     DispatchQueue.main.async { AppDelegate.reportPrintFailure() }
                                 },
-                                keyboard_layout: KeyboardLayout.currentWindowsID,
+                                keyboard_layout: layout,
                                 insecure: settings.insecure,
                                 server_trust: settings.serverTrust.kind,
                                 server_certificate_sha256: sha256,

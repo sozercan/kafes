@@ -11,6 +11,7 @@ protocol RemoteInputTarget: AnyObject {
     var textInputFrame: CGRect? { get }
     /// Whether the selected keyboard input source composes text (an input method).
     var usesInputMethod: Bool { get }
+    var usesDesktopTextInput: Bool { get }
     /// The pointer moved with the left button down. `true` when the window follows it on
     /// the Mac, so the server must not see the move.
     func pointerDragged(in window: RemoteWindow) -> Bool
@@ -289,6 +290,10 @@ final class RemoteContentView: NSView {
     /// Keys whose press went out as a scancode, so their release does too.
     private var pressedKeys = Set<UInt16>()
     private var deferredModifiers = Set<UInt16>()
+    // After a desktop layout change, left Option remains Windows Alt.
+    // Wait for the chord to decide whether right Option produces text.
+    private enum OptionUse { case pending, text, alt }
+    private var rightOption: OptionUse?
     private var markedText = ""
     private var eventBeingInterpreted: NSEvent?
     private var horizontalScroll = ScrollDelta()
@@ -379,6 +384,7 @@ final class RemoteContentView: NSView {
         surfaceView.cancelScroll()
         // Always finish a drag that started before the resize.
         guard let target, !pressed || !resizingDesktop else { return }
+        if pressed { useRightOption(as: .alt) }
         let point = target.pointerLocation(for: event)
         if pressed, button == 0 { remoteWindow?.leftButtonPressed(at: point) }
         let position = target.geometry.desktopPoint(for: point)
@@ -474,6 +480,7 @@ final class RemoteContentView: NSView {
         let vertical = verticalScroll.units(event.scrollingDeltaY, precise: precise)
         let horizontal = horizontalScroll.units(-event.scrollingDeltaX, precise: precise)
         if vertical != 0 || horizontal != 0 {
+            useRightOption(as: .alt)
             FrameTrace.mark("Wheel from AppKit", windowID: remoteWindow?.info.id)
             if vertical != 0, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 surfaceView.wheel(vertical)
@@ -519,7 +526,23 @@ final class RemoteContentView: NSView {
         guard !resizingDesktop else { return }
         surfaceView.cancelScroll()
         let command = event.modifierFlags.contains(.command)
-        if target?.usesInputMethod == true, !command, !pressedKeys.contains(event.keyCode) {
+        let desktopText = shouldTranslateDesktopKey(event)
+        if !command, !pressedKeys.contains(event.keyCode), desktopText || target?.usesInputMethod == true {
+            if desktopText {
+                useRightOption(as: .text)
+                // Backspace and Escape cancel a local accent without
+                // deleting text or dismissing a Windows dialog.
+                if hasMarkedText(), event.keyCode == 0x33 || event.keyCode == 0x35 {
+                    inputContext?.discardMarkedText()
+                    setComposition("")
+                    return
+                }
+                if !hasMarkedText(), let text = event.characters, !text.isEmpty,
+                   text.rangeOfCharacter(from: .controlCharacters) == nil {
+                    target?.control.text(text)
+                    return
+                }
+            }
             eventBeingInterpreted = event
             defer { eventBeingInterpreted = nil }
             if inputContext?.handleEvent(event) == true {
@@ -541,8 +564,38 @@ final class RemoteContentView: NSView {
         }
     }
 
+    private func shouldTranslateDesktopKey(_ event: NSEvent) -> Bool {
+        guard target?.usesDesktopTextInput == true,
+              event.modifierFlags.isDisjoint(with: [.command, .control, .numericPad]) else { return false }
+        if event.modifierFlags.contains(.option), rightOption == nil || event.modifierFlags.rawValue & 0x0020 != 0 {
+            return false
+        }
+        if hasMarkedText() { return true }
+        guard event.specialKey == nil else { return false }
+        // Space is layout-independent and participates in shortcuts such as Shift+Space.
+        if event.keyCode == 0x31, event.characters == " " { return false }
+        return !event.modifierFlags.contains(.option) || event.characters != event.charactersIgnoringModifiers
+    }
+
     private func send(_ event: NSEvent, pressed: Bool) {
+        if pressed { useRightOption(as: .alt) }
         target?.control.key(macKeyCode: KeyboardLayout.keyCode(for: event), pressed: pressed)
+    }
+
+    private func useRightOption(as use: OptionUse) {
+        guard let previous = rightOption, previous != use else { return }
+        if previous == .alt || use == .alt {
+            target?.control.key(macKeyCode: 0x3D, pressed: use == .alt)
+        }
+        rightOption = use
+    }
+
+    private func pressModifier(_ code: UInt16) {
+        if code == 0x3D, target?.usesDesktopTextInput == true {
+            rightOption = .pending
+        } else {
+            target?.control.key(macKeyCode: code, pressed: true)
+        }
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -567,17 +620,26 @@ final class RemoteContentView: NSView {
             return
         }
         let pressed = event.modifierFlags.rawValue & deviceBit != 0
-        if pressed, resizingDesktop {
-            deferredModifiers.insert(event.keyCode)
+        if pressed {
+            if resizingDesktop { deferredModifiers.insert(event.keyCode) } else { pressModifier(event.keyCode) }
             return
         }
-        if !pressed, deferredModifiers.remove(event.keyCode) != nil { return }
-        target?.control.key(macKeyCode: event.keyCode, pressed: pressed)
+        if deferredModifiers.remove(event.keyCode) != nil { return }
+        if event.keyCode == 0x3D, let use = rightOption {
+            rightOption = nil
+            if use == .text { return }
+            if use == .pending {
+                // A standalone tap still opens the Windows menu.
+                guard !resizingDesktop else { return }
+                target?.control.key(macKeyCode: event.keyCode, pressed: true)
+            }
+        }
+        target?.control.key(macKeyCode: event.keyCode, pressed: false)
     }
 
     /// Reapply only modifiers still held when Windows finishes resizing.
     func resumeModifiers() {
-        for code in deferredModifiers { target?.control.key(macKeyCode: code, pressed: true) }
+        for code in deferredModifiers { pressModifier(code) }
         deferredModifiers.removeAll()
     }
 
@@ -585,6 +647,7 @@ final class RemoteContentView: NSView {
     func keysWereReleased() {
         pressedKeys.removeAll()
         deferredModifiers.removeAll()
+        rightOption = nil
         if !markedText.isEmpty {
             inputContext?.discardMarkedText()
             setComposition("")

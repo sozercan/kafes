@@ -379,8 +379,11 @@ brings back the four built-in shortcuts and all saved launchers.
 | ⌘M · ⌘H · ⌘` | Minimize, hide and switch windows, as in any Mac app |
 
 Kafes asks Windows to use the corresponding keyboard layout for common Mac input
-sources. Mac input methods compose locally. The candidate window follows the caret
-when Windows reports it.
+sources. If you change layouts while using Windows Desktop, Kafes sends the
+characters you type as Unicode and keeps shortcuts as physical keys. While the
+layout differs from the one you connected with, use left Option for Windows Alt
+shortcuts and right Option for special characters. Mac input methods compose
+locally. The candidate window follows the caret when Windows reports it.
 
 ## Dock icons and Spotlight
 

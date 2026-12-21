@@ -223,7 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             ) { [weak self] event in self?.handle(event) }
             self.session = session
             if activeAuthorization == nil { pendingAuthorization = authorization }
-            let windows = WindowManager(control: session, geometry: geometry)
+            let windows = WindowManager(control: session, geometry: geometry, initialKeyboardSource: session.keyboardSource)
             self.windows = windows
             host = settings.host
             startMenuPreferences = StartMenuShortcuts.load(for: settings)

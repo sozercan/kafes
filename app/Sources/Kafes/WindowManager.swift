@@ -10,6 +10,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     let appName: String
     private(set) var cursor = NSCursor.arrow
     private(set) var usesInputMethod = false
+    private let initialKeyboardSource: String
+    private(set) var usesDesktopTextInput = false
 
     private var windows: [UInt32: RemoteWindow] = [:]
     /// The window the server last reported, or was last asked to make, active.
@@ -33,10 +35,12 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     private var desktopView: RemoteContentView?
     var onDesktopResize: ((DesktopGeometry) -> Bool)?
 
-    init(control: RemoteControl, geometry: DesktopGeometry, appName: String = "Kafes") {
+    init(control: RemoteControl, geometry: DesktopGeometry, appName: String = "Kafes",
+         initialKeyboardSource: String = KeyboardLayout.currentSourceID) {
         self.control = control
         self.geometry = geometry
         self.appName = appName
+        self.initialKeyboardSource = initialKeyboardSource
         super.init()
         let center = NotificationCenter.default
         observers.append(center.addObserver(
@@ -83,6 +87,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     func showDesktop(in host: WorkspaceWindow, onClose: @escaping () -> Void) {
         workspace = host
+        readInputSource()
         host.desktopBounds = geometry.screenRect(for: desktopArea)
         host.onFocusChanged = { [weak self] focused in
             if focused { self?.readInputSource() } else { self?.releaseKeys() }
@@ -476,12 +481,20 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
               let property = TISGetInputSourceProperty(source, kTISPropertyInputSourceType)
         else {
             usesInputMethod = false
+            usesDesktopTextInput = false
             return
         }
         let type = Unmanaged<CFString>.fromOpaque(property).takeUnretainedValue()
-        usesInputMethod = type != kTISTypeKeyboardLayout
-        if let window = keyWindow, windows[window.info.id] === window {
-            control.keyboardLayout(KeyboardLayout.currentWindowsID)
+        updateInputSource(KeyboardLayout.currentSourceID, inputMethod: type != kTISTypeKeyboardLayout)
+    }
+
+    func updateInputSource(_ source: String, inputMethod: Bool) {
+        usesInputMethod = inputMethod
+        // Desktop sessions negotiate a layout at connection time and have no
+        // RAIL channel for subsequent changes. Let the Mac translate text then.
+        usesDesktopTextInput = workspace != nil && !inputMethod && source != initialKeyboardSource
+        if workspace == nil, let window = keyWindow, windows[window.info.id] === window {
+            control.keyboardLayout(KeyboardLayout.windowsID(for: source))
         }
     }
 
