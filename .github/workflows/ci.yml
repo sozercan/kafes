@@ -23,7 +23,10 @@ env:
   CARGO_PROFILE_RELEASE_STRIP: none
 
 jobs:
+  # The live timing branch needs both hosts at once. Leave the other runners
+  # available so Windows is not waiting for a third Mac to start.
   lint:
+    if: github.ref != 'refs/heads/ci/kafes-av-live'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -36,6 +39,7 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
   audit:
+    if: github.ref != 'refs/heads/ci/kafes-av-live'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -46,6 +50,7 @@ jobs:
       - run: cargo audit
 
   windows:
+    if: github.ref != 'refs/heads/ci/kafes-av-live'
     runs-on: windows-2025
     timeout-minutes: 5
     steps:
@@ -56,6 +61,7 @@ jobs:
 
   # Neither the Rust suites nor the standalone broker needs a packaged Kafes.app.
   components:
+    if: github.ref != 'refs/heads/ci/kafes-av-live'
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -278,6 +284,7 @@ jobs:
             Format-Table TimeCreated, Id, Message -Wrap
 
   broker:
+    if: github.ref != 'refs/heads/ci/kafes-av-live'
     runs-on: macos-15
     timeout-minutes: 45
     steps:
