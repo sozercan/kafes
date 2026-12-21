@@ -161,7 +161,8 @@ static NSData *annexB(CMSampleBufferRef sample) {
     AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
     _session = [AVCaptureSession new];
     if (!input || ![_session canAddInput:input])
-        return [NSString stringWithFormat:@"cannot open %@ (%@)", device.localizedName, error.localizedDescription];
+        return [NSString stringWithFormat:@"cannot open %@ (%@)", device.localizedName,
+                                          error.localizedDescription ?: @"the capture session refused it"];
     [_session addInput:input];
     // The preset is a request. The camera may still deliver another size, which encoding fits.
     if ([_session canSetSessionPreset:AVCaptureSessionPreset1280x720])
