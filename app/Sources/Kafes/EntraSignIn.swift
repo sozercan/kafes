@@ -51,6 +51,8 @@ final class EntraRequest {
 
     var profileID: String? { kafes_entra_profile_id(handle).map { String(cString: $0) } }
 
+    var isCurrent: Bool { kafes_entra_is_current(handle) }
+
     func remember() -> Bool { kafes_entra_remember(handle) }
 
     static func forget(host: String, username: String) -> OSStatus {

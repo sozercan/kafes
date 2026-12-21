@@ -1,4 +1,4 @@
-//! One RemoteApp session: runs the IronRDP client and turns its output into window events.
+//! One RemoteApp or desktop session. Runs IronRDP and delivers updates to the Mac.
 
 pub use crate::clipboard::ClipboardMode;
 use crate::input::{Input, InputQueue};
@@ -51,6 +51,8 @@ pub struct Settings {
     pub username: String,
     pub password: String,
     pub domain: Option<String>,
+    /// Request the Windows shell and one desktop framebuffer instead of RemoteApp.
+    pub full_desktop: bool,
     /// The session desktop in pixels: the Mac display at its backing resolution.
     pub desktop_width: u16,
     pub desktop_height: u16,
@@ -236,7 +238,8 @@ pub trait Sink: Send + 'static {
     fn window_deleted(&mut self, id: u32);
     /// New pixels for `region` of a window's content. `content` is the size of the bitmap
     /// to fit to the whole window frame. `region` is in bitmap pixels, and `bgra` holds
-    /// premultiplied BGRA8888 pixels, row-major.
+    /// premultiplied BGRA8888 pixels, row-major. Full desktop sessions send the
+    /// entire display as id 0, without any window orders.
     fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]);
     /// A large standalone update. Asynchronous sinks can keep the allocation.
     fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
@@ -265,6 +268,7 @@ pub trait Sink: Send + 'static {
 
 /// The handle the embedding app keeps. Dropping it ends the session.
 pub struct Session {
+    full_desktop: bool,
     input: Arc<InputQueue>,
     resize_margins: ResizeMargins,
     command_key: CommandKey,
@@ -279,6 +283,11 @@ impl Session {
         launch: Option<Launch>,
         sink: impl Sink,
     ) -> anyhow::Result<Self> {
+        let full_desktop = settings.full_desktop;
+        anyhow::ensure!(
+            !full_desktop || launch.is_none(),
+            "program launches require RemoteApp"
+        );
         let desktop = Rect {
             x: 0,
             y: 0,
@@ -329,7 +338,7 @@ impl Session {
             .context("unable to start the session runtime")?;
         let input = Arc::new(InputQueue::new(input));
         runtime.spawn(input.clone().run());
-        let router = Router::new(desktop, sink);
+        let router = Router::new(desktop, full_desktop, sink);
         let resize_margins = router.model.resize_margins.clone();
         let thread = std::thread::Builder::new()
             .name("kafes-session".to_owned())
@@ -344,6 +353,7 @@ impl Session {
             .context("unable to start the session thread")?;
 
         Ok(Self {
+            full_desktop,
             input,
             resize_margins,
             command_key,
@@ -353,10 +363,12 @@ impl Session {
     }
 
     pub fn launch(&self, launch: &Launch) -> bool {
-        self.input
-            .push(Input::Event(RdpInputEvent::RailExecute(execute_pdu(
-                launch,
-            ))))
+        !self.full_desktop
+            && self
+                .input
+                .push(Input::Event(RdpInputEvent::RailExecute(execute_pdu(
+                    launch,
+                ))))
     }
 
     /// Moves the pointer to a desktop position, in pixels.
@@ -461,6 +473,9 @@ impl Session {
 
     /// Tells the server which part of the desktop maximized windows may cover.
     pub fn set_work_area(&self, work_area: Rect) {
+        if self.full_desktop {
+            return;
+        }
         self.input
             .push(Input::Event(RdpInputEvent::RailSystemParameters(vec![
                 work_area_parameter(&work_area),
@@ -476,6 +491,9 @@ impl Session {
     }
 
     fn rail(&self, event: RailInputEvent) {
+        if self.full_desktop {
+            return;
+        }
         self.input.push(Input::Event(RdpInputEvent::Rail(event)));
     }
 
@@ -520,20 +538,22 @@ fn execute_pdu(launch: &Launch) -> ExecutePdu {
     }
 }
 
-/// Whether the server ended the session because it was signed out, rather than merely
-/// disconnected. `windows_shown` says whether any window was still on screen when it ended.
-///
 /// Windows reports that it signs a RemoteApp session out after its last program closes as a
 /// disconnection "initiated by an administrative tool on the server running in the user's
 /// session". The same code also covers a disconnection run from inside the session, which
-/// leaves programs running, so it counts as a sign-out only once no window is left.
-fn is_sign_out(reason: &GracefulDisconnectReason, windows_shown: bool) -> bool {
+/// leaves programs running. Only RemoteApp has a window list to check for this.
+fn is_sign_out(reason: &GracefulDisconnectReason, router: &Router<impl Sink>) -> bool {
     let GracefulDisconnectReason::Other(description) = reason else {
         return false;
     };
     let is = |code| *description == ErrorInfo::ProtocolIndependentCode(code).description();
     is(ProtocolIndependentCode::LogoffByUser)
-        || (!windows_shown && is(ProtocolIndependentCode::RpcInitiatedDisconnectByuser))
+        || (!router.full_desktop
+            && is(ProtocolIndependentCode::RpcInitiatedDisconnectByuser)
+            && !router
+                .model
+                .iter()
+                .any(|window| window.visible_frame(&router.desktop).is_some()))
 }
 
 /// Client Window Move includes the resize margins omitted from the server's frame.
@@ -579,17 +599,7 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         .with_desktop_width(settings.desktop_width)
         .with_desktop_height(settings.desktop_height)
         .with_desktop_scale_factor(settings.scale_percent.clamp(100, 500))
-        .with_remote_application_mode(true)
-        .with_rail_system_parameters(vec![work_area_parameter(&settings.work_area)])
-        // Windows hands title bar and edge drags to the Mac, so a window follows the
-        // pointer without a round trip to the server for every step.
-        .with_rail_client_status_flags(
-            ClientStatusPdu::ALLOW_LOCAL_MOVE_SIZE
-                | ClientStatusPdu::WINDOW_RESIZE_MARGIN
-                | ClientStatusPdu::Z_ORDER_SYNC
-                | ClientStatusPdu::POWER_DISPLAY_REQUEST
-                | ClientStatusPdu::BIDIRECTIONAL_CLOAK,
-        )
+        .with_remote_application_mode(!settings.full_desktop)
         // Windows 11 ends RemoteApp sessions that do not use the graphics pipeline.
         .with_graphics_pipeline(true)
         .with_background_graphics(true)
@@ -606,9 +616,6 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         .with_ports(false)
         .with_printers(sharing.printer)
         .with_keyboard_layout(settings.keyboard_layout)
-        .with_rail_support_level(
-            RailSupportLevel::SUPPORTED | RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED,
-        )
         .with_text_input(true)
         .with_clipboard(if settings.clipboard != ClipboardMode::Off {
             ClipboardType::Enable
@@ -617,6 +624,22 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         })
         // The Mac draws the pointer itself, from the shapes the server sends.
         .with_pointer_software_rendering(false);
+    if !settings.full_desktop {
+        builder = builder
+            .with_rail_system_parameters(vec![work_area_parameter(&settings.work_area)])
+            // Windows hands title bar and edge drags to the Mac, so a window follows the
+            // pointer without a round trip to the server for every step.
+            .with_rail_client_status_flags(
+                ClientStatusPdu::ALLOW_LOCAL_MOVE_SIZE
+                    | ClientStatusPdu::WINDOW_RESIZE_MARGIN
+                    | ClientStatusPdu::Z_ORDER_SYNC
+                    | ClientStatusPdu::POWER_DISPLAY_REQUEST
+                    | ClientStatusPdu::BIDIRECTIONAL_CLOAK,
+            )
+            .with_rail_support_level(
+                RailSupportLevel::SUPPORTED | RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED,
+            );
+    }
     if sharing.camera {
         builder = builder.with_dvc_setup(crate::camera::attach);
     }
@@ -652,6 +675,7 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
 struct Router<S> {
     sink: S,
     model: WindowModel,
+    full_desktop: bool,
     desktop: Rect,
     /// Opaque BGRA for windows the server has not given their own surface.
     frame: Vec<[u8; 4]>,
@@ -664,10 +688,11 @@ struct Router<S> {
 }
 
 impl<S: Sink> Router<S> {
-    fn new(desktop: Rect, sink: S) -> Self {
+    fn new(desktop: Rect, full_desktop: bool, sink: S) -> Self {
         Self {
             sink,
             model: WindowModel::default(),
+            full_desktop,
             desktop,
             frame: Vec::new(),
             surfaced: BTreeMap::new(),
@@ -783,6 +808,17 @@ impl<S: Sink> Router<S> {
         region: Rect,
     ) {
         let size = (u32::from(width.get()), u32::from(height.get()));
+        if self.full_desktop {
+            // IronRDP has already composited the desktop. Send just the changed
+            // pixels and let the Mac retain the only other copy of the frame.
+            let bgra = buffer
+                .iter()
+                .map(|pixel| (pixel | 0xFF00_0000).to_le_bytes())
+                .collect::<Vec<_>>()
+                .into_flattened();
+            self.sink.window_pixels_owned(0, size, region, bgra);
+            return;
+        }
         let pixel_count = usize::from(width.get()) * usize::from(height.get());
         if (self.desktop.width, self.desktop.height) != size || self.frame.len() != pixel_count {
             self.desktop.width = size.0;
@@ -1075,14 +1111,13 @@ async fn pump<S: Sink>(
                 failed(&mut router, &message);
             }
             RdpOutputEvent::Terminated(result) => {
-                let windows_shown = router
-                    .model
-                    .iter()
-                    .any(|window| window.visible_frame(&router.desktop).is_some());
+                let signed_out = result
+                    .as_ref()
+                    .is_ok_and(|reason| is_sign_out(reason, &router));
                 let changes = router.model.clear();
                 router.apply_changes(changes);
                 match result {
-                    Ok(reason) if is_sign_out(&reason, windows_shown) => {
+                    Ok(reason) if signed_out => {
                         router
                             .sink
                             .state(SessionState::SignedOut, &reason.to_string());
@@ -1091,12 +1126,12 @@ async fn pump<S: Sink>(
                     Err(error) => failed(&mut router, &format!("{}", error.report())),
                 }
             }
-            RdpOutputEvent::WindowingOrders(orders) => {
+            RdpOutputEvent::WindowingOrders(orders) if !router.full_desktop => {
                 tracing::trace!(?orders, "Windowing orders");
                 let changes = router.model.apply(orders);
                 router.apply_changes(changes);
             }
-            RdpOutputEvent::WindowSurfaceUpdates(mut updates) => {
+            RdpOutputEvent::WindowSurfaceUpdates(mut updates) if !router.full_desktop => {
                 router.surface_updates(&mut updates)
             }
             RdpOutputEvent::DesktopUpdate(update) => {
@@ -1189,6 +1224,7 @@ mod tests {
             username: "user".into(),
             password: String::new(),
             domain: None,
+            full_desktop: false,
             desktop_width: 1600,
             desktop_height: 1000,
             scale_percent: 200,
@@ -1223,6 +1259,13 @@ mod tests {
                 .rail_support_level
                 .contains(RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED)
         );
+        assert!(config.connector().remote_application_mode);
+        settings.full_desktop = true;
+        let desktop = build_config(&settings, &trust).unwrap();
+        assert!(!desktop.connector().remote_application_mode);
+        assert!(desktop.channels().sound);
+        assert!(desktop.connector().alternate_shell.is_empty());
+        settings.full_desktop = false;
         settings.audio = false;
         let config = build_config(&settings, &trust).unwrap();
         assert!(!config.channels().rdpdr.enabled);
@@ -1393,12 +1436,35 @@ mod tests {
 
     fn router() -> (Router<Recorder>, Recorder) {
         let recorder = Recorder::default();
-        (Router::new(DESKTOP, recorder.clone()), recorder)
+        (Router::new(DESKTOP, false, recorder.clone()), recorder)
     }
 
     fn full_desktop(router: &mut Router<Recorder>, pixels: [u32; 16]) {
         let four = NonZeroU16::new(4).unwrap();
         router.desktop_update(&pixels, four, four, DESKTOP);
+    }
+
+    #[test]
+    fn full_desktop_delivers_unclipped_dirty_pixels_without_window_orders() {
+        let recorder = Recorder::default();
+        let mut router = Router::new(DESKTOP, true, recorder.clone());
+        let region = rect(4, 1, 2, 1);
+        router.desktop_update(
+            &[0x0011_2233, 0x0044_5566],
+            NonZeroU16::new(6).unwrap(),
+            NonZeroU16::new(3).unwrap(),
+            region,
+        );
+        assert_eq!(
+            recorder.take(),
+            [Seen::Pixels {
+                id: 0,
+                content: (6, 3),
+                region,
+                bgra: vec![0x33, 0x22, 0x11, 255, 0x66, 0x55, 0x44, 255],
+            }]
+        );
+        assert!(router.frame.is_empty());
     }
 
     #[test]
@@ -1789,24 +1855,28 @@ mod tests {
             GracefulDisconnectReason::Other(ErrorInfo::ProtocolIndependentCode(code).description())
         };
         let by_tool = reason(ProtocolIndependentCode::RpcInitiatedDisconnectByuser);
-        // Windows signs a RemoteApp session out this way once its last window is gone.
-        assert!(is_sign_out(&by_tool, false));
-        // The same code disconnects a session whose programs keep running.
-        assert!(!is_sign_out(&by_tool, true));
         let logoff = reason(ProtocolIndependentCode::LogoffByUser);
-        assert!(is_sign_out(&logoff, false));
-        assert!(is_sign_out(&logoff, true));
+        let (mut apps, _) = router();
+        // Windows signs a RemoteApp session out this way once its last window is gone.
+        assert!(is_sign_out(&by_tool, &apps));
+        assert!(is_sign_out(&logoff, &apps));
+        apps.model.apply(vec![window_order(1, true, DESKTOP)]);
+        assert!(!is_sign_out(&by_tool, &apps));
+        assert!(is_sign_out(&logoff, &apps));
+        let desktop = Router::new(DESKTOP, true, Recorder::default());
+        assert!(!is_sign_out(&by_tool, &desktop));
+        assert!(is_sign_out(&logoff, &desktop));
         assert!(!is_sign_out(
             &reason(ProtocolIndependentCode::IdleTimeout),
-            false
+            &apps
         ));
         assert!(!is_sign_out(
             &GracefulDisconnectReason::UserInitiated,
-            false
+            &apps
         ));
         assert!(!is_sign_out(
             &GracefulDisconnectReason::ServerInitiated,
-            false
+            &apps
         ));
     }
 

@@ -1,17 +1,20 @@
 import AppKit
 
 enum WindowMode {
-    case separate, single, transitioning
+    case separate, single, desktop, transitioning
 }
 
-/// A standard Mac window containing the live views of the RemoteApp windows.
+/// A standard Mac window containing either RemoteApp views or the Windows desktop.
 /// Its desktop uses the original display's coordinates, even on another screen.
 final class WorkspaceWindow: NSWindow, NSWindowDelegate {
     let desktop = NSView()
-    private let desktopBounds: CGRect
-    private var separateAfterExit = false
+    var desktopBounds: CGRect {
+        didSet { fitDesktop() }
+    }
+    private var progress: NSView?
+    private var closeAfterExit = false
     private(set) var transitioning = false
-    var onSeparate: (() -> Void)?
+    var onClose: (() -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
 
     init(desktopBounds: CGRect, name: String) {
@@ -36,6 +39,26 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
         fitDesktop()
         center()
         delegate = self
+    }
+
+    func showProgress(_ message: String?) {
+        progress?.removeFromSuperview()
+        progress = nil
+        guard let message, let contentView else { return }
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.startAnimation(nil)
+        let label = NSTextField(labelWithString: message)
+        let row = NSStackView(views: [spinner, label])
+        row.appearance = NSAppearance(named: .darkAqua)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            row.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+        ])
+        progress = row
     }
 
     private func fitDesktop() {
@@ -78,34 +101,32 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
         if firstResponder !== focused { makeFirstResponder(focused) }
     }
 
-    /// Only an explicit request to split the apps should leave single-window mode.
-    /// Using the green button to leave full screen keeps the apps together.
-    func separate() {
+    /// Leaving native full screen alone keeps the workspace open.
+    func requestClose() {
         guard !transitioning else { return }
         if styleMask.contains(.fullScreen) {
-            separateAfterExit = true
+            closeAfterExit = true
             toggleFullScreen(nil)
         } else {
-            finishSeparating()
+            finishClosing()
         }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        separate()
+        requestClose()
         return false
     }
 
-    // AppKit also closes windows on quit. Only an explicit split should
-    // reopen individual windows and their Dock processes.
-    private func finishSeparating() {
-        let split = onSeparate
+    // AppKit also closes windows on quit. Only run the action on an explicit close.
+    private func finishClosing() {
+        let action = onClose
         disconnect()
-        split?()
+        action?()
     }
 
     /// During a transition, wait until AppKit finishes ordering the window.
     func disconnect() {
-        onSeparate = nil
+        onClose = nil
         onFocusChanged = nil
         if !transitioning { close() }
     }
@@ -116,13 +137,13 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
     func windowDidExitFullScreen(_ notification: Notification) { transitioned() }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { transitioned() }
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
-        separateAfterExit = false
+        closeAfterExit = false
         transitioned()
     }
 
     private func transitioned() {
         transitioning = false
-        if onSeparate == nil { close() }
-        else if separateAfterExit { finishSeparating() }
+        if onClose == nil { close() }
+        else if closeAfterExit { finishClosing() }
     }
 }

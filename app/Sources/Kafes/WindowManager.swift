@@ -5,7 +5,7 @@ import CKafes
 /// Keeps one Mac window per remote window and keeps focus, order and size in step with the server.
 final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     let control: RemoteControl
-    let geometry: DesktopGeometry
+    private(set) var geometry: DesktopGeometry
     /// Shown in the Window menu for windows without a title.
     let appName: String
     private(set) var cursor = NSCursor.arrow
@@ -29,7 +29,9 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     private var deactivated = false
     private var observers: [NSObjectProtocol] = []
     private(set) var workspace: WorkspaceWindow?
+    private var desktopView: RemoteContentView?
     var windowMode: WindowMode {
+        if desktopView != nil { return .desktop }
         guard let workspace else { return .separate }
         return workspace.transitioning ? .transitioning : .single
     }
@@ -75,16 +77,56 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         return KafesRect(x: 0, y: 0, width: UInt32(size.width), height: UInt32(size.height))
     }
 
-    func toggleWindowMode() {
-        if let workspace { return workspace.separate() }
+    /// Hand the Mac window to the next connection, keeping its size, display
+    /// and full-screen Space. Remove views tied to the old session first.
+    func takeWorkspace() -> WorkspaceWindow {
+        let host = workspace ?? WorkspaceWindow(desktopBounds: geometry.screenRect(for: desktopArea), name: appName)
+        releaseKeys()
+        host.onFocusChanged = nil
+        desktopView?.retireDesktop()
+        host.desktop.subviews = []
+        workspace = nil
+        desktopView = nil
+        return host
+    }
 
-        let host = WorkspaceWindow(desktopBounds: geometry.screenRect(for: desktopArea), name: appName)
-        host.onSeparate = { [weak self] in self?.ungroup() }
+    private func attach(_ host: WorkspaceWindow) {
+        workspace = host
+        host.desktopBounds = geometry.screenRect(for: desktopArea)
         host.onFocusChanged = { [weak self] focused in
             if focused { self?.workspaceFocused() } else { self?.releaseKeys() }
         }
+    }
+
+    func showDesktop(in host: WorkspaceWindow, onClose: @escaping () -> Void) {
+        attach(host)
+        host.onClose = onClose
+        desktopView = RemoteContentView(target: self)
+        host.showProgress("Waiting for Windows Desktop…")
+        host.makeKeyAndOrderFront(nil)
+    }
+
+    func sessionReconnecting() {
+        releaseKeys()
+        guard let desktopView, let workspace else { return }
+        // A successful reconnect can precede the first paint. Keep input
+        // detached until the new desktop is actually on screen.
+        desktopView.retireDesktop()
+        self.desktopView = RemoteContentView(target: self)
+        workspace.showProgress("Reconnecting to Windows Desktop…")
+    }
+
+    func toggleWindowMode() {
+        if let workspace { return workspace.requestClose() }
+        group(in: WorkspaceWindow(desktopBounds: geometry.screenRect(for: desktopArea), name: appName))
+    }
+
+    func group(in host: WorkspaceWindow) {
         let active = keyWindow?.info.id ?? serverActive
-        workspace = host
+        attach(host)
+        host.title = appName
+        host.onClose = { [weak self] in self?.ungroup() }
+        host.showProgress(nil)
         recover(activeID: active) {
             for window in windows.values { windowUpserted(window.info) }
         }
@@ -181,7 +223,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             zOrderChanged(ids)
         case let .textInputArea(area):
             inputArea = area
-            keyWindow?.remoteView.inputAreaChanged()
+            (desktopView ?? keyWindow?.remoteView)?.inputAreaChanged()
         case let .cursor(cursor):
             cursorChanged(cursor)
         case let .moveSize(id, request):
@@ -285,6 +327,24 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     }
 
     private func windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
+        if let desktopView, let workspace {
+            if desktopView.surface?.width != contentWidth || desktopView.surface?.height != contentHeight {
+                // Windows may choose a different resolution from the one requested.
+                let bounds = CGRect(x: 0, y: 0, width: CGFloat(contentWidth) / geometry.scale,
+                                    height: CGFloat(contentHeight) / geometry.scale)
+                geometry = DesktopGeometry(screenFrame: bounds, scale: geometry.scale)
+                workspace.desktopBounds = bounds
+                desktopView.frame = bounds
+                desktopView.setContentFrame(desktopView.bounds)
+            }
+            desktopView.paint(contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: bgra)
+            if desktopView.superview == nil, desktopView.surface != nil {
+                workspace.showProgress(nil)
+                workspace.desktop.addSubview(desktopView)
+                workspace.makeFirstResponder(desktopView)
+            }
+            return
+        }
         guard let window = windows[id] else { return }
         window.remoteView.paint(contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: bgra)
         if !window.hasPixels {
@@ -442,8 +502,10 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             if workspace != nil { window.remoteView.removeFromSuperview() }
             window.close()
         }
+        desktopView?.retireDesktop()
         workspace?.disconnect()
         workspace = nil
+        desktopView = nil
         windows.removeAll()
         stacking = []
         inputArea = nil
@@ -519,6 +581,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     private func releaseKeys() {
         control.releaseAll()
+        desktopView?.keysWereReleased()
         windows.values.forEach { $0.remoteView.keysWereReleased() }
     }
 

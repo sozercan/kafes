@@ -118,6 +118,7 @@ struct Desk {
     display: Option<mpsc::UnboundedSender<DisplayUpdate>>,
     graphics: Arc<Notify>,
     announced: bool,
+    full_desktop: bool,
     events: mpsc::UnboundedSender<ServerEvent>,
 }
 
@@ -127,6 +128,9 @@ impl Desk {
     }
 
     fn send_orders(&self, orders: Vec<WindowingOrder>) {
+        if self.full_desktop {
+            return;
+        }
         let (request, completion) = WindowingOrders::new(orders);
         let _ = self.events.send(ServerEvent::WindowingOrders(request));
         // The server cancels a batch whose completion receiver is gone, so keep it until
@@ -572,6 +576,14 @@ impl RdpServerInputHandler for Input {
 struct Display(SharedDesk);
 
 impl ConnectionHandler for Display {
+    fn on_remote_app_capabilities(
+        &mut self,
+        capabilities: Option<&RemoteAppCapabilities>,
+    ) -> ServerResult<()> {
+        self.0.lock().expect("desk lock").full_desktop = capabilities.is_none();
+        Ok(())
+    }
+
     fn on_connection_info(&mut self, info: &ConnectionInfo) {
         let mut desk = self.0.lock().expect("desk lock");
         debug!(
@@ -605,7 +617,10 @@ impl RdpServerDisplay for Display {
         context: DisplayContext,
     ) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
         let mut desk = self.0.lock().expect("desk lock");
-        if let Some(handle) = context.gfx_handle {
+        // The mock graphics pipeline maps surfaces only to RemoteApp windows.
+        if !desk.full_desktop
+            && let Some(handle) = context.gfx_handle
+        {
             desk.display = None;
             return Ok(Box::new(graphics::Updates::new(
                 self.0.clone(),
@@ -615,6 +630,13 @@ impl RdpServerDisplay for Display {
         }
         let (sender, receiver) = mpsc::unbounded_channel();
         desk.display = Some(sender);
+        if desk.full_desktop {
+            // Provide an interactive desktop even without a RemoteApp launch.
+            if desk.windows.is_empty() {
+                desk.open("Desktop sample".into(), None, None);
+            }
+            desk.repaint((0, 0, desk.size.0.into(), desk.size.1.into()));
+        }
         Ok(Box::new(Updates(receiver)))
     }
 }
@@ -793,6 +815,7 @@ fn build_server(port: u16, graphics: bool) -> anyhow::Result<RdpServer> {
         display: None,
         graphics: wake.clone(),
         announced: false,
+        full_desktop: false,
         events: placeholder,
     }));
 

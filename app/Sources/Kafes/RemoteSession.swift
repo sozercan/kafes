@@ -51,6 +51,7 @@ struct ConnectionSettings {
     var commandAsControl: Bool
     /// No Network Level Authentication. Only for the mock host.
     var insecure: Bool
+    var fullDesktop = false
     /// The server certificates to accept.
     var serverTrust: ServerTrust = .firstUse
     var clipboard: ClipboardMode = .text
@@ -376,6 +377,7 @@ final class RemoteSession: RemoteControl {
                                 desktop_height: size.height,
                                 scale_percent: geometry.scalePercent,
                                 work_area: workArea,
+                                full_desktop: settings.fullDesktop,
                                 command_as_control: settings.commandAsControl,
                                 clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
                                 audio: settings.audio && !settings.insecure,

@@ -21,9 +21,10 @@ as a real window on your Mac, with its own Dock icon, place in ⌘-Tab and menu 
 
 ## How it works
 
-Kafes does not run Windows. It talks to Windows over Remote Desktop (RDP RemoteApp), so
-Windows draws only the app windows, not a desktop. Kafes turns each of those windows into
-a borderless Mac window that moves, resizes, minimizes and closes like any other.
+Kafes connects to your Windows PC over Remote Desktop. By default it uses RemoteApp
+to show each Windows app in a borderless Mac window that moves, resizes, minimizes
+and closes like any other. You can [switch to the entire Windows desktop](#start-menu)
+from the Mac menu bar.
 
 - **One Dock icon per Windows app.** Notepad, Excel or anything else gets its own icon,
   app menu and place in ⌘-Tab.
@@ -140,7 +141,7 @@ to connect over ordinary RDP.
 
 ### Microsoft Entra sign-in through Tailcat
 
-This experimental option opens individual RemoteApp windows in Kafes. It requires
+This experimental sign-in option requires
 an Entra-joined Windows PC and a public client registration approved for the
 [Microsoft RDP resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2).
 For a deployment you control, use your own Kafes registration and confirm tenant
@@ -334,10 +335,10 @@ Disconnect and change the settings before starting a new session.
   to the Mac's default queue and alerts you if submission fails. Check Print
   Center for the status of jobs the Mac accepted.
 
-Folder and printer sharing apply only to this connection, including automatic
-reconnects. Choose them again the next time you sign in. If a device is missing,
-check that Windows allows redirection for that device and that the remote app
-has microphone or camera access in Windows privacy settings.
+Folder and printer sharing stay active across automatic reconnects and switches
+between apps and the desktop. After disconnecting, choose them again at sign-in.
+If a device is missing, check that Windows allows redirection for that device
+and that the remote app has microphone or camera access in Windows privacy settings.
 
 ## Start menu
 
@@ -358,6 +359,16 @@ Kafes’s **Window** menu to bring a covered or minimized app forward.
 Choose **Windows Start → Use Separate Windows** or close the shared window to
 return to individual Mac windows and their Dock icons. Switching views keeps
 the same Windows connection and leaves your apps running.
+
+Choose **Switch to Windows Desktop** to see the taskbar, Start menu and desktop
+in a resizable Mac window. Use the green button for native full screen.
+Choose **Switch to Windows Apps** to return to the previous window layout.
+Closing the desktop window disconnects.
+
+Switching between apps and the desktop reconnects to the same PC and account.
+Kafes reuses your current sign-in when possible. Windows decides whether to
+resume your existing session and may ask you to sign in again. Save your work
+before switching if you need to keep it.
 
 Choose **Customize Start Menu…** to add a Windows program by name or full path.
 Use the switches to show or hide apps and the arrows to move them, then click
@@ -382,8 +393,8 @@ when Windows reports it.
 
 With per-app Dock icons enabled, Kafes saves a launcher under
 `~/Applications/Kafes/<PC>/` for each program you request that Windows confirms
-it started. Find it in Spotlight or drag it to the Dock. When you are connected as
-the same user on the same PC, opening the launcher starts the program. Otherwise,
+it started. Find it in Spotlight or drag it to the Dock. In Windows Apps mode,
+opening the launcher starts the program on the matching PC and account. Otherwise,
 Kafes fills in the connection window for confirmation or asks you to disconnect
 from a different session first. The launcher contains no password.
 

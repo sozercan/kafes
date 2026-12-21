@@ -268,6 +268,7 @@ fn settings(port: u16, server_trust: ServerTrust) -> Settings {
         username: "kafes".to_owned(),
         password: "kafes".to_owned(),
         domain: None,
+        full_desktop: false,
         desktop_width: 1600,
         desktop_height: 1000,
         scale_percent: 100,

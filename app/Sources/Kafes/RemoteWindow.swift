@@ -347,6 +347,12 @@ final class RemoteContentView: NSView {
 
     // MARK: Pixels
 
+    /// An interrupted drag can still deliver events to a removed view.
+    func retireDesktop() {
+        target = nil
+        removeFromSuperview()
+    }
+
     /// Stores new pixels for `region` of content that is `contentWidth` by `contentHeight`.
     func paint(contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
         if surface?.width != contentWidth || surface?.height != contentHeight {

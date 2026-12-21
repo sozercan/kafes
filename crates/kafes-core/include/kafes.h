@@ -29,7 +29,7 @@ const char *kafes_entra_default_client_id(void);
  * Use one handle serially. Begin and complete may block, so call them off the main
  * thread. Strings are NUL-terminated. The URL is borrowed until free. Complete
  * consumes the challenge, even on failure. Free the handle once after cancellation,
- * failure, or saving a connected session. Error buffers may be NULL.
+ * failure, or disconnecting. Error buffers may be NULL.
  * Pass the build's registered redirect URI, whether to use the Company Portal broker,
  * and the saved public profile ID or NULL. The same custom redirect can be used in
  * browser mode, but the broker requires a dedicated registration and silent RDP grant.
@@ -47,6 +47,8 @@ const char *kafes_entra_url(const KafesEntra *handle);
 bool kafes_entra_complete(KafesEntra *handle, const char *callback, char *error, size_t error_len);
 /* Borrowed until free. NULL until successful completion. */
 const char *kafes_entra_profile_id(const KafesEntra *handle);
+/* A completed sign-in can be reused for the same PC, tunnel and account until expiry. */
+bool kafes_entra_is_current(const KafesEntra *handle);
 /* Only after the matching RDP session connects. No credentials cross this interface. */
 bool kafes_entra_remember(KafesEntra *handle);
 bool kafes_entra_forget(const char *host, const char *username);
@@ -74,6 +76,8 @@ typedef struct {
     uint32_t scale_percent;
     /* The part of the desktop maximized windows may cover. */
     KafesRect work_area;
+    /* Request the Windows desktop. Program launches require RemoteApp (false). */
+    bool full_desktop;
     /* Send the Command keys as Ctrl (true) or as the Windows key (false). */
     bool command_as_control;
     /* 0 disables redirection, 1 shares Unicode text, 2 also shares images and files. */
@@ -201,7 +205,8 @@ typedef struct {
      * New pixels for `region` of a window's content. The content is content_width by
      * content_height. Fit it to the whole window frame before clipping to the visible part.
      * `region` is in content pixels. `bgra` holds region.width * region.height premultiplied BGRA8888 pixels,
-     * row-major, top-down.
+     * row-major, top-down. In full_desktop mode id 0 is the desktop itself,
+     * with no preceding window_upserted callback.
      */
     void (*window_pixels)(void *context, uint32_t window_id, uint32_t content_width, uint32_t content_height,
                           KafesRect region, const uint8_t *bgra, size_t bgra_len);

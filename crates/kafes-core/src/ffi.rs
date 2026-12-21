@@ -55,6 +55,7 @@ pub struct KafesConfig {
     desktop_height: u16,
     scale_percent: u32,
     work_area: KafesRect,
+    full_desktop: bool,
     command_as_control: bool,
     clipboard_mode: u32,
     audio: bool,
@@ -598,6 +599,17 @@ pub unsafe extern "C" fn kafes_entra_profile_id(handle: *const KafesEntra) -> *c
 ///
 /// See `include/kafes.h`.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_entra_is_current(handle: *const KafesEntra) -> bool {
+    // SAFETY: the caller holds a live handle throughout the borrow.
+    unsafe { &(*handle).0.ready }
+        .as_ref()
+        .is_some_and(|auth| auth.is_current())
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn kafes_entra_remember(handle: *mut KafesEntra) -> bool {
     // SAFETY: the caller owns the live sign-in until this call returns.
     unsafe { (*handle).0.remember() }
@@ -701,6 +713,7 @@ pub unsafe extern "C" fn kafes_session_new(
             desktop_height: config.desktop_height,
             scale_percent: config.scale_percent,
             work_area: config.work_area.into(),
+            full_desktop: config.full_desktop,
             command_key: if config.command_as_control {
                 CommandKey::Control
             } else {

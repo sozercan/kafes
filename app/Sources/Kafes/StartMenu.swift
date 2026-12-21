@@ -5,7 +5,7 @@ enum ConnectionState { case disconnected, connecting, connected, reconnecting }
 /// The main Kafes process owns Start even when another app owns the application menu.
 final class StartMenu: NSObject {
     enum Command: Equatable {
-        case connect, runProgram, customize, toggleWindowMode, disconnect, quit
+        case connect, runProgram, customize, toggleWindowMode, toggleDesktop, disconnect, quit
         case launch(String, arguments: String = "")
     }
 
@@ -70,7 +70,10 @@ final class StartMenu: NSObject {
         case .connecting:
             add("Cancel Connection", "xmark.circle", .disconnect)
         case .reconnecting:
-            if windowMode != .separate { addWindowMode(windowMode) }
+            if windowMode == .single || windowMode == .transitioning { addWindowMode(windowMode) }
+            add("Disconnect", "eject", .disconnect)
+        case .connected where windowMode == .desktop:
+            addDesktopSwitch(toDesktop: false)
             add("Disconnect", "eject", .disconnect)
         case .connected:
             let shortcuts = StartMenuShortcuts(saved: programs, preferences: preferences)
@@ -95,10 +98,21 @@ final class StartMenu: NSObject {
             add("Customize Start Menu…", "slider.horizontal.3", .customize)
             menu.addItem(.separator())
             addWindowMode(windowMode)
+            addDesktopSwitch(toDesktop: true).isEnabled = windowMode != .transitioning
             add("Disconnect", "eject", .disconnect)
         }
         if state != .connected { menu.addItem(.separator()) }
         add("Quit Kafes", "power", .quit)
+    }
+
+    @discardableResult
+    private func addDesktopSwitch(toDesktop: Bool) -> NSMenuItem {
+        let title = toDesktop ? "Switch to Windows Desktop" : "Switch to Windows Apps"
+        let symbol = toDesktop ? "desktopcomputer" : "macwindow.on.rectangle"
+        let item = add(title, NSImage(systemSymbolName: symbol, accessibilityDescription: nil), .toggleDesktop)
+        if #available(macOS 14.4, *) { item.subtitle = "Reconnects to this PC" }
+        item.toolTip = "Reconnect to the same PC and account. Windows may ask you to sign in again."
+        return item
     }
 
     private func addWindowMode(_ mode: WindowMode) {

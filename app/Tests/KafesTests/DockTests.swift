@@ -106,6 +106,33 @@ final class DockRouterTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
+    func testDesktopWaitsForFreshPixelsBeforeAcceptingInput() throws {
+        let host = local.takeWorkspace()
+        local.showDesktop(in: host, onClose: {})
+        XCTAssertTrue(host.desktop.subviews.isEmpty)
+        local.handle(pixels(0))
+        let old = try XCTUnwrap(host.firstResponder as? RemoteContentView)
+        local.sessionReconnecting()
+        XCTAssertTrue(host.desktop.subviews.isEmpty)
+        XCTAssertFalse(host.firstResponder === old)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        control.calls.removeAll()
+        old.mouseDragged(with: event)
+        old.insertText("stale", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(control.calls.isEmpty)
+        local.handle(.windowPixels(id: 0, contentWidth: 400, contentHeight: 250,
+                                   region: KafesRect(x: 0, y: 0, width: 1, height: 1), bgra: Data([1, 2, 3, 255])))
+        let fresh = try XCTUnwrap(host.firstResponder as? RemoteContentView)
+        XCTAssertFalse(fresh === old)
+        XCTAssertEqual(host.desktop.bounds.width, 400, accuracy: 0.001)
+        XCTAssertEqual(host.desktop.bounds.height, 250, accuracy: 0.001)
+        fresh.insertText("live", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(control.calls, ["text live"])
+    }
+
     func testWindowWaitsForItsApplicationThenGoesToItsDockApp() throws {
         router.handle(window(1, title: "Untitled - Notepad"))
         router.handle(pixels(1))
