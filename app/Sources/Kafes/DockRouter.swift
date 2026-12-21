@@ -416,8 +416,8 @@ final class DockRouter {
         }
         window.appID = appID ?? ""
         let key = Self.key(window.appID)
-        // Park initially invisible helpers. A minimized window returning from
-        // full screen already had a Dock tile, even without a prior placement.
+        // Park initially invisible helpers. Minimized windows returning from
+        // single-window mode need a Dock tile even without a prior placement.
         if !key.isEmpty, apps[key] == nil, info.visible == nil,
            (!restoring && window.lastPlacement == nil) || !info.keepsDockAppOpen {
             parked[id] = window

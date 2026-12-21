@@ -86,7 +86,10 @@ struct LocalMoveSize {
     /// `visible` part for it. A move keeps the server's size, which changes when Windows
     /// restores a maximized window as the move starts. A resize keeps the window within
     /// its size limits.
-    func frames(pointer: CGPoint, frame current: KafesRect, visible currentVisible: KafesRect?) -> Frames {
+    func frames(
+        pointer: CGPoint, frame current: KafesRect, visible currentVisible: KafesRect?,
+        keepTitleBarVisible: Bool = false
+    ) -> Frames {
         let scale = geometry.scale
         let desktop = Self.desktop(geometry)
         var (left, top, right, bottom) = Self.sides(startFrame)
@@ -110,10 +113,18 @@ struct LocalMoveSize {
                 left = x - Self.grab(Int64(request.grabX), was: Int64(startFrame.width), now: width)
                 top = y - Self.grab(Int64(request.grabY), was: Int64(startFrame.height), now: height)
             }
-            (right, bottom) = (left + width, top + height)
             if let currentVisible {
                 insets = Self.insets(of: current, visible: currentVisible, desktop: desktop)
             }
+            if keepTitleBarVisible {
+                // Leave enough of the title bar to drag the app back, even
+                // when the pointer leaves the shared Mac window.
+                let grip = min(Int64(160 * scale), width - insets.left - insets.right)
+                let title = min(Int64(32 * scale), height - insets.top - insets.bottom)
+                left = min(max(left, grip - width + insets.right), Int64(desktop.width) - grip - insets.left)
+                top = min(max(top, -insets.top), Int64(desktop.height) - title - insets.top)
+            }
+            (right, bottom) = (left + width, top + height)
         } else {
             let (minWidth, maxWidth) = Self.limits(request.minWidth, request.maxWidth)
             let (minHeight, maxHeight) = Self.limits(request.minHeight, request.maxHeight)

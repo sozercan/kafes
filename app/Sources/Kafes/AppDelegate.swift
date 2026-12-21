@@ -426,9 +426,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     // MARK: Menus
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === NSApp.windowsMenu {
+            updateWindowMenu(menu)
+            return
+        }
         let programs = state == .connected ? settings.map { ProgramLaunchers.savedPrograms(for: $0) } : nil
         startMenu.update(state, host: host, programs: programs ?? [:], preferences: startMenuPreferences,
-                         fullScreen: windows?.fullScreenState ?? .windowed)
+                         windowMode: windows?.windowMode ?? .separate)
+    }
+
+    /// Embedded windows have no individual Dock tiles. Keep covered and
+    /// minimized apps reachable from the same Window menu as native windows.
+    private func updateWindowMenu(_ menu: NSMenu) {
+        let action = #selector(selectWindow(_:))
+        for item in menu.items where item.action == action { menu.removeItem(item) }
+        guard let windows, windows.workspace != nil else { return }
+        // AppKit manages the trailing list of native windows and its separator.
+        var index = menu.items.firstIndex(where: \.isSeparatorItem) ?? menu.numberOfItems
+        for window in windows.remoteWindows.sorted(by: { $0.title < $1.title }) {
+            let info = window.info
+            let minimized = info.showState == RemoteWindowInfo.showMinimized
+            guard !info.isTransient, info.visible != nil || minimized else { continue }
+            let title = info.title.isEmpty ? windows.appName : info.title
+            let item = menu.insertItem(withTitle: title, action: action, keyEquivalent: "", at: index)
+            index += 1
+            item.target = self
+            item.representedObject = info.id
+            if minimized {
+                item.image = NSImage(systemSymbolName: "minus.diamond", accessibilityDescription: "Minimized")
+            } else if window === windows.keyWindow {
+                item.state = .on
+            }
+        }
+    }
+
+    @objc private func selectWindow(_ sender: NSMenuItem) {
+        guard let windows, let workspace = windows.workspace, let id = sender.representedObject as? UInt32,
+              let window = windows.remoteWindows.first(where: { $0.info.id == id }) else { return }
+        workspace.makeKeyAndOrderFront(nil)
+        windows.focus(window)
     }
 
     private func perform(_ command: StartMenu.Command) {
@@ -442,11 +478,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             launch(program, arguments: arguments)
         case .runProgram:
             runProgram(nil)
-        case .toggleFullScreen:
-            guard let windows, state == .connected || (state == .reconnecting && windows.fullScreenState == .fullScreen)
+        case .toggleWindowMode:
+            guard let windows, state == .connected || (state == .reconnecting && windows.windowMode == .single)
             else { return }
             activateKafes()
-            windows.toggleFullScreen()
+            windows.toggleWindowMode()
         case .customize:
             guard state == .connected, let session, let settings else { return }
             activateKafes()
@@ -517,6 +553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         ])
         main.addItem(windowMenu)
         NSApp.windowsMenu = windowMenu.submenu
+        windowMenu.submenu?.delegate = self
         return main
     }
 
@@ -546,7 +583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc private func minimize(_ sender: Any?) {
-        if let window = windows?.keyWindow {
+        if let window = NSApp.keyWindow as? RemoteWindow {
             session?.minimizeWindow(window.info.id)
         } else {
             NSApp.keyWindow?.performMiniaturize(sender)

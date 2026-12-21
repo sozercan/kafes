@@ -350,12 +350,14 @@ Windows account. Choose **All Apps…** to browse installed apps in a Windows
 File Explorer window, or **Run Program…** to enter a program name or path.
 These apps open in the same session.
 
-Choose **Enter Full Screen** to bring all your Windows apps together in one
-Mac Space. Apps you open there join the same Space. To return to separate
-Mac windows and per-app Dock icons, move the pointer to the top of the screen
-and choose **Windows Start → Exit Full Screen**. Both views use the same
-connection. Windows continues to show only your apps, without a desktop or
-taskbar.
+Choose **Use Single Window** to bring all your Windows apps together in one
+resizable Mac window. New apps join it automatically. Use the green window
+button for full screen. Leaving full screen keeps the apps together. Use
+Kafes’s **Window** menu to bring a covered or minimized app forward.
+
+Choose **Windows Start → Use Separate Windows** or close the shared window to
+return to individual Mac windows and their Dock icons. Switching views keeps
+the same Windows connection and leaves your apps running.
 
 Choose **Customize Start Menu…** to add a Windows program by name or full path.
 Use the switches to show or hide apps and the arrows to move them, then click

@@ -201,6 +201,46 @@ final class MockHostTests: XCTestCase {
         XCTAssertEqual(window.remoteView.surface?.height, 500)
         wait(for: "the resized window's close box") { shows(window, x: 790, y: 10, color: 0xD93025) }
 
+        // Group the existing app and launch another on this same connection.
+        windows.toggleWindowMode()
+        let workspace = try XCTUnwrap(windows.workspace)
+        XCTAssertTrue(view.window === workspace)
+        XCTAssertFalse(window.isVisible)
+        workspace.setContentSize(CGSize(width: 400, height: 400))
+        XCTAssertTrue(session.launch(program: "calc.exe"))
+        wait(for: "both views in the workspace") { workspace.desktop.subviews.count == 2 }
+        let calculator = try XCTUnwrap(windows.remoteWindows.first { $0 !== window })
+        XCTAssertTrue(calculator.remoteView.window === workspace)
+        XCTAssertFalse(calculator.isVisible)
+
+        // The 1600 × 1000 desktop fits in 400 × 250 points with 75-point
+        // margins. Click the second app's close box at desktop pixel (790, 170).
+        let point = CGPoint(x: 197.5, y: 282.5)
+        XCTAssertTrue(workspace.contentView?.hitTest(point) === calculator.remoteView)
+        wait(for: "Calculator to paint") { shows(calculator, x: 630, y: 10, color: 0xD93025) }
+        let content = try XCTUnwrap(workspace.contentView)
+        let snapshot = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: snapshot)
+        let closeColor = try XCTUnwrap(snapshot.colorAt(
+            x: Int(point.x * CGFloat(snapshot.pixelsWide) / content.bounds.width),
+            y: Int((content.bounds.height - point.y) * CGFloat(snapshot.pixelsHigh) / content.bounds.height)
+        )?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(closeColor.redComponent, closeColor.blueComponent + 0.3)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: workspace.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            workspace.sendEvent(event)
+        }
+        wait(for: "only Calculator to close") { windows.remoteWindows.count == 1 }
+        XCTAssertTrue(workspace.firstResponder === view)
+        windows.toggleWindowMode()
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(view.window === window)
+        XCTAssertEqual(window.frame, CGRect(x: 100, y: 150, width: 400, height: 250))
+        XCTAssertEqual(view.bounds.size, window.frame.size)
+
         // Closing asks the server, which removes the window.
         session.closeWindow(window.info.id)
         wait(for: "the window to close") { windows.remoteWindows.isEmpty }

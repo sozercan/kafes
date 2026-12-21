@@ -137,6 +137,147 @@ final class DockRouterTests: XCTestCase {
         XCTAssertFalse(local.remoteWindows.contains { $0.info.id == 4 })
     }
 
+    func testSingleWindowKeepsTheViewsTogetherThroughResizeAndNativeFullScreen() throws {
+        var areas: [KafesRect?] = []
+        local.onWorkAreaChanged = { areas.append($0) }
+        local.onGroupingChanged = { [weak router] in router?.setGrouped($0) }
+        for id: UInt32 in [1, 2] {
+            router.handle(window(id))
+            router.handle(pixels(id))
+            router.handle(.applicationID(window: id, id: id == 1 ? "paint" : ""))
+        }
+        let original = try XCTUnwrap(local.remoteWindows.first)
+        let frame = original.frame
+        router.handle(.activeWindow(1))
+        router.handle(.zOrder([1, 2]))
+        local.toggleWindowMode()
+        let host = try XCTUnwrap(local.workspace)
+        XCTAssertEqual(local.windowMode, .single)
+        XCTAssertTrue(host.styleMask.isSuperset(of: [.titled, .resizable, .closable, .miniaturizable]))
+        XCTAssertTrue(host.collectionBehavior.contains(.fullScreenPrimary))
+        XCTAssertFalse(host.styleMask.contains(.fullScreen))
+        XCTAssertTrue(links[0].ended)
+        let paint = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 1 })
+        XCTAssertTrue(host.firstResponder === paint.remoteView)
+        XCTAssertEqual(host.desktop.subviews, [original.remoteView, paint.remoteView])
+        XCTAssertFalse(local.remoteWindows.contains(where: \.isVisible))
+
+        // The 800 × 600 session fits centered in a short, wide window.
+        host.setContentSize(CGSize(width: 600, height: 300))
+        XCTAssertEqual(host.desktop.frame, CGRect(x: 100, y: 0, width: 400, height: 300))
+        XCTAssertEqual(paint.remoteView.frame, frame)
+        let point = CGPoint(x: 120, y: 280)
+        XCTAssertTrue(host.contentView?.hitTest(point) === paint.remoteView)
+        let key = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: host.windowNumber,
+            context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0
+        ))
+        paint.remoteView.keyDown(with: key)
+        XCTAssertEqual(control.calls.last, "key 0 true")
+        router.handle(.zOrder([2, 1]))
+        router.handle(.activeWindow(2))
+        XCTAssertEqual(control.calls.last, "release")
+        XCTAssertTrue(host.contentView?.hitTest(point) === original.remoteView)
+        XCTAssertTrue(host.firstResponder === original.remoteView)
+        var popup = try XCTUnwrap(windowInfo(window(3, owner: 2)))
+        popup.extendedStyle = 0x0800_0000 // WS_EX_NOACTIVATE
+        router.handle(.windowUpserted(popup))
+        router.handle(pixels(3))
+        let menu = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 3 })
+        XCTAssertTrue(host.contentView?.hitTest(point) === menu.remoteView)
+        XCTAssertTrue(host.firstResponder === original.remoteView)
+        router.handle(.windowDeleted(3))
+        let area = KafesRect(x: 40, y: 40, width: 10, height: 20)
+        router.handle(.textInputArea(area))
+        XCTAssertEqual(local.textInputFrame, host.convertToScreen(CGRect(x: 120, y: 270, width: 5, height: 10)))
+
+        // Exercise the native delegate lifecycle without switching the test runner's Space.
+        host.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
+        XCTAssertEqual(local.windowMode, .transitioning)
+        local.toggleWindowMode()
+        host.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification))
+        host.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification))
+        host.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
+        XCTAssertEqual(local.windowMode, .single)
+        XCTAssertTrue(local.workspace === host)
+        XCTAssertEqual(host.desktop.subviews.count, 2)
+        XCTAssertEqual(links.count, 1)
+
+        host.performClose(nil)
+        XCTAssertEqual(local.windowMode, .separate)
+        XCTAssertTrue(original.remoteView.window === original)
+        XCTAssertTrue(original.isVisible)
+        XCTAssertEqual(original.frame, frame)
+        XCTAssertEqual(links.count, 2)
+        XCTAssertEqual(links.last?.windowIDs, [1])
+        XCTAssertEqual(areas, [KafesRect(x: 0, y: 0, width: 800, height: 600), nil])
+        XCTAssertFalse(control.calls.contains { $0.hasPrefix("close ") })
+    }
+
+    func testSingleWindowRestoresMinimizedAppsAndDisconnectsWithoutOpeningProxies() throws {
+        local.onGroupingChanged = { [weak router] in router?.setGrouped($0) }
+        local.toggleWindowMode()
+        let host = try XCTUnwrap(local.workspace)
+        router.handle(window(1))
+        router.handle(pixels(1))
+        router.handle(.applicationID(window: 1, id: "calc"))
+        let calc = try XCTUnwrap(local.remoteWindows.first)
+        var minimized = calc.info
+        minimized.visible = nil
+        minimized.showState = RemoteWindowInfo.showMinimized
+        router.handle(.windowUpserted(minimized))
+        XCTAssertTrue(host.desktop.subviews.isEmpty)
+        XCTAssertFalse(calc.isVisible)
+        local.focus(calc)
+        XCTAssertTrue(control.calls.contains("restore 1"))
+        router.handle(window(1))
+        XCTAssertTrue(calc.remoteView.window === host)
+        XCTAssertTrue(host.firstResponder === calc.remoteView)
+        router.closeAll()
+        XCTAssertFalse(host.isVisible)
+        XCTAssertNil(local.workspace)
+        XCTAssertTrue(links.isEmpty)
+    }
+
+    func testAlreadyMinimizedLocalWindowCanRejoinTheWorkspace() throws {
+        let policy = NSApp.activationPolicy()
+        XCTAssertTrue(NSApp.setActivationPolicy(.regular))
+        defer { NSApp.setActivationPolicy(policy) }
+        local.handle(window(1))
+        local.handle(pixels(1))
+        let app = try XCTUnwrap(local.remoteWindows.first)
+        var info = app.info
+        info.showState = RemoteWindowInfo.showMinimized
+        info.visible = nil
+        let minimized = expectation(forNotification: NSWindow.didMiniaturizeNotification, object: app)
+        local.handle(.windowUpserted(info))
+        wait(for: [minimized], timeout: 5)
+
+        local.toggleWindowMode()
+        let host = try XCTUnwrap(local.workspace)
+        XCTAssertTrue(host.desktop.subviews.isEmpty)
+        XCTAssertFalse(app.isMiniaturized)
+        XCTAssertFalse(control.calls.contains("restore 1"))
+        local.focus(app)
+        local.handle(window(1))
+        XCTAssertTrue(app.remoteView.window === host)
+        XCTAssertFalse(app.isVisible)
+        local.toggleWindowMode()
+        XCTAssertTrue(app.isVisible)
+        XCTAssertTrue(app.remoteView.window === app)
+        XCTAssertEqual(control.calls.filter { $0 == "restore 1" }.count, 1)
+    }
+
+    func testSystemCloseDoesNotRestartDockAppsOnQuit() throws {
+        var changes: [Bool] = []
+        local.onGroupingChanged = { changes.append($0) }
+        local.toggleWindowMode()
+        let host = try XCTUnwrap(local.workspace)
+        host.close()
+        XCTAssertFalse(host.isVisible)
+        XCTAssertEqual(changes, [true])
+    }
+
     func testGroupingAndRestoringLiveDockWindows() throws {
         front = "dev.kafes.Kafes"
         for id: UInt32 in [1, 2, 3] {

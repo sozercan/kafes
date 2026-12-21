@@ -54,11 +54,11 @@ final class StartMenuTests: XCTestCase {
         try choose("All Apps…")
         try choose("Run Program…")
         try choose("Customize Start Menu…")
-        try choose("Enter Full Screen")
+        try choose("Use Single Window")
         try choose("Disconnect")
         XCTAssertEqual(selected, [
             .launch("explorer.exe"), .launch("explorer.exe", arguments: "shell:AppsFolder"),
-            .runProgram, .customize, .toggleFullScreen, .disconnect,
+            .runProgram, .customize, .toggleWindowMode, .disconnect,
         ])
 
         let previous = try XCTUnwrap(start.menu.item(withTitle: "Paint"))
@@ -69,8 +69,8 @@ final class StartMenuTests: XCTestCase {
             XCTAssertNil(start.menu.item(withTitle: "All Apps…"))
             XCTAssertNil(start.menu.item(withTitle: "Run Program…"))
             XCTAssertNil(start.menu.item(withTitle: "Customize Start Menu…"))
-            XCTAssertNil(start.menu.item(withTitle: "Enter Full Screen"))
-            XCTAssertNil(start.menu.item(withTitle: "Exit Full Screen"))
+            XCTAssertNil(start.menu.item(withTitle: "Use Single Window"))
+            XCTAssertNil(start.menu.item(withTitle: "Use Separate Windows"))
             XCTAssertNil(start.menu.item(withTitle: "Paint"))
         }
         try choose("Connect to Windows…")
@@ -79,29 +79,27 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(selected, [.connect])
     }
 
-    func testFullScreenToggleTracksTheSpaceAndAllowsExitWhileReconnecting() throws {
+    func testWindowModeToggleAllowsSeparatingWhileReconnecting() throws {
         _ = NSApplication.shared
         let start = StartMenu()
         var selected: [StartMenu.Command] = []
         start.onSelect = { selected.append($0) }
         start.update(.connected, host: "WorkPC")
-        let enter = try XCTUnwrap(start.menu.item(withTitle: "Enter Full Screen"))
-        start.update(.connected, host: "WorkPC", fullScreen: .entering)
-        XCTAssertFalse(try XCTUnwrap(start.menu.item(withTitle: "Enter Full Screen")).isEnabled)
+        let enter = try XCTUnwrap(start.menu.item(withTitle: "Use Single Window"))
         for state in [ConnectionState.connected, .reconnecting] {
-            start.update(state, host: "WorkPC", fullScreen: .fullScreen)
-            XCTAssertNil(start.menu.item(withTitle: "Enter Full Screen"))
-            let exit = try XCTUnwrap(start.menu.item(withTitle: "Exit Full Screen"))
+            start.update(state, host: "WorkPC", windowMode: .single)
+            XCTAssertNil(start.menu.item(withTitle: "Use Single Window"))
+            let exit = try XCTUnwrap(start.menu.item(withTitle: "Use Separate Windows"))
             XCTAssertNotNil(exit.image)
             XCTAssertTrue(exit.isEnabled)
             start.menu.performActionForItem(at: start.menu.index(of: exit))
         }
         NSApp.sendAction(try XCTUnwrap(enter.action), to: enter.target, from: enter)
-        XCTAssertEqual(selected, [.toggleFullScreen, .toggleFullScreen])
-        start.update(.connected, host: "WorkPC", fullScreen: .exiting)
-        XCTAssertFalse(try XCTUnwrap(start.menu.item(withTitle: "Exit Full Screen")).isEnabled)
+        XCTAssertEqual(selected, [.toggleWindowMode, .toggleWindowMode])
+        start.update(.connected, host: "WorkPC", windowMode: .transitioning)
+        XCTAssertFalse(try XCTUnwrap(start.menu.item(withTitle: "Use Separate Windows")).isEnabled)
         start.update(.connected, host: "WorkPC")
-        XCTAssertTrue(try XCTUnwrap(start.menu.item(withTitle: "Enter Full Screen")).isEnabled)
+        XCTAssertTrue(try XCTUnwrap(start.menu.item(withTitle: "Use Single Window")).isEnabled)
     }
 
     func testStartGroupsAppsBeforeCommandsAndKeepsStatusVisible() throws {
@@ -125,7 +123,7 @@ final class StartMenuTests: XCTestCase {
         let hidden = StartMenuShortcuts.builtIns.map { StartMenuShortcuts.Entry(program: $0.program, hidden: true) }
         start.update(.connected, host: host, preferences: hidden)
         XCTAssertEqual(menu.items.compactMap { $0.action == nil ? nil : $0.title }, [
-            "All Apps…", "Run Program…", "Customize Start Menu…", "Enter Full Screen", "Disconnect", "Quit Kafes",
+            "All Apps…", "Run Program…", "Customize Start Menu…", "Use Single Window", "Disconnect", "Quit Kafes",
         ])
         XCTAssertFalse(zip(menu.items, menu.items.dropFirst()).contains { $0.isSeparatorItem && $1.isSeparatorItem })
     }

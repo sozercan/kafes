@@ -6,6 +6,8 @@ import IOSurface
 protocol RemoteInputTarget: AnyObject {
     var control: RemoteControl { get }
     var geometry: DesktopGeometry { get }
+    func pointerLocation(for event: NSEvent?) -> CGPoint
+    func focus(_ window: RemoteWindow)
     var cursor: NSCursor { get }
     var textInputFrame: CGRect? { get }
     /// Whether the selected keyboard input source composes text (an input method).
@@ -46,6 +48,7 @@ final class RemoteWindow: NSWindow {
         tabbingMode = .disallowed
         collectionBehavior = info.isTransient ? [.transient, .ignoresCycle] : [.managed]
         level = info.isTransient ? .popUpMenu : .normal
+        remoteView.remoteWindow = self
         contentView = remoteView
         initialFirstResponder = remoteView
     }
@@ -58,8 +61,8 @@ final class RemoteWindow: NSWindow {
         !info.isTransient
     }
 
-    func leftButtonPressed() {
-        press = info.visible.map { (NSEvent.mouseLocation, info.frame, $0) }
+    func leftButtonPressed(at point: CGPoint) {
+        press = info.visible.map { (point, info.frame, $0) }
     }
 
     /// A move or resize that starts after this came too late: the release went to the
@@ -207,7 +210,7 @@ final class SurfaceView: NSView {
             layer.contents = nil
             return
         }
-        layer.minificationFilter = .nearest
+        layer.minificationFilter = window is WorkspaceWindow ? .linear : .nearest
         layer.magnificationFilter = .nearest
         let current = layer.contents as? IOSurface
         if motion.isMoving, !buffers.contains(where: { $0.storage === current }) { motion.finish() }
@@ -241,7 +244,7 @@ final class SurfaceView: NSView {
             layer.contents = surface.makeImage()
         }
         receivedUpdate = false
-        FrameTrace.mark("Layer updated", windowID: (self.window as? RemoteWindow)?.info.id)
+        FrameTrace.mark("Layer updated", windowID: (superview as? RemoteContentView)?.remoteWindow?.info.id)
     }
 
     // AppKit also draws into offscreen contexts for printing and snapshots.
@@ -281,6 +284,8 @@ struct ScrollDelta {
 final class RemoteContentView: NSView {
     /// The window manager; gone once the session ended, after which input is dropped.
     private weak var target: RemoteInputTarget?
+    /// The containing NSWindow can also be the shared workspace.
+    weak var remoteWindow: RemoteWindow?
     private let surfaceView = SurfaceView()
     private let compositionLabel = NSTextField(labelWithString: "")
     private(set) var surface: WindowSurface?
@@ -323,7 +328,17 @@ final class RemoteContentView: NSView {
     }
 
     override var acceptsFirstResponder: Bool {
-        true
+        remoteWindow?.info.isTransient != true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        // Two embedded apps can exchange focus without the host resigning key.
+        // The next view won't know which key-up events this one owes Windows.
+        if window is WorkspaceWindow {
+            if !pressedKeys.isEmpty { target?.control.releaseAll() }
+            keysWereReleased()
+        }
+        return super.resignFirstResponder()
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -338,14 +353,14 @@ final class RemoteContentView: NSView {
             install(WindowSurface(width: contentWidth, height: contentHeight))
         }
         if surface?.write(region: region, bgra: bgra) == true {
-            FrameTrace.mark("Pixels applied", windowID: (self.window as? RemoteWindow)?.info.id)
+            FrameTrace.mark("Pixels applied", windowID: remoteWindow?.info.id)
             surfaceView.surfaceChanged(in: region)
         }
     }
 
     func scroll(_ move: WindowScroll, rows: Data) {
         if surface?.scroll(move, rows: rows) == true {
-            FrameTrace.mark("Scroll applied", windowID: (self.window as? RemoteWindow)?.info.id)
+            FrameTrace.mark("Scroll applied", windowID: remoteWindow?.info.id)
             surfaceView.scrolled(move, rows: rows)
         }
     }
@@ -364,16 +379,19 @@ final class RemoteContentView: NSView {
 
     // MARK: Mouse
 
-    private func button(_ button: UInt8, pressed: Bool) {
+    private func button(_ button: UInt8, pressed: Bool, event: NSEvent) {
         surfaceView.cancelScroll()
         guard let target else { return }
-        let position = target.geometry.desktopPoint(for: NSEvent.mouseLocation)
+        if pressed, let remoteWindow { target.focus(remoteWindow) }
+        let point = target.pointerLocation(for: event)
+        if pressed, button == 0 { remoteWindow?.leftButtonPressed(at: point) }
+        let position = target.geometry.desktopPoint(for: point)
         target.control.mouseButton(x: position.x, y: position.y, button: button, pressed: pressed)
     }
 
-    private func pointerMoved() {
+    private func pointerMoved(_ event: NSEvent) {
         guard let target else { return }
-        let position = target.geometry.desktopPoint(for: NSEvent.mouseLocation)
+        let position = target.geometry.desktopPoint(for: target.pointerLocation(for: event))
         target.control.mouseMove(x: position.x, y: position.y)
     }
 
@@ -387,13 +405,8 @@ final class RemoteContentView: NSView {
         }
     }
 
-    private var remoteWindow: RemoteWindow? {
-        window as? RemoteWindow
-    }
-
     override func mouseDown(with event: NSEvent) {
-        remoteWindow?.leftButtonPressed()
-        button(0, pressed: true)
+        button(0, pressed: true, event: event)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -401,47 +414,47 @@ final class RemoteContentView: NSView {
             target?.buttonReleasing(in: remoteWindow)
             remoteWindow.leftButtonReleased()
         }
-        button(0, pressed: false)
+        button(0, pressed: false, event: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        button(2, pressed: true)
+        button(2, pressed: true, event: event)
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        button(2, pressed: false)
+        button(2, pressed: false, event: event)
     }
 
     override func otherMouseDown(with event: NSEvent) {
         if let number = otherButton(event) {
-            button(number, pressed: true)
+            button(number, pressed: true, event: event)
         }
     }
 
     override func otherMouseUp(with event: NSEvent) {
         if let number = otherButton(event) {
-            button(number, pressed: false)
+            button(number, pressed: false, event: event)
         }
     }
 
     override func mouseMoved(with event: NSEvent) {
         target?.cursor.set()
-        pointerMoved()
+        pointerMoved(event)
     }
 
     override func mouseDragged(with event: NSEvent) {
         if let remoteWindow, target?.pointerDragged(in: remoteWindow) == true {
             return
         }
-        pointerMoved()
+        pointerMoved(event)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        pointerMoved()
+        pointerMoved(event)
     }
 
     override func otherMouseDragged(with event: NSEvent) {
-        pointerMoved()
+        pointerMoved(event)
     }
 
     override func cursorUpdate(with event: NSEvent) {
@@ -456,13 +469,13 @@ final class RemoteContentView: NSView {
                 surfaceView.cancelScroll()
                 return
             }
-            pointerMoved()
+            pointerMoved(event)
         }
         let precise = event.hasPreciseScrollingDeltas
         let vertical = verticalScroll.units(event.scrollingDeltaY, precise: precise)
         let horizontal = horizontalScroll.units(-event.scrollingDeltaX, precise: precise)
         if vertical != 0 || horizontal != 0 {
-            FrameTrace.mark("Wheel from AppKit", windowID: (self.window as? RemoteWindow)?.info.id)
+            FrameTrace.mark("Wheel from AppKit", windowID: remoteWindow?.info.id)
             if vertical != 0, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 surfaceView.wheel(vertical)
             } else {
@@ -488,6 +501,10 @@ final class RemoteContentView: NSView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown, event.modifierFlags.contains(.command), window?.isKeyWindow == true else {
             return false
+        }
+        if window is WorkspaceWindow {
+            guard window?.firstResponder === self else { return false }
+            if event.keyCode == 0x03, event.modifierFlags.contains(.control) { return false } // ⌃⌘F
         }
         let keptByTheMac: Set<UInt16> = [0x0C, 0x04, 0x2E, 0x32] // Q, H, M, `
         if keptByTheMac.contains(event.keyCode) {
@@ -567,7 +584,8 @@ final class RemoteContentView: NSView {
     }
 
     private var inputFrame: CGRect? {
-        guard let frame = target?.textInputFrame, let window, window.frame.intersects(frame) else { return nil }
+        guard let frame = target?.textInputFrame, let window,
+              window.convertToScreen(convert(bounds, to: nil)).intersects(frame) else { return nil }
         return frame
     }
 
