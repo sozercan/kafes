@@ -185,7 +185,18 @@ fn wait_until(
     what: &str,
     done: impl Fn(&Screen) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    wait_for(events, screen, what, Duration::from_secs(10), done);
+}
+
+/// Applies events until `done` holds, failing after `timeout`.
+fn wait_for(
+    events: &Receiver<Event>,
+    screen: &mut Screen,
+    what: &str,
+    timeout: Duration,
+    done: impl Fn(&Screen) -> bool,
+) {
+    let deadline = Instant::now() + timeout;
     while !done(screen) {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match events.recv_timeout(remaining) {
@@ -215,8 +226,8 @@ impl Drop for MockHost {
     }
 }
 
-fn start_mock_host(graphics: bool) -> MockHost {
-    // `KAFES_LOG=debug cargo test -- --nocapture` shows both sides of the connection.
+/// `KAFES_LOG=debug cargo test -- --nocapture` shows both sides of the connection.
+fn init_logging() {
     if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_env("KAFES_LOG") {
         use tracing_subscriber::prelude::*;
         let _ = tracing_subscriber::registry()
@@ -228,6 +239,10 @@ fn start_mock_host(graphics: bool) -> MockHost {
             )
             .try_init();
     }
+}
+
+fn start_mock_host(graphics: bool) -> MockHost {
+    init_logging();
     let (ready, running) = channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -705,6 +720,90 @@ fn tailcat_reconnect() {
         input: format!("{address}\n{identity}\n"),
     });
     exercise_reconnect(&host, config);
+}
+
+/// Real Windows through a real Tailcat server, as the `real-windows` workflow sets up.
+#[test]
+#[ignore = "requires a Windows host serving Remote Desktop through Tailcat"]
+fn real_windows_starts_notepad_through_tailcat() {
+    init_logging();
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let helper = std::path::PathBuf::from(var("KAFES_TEST_TAILCAT_HELPER"))
+        .canonicalize()
+        .unwrap();
+    let identity: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(var("KAFES_TEST_TAILCAT_IDENTITY")).unwrap())
+            .unwrap();
+    let mut config = settings(3389, ServerTrust::FirstUse);
+    // The tunnel carries the connection. TLS and NLA still use the PC's own name.
+    config.host = var("KAFES_TEST_WINDOWS_HOST");
+    config.username = var("KAFES_TEST_WINDOWS_USER");
+    config.password = var("KAFES_TEST_WINDOWS_PASSWORD");
+    config.insecure = false;
+    config.tailcat = Some(kafes_core::tailcat::Tunnel {
+        helper,
+        input: format!("{}\n{identity}\n", var("KAFES_TEST_TAILCAT_ADDRESS")),
+    });
+
+    let (sender, events) = channel();
+    let session = Session::start(config, Some(launch("notepad.exe")), ChannelSink(sender)).unwrap();
+    let mut screen = Screen {
+        graphics: true,
+        ..Screen::default()
+    };
+    let notepad = |screen: &Screen| {
+        screen
+            .windows
+            .values()
+            .find(|(window, _)| window.title.contains("Notepad"))
+            .map(|(window, _)| window.id)
+    };
+    wait_for(
+        &events,
+        &mut screen,
+        "an active Notepad window",
+        Duration::from_secs(180),
+        |screen| {
+            screen.connected
+                && notepad(screen).is_some_and(|id| {
+                    screen.active == Some(id) && screen.canvases.contains_key(&id)
+                })
+        },
+    );
+    let id = notepad(&screen).unwrap();
+    // A new window starts with the cached desktop behind it. Only a change larger
+    // than a blinking caret shows that Notepad's own graphics arrive.
+    let before = &screen.canvases[&id];
+    let (size, before) = (before.size, before.pixels.clone());
+    session.text("Kafes on real Windows");
+    wait_for(
+        &events,
+        &mut screen,
+        "Notepad to repaint after typing",
+        Duration::from_secs(60),
+        |screen| {
+            screen.canvases.get(&id).is_some_and(|canvas| {
+                canvas.size == size
+                    && before
+                        .iter()
+                        .zip(&canvas.pixels)
+                        .filter(|(before, after)| differ(**before, **after))
+                        .count()
+                        >= 200
+            })
+        },
+    );
+}
+
+/// Whether two pixels differ by more than a lossy codec or font smoothing would.
+fn differ(before: Option<u32>, after: Option<u32>) -> bool {
+    match (before, after) {
+        (Some(before), Some(after)) => (0..3).any(|channel| {
+            let shift = channel * 8;
+            ((before >> shift) & 0xFF).abs_diff((after >> shift) & 0xFF) > 48
+        }),
+        (before, after) => before.is_some() != after.is_some(),
+    }
 }
 
 fn exercise_reconnect(host: &MockHost, config: Settings) {

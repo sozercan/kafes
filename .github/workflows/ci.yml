@@ -84,6 +84,12 @@ jobs:
   test:
     runs-on: macos-15
     timeout-minutes: 45
+    permissions:
+      contents: read
+      # Reads the windows-host job's artifact and status while both run.
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - *install-rust
@@ -97,12 +103,29 @@ jobs:
             scripts/build-tailcat.sh
             scripts/test-tailcat.sh
 
+      # The windows-host job serves Remote Desktop only to this key. Share it
+      # first so Windows is ready by the time the tests below finish.
+      - name: Build the Tailcat helper and a Mac identity for real Windows
+        run: |
+          scripts/build-tailcat.sh
+          mkdir -p "$RUNNER_TEMP/mac"
+          build/tailcat/KafesTailcat generate > "$RUNNER_TEMP/identity.json"
+          plutil -extract public_key raw "$RUNNER_TEMP/identity.json" > "$RUNNER_TEMP/mac/key"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kafes-mac-key-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mac/key
+          retention-days: 1
+
       - name: Check the direct-only app
         run: |
           KAFES_TAILCAT=0 KAFES_ENTRA_BROKER=0 scripts/build.sh
           scripts/check-bundle.sh direct
 
       - name: Check the default Safari app with automatic Tailcat detection
+        env:
+          KAFES_TAILCAT_PREBUILT: 'true'
         run: |
           scripts/build.sh
           scripts/check-bundle.sh safari
@@ -118,6 +141,131 @@ jobs:
 
       - name: App tests
         run: swift test --package-path app
+
+      # Last, so a Tailcat relay outage cannot skip the tests above.
+      - name: Wait for the Windows host
+        run: scripts/await-artifact.sh "kafes-windows-host-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/host" windows-host
+
+      - name: Start Notepad on real Windows through Tailcat
+        run: |
+          host="$RUNNER_TEMP/host"
+          echo "::add-mask::$(cat "$host/password")"
+          KAFES_TEST_TAILCAT_HELPER="$PWD/build/tailcat/KafesTailcat" \
+          KAFES_TEST_TAILCAT_IDENTITY="$RUNNER_TEMP/identity.json" \
+          KAFES_TEST_TAILCAT_ADDRESS="$(cat "$host/address")" \
+          KAFES_TEST_WINDOWS_HOST="$(cat "$host/name")" \
+          KAFES_TEST_WINDOWS_USER=kafes \
+          KAFES_TEST_WINDOWS_PASSWORD="$(cat "$host/password")" \
+          KAFES_LOG=info \
+            cargo test --locked -p kafes-mockhost --test session real_windows_starts_notepad_through_tailcat -- --ignored --nocapture
+
+  # A real Windows PC for the test job: Remote Desktop with RemoteApp, served
+  # through Tailcat to that job's key only. Tailcat needs no account or
+  # secrets, and the firewall keeps Remote Desktop closed to the network.
+  windows-host:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAILCAT_VERSION: v0.8.0
+      # Keep in step with scripts/build-tailcat.sh.
+      TAILCAT_SUM: 'h1:GQbVaowfKqUFGteXbZuuDYRFB4SINAw1IJgrmoQj5/Y='
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build the Tailcat server
+        shell: pwsh
+        run: |
+          $module = go mod download -json "github.com/tailscale/tailcat@$env:TAILCAT_VERSION" | ConvertFrom-Json
+          if ($module.Sum -ne $env:TAILCAT_SUM) { throw "Unexpected Tailcat checksum $($module.Sum)" }
+          Push-Location $module.Dir
+          go build -mod=readonly -tags (Get-Content build-tags.txt -Raw).Trim() -o "$env:RUNNER_TEMP\tailcat.exe" ./cmd/tailcat
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Enable RemoteApp for a test user, reachable only on this machine
+        shell: powershell
+        run: |
+          .\windows\setup.ps1
+          # setup.ps1 opens the firewall for Remote Desktop; the tunnel connects locally.
+          Disable-NetFirewallRule -Group '@FirewallAPI.dll,-28752'
+          Set-Service TermService -StartupType Manual
+          Start-Service TermService
+          $bytes = New-Object byte[] 18
+          [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+          $password = 'Kf1!' + [Convert]::ToBase64String($bytes).Replace('+', 'a').Replace('/', 'b')
+          net user kafes $password /add /y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          net localgroup Administrators kafes /add
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\host" | Out-Null
+          Set-Content "$env:RUNNER_TEMP\host\password" $password -NoNewline
+          Set-Content "$env:RUNNER_TEMP\host\name" $env:COMPUTERNAME -NoNewline
+          $listening = Test-NetConnection localhost -Port 3389
+          if (-not $listening.TcpTestSucceeded) { throw 'Remote Desktop is not listening' }
+
+      - name: Wait for the Mac's Tailcat key
+        shell: bash
+        run: scripts/await-artifact.sh "kafes-mac-key-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/mac" test
+
+      - name: Serve Remote Desktop through Tailcat
+        shell: pwsh
+        run: |
+          $key = (Get-Content "$env:RUNNER_TEMP\mac\key" -Raw).Trim()
+          # The runner ends a step's processes with the step. WMI starts the
+          # server outside it, so it keeps serving during the next steps.
+          $command = "cmd /c `"`"$env:RUNNER_TEMP\tailcat.exe`" --json serve --log --key=new --allow=$key 3389" +
+            " > `"$env:RUNNER_TEMP\tailcat.out`" 2> `"$env:RUNNER_TEMP\tailcat.err`"`""
+          $started = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{ CommandLine = $command }
+          if ($started.ReturnValue) { throw "Could not start Tailcat: $($started.ReturnValue)" }
+          foreach ($attempt in 1..60) {
+            $line = Get-Content "$env:RUNNER_TEMP\tailcat.out" -TotalCount 1 -ErrorAction SilentlyContinue
+            if ($line) {
+              Set-Content "$env:RUNNER_TEMP\host\address" ($line | ConvertFrom-Json).listenAddr -NoNewline
+              exit 0
+            }
+            Start-Sleep 1
+          }
+          Get-Content "$env:RUNNER_TEMP\tailcat.err" -ErrorAction SilentlyContinue
+          throw 'Tailcat did not report its address'
+
+      # Only the Mac key allowed above can use the address, and this machine
+      # goes away with the job.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kafes-windows-host-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host
+          retention-days: 1
+
+      # Fail with the test job, so that re-running failed jobs restarts both.
+      - name: Wait for the test job to finish
+        shell: bash
+        run: |
+          for _ in $(seq 270); do
+            result=$(gh run view "$GITHUB_RUN_ID" --json jobs -q '.jobs[] | select(.name == "test") | "\(.status) \(.conclusion)"')
+            case $result in
+              "completed success") exit 0 ;;
+              completed*) echo "The test job did not succeed: $result" >&2; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "Timed out waiting for the test job" >&2
+          exit 1
+
+      - name: Tailcat and Remote Desktop logs
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-Content "$env:RUNNER_TEMP\tailcat.err" -ErrorAction SilentlyContinue | Select-Object -Last 100
+          Get-WinEvent -LogName 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational' -MaxEvents 30 -ErrorAction SilentlyContinue |
+            Format-Table TimeCreated, Id, Message -Wrap
 
   broker:
     runs-on: macos-15
