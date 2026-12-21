@@ -12,6 +12,7 @@ publish = false
 ironrdp = { git = "https://github.com/sozercan/IronRDP", rev = "68106b971f8496190b0821621920676ee668fa3e" }
 ironrdp-tls = { git = "https://github.com/sozercan/IronRDP", rev = "68106b971f8496190b0821621920676ee668fa3e" }
 ironrdp-rail = { git = "https://github.com/sozercan/IronRDP", rev = "68106b971f8496190b0821621920676ee668fa3e" }
+ironrdp-displaycontrol = { git = "https://github.com/sozercan/IronRDP", rev = "68106b971f8496190b0821621920676ee668fa3e" }
 ironrdp-dvc = { git = "https://github.com/sozercan/IronRDP", rev = "68106b971f8496190b0821621920676ee668fa3e" }
 ironrdp-rdpecam = { git = "https://github.com/sozercan/IronRDP", rev = "68106b971f8496190b0821621920676ee668fa3e" }
 ironrdp-rdpdr-native = { git = "https://github.com/sozercan/IronRDP", rev = "68106b971f8496190b0821621920676ee668fa3e" }

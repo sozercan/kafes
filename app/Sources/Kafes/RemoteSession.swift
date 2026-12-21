@@ -51,6 +51,7 @@ struct ConnectionSettings {
     var commandAsControl: Bool
     /// No Network Level Authentication. Only for the mock host.
     var insecure: Bool
+    var fullDesktop = false
     /// The server certificates to accept.
     var serverTrust: ServerTrust = .firstUse
     var clipboard: ClipboardMode = .text
@@ -117,7 +118,7 @@ enum RemoteCursor {
 
 enum SessionEvent {
     case connected
-    case reconnecting(String)
+    case reconnecting(String, resizeFallback: Bool)
     case ended(String)
     /// Windows signed the session out, as it does about 20 seconds after the last program
     /// closes. Nothing is left running in it.
@@ -128,6 +129,7 @@ enum SessionEvent {
     /// The PC presented a certificate the connection does not trust, with this SHA-256
     /// fingerprint, so the session ended before the password was sent.
     case certificateRefused(String)
+    case desktopReset
     case windowUpserted(RemoteWindowInfo)
     case windowDeleted(UInt32)
     case windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data)
@@ -221,6 +223,7 @@ final class RemoteSession: RemoteControl {
 
     private var handle: OpaquePointer?
     private let relay = Relay()
+    let keyboardSource = KeyboardLayout.currentSourceID
 
     init(
         settings: ConnectionSettings,
@@ -241,7 +244,8 @@ final class RemoteSession: RemoteControl {
             let event: SessionEvent
             switch Int(state) {
             case KAFES_STATE_CONNECTED: event = .connected
-            case KAFES_STATE_RECONNECTING: event = .reconnecting(message)
+            case KAFES_STATE_RECONNECTING: event = .reconnecting(message, resizeFallback: false)
+            case KAFES_STATE_RESIZE_FALLBACK: event = .reconnecting(message, resizeFallback: true)
             case KAFES_STATE_ENDED: event = .ended(message)
             case KAFES_STATE_SIGNED_OUT: event = .signedOut(message)
             case KAFES_STATE_CERTIFICATE_REFUSED: event = .certificateRefused(message)
@@ -264,6 +268,9 @@ final class RemoteSession: RemoteControl {
         }
         callbacks.window_deleted = { context, id in
             RemoteSession.relay(context).post(.windowDeleted(id))
+        }
+        callbacks.desktop_reset = { context in
+            RemoteSession.relay(context).post(.desktopReset)
         }
         callbacks.window_pixels = { context, id, contentWidth, contentHeight, region, bgra, length in
             guard let bgra else { return }
@@ -362,6 +369,7 @@ final class RemoteSession: RemoteControl {
         let errorCapacity = errorBuffer.count
         let size = geometry.pixelSize
         let sharing = settings.allowedSharing()
+        let layout = KeyboardLayout.windowsID(for: keyboardSource)
         let created: OpaquePointer? = settings.host.withCString { host in
             settings.username.withCString { username in
                 settings.password.withCString { password in
@@ -376,6 +384,7 @@ final class RemoteSession: RemoteControl {
                                 desktop_height: size.height,
                                 scale_percent: geometry.scalePercent,
                                 work_area: workArea,
+                                full_desktop: settings.fullDesktop,
                                 command_as_control: settings.commandAsControl,
                                 clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
                                 audio: settings.audio && !settings.insecure,
@@ -387,7 +396,7 @@ final class RemoteSession: RemoteControl {
                                 print_failed: {
                                     DispatchQueue.main.async { AppDelegate.reportPrintFailure() }
                                 },
-                                keyboard_layout: KeyboardLayout.currentWindowsID,
+                                keyboard_layout: layout,
                                 insecure: settings.insecure,
                                 server_trust: settings.serverTrust.kind,
                                 server_certificate_sha256: sha256,
@@ -507,6 +516,11 @@ final class RemoteSession: RemoteControl {
 
     func requestApplicationID(_ id: UInt32) {
         kafes_window_request_application_id(handle, id)
+    }
+
+    func resizeDesktop(_ geometry: DesktopGeometry) -> Bool {
+        let size = geometry.pixelSize
+        return kafes_resize_desktop(handle, size.width, size.height, geometry.scalePercent)
     }
 
     func pollClipboard() {

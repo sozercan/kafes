@@ -119,7 +119,7 @@ async fn retained_scrolls_preserve_pixels_and_order_across_remap_and_reconnect()
     ]);
     let bounds = rect(0, 0, 256, 256);
     let recorder = Recorder::default();
-    let mut router = Router::new(bounds, recorder.clone());
+    let mut router = Router::new(bounds, false, recorder.clone());
     let changes = router.model.apply(vec![window_order(7, true, bounds)]);
     router.apply_changes(changes);
     recorder.take();

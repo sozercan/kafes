@@ -29,7 +29,7 @@ const char *kafes_entra_default_client_id(void);
  * Use one handle serially. Begin and complete may block, so call them off the main
  * thread. Strings are NUL-terminated. The URL is borrowed until free. Complete
  * consumes the challenge, even on failure. Free the handle once after cancellation,
- * failure, or saving a connected session. Error buffers may be NULL.
+ * failure, or disconnecting. Error buffers may be NULL.
  * Pass the build's registered redirect URI, whether to use the Company Portal broker,
  * and the saved public profile ID or NULL. The same custom redirect can be used in
  * browser mode, but the broker requires a dedicated registration and silent RDP grant.
@@ -47,6 +47,8 @@ const char *kafes_entra_url(const KafesEntra *handle);
 bool kafes_entra_complete(KafesEntra *handle, const char *callback, char *error, size_t error_len);
 /* Borrowed until free. NULL until successful completion. */
 const char *kafes_entra_profile_id(const KafesEntra *handle);
+/* A completed sign-in can be reused for the same PC, tunnel and account until expiry. */
+bool kafes_entra_is_current(const KafesEntra *handle);
 /* Only after the matching RDP session connects. No credentials cross this interface. */
 bool kafes_entra_remember(KafesEntra *handle);
 bool kafes_entra_forget(const char *host, const char *username);
@@ -74,6 +76,8 @@ typedef struct {
     uint32_t scale_percent;
     /* The part of the desktop maximized windows may cover. */
     KafesRect work_area;
+    /* Request the Windows desktop. Program launches require RemoteApp (false). */
+    bool full_desktop;
     /* Send the Command keys as Ctrl (true) or as the Windows key (false). */
     bool command_as_control;
     /* 0 disables redirection, 1 shares Unicode text, 2 also shares images and files. */
@@ -148,6 +152,8 @@ enum {
      * own about 20 seconds after the last RemoteApp program closes.
      */
     KAFES_STATE_SIGNED_OUT = 6,
+    /* Reconnecting at the last requested desktop dimensions. */
+    KAFES_STATE_RESIZE_FALLBACK = 7,
 };
 
 /* Values of KafesWindow.show_state. */
@@ -201,7 +207,8 @@ typedef struct {
      * New pixels for `region` of a window's content. The content is content_width by
      * content_height. Fit it to the whole window frame before clipping to the visible part.
      * `region` is in content pixels. `bgra` holds region.width * region.height premultiplied BGRA8888 pixels,
-     * row-major, top-down.
+     * row-major, top-down. In full_desktop mode id 0 is the desktop itself,
+     * with no preceding window_upserted callback.
      */
     void (*window_pixels)(void *context, uint32_t window_id, uint32_t content_width, uint32_t content_height,
                           KafesRect region, const uint8_t *bgra, size_t bgra_len);
@@ -251,6 +258,9 @@ typedef struct {
      * The array contains region.height entries and is borrowed for this call. */
     void (*window_scroll)(void *context, uint32_t window_id, uint32_t content_width,
                           uint32_t content_height, KafesRect region, const uint16_t *source_rows, size_t count);
+    /* The next desktop paint starts a new frame after reactivation or graphics reset.
+     * The server may have selected the same resolution as before. */
+    void (*desktop_reset)(void *context);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */
@@ -322,6 +332,8 @@ void kafes_window_command(KafesSession *session, uint32_t window_id, uint32_t co
 void kafes_window_move(KafesSession *session, uint32_t window_id, KafesRect frame);
 /* Asks which application owns a window; the answer comes through callbacks.application_id. */
 void kafes_window_request_application_id(KafesSession *session, uint32_t window_id);
+/* Queue a full desktop size in pixels and scaling in percent. False if no request was queued. */
+bool kafes_resize_desktop(KafesSession *session, uint16_t width, uint16_t height, uint32_t scale_percent);
 void kafes_set_work_area(KafesSession *session, KafesRect work_area);
 
 /* Exchanges clipboard changes with the Mac pasteboard. Call a few times a second. */

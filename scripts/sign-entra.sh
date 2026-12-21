@@ -7,9 +7,9 @@ entitlements=${2:-}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-identity=${KAFES_SIGN_IDENTITY:--}
 profile=${KAFES_PROVISIONING_PROFILE:-}
-if [ "$identity" != - ] || [ -n "$profile" ]; then
+if [ -n "$profile" ]; then
+    identity=${KAFES_SIGN_IDENTITY:--}
     if [ "$identity" = - ] || [ ! -f "$profile" ]; then
         echo "Provide both KAFES_SIGN_IDENTITY and KAFES_PROVISIONING_PROFILE." >&2
         exit 1
@@ -47,7 +47,9 @@ base = plistlib.loads(pathlib.Path(sys.argv[3]).read_bytes()) if sys.argv[3] els
 PY
     set -- --entitlements "$tmp/broker.plist"
 else
-    echo "Building ad hoc for offline checks only."
+    # Local signing keeps a stable identity without granting broker access.
+    identity=$("$(dirname "$0")/signing-identity.sh")
+    echo "Building without a provisioning profile for offline checks only."
     set --
     if [ -n "$entitlements" ]; then
         set -- --entitlements "$entitlements"
@@ -56,7 +58,7 @@ fi
 codesign --force --timestamp=none --sign "$identity" "$contents/Frameworks/MSAL.framework"
 codesign --force --timestamp=none --sign "$identity" "$@" "$app"
 codesign --verify --deep --strict "$app"
-if [ "$identity" != - ]; then
+if [ -n "$profile" ]; then
     team=$(plutil -extract TeamIdentifier.0 raw "$tmp/profile.plist")
     if ! codesign --display --verbose=2 "$app" 2>&1 | grep -Fxq "TeamIdentifier=$team"; then
         echo "The signing certificate belongs to a different team than the profile." >&2

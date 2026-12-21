@@ -139,6 +139,10 @@ pub struct Authorization {
 }
 
 impl Authorization {
+    pub(crate) fn is_current(&self) -> bool {
+        !self.auth.is_expired()
+    }
+
     pub(crate) fn for_session(&self, settings: &Settings) -> anyhow::Result<Arc<EntraAuthSession>> {
         ensure!(
             settings.tailcat.as_ref() == Some(&self.tunnel)
@@ -149,7 +153,7 @@ impl Authorization {
                 && self.username == settings.username,
             "Entra sign-in requires the original PC and account over Tailcat without a password"
         );
-        ensure!(!self.auth.is_expired(), "Sign in to Microsoft Entra again.");
+        ensure!(self.is_current(), "Sign in to Microsoft Entra again.");
         Ok(self.auth.clone())
     }
 }
@@ -944,6 +948,7 @@ mod tests {
             password: String::new(),
             domain: None,
             tailcat: Some(test_tunnel()),
+            full_desktop: false,
             desktop_width: 1600,
             desktop_height: 900,
             scale_percent: 100,
@@ -974,6 +979,12 @@ mod tests {
         assert!(config.connector().enable_tls);
         assert!(!config.connector().enable_credssp);
         assert!(config.certificate_validation_callback().is_none());
+        assert!(authorization.is_current());
+        settings.full_desktop = true;
+        let desktop = crate::session::build_config(&settings, &trust).unwrap();
+        assert!(!desktop.connector().remote_application_mode);
+        assert!(desktop.connector().enable_tls);
+        assert!(!desktop.connector().enable_credssp);
         settings.insecure = true;
         assert!(crate::session::build_config(&settings, &trust).is_err());
         settings.insecure = false;
