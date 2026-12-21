@@ -51,25 +51,18 @@ jobs:
         shell: powershell
         run: Invoke-ScriptAnalyzer -Path windows -Recurse -Severity ParseError,Error -EnableExit
 
-  test:
-    # Apple Silicon, the only platform Kafes supports.
+  # Neither the Rust suites nor the standalone broker needs a packaged Kafes.app.
+  components:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install the pinned Rust toolchain
+      - &install-rust
+        name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.27.4'
-          # These scripts pin the Tailcat client and test server in lieu of a root go.mod.
-          cache-dependency-path: |
-            scripts/build-tailcat.sh
-            scripts/test-tailcat.sh
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -80,9 +73,28 @@ jobs:
       - name: Rust tests
         run: |
           cargo test --workspace --locked
-          # Cargo builds the mock host for its integration tests. Reuse it below.
-          test -x target/debug/kafes-mockhost
           cargo test --locked -p ironrdp-egfx --lib
+
+      - name: Standalone Entra broker checks
+        run: |
+          swift test --package-path broker
+          scripts/build-entra-broker.sh
+
+  test:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - *install-rust
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          # These scripts pin the Tailcat client and test server in lieu of a root go.mod.
+          cache-dependency-path: |
+            scripts/build-tailcat.sh
+            scripts/test-tailcat.sh
 
       - name: Check the direct-only app
         run: |
@@ -94,11 +106,14 @@ jobs:
           scripts/build.sh
           scripts/check-bundle.sh safari
 
+      - name: Reconnect through Tailcat 0.6.0
+        run: |
+          scripts/test-tailcat.sh
+          # Cargo builds the mock host for this integration test. Reuse it below.
+          test -x target/debug/kafes-mockhost
+
       - name: Launch the packaged app and verify the Notepad Dock window
         run: swift scripts/test-packaged-app.swift
-
-      - name: Reconnect through Tailcat 0.6.0
-        run: scripts/test-tailcat.sh
 
       - name: App tests
         run: swift test --package-path app
@@ -108,10 +123,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-
+      - *install-rust
       - uses: Swatinem/rust-cache@v2
 
       - uses: actions/setup-go@v6
@@ -127,8 +139,5 @@ jobs:
           KAFES_ENTRA_BROKER=1 KAFES_TAILCAT=1 scripts/build.sh
           scripts/check-bundle.sh broker
 
-      - name: Native Entra broker checks
-        run: |
-          swift test --package-path broker
-          scripts/build-entra-broker.sh
-          KAFES_ENTRA_BROKER=1 swift test --package-path app --scratch-path app/.build/broker
+      - name: App tests with the native Entra broker
+        run: KAFES_ENTRA_BROKER=1 swift test --package-path app --scratch-path app/.build/broker
