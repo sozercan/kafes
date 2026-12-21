@@ -7,19 +7,16 @@ import XCTest
 
 /// Records what the window code asks of the Windows side.
 private final class RecordingControl: RemoteControl {
-    var calls: [String] = []
-    func mouseMove(x: UInt16, y: UInt16) { calls.append("move \(x),\(y)") }
-    func mouseButton(x: UInt16, y: UInt16, button: UInt8, pressed: Bool) { calls.append("button") }
-    func mouseWheel(vertical: Bool, units: Int16) { calls.append("wheel") }
-    func keyboardLayout(_ layout: UInt32) { calls.append("layout \(layout)") }
-    func key(macKeyCode: UInt16, pressed: Bool) { calls.append("key \(macKeyCode) \(pressed)") }
-    func text(_ text: String) { calls.append("text \(text)") }
-    func releaseAll() { calls.append("release") }
-    func activateWindow(_ id: UInt32, active: Bool) { calls.append("activate \(id) \(active)") }
-    func minimizeWindow(_ id: UInt32) { calls.append("minimize \(id)") }
-    func restoreWindow(_ id: UInt32) { calls.append("restore \(id)") }
-    func closeWindow(_ id: UInt32) { calls.append("close \(id)") }
-    func moveWindow(_ id: UInt32, frame: KafesRect) { calls.append("move window \(id)") }
+    var calls: [RemoteInput] = []
+    func send(_ input: RemoteInput) { calls.append(input) }
+
+    var activated: Bool { calls.contains { if case .activateWindow = $0 { return true }; return false } }
+    var restored: [UInt32] { calls.compactMap { if case let .restore(id) = $0 { return id }; return nil } }
+}
+
+private extension RemoteInput {
+    static func down(_ code: UInt16) -> Self { .key(code: code, pressed: true) }
+    static func up(_ code: UInt16) -> Self { .key(code: code, pressed: false) }
 }
 
 /// Stands in for a Dock app process.
@@ -27,7 +24,7 @@ private final class FakeLink: DockAppLink {
     let bundleID: String
     let name: String
     var received: [DockCommand] = []
-    var onSend: ((DockCommand, Data) -> Void)?
+    var onSend: ((DockCommand) -> Void)?
     var ended = false
 
     init(bundleID: String, name: String) {
@@ -35,9 +32,9 @@ private final class FakeLink: DockAppLink {
         self.name = name
     }
 
-    func send(_ command: DockCommand, payload: Data) {
+    func send(_ command: DockCommand) {
         received.append(command)
-        onSend?(command, payload)
+        onSend?(command)
     }
     func replay(_ surface: WindowSurface, id: UInt32) {
         surface.sendBands(id: id, to: send)
@@ -46,7 +43,7 @@ private final class FakeLink: DockAppLink {
     func end() { ended = true }
 
     var windowIDs: [UInt32] {
-        received.compactMap { if case let .window(info) = $0 { return info.id } else { return nil } }
+        received.compactMap { if case let .windowUpserted(info) = $0.update { return info.id } else { return nil } }
     }
 }
 
@@ -83,7 +80,7 @@ final class DockRouterTests: XCTestCase {
         router.closeAll()
     }
 
-    private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0, shown: Bool = true) -> SessionEvent {
+    private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0, shown: Bool = true) -> WindowEvent {
         let frame = KafesRect(x: 10, y: 10, width: 200, height: 100)
         return .windowUpserted(RemoteWindowInfo(
             id: id, ownerID: owner, style: 0x10C0_0000, extendedStyle: 0, showState: shown ? 5 : 0,
@@ -91,7 +88,7 @@ final class DockRouterTests: XCTestCase {
         ))
     }
 
-    private func pixels(_ id: UInt32) -> SessionEvent {
+    private func pixels(_ id: UInt32) -> WindowEvent {
         .windowPixels(
             id: id, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1),
             bgra: Data([1, 2, 3, 255])
@@ -134,7 +131,7 @@ final class DockRouterTests: XCTestCase {
         try type(16, "z") // The physical US Y key
         try type(16, "Z", flags: .shift)
         try type(41, "ö")
-        XCTAssertEqual(control.calls, ["text z", "text Z", "text ö"])
+        XCTAssertEqual(control.calls, [.text("z"), .text("Z"), .text("ö")])
 
         func option(_ down: Bool, right: Bool = true) throws {
             view.flagsChanged(with: try XCTUnwrap(NSEvent.keyEvent(
@@ -148,23 +145,22 @@ final class DockRouterTests: XCTestCase {
         try option(true)
         try type(37, "@", flags: .option, base: "l")
         try option(false)
-        XCTAssertEqual(control.calls, ["text @"])
+        XCTAssertEqual(control.calls, [.text("@")])
         control.calls.removeAll()
         try option(true)
         try type(123, "\u{F702}", flags: .option)
         try option(false)
-        XCTAssertEqual(control.calls, ["key 61 true", "key 123 true", "key 123 false", "key 61 false"])
+        XCTAssertEqual(control.calls, [.down(61), .down(123), .up(123), .up(61)])
         control.calls.removeAll()
         try option(true)
         try option(false)
-        XCTAssertEqual(control.calls, ["key 61 true", "key 61 false"])
+        XCTAssertEqual(control.calls, [.down(61), .up(61)])
         control.calls.removeAll()
         try option(true, right: false)
         try type(37, "@", flags: .option, base: "l")
         try option(false, right: false)
         try type(49, " ", flags: .shift)
-        XCTAssertEqual(control.calls, ["key 58 true", "key 37 true", "key 37 false", "key 58 false",
-                                       "key 49 true", "key 49 false"])
+        XCTAssertEqual(control.calls, [.down(58), .down(37), .up(37), .up(58), .down(49), .up(49)])
 
         control.calls.removeAll()
         try type(16, "z", flags: .command)
@@ -172,9 +168,8 @@ final class DockRouterTests: XCTestCase {
         try type(123, "\u{F702}")
         try type(36, "\r")
         try type(0x54, "2", flags: .numericPad)
-        XCTAssertEqual(control.calls, ["key 16 true", "key 16 false", "key 16 true", "key 16 false",
-                                       "key 123 true", "key 123 false", "key 36 true", "key 36 false",
-                                       "key 84 true", "key 84 false"])
+        XCTAssertEqual(control.calls, [.down(16), .up(16), .down(16), .up(16), .down(123), .up(123),
+                                       .down(36), .up(36), .down(84), .up(84)])
         control.calls.removeAll()
         func startAccent() {
             view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0),
@@ -184,7 +179,7 @@ final class DockRouterTests: XCTestCase {
         try option(true, right: false)
         try type(0x33, "\u{7f}", flags: .option)
         try option(false, right: false)
-        XCTAssertEqual(control.calls, ["key 58 true", "key 51 true", "key 51 false", "key 58 false"])
+        XCTAssertEqual(control.calls, [.down(58), .down(51), .up(51), .up(58)])
         control.calls.removeAll()
         for (code, text) in [(UInt16(0x33), "\u{7f}"), (0x35, "\u{1b}")] {
             startAccent()
@@ -194,7 +189,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(control.calls.isEmpty)
         manager.updateInputSource(us, inputMethod: false)
         try type(16, "y")
-        XCTAssertEqual(control.calls, ["key 16 true", "key 16 false"])
+        XCTAssertEqual(control.calls, [.down(16), .up(16)])
     }
 
     func testDesktopWaitsForFullScreenTransitionsAndCancelsStaleResizes() throws {
@@ -250,7 +245,7 @@ final class DockRouterTests: XCTestCase {
         view.flagsChanged(with: try modifier(0x3B, 0x0001))
         view.flagsChanged(with: try modifier(0x38, 0x0003))
         view.flagsChanged(with: try modifier(0x38, 0x0001))
-        XCTAssertEqual(control.calls, ["key 0 false"])
+        XCTAssertEqual(control.calls, [.up(0)])
         control.calls.removeAll()
         func paintResize() {
             let size = host.desktopGeometry.pixelSize
@@ -260,15 +255,16 @@ final class DockRouterTests: XCTestCase {
                                        region: KafesRect(x: 0, y: 0, width: 1, height: 1), bgra: Data([1, 2, 3, 255])))
         }
         paintResize()
-        XCTAssertEqual(control.calls, ["key 59 true"])
+        XCTAssertEqual(control.calls, [.down(59)])
         view.flagsChanged(with: try modifier(0x3B, 0))
-        XCTAssertEqual(control.calls.last, "key 59 false")
+        XCTAssertEqual(control.calls.last, .up(59))
         control.calls.removeAll()
         view.scrollWheel(with: wheel)
-        XCTAssertTrue(control.calls.first?.hasPrefix("move ") == true)
-        XCTAssertEqual(control.calls.last, "wheel")
+        guard case .mouseMove = control.calls.first, case .mouseWheel = control.calls.last else {
+            return XCTFail("Expected motion then scrolling, got \(control.calls)")
+        }
         view.mouseDown(with: click)
-        XCTAssertEqual(control.calls.last, "button")
+        guard case .mouseButton(_, _, _, true) = control.calls.last else { return XCTFail("Missing mouse down") }
 
         host.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification))
         host.setContentSize(CGSize(width: 520, height: 360))
@@ -296,7 +292,7 @@ final class DockRouterTests: XCTestCase {
             return true
         }
         local.showDesktop(in: host, onClose: {})
-        let frame = SessionEvent.windowPixels(id: 0, contentWidth: 640, contentHeight: 480,
+        let frame = WindowEvent.windowPixels(id: 0, contentWidth: 640, contentHeight: 480,
                                                region: KafesRect(x: 0, y: 0, width: 1, height: 1),
                                                bgra: Data([1, 2, 3, 255]))
         local.handle(frame)
@@ -375,7 +371,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(host.desktop.bounds.width, 400, accuracy: 0.001)
         XCTAssertEqual(host.desktop.bounds.height, 250, accuracy: 0.001)
         fresh.insertText("live", replacementRange: NSRange(location: NSNotFound, length: 0))
-        XCTAssertEqual(control.calls, ["text live"])
+        XCTAssertEqual(control.calls, [.text("live")])
     }
 
     func testWindowWaitsForItsApplicationThenGoesToItsDockApp() throws {
@@ -423,12 +419,12 @@ final class DockRouterTests: XCTestCase {
         let link = try XCTUnwrap(links.first)
         XCTAssertEqual(requested, [1])
         XCTAssertEqual(link.windowIDs, [1, 2])
-        XCTAssertTrue(link.received.contains(.active(2)))
+        XCTAssertTrue(link.received.contains(.display(.activeWindow(2))))
         XCTAssertTrue(link.received.contains(.activate))
-        XCTAssertTrue(link.received.contains(.zOrder([2, 1])))
-        XCTAssertTrue(link.received.contains(.hiddenCursor))
-        XCTAssertTrue(link.received.contains(.textInputArea(area)))
-        XCTAssertEqual(link.received.filter { if case .pixels = $0 { return true }; return false }.count, 1)
+        XCTAssertTrue(link.received.contains(.display(.zOrder([2, 1]))))
+        XCTAssertTrue(link.received.contains(.display(.cursor(.hidden))))
+        XCTAssertTrue(link.received.contains(.display(.textInputArea(area))))
+        XCTAssertEqual(link.received.filter { if case .windowPixels = $0.update { return true }; return false }.count, 1)
     }
 
     func testOldTimeoutCannotClaimAReusedWindowID() throws {
@@ -442,7 +438,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(.applicationID(window: 1, id: "paint"))
         let link = try XCTUnwrap(links.first)
         XCTAssertEqual(link.windowIDs, [1])
-        XCTAssertFalse(link.received.contains(.active(1)))
+        XCTAssertFalse(link.received.contains(.display(.activeWindow(1))))
         XCTAssertTrue(local.remoteWindows.isEmpty)
     }
 
@@ -455,7 +451,7 @@ final class DockRouterTests: XCTestCase {
         window.remoteView.setMarkedText("漢", selectedRange: range, replacementRange: range)
         XCTAssertEqual(window.remoteView.firstRect(forCharacterRange: range, actualRange: nil), geometry.screenRect(for: area))
         window.remoteView.insertText("漢", replacementRange: range)
-        XCTAssertEqual(control.calls.last, "text 漢")
+        XCTAssertEqual(control.calls.last, .text("漢"))
         local.handle(.textInputArea(nil))
         XCTAssertNil(local.textInputFrame)
     }
@@ -565,12 +561,12 @@ final class DockRouterTests: XCTestCase {
                                     region: KafesRect(x: 0, y: 0, width: 1, height: 3),
                                     bgra: Data([1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255])))
         let move = WindowScroll(contentWidth: 1, contentHeight: 3, region: KafesRect(x: 0, y: 0, width: 1, height: 2))
-        let event = SessionEvent.windowScroll(id: 1, move: move, rows: Data([1, 0, 2, 0]))
+        let event = WindowEvent.windowScroll(id: 1, move: move, rows: Data([1, 0, 2, 0]))
         router.handle(event)
         router.handle(.applicationID(window: 1, id: "paint"))
         let link = try XCTUnwrap(links.first)
         router.handle(event)
-        XCTAssertEqual(link.received.last, .scroll(id: 1, move: move))
+        XCTAssertEqual(link.received.last, .display(event))
         router.dockAppFailed(bundleID: link.bundleID)
         let surface = try XCTUnwrap(local.remoteWindows.first?.remoteView.surface)
         XCTAssertEqual(surface.pixel(x: 0, y: 0), 3)
@@ -627,10 +623,7 @@ final class DockRouterTests: XCTestCase {
         // Shown, it gets a Dock app: its latest state first, then its pixels, folded into one.
         router.handle(window(5, title: "Rdptray"))
         let shell = try XCTUnwrap(links.first)
-        XCTAssertEqual(shell.received, [
-            .window(try XCTUnwrap(windowInfo(window(5, title: "Rdptray")))),
-            .pixels(id: 5, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1)),
-        ])
+        XCTAssertEqual(shell.received, [.display(window(5, title: "Rdptray")), .display(pixels(5))])
 
         // A hidden window of an app that already has a Dock app goes to it.
         router.handle(window(6, title: "Tray helper", shown: false))
@@ -662,7 +655,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(window(1, title: "Big"))
         let app = try XCTUnwrap(links.first)
         let bands = app.received.compactMap { command -> KafesRect? in
-            if case let .pixels(_, _, _, region) = command { return region }
+            if case let .windowPixels(_, _, _, region, _) = command.update { return region }
             return nil
         }
         XCTAssertEqual(bands, [
@@ -671,7 +664,7 @@ final class DockRouterTests: XCTestCase {
         ])
     }
 
-    private func windowInfo(_ event: SessionEvent) -> RemoteWindowInfo? {
+    private func windowInfo(_ event: WindowEvent) -> RemoteWindowInfo? {
         if case let .windowUpserted(info) = event { return info }
         return nil
     }
@@ -693,7 +686,7 @@ final class DockRouterTests: XCTestCase {
         let paint = try XCTUnwrap(links.first)
 
         router.handle(.windowDeleted(1))
-        XCTAssertEqual(paint.received.last, .deleted(1))
+        XCTAssertEqual(paint.received.last, .display(.windowDeleted(1)))
         // A new window within the grace period keeps the app.
         router.handle(window(2, title: "B - Paint"))
         router.handle(.applicationID(window: 2, id: "paint"))
@@ -721,9 +714,7 @@ final class DockRouterTests: XCTestCase {
         let reopened = try XCTUnwrap(links.last)
         XCTAssertEqual(reopened.bundleID, paint.bundleID)
         XCTAssertEqual(reopened.windowIDs, [2])
-        XCTAssertEqual(reopened.received.last, .pixels(
-            id: 2, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1)
-        ))
+        XCTAssertEqual(reopened.received.last, .display(pixels(2)))
     }
 
     func testCloakedWindowEndsDockAppUnlessItReturnsDuringGracePeriod() throws {
@@ -784,13 +775,25 @@ final class DockRouterTests: XCTestCase {
         router.handle(window(3))
         let app = try XCTUnwrap(links.first)
         XCTAssertFalse(app.ended)
-        XCTAssertEqual(app.received.last, .pixels(
-            id: 3, contentWidth: 1, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 1, height: 1)
-        ))
+        XCTAssertEqual(app.received.last, .display(pixels(3)))
         router.handle(window(2))
         let resized = try XCTUnwrap(links.last)
         XCTAssertFalse(resized.ended)
         XCTAssertEqual(resized.windowIDs, [2])
+    }
+
+    func testOversizedLiveGroupDoesNotDiscardUnrelatedParkedPixels() throws {
+        router.recoveryLimit = try XCTUnwrap(WindowSurface(width: 1, height: 1)).allocationSize
+        router.handle(window(1, shown: false))
+        router.handle(pixels(1))
+        router.handle(.applicationID(window: 1, id: "parked"))
+        router.handle(window(2))
+        router.handle(.applicationID(window: 2, id: "large"))
+        router.handle(.windowPixels(id: 2, contentWidth: 512, contentHeight: 512,
+                                    region: KafesRect(x: 0, y: 0, width: 1, height: 1), bgra: Data([1, 2, 3, 255])))
+        XCTAssertEqual(local.remoteWindows.map(\.info.id), [2])
+        router.handle(window(1))
+        XCTAssertEqual(links.last?.received.last, .display(pixels(1)))
     }
 
     func testParkedWindowReturningMinimizedCanBeRestoredFromTheDock() throws {
@@ -801,9 +804,7 @@ final class DockRouterTests: XCTestCase {
         let replacement = FakeLink(bundleID: original.bundleID, name: original.name)
         let proxy = WindowManager(control: control, geometry: geometry)
         defer { proxy.closeAll() }
-        replacement.onSend = { command, payload in
-            if let event = SessionEvent(command, payload: payload) { proxy.handle(event) }
-        }
+        replacement.onSend = { $0.update.map(proxy.handle) }
         router = DockRouter(local: local, requestApplicationID: { _ in }, makeApp: { _, _ in
             original.ended ? replacement : original
         })
@@ -830,12 +831,12 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(window.isMiniaturized)
         XCTAssertEqual(window.frame, expected)
         XCTAssertEqual(window.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
-        XCTAssertFalse(control.calls.contains { $0.hasPrefix("restore ") || $0.hasPrefix("activate ") })
+        XCTAssertTrue(control.restored.isEmpty && !control.activated)
 
         let reopened = expectation(forNotification: NSWindow.didDeminiaturizeNotification, object: window)
         window.deminiaturize(nil)
         wait(for: [reopened], timeout: 5)
-        XCTAssertEqual(control.calls.filter { $0 == "restore 1" }.count, 1)
+        XCTAssertEqual(control.restored, [1])
     }
 
     func testMinimizedWindowKeepsDockAppUntilHidden() throws {
@@ -911,7 +912,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(second.pixel(x: 0, y: 0), 0x060504)
         XCTAssertEqual(second.pixel(x: 1, y: 0), 0x0C0B0A)
         XCTAssertTrue(paint.ended)
-        XCTAssertTrue(control.calls.contains("release"))
+        XCTAssertTrue(control.calls.contains(.releaseAll))
 
         router.handle(.windowPixels(id: 2, contentWidth: 2, contentHeight: 1, region: right,
                                     bgra: Data([7, 8, 9, 255])))
@@ -935,10 +936,10 @@ final class DockRouterTests: XCTestCase {
         // Background test processes don't get key-window notifications from AppKit.
         // A notification for the active dialog should produce no activation echo.
         local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: dialog))
-        XCTAssertFalse(control.calls.contains { $0.hasPrefix("activate ") })
+        XCTAssertFalse(control.activated)
         let owner = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 1 })
         local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: owner))
-        XCTAssertTrue(control.calls.contains("activate 1 true"))
+        XCTAssertTrue(control.calls.contains(.activateWindow(id: 1, active: true)))
     }
 
     func testRecoveryKeepsAMinimizedWindowInTheDockUntilReopened() throws {
@@ -967,11 +968,11 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(recovered.frame, expected)
         XCTAssertNil(recovered.info.visible)
         XCTAssertEqual(recovered.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
-        XCTAssertFalse(control.calls.contains { $0.hasPrefix("restore ") || $0.hasPrefix("activate ") })
+        XCTAssertTrue(control.restored.isEmpty && !control.activated)
         let reopened = expectation(forNotification: NSWindow.didDeminiaturizeNotification, object: recovered)
         recovered.deminiaturize(nil)
         wait(for: [reopened], timeout: 5)
-        XCTAssertEqual(control.calls.filter { $0 == "restore 1" }.count, 1)
+        XCTAssertEqual(control.restored, [1])
     }
 
     func testLargeParkedWindowsWaitForTheProxyAndReplayOnlyCurrentPixels() throws {
@@ -1001,7 +1002,7 @@ final class DockRouterTests: XCTestCase {
         let scroll = WindowScroll(contentWidth: 1, contentHeight: 2, region: one)
         router.handle(.windowScroll(id: 3, move: scroll, rows: Data([1, 0])))
         router.handle(.activeWindow(4))
-        host.send(.activate, payload: Data())
+        host.send(.activate)
 
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
@@ -1012,14 +1013,14 @@ final class DockRouterTests: XCTestCase {
         received.expectedFulfillmentCount = 3
         var bitmaps: [UInt32: Data] = [:]
         var activated = false
-        app.onMessage = { command, payload in
-            if case .scroll = command { XCTFail("Scroll already applied to the bitmap") }
+        app.onMessage = { command in
+            if case .windowScroll = command.update { XCTFail("Scroll already applied to the bitmap") }
             if command == .activate {
                 XCTAssertNotNil(bitmaps[4])
                 XCTAssertNil(bitmaps[3])
                 activated = true
             }
-            if case let .pixels(id, _, _, _) = command {
+            if case let .windowPixels(id, _, _, _, payload) = command.update {
                 bitmaps[id] = payload
                 received.fulfill()
             }
@@ -1058,14 +1059,35 @@ final class DockRouterTests: XCTestCase {
         router.handle(.activeWindow(2))
 
         // A full startup queue can fail synchronously inside send.
-        link.onSend = { [weak router, bundleID = link.bundleID] command, _ in
-            if case .active(2) = command { router?.dockAppFailed(bundleID: bundleID) }
+        link.onSend = { [weak router, bundleID = link.bundleID] command in
+            if case .activeWindow(2) = command.update { router?.dockAppFailed(bundleID: bundleID) }
         }
         router.handle(.applicationID(window: 2, id: "paint"))
         XCTAssertTrue(link.ended)
         XCTAssertTrue(yielded.isEmpty)
         XCTAssertFalse(link.received.contains(.activate))
         XCTAssertEqual(Set(local.remoteWindows.map(\.info.id)), [1, 2])
+    }
+
+    func testFailureOnFirstMetadataSendRecoversWholeGroupAndStopsReplay() throws {
+        let link = FakeLink(bundleID: "test", name: "Test")
+        router = DockRouter(local: local, requestApplicationID: { _ in }, makeApp: { _, _ in link })
+        link.onSend = { [weak router] _ in router?.dockAppFailed(bundleID: "test") }
+        router.handle(window(1, shown: false))
+        router.handle(pixels(1))
+        router.handle(.applicationID(window: 1, id: "test"))
+        router.handle(window(2))
+        router.handle(window(3, owner: 2))
+        router.handle(pixels(2))
+        router.handle(pixels(3))
+        router.handle(.cursor(.hidden))
+        router.handle(.activeWindow(3))
+        router.handle(.applicationID(window: 2, id: "TEST"))
+        XCTAssertEqual(link.received, [.display(window(2))])
+        XCTAssertEqual(Set(local.remoteWindows.map(\.info.id)), [1, 2, 3])
+        for window in local.remoteWindows {
+            XCTAssertEqual(window.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
+        }
     }
 
     func testRecoveryBudgetTransfersPendingSurfaceAndOwnedDialogToLocal() throws {
@@ -1106,7 +1128,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(dialog.isVisible)
         if NSApp.isActive { XCTAssertTrue(dialog.isKeyWindow) }
         local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: dialog))
-        XCTAssertFalse(control.calls.contains { $0.hasPrefix("activate ") }, "\(control.calls)")
+        XCTAssertFalse(control.activated, "\(control.calls)")
     }
 
     func testRecoveryBudgetKeepsTheLastPlacementOfAPendingMinimizedDialog() throws {
@@ -1175,14 +1197,14 @@ final class DockRouterTests: XCTestCase {
         router.handle(.applicationID(window: 1, id: "paint"))
         let paint = try XCTUnwrap(links.first)
         let icon = { (big: Bool, size: Int) in
-            SessionEvent.windowIcon(id: 1, big: big, width: size, height: size, rgba: Data(count: size * size * 4))
+            WindowEvent.windowIcon(id: 1, big: big, width: size, height: size, rgba: Data(count: size * size * 4))
         }
         router.handle(icon(false, 16))
         router.handle(icon(false, 16))
         router.handle(icon(true, 32))
         router.handle(icon(true, 48))
         let icons = paint.received.compactMap { command -> Int? in
-            if case let .icon(width, _) = command { return width } else { return nil }
+            if case let .windowIcon(_, _, width, _, _) = command.update { return width } else { return nil }
         }
         XCTAssertEqual(icons, [16, 32])
     }
@@ -1196,16 +1218,22 @@ final class DockChannelTests: XCTestCase {
         let app = DockChannel<DockCommand>(fd: fds[1])
         defer { host.close(); app.close() }
         let region = KafesRect(x: 0, y: 0, width: 512, height: 512)
-        let paint = DockCommand.pixels(id: 1, contentWidth: 512, contentHeight: 512, region: region)
         let count = 512 * 512 * 4
+        func paint(_ byte: UInt8) -> DockCommand {
+            .display(.windowPixels(id: 1, contentWidth: 512, contentHeight: 512, region: region,
+                                   bgra: Data(repeating: byte, count: count)))
+        }
         let pair = expectation(description: "second paint delivered while first is held")
         let reused = expectation(description: "third paint reuses released storage")
         let closed = expectation(description: "writer closed with outstanding data")
         var held: Data?
         var address: UInt?
         app.onClose = { closed.fulfill() }
-        app.onMessage = { command, payload in
-            XCTAssertEqual(command, paint)
+        app.onMessage = { command in
+            guard case let .windowPixels(1, 512, 512, rect, payload) = command.update else {
+                return XCTFail("Expected a paint")
+            }
+            XCTAssertEqual(rect, region)
             let base = payload.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
             switch payload.first {
             case 1:
@@ -1223,18 +1251,18 @@ final class DockChannelTests: XCTestCase {
             }
         }
         // The request follows the release on the same ordered stream.
-        host.onMessage = { [weak host] request, _ in
-            XCTAssertEqual(request, .releaseAll)
-            host?.send(paint, payload: Data(repeating: 3, count: count))
+        host.onMessage = { [weak host] request in
+            XCTAssertEqual(request, .input(.releaseAll))
+            host?.send(paint(3))
         }
         host.start()
         app.start()
-        host.send(paint, payload: Data(repeating: 1, count: count))
-        host.send(paint, payload: Data(repeating: 2, count: count))
+        host.send(paint(1))
+        host.send(paint(2))
         wait(for: [pair], timeout: 5)
         XCTAssertEqual(held, Data(repeating: 1, count: count))
         held = nil
-        app.send(DockRequest.releaseAll)
+        app.send(.releaseAll)
         wait(for: [reused], timeout: 5)
         host.close()
         wait(for: [closed], timeout: 5)
@@ -1243,18 +1271,35 @@ final class DockChannelTests: XCTestCase {
         XCTAssertEqual(held?.first, 4)
     }
 
+    func testScrollWithMissingRowsClosesChannelBeforeDelivery() {
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        let host = DockChannel<DockRequest>(fd: fds[0])
+        let app = DockChannel<DockCommand>(fd: fds[1])
+        let closed = expectation(description: "malformed scroll rejected")
+        app.onMessage = { _ in XCTFail("invalid scroll reached the renderer") }
+        app.onClose = { closed.fulfill() }
+        app.start()
+        host.start()
+        let move = WindowScroll(contentWidth: 1, contentHeight: 2, region: KafesRect(x: 0, y: 0, width: 1, height: 2))
+        host.send(.display(.windowScroll(id: 1, move: move, rows: Data([1, 0]))))
+        wait(for: [closed], timeout: 5)
+        host.close()
+        app.close()
+    }
+
     func testMessagesAndPayloadsCrossTheSocket() throws {
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
         let kafes = DockChannel<DockRequest>(fd: fds[0])
         let app = DockChannel<DockCommand>(fd: fds[1])
 
-        var commands: [(DockCommand, Data)] = []
+        var commands: [DockCommand] = []
         var requests: [DockRequest] = []
         let closed = expectation(description: "the app saw Kafes go away")
-        app.onMessage = { commands.append(($0, $1)) }
+        app.onMessage = { commands.append($0) }
         app.onClose = { closed.fulfill() }
-        kafes.onMessage = { request, _ in requests.append(request) }
+        kafes.onMessage = { requests.append($0) }
         app.start()
         kafes.start()
 
@@ -1264,20 +1309,24 @@ final class DockChannelTests: XCTestCase {
         big[0] = 0x12
         big[big.count - 1] = 0x34
         let region = KafesRect(x: 1, y: 2, width: 3, height: 4)
-        kafes.send(DockCommand.pixels(id: 9, contentWidth: 640, contentHeight: 480, region: region), payload: big)
-        kafes.send(DockCommand.active(nil))
-        app.send(DockRequest.text("é漢"))
-        app.send(DockRequest.move(id: 9, frame: region))
+        let updates: [WindowEvent] = [
+            .windowPixels(id: 9, contentWidth: 640, contentHeight: 480, region: region, bgra: big),
+            .cursor(.bitmap(width: 1, height: 1, hotspotX: 0, hotspotY: 0, rgba: Data([1, 2, 3, 255]))),
+            .windowIcon(id: 9, big: true, width: 1, height: 1, rgba: Data([4, 5, 6, 255])),
+            .moveSize(id: 9, .resize(horizontal: .start, vertical: .end, width: 1...500, height: 2...100)),
+            .moveSize(id: 9, nil),
+            .activeWindow(nil),
+        ]
+        for update in updates { kafes.send(.display(update)) }
+        app.send(.text("é漢"))
+        app.send(.move(id: 9, frame: region))
 
         let deadline = Date().addingTimeInterval(5)
-        while (commands.count < 2 || requests.count < 2), Date() < deadline {
+        while (commands.count < updates.count || requests.count < 2), Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
-        XCTAssertEqual(commands.map(\.0), [
-            .pixels(id: 9, contentWidth: 640, contentHeight: 480, region: region), .active(nil),
-        ])
-        XCTAssertEqual(commands.first?.1, big)
-        XCTAssertEqual(requests, [.text("é漢"), .move(id: 9, frame: region)])
+        XCTAssertEqual(commands, updates.map(DockCommand.display))
+        XCTAssertEqual(requests, [.input(.text("é漢")), .input(.move(id: 9, frame: region))])
 
         kafes.close()
         wait(for: [closed], timeout: 5)
@@ -1444,14 +1493,14 @@ final class DeliveryTests: XCTestCase {
         let host = DockAppHost(bundle: bundle, geometry: DesktopGeometry(screenFrame: .zero, scale: 1), control: control)
         var failed = false
         host.onFailure = { failed = true }
-        host.send(.zOrder([1]), payload: Data())
+        host.send(.display(.zOrder([1])))
         // Exercise the 8K paint budget without allocating the equivalent bitmap.
         let region = KafesRect(x: 0, y: 1, width: 7680, height: 4319)
         let move = WindowScroll(contentWidth: 7680, contentHeight: 4320, region: region)
         let rows = Array(UInt16(0)..<4319).withUnsafeBytes { Data($0) }
-        host.send(.scroll(id: 1, move: move), payload: rows)
+        host.send(.display(.windowScroll(id: 1, move: move, rows: rows)))
         XCTAssertFalse(failed)
-        host.send(.scroll(id: 1, move: move), payload: rows)
+        host.send(.display(.windowScroll(id: 1, move: move, rows: rows)))
         XCTAssertTrue(failed)
     }
 
@@ -1467,17 +1516,17 @@ final class DeliveryTests: XCTestCase {
         let flushed = expectation(description: "second write batch received")
         let handoff = DockCommand.yieldActivation(bundleID: "other")
         var focus: [DockCommand] = []
-        app.onMessage = { command, _ in
+        app.onMessage = { command in
             if command == .activate || command == handoff { focus.append(command) }
-            if command == .standardCursor { flushed.fulfill() }
+            if command.update == .cursor(.standard) { flushed.fulfill() }
         }
         app.start()
         kafes.start()
-        host.send(.activate, payload: Data())
-        host.send(handoff, payload: Data())
+        host.send(.activate)
+        host.send(handoff)
         host.attach(kafes)
         // This marker follows any activation deferred to the end of the first batch.
-        host.send(.standardCursor, payload: Data())
+        host.send(.display(.cursor(.standard)))
         wait(for: [flushed], timeout: 2)
         XCTAssertEqual(focus, [handoff])
     }
@@ -1497,23 +1546,24 @@ final class DeliveryTests: XCTestCase {
         }
         let flushed = expectation(description: "backlog received")
         var paints: [UInt8] = []
-        app.onMessage = { command, payload in
-            if let byte = payload.first { paints.append(byte) }
-            if command == .standardCursor { flushed.fulfill() }
+        app.onMessage = { command in
+            if let byte = command.update?.payload.first { paints.append(byte) }
+            if command.update == .cursor(.standard) { flushed.fulfill() }
         }
         app.start()
         kafes.start()
         for i in 0..<100 {
             let x: Int32 = i < 50 ? 0 : 1
             let region = KafesRect(x: x, y: 0, width: 1, height: 1)
-            host.send(.pixels(id: 1, contentWidth: 2, contentHeight: 1, region: region), payload: Data(repeating: UInt8(i), count: 4))
+            host.send(.display(.windowPixels(id: 1, contentWidth: 2, contentHeight: 1, region: region,
+                                              bgra: Data(repeating: UInt8(i), count: 4))))
         }
         // A second copy of the same rows reads the result of the first one.
         let move = WindowScroll(contentWidth: 2, contentHeight: 3, region: KafesRect(x: 0, y: 0, width: 2, height: 2))
         for _ in 0..<2 {
-            host.send(.scroll(id: 1, move: move), payload: Data([1, 0, 2, 0]))
+            host.send(.display(.windowScroll(id: 1, move: move, rows: Data([1, 0, 2, 0]))))
         }
-        host.send(.standardCursor, payload: Data())
+        host.send(.display(.cursor(.standard)))
         host.attach(kafes)
         wait(for: [flushed], timeout: 2)
         XCTAssertEqual(paints, [49, 99, 1, 1])

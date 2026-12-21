@@ -54,15 +54,12 @@ pub struct Settings {
     pub username: String,
     pub password: String,
     pub domain: Option<String>,
-    /// Request the Windows shell and one desktop framebuffer instead of RemoteApp.
-    pub full_desktop: bool,
+    pub mode: Mode,
     /// The session desktop in pixels: the Mac display at its backing resolution.
     pub desktop_width: u16,
     pub desktop_height: u16,
     /// Windows display scaling in percent, 100 to 500.
     pub scale_percent: u32,
-    /// The part of the desktop windows may cover when maximized, in desktop pixels.
-    pub work_area: Rect,
     pub command_key: CommandKey,
     /// Share the clipboard with the Mac pasteboard. The session must then be started on the
     /// main thread, where the pasteboard lives.
@@ -76,6 +73,16 @@ pub struct Settings {
     pub insecure: bool,
     /// The server certificates to accept.
     pub server_trust: ServerTrust,
+}
+
+/// Only RemoteApp negotiates a work area and accepts a startup program.
+#[derive(Clone)]
+pub enum Mode {
+    Desktop,
+    Apps {
+        work_area: Rect,
+        launch: Option<Launch>,
+    },
 }
 
 /// Local devices that the user chose to share with this PC.
@@ -138,23 +145,25 @@ pub struct Launch {
     pub is_app_user_model_id: bool,
 }
 
+/// Discriminants match KAFES_STATE_* in kafes.h.
+#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
-    Connected,
-    Reconnecting,
-    /// The replacement connection already requests the last submitted desktop dimensions.
-    ResizeFallback,
+    Connected = 1,
+    Reconnecting = 2,
     /// The session ended normally.
-    Ended,
-    /// Windows signed the session out, so nothing is left running in it. It does that on
-    /// its own about 20 seconds after the last RemoteApp program closes.
-    SignedOut,
+    Ended = 3,
     /// The connection could not be made or was lost.
-    Failed,
+    Failed = 4,
     /// The server presented a certificate the session does not trust, so the session
     /// ended before the password was sent. The message is the certificate's SHA-256
     /// fingerprint.
-    CertificateRefused,
+    CertificateRefused = 5,
+    /// Windows signed the session out, so nothing is left running in it. It does that on
+    /// its own about 20 seconds after the last RemoteApp program closes.
+    SignedOut = 6,
+    /// The replacement connection already requests the last submitted desktop dimensions.
+    ResizeFallback = 7,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,7 +274,7 @@ pub trait Sink: Send + 'static {
     fn cursor(&mut self, cursor: Cursor<'_>);
     fn text_input_area(&mut self, _area: Option<Rect>) {}
     fn application_id(&mut self, window_id: u32, application_id: &str);
-    fn launch_result(&mut self, program: &str, ok: bool, detail: &str);
+    fn launch_result(&mut self, program: &str, failure: Option<String>);
     /// The user started moving or resizing a window, which the Mac now does locally.
     fn move_size_started(&mut self, id: u32, move_size: MoveSize);
     /// The server ended a move or resize, after the button release or because it was
@@ -286,16 +295,7 @@ pub struct Session {
 
 impl Session {
     /// Starts connecting.
-    pub fn start(
-        settings: Settings,
-        launch: Option<Launch>,
-        sink: impl Sink,
-    ) -> anyhow::Result<Self> {
-        let full_desktop = settings.full_desktop;
-        anyhow::ensure!(
-            !full_desktop || launch.is_none(),
-            "program launches require RemoteApp"
-        );
+    pub fn start(settings: Settings, sink: impl Sink) -> anyhow::Result<Self> {
         let desktop = Rect {
             x: 0,
             y: 0,
@@ -305,6 +305,7 @@ impl Session {
         let command_key = settings.command_key;
         let trust = TrustGuard::new(settings.server_trust.clone());
         let config = build_config(&settings, &trust)?;
+        let full_desktop = !config.connector().remote_application_mode;
         // Peer enrollment never reads or updates password-session certificate pins.
         let trust = settings.entra.is_none().then_some(trust);
 
@@ -331,7 +332,11 @@ impl Session {
             None => (client, None),
         };
 
-        if let Some(launch) = launch {
+        if let Mode::Apps {
+            launch: Some(launch),
+            ..
+        } = settings.mode
+        {
             // The client holds the launch until the RemoteApp channel is ready.
             input
                 .try_send_rail_execute(execute_pdu(&launch))
@@ -373,12 +378,7 @@ impl Session {
     }
 
     pub fn launch(&self, launch: &Launch) -> bool {
-        !self.full_desktop
-            && self
-                .input
-                .push(Input::Event(RdpInputEvent::RailExecute(execute_pdu(
-                    launch,
-                ))))
+        self.remote_app(RdpInputEvent::RailExecute(execute_pdu(launch)))
     }
 
     /// Moves the pointer to a desktop position, in pixels.
@@ -389,13 +389,8 @@ impl Session {
     /// Presses or releases a button at a desktop position. Buttons: 0 left, 1 middle, 2 right,
     /// 3 back, 4 forward.
     pub fn mouse_button(&self, x: u16, y: u16, button: u8, pressed: bool) {
-        let button = match button {
-            0 => MouseButton::Left,
-            1 => MouseButton::Middle,
-            2 => MouseButton::Right,
-            3 => MouseButton::X1,
-            4 => MouseButton::X2,
-            _ => return,
+        let Some(button) = MouseButton::from_idx(usize::from(button)) else {
+            return;
         };
         let position = Operation::MouseMove(MousePosition { x, y });
         let button = if pressed {
@@ -496,13 +491,9 @@ impl Session {
 
     /// Tells the server which part of the desktop maximized windows may cover.
     pub fn set_work_area(&self, work_area: Rect) {
-        if self.full_desktop {
-            return;
-        }
-        self.input
-            .push(Input::Event(RdpInputEvent::RailSystemParameters(vec![
-                work_area_parameter(&work_area),
-            ])));
+        self.remote_app(RdpInputEvent::RailSystemParameters(vec![
+            work_area_parameter(&work_area),
+        ]));
     }
 
     /// Exchanges clipboard changes with the Mac pasteboard. Call on the main thread, a few
@@ -514,10 +505,11 @@ impl Session {
     }
 
     fn rail(&self, event: RailInputEvent) {
-        if self.full_desktop {
-            return;
-        }
-        self.input.push(Input::Event(RdpInputEvent::Rail(event)));
+        self.remote_app(RdpInputEvent::Rail(event));
+    }
+
+    fn remote_app(&self, event: RdpInputEvent) -> bool {
+        !self.full_desktop && self.input.push(Input::Event(event))
     }
 
     fn apply<const N: usize>(&self, operations: [Operation; N]) {
@@ -576,7 +568,7 @@ fn is_sign_out(reason: &GracefulDisconnectReason, router: &Router<impl Sink>) ->
             && !router
                 .model
                 .iter()
-                .any(|window| window.visible_frame(&router.desktop).is_some()))
+                .any(|window| window.visible_frame(&router.desktop.bounds).is_some()))
 }
 
 /// Client Window Move includes the resize margins omitted from the server's frame.
@@ -629,7 +621,7 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         .with_desktop_width(settings.desktop_width)
         .with_desktop_height(settings.desktop_height)
         .with_desktop_scale_factor(settings.scale_percent.clamp(100, 500))
-        .with_remote_application_mode(!settings.full_desktop)
+        .with_remote_application_mode(matches!(settings.mode, Mode::Apps { .. }))
         // Windows 11 ends RemoteApp sessions that do not use the graphics pipeline.
         .with_graphics_pipeline(true)
         .with_background_graphics(true)
@@ -654,9 +646,9 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         })
         // The Mac draws the pointer itself, from the shapes the server sends.
         .with_pointer_software_rendering(false);
-    if !settings.full_desktop {
+    if let Mode::Apps { work_area, .. } = &settings.mode {
         builder = builder
-            .with_rail_system_parameters(vec![work_area_parameter(&settings.work_area)])
+            .with_rail_system_parameters(vec![work_area_parameter(work_area)])
             // Windows hands title bar and edge drags to the Mac, so a window follows the
             // pointer without a round trip to the server for every step.
             .with_rail_client_status_flags(
@@ -701,20 +693,79 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
     builder.build().context("invalid connection settings")
 }
 
+enum PaintSource {
+    /// Last visible size. A move alone must not flash stale pixels from the desktop.
+    Desktop(Option<(u32, u32)>),
+    /// Only a retained full paint can support subsequent scroll deltas.
+    Surface(Option<WindowScrollSubscription>),
+}
+
+struct DesktopFrame {
+    bounds: Rect,
+    pixels: Vec<[u8; 4]>,
+}
+
+impl DesktopFrame {
+    /// Convert 0x00RRGGBB once even if several windows overlap.
+    fn update(&mut self, size: (u32, u32), region: Rect, buffer: &[u32]) {
+        let stride = size.0 as usize;
+        if (self.bounds.width, self.bounds.height) != size || self.pixels.is_empty() {
+            (self.bounds.width, self.bounds.height) = size;
+            self.pixels = vec![[0, 0, 0, 255]; stride * size.1 as usize];
+        }
+        if self.bounds.intersect(&region) != Some(region) {
+            return;
+        }
+        let start = region.y as usize * stride + region.x as usize;
+        let rows = self.pixels[start..]
+            .chunks_mut(stride)
+            .take(region.height as usize);
+        for (target, source) in rows.zip(buffer.chunks_exact(region.width as usize)) {
+            for (dst, pixel) in target.iter_mut().zip(source) {
+                *dst = (pixel | 0xFF00_0000).to_le_bytes();
+            }
+        }
+    }
+
+    /// `visible_frame` has already clipped `area` to this desktop and the window.
+    fn paint(&self, window: &Window, area: Rect, scratch: &mut Vec<u8>, sink: &mut impl Sink) {
+        if self.pixels.is_empty() {
+            return;
+        }
+        let stride = self.bounds.width as usize;
+        let start = area.y as usize * stride + area.x as usize;
+        let (width, height) = (area.width as usize, area.height as usize);
+        let pixels = if width == stride || height == 1 {
+            self.pixels[start..start + width * height].as_flattened()
+        } else {
+            scratch.clear();
+            scratch.reserve(width * height * 4);
+            for row in self.pixels[start..].chunks(stride).take(height) {
+                scratch.extend_from_slice(row[..width].as_flattened());
+            }
+            scratch.as_slice()
+        };
+        let region = Rect {
+            x: area.x - window.frame.x,
+            y: area.y - window.frame.y,
+            ..area
+        };
+        let size = (window.frame.width, window.frame.height);
+        sink.window_pixels(window.id, size, region, pixels);
+    }
+}
+
 /// Routes client output to the sink, keeping the window model and the desktop pixels.
 struct Router<S> {
     sink: S,
     model: WindowModel,
+    // Windows sends limits before a drag and runs only one move or resize at a time.
+    move_limits: Option<MinMaxInfoPdu>,
+    moving: Option<u32>,
     full_desktop: bool,
     can_resize: Arc<AtomicBool>,
-    desktop: Rect,
-    /// Opaque BGRA for windows the server has not given their own surface.
-    frame: Vec<[u8; 4]>,
-    /// Windows painted from their own graphics pipeline surface.
-    /// A subscription is valid only for the lifetime of a retained full paint.
-    surfaced: BTreeMap<u32, Option<WindowScrollSubscription>>,
-    /// The visible frame each window was last painted from the desktop at.
-    painted: BTreeMap<u32, Rect>,
+    desktop: DesktopFrame,
+    sources: BTreeMap<u32, PaintSource>,
     scratch: Vec<u8>,
 }
 
@@ -723,30 +774,41 @@ impl<S: Sink> Router<S> {
         Self {
             sink,
             model: WindowModel::default(),
+            move_limits: None,
+            moving: None,
             full_desktop,
             can_resize: Arc::new(AtomicBool::new(full_desktop)),
-            desktop,
-            frame: Vec::new(),
-            surfaced: BTreeMap::new(),
-            painted: BTreeMap::new(),
+            desktop: DesktopFrame {
+                bounds: desktop,
+                pixels: Vec::new(),
+            },
+            sources: BTreeMap::new(),
             scratch: Vec::new(),
         }
     }
 
-    fn apply_changes(&mut self, changes: Vec<Change>) {
+    fn apply_changes(&mut self, changes: impl IntoIterator<Item = Change>) {
         for change in changes {
             match change {
                 Change::Upserted(id) => {
                     let Some(window) = self.model.get(id) else {
                         continue;
                     };
-                    let visible = window.visible_frame(&self.desktop);
+                    let visible = window.visible_frame(&self.desktop.bounds);
                     self.sink.window_upserted(window, visible);
-                    self.paint_from_desktop_if_resized(id);
+                    let source = self.sources.entry(id).or_insert(PaintSource::Desktop(None));
+                    if let PaintSource::Desktop(previous) = source {
+                        let size = visible.map(|r| (r.width, r.height));
+                        if std::mem::replace(previous, size) != size
+                            && let Some(area) = visible
+                        {
+                            self.desktop
+                                .paint(window, area, &mut self.scratch, &mut self.sink);
+                        }
+                    }
                 }
                 Change::Deleted(id) => {
-                    self.surfaced.remove(&id);
-                    self.painted.remove(&id);
+                    self.sources.remove(&id);
                     self.sink.window_deleted(id);
                 }
                 Change::Active(id) => self.sink.active_window(id),
@@ -760,76 +822,11 @@ impl<S: Sink> Router<S> {
         }
     }
 
-    /// Paints a window from the desktop when it first shows or its visible size changed.
-    ///
-    /// A window that only moved keeps its pixels: the server repaints the desktop where
-    /// the window now is, and painting earlier would flash whatever was there before.
-    fn paint_from_desktop_if_resized(&mut self, id: u32) {
-        if self.surfaced.contains_key(&id) {
-            return;
-        }
-        let Some(visible) = self
-            .model
-            .get(id)
-            .and_then(|window| window.visible_frame(&self.desktop))
-        else {
-            self.painted.remove(&id);
-            return;
-        };
-        let previous = self.painted.insert(id, visible);
-        if previous.is_none_or(|previous| {
-            (previous.width, previous.height) != (visible.width, visible.height)
-        }) {
-            self.paint_from_desktop(id, visible);
-        }
-    }
-
-    /// Sends `area` of the desktop, in desktop pixels, as content of window `id`.
-    fn paint_from_desktop(&mut self, id: u32, area: Rect) {
-        let Some(window) = self.model.get(id) else {
-            return;
-        };
-        let Some(area) = area.intersect(&self.desktop) else {
-            return;
-        };
-        let frame_width = usize::try_from(self.desktop.width).unwrap_or(0);
-        if self.frame.len() < frame_width * usize::try_from(self.desktop.height).unwrap_or(0) {
-            return;
-        }
-        // INVARIANT: `area` lies inside the desktop, so its edges are not negative.
-        let (left, top) = (
-            usize::try_from(area.x).unwrap_or(0),
-            usize::try_from(area.y).unwrap_or(0),
-        );
-        let (width, height) = (
-            usize::try_from(area.width).unwrap_or(0),
-            usize::try_from(area.height).unwrap_or(0),
-        );
-        let pixels = if width == frame_width || height == 1 {
-            let start = top * frame_width + left;
-            self.frame[start..start + width * height].as_flattened()
-        } else {
-            self.scratch.clear();
-            self.scratch.reserve(width * height * 4);
-            for row in top..top + height {
-                let start = row * frame_width + left;
-                self.scratch
-                    .extend_from_slice(self.frame[start..start + width].as_flattened());
-            }
-            &self.scratch
-        };
-        let region = Rect {
-            x: area.x - window.frame.x,
-            y: area.y - window.frame.y,
-            width: area.width,
-            height: area.height,
-        };
-        self.sink.window_pixels(
-            id,
-            (window.frame.width, window.frame.height),
-            region,
-            pixels,
-        );
+    fn clear_windows(&mut self) {
+        self.move_limits = None;
+        self.moving = None;
+        let changes = self.model.clear();
+        self.apply_changes(changes);
     }
 
     fn desktop_update(
@@ -851,42 +848,15 @@ impl<S: Sink> Router<S> {
             self.sink.window_pixels_owned(0, size, region, bgra);
             return;
         }
-        let pixel_count = usize::from(width.get()) * usize::from(height.get());
-        if (self.desktop.width, self.desktop.height) != size || self.frame.len() != pixel_count {
-            self.desktop.width = size.0;
-            self.desktop.height = size.1;
-            self.frame = vec![[0, 0, 0, 255]; pixel_count];
-        }
-        let frame_width = usize::from(width.get());
-        let (left, top) = (
-            usize::try_from(region.x).unwrap_or(0),
-            usize::try_from(region.y).unwrap_or(0),
-        );
-        let region_width = usize::try_from(region.width).unwrap_or(0);
-        for (row, source) in buffer.chunks_exact(region_width.max(1)).enumerate() {
-            let start = (top + row) * frame_width + left;
-            let Some(target) = self.frame.get_mut(start..start + region_width) else {
-                break;
-            };
-            // Convert 0x00RRGGBB once even if several windows overlap.
-            for (dst, pixel) in target.iter_mut().zip(source) {
-                *dst = (pixel | 0xFF00_0000).to_le_bytes();
+        let desktop = &mut self.desktop;
+        desktop.update(size, region, buffer);
+        for window in self.model.iter() {
+            if matches!(self.sources.get(&window.id), Some(PaintSource::Desktop(_)))
+                && let Some(visible) = window.visible_frame(&desktop.bounds)
+                && let Some(area) = visible.intersect(&region)
+            {
+                desktop.paint(window, area, &mut self.scratch, &mut self.sink);
             }
-        }
-
-        let targets: Vec<(u32, Rect)> = self
-            .model
-            .iter()
-            .filter(|window| !self.surfaced.contains_key(&window.id))
-            .filter_map(|window| {
-                Some((
-                    window.id,
-                    window.visible_frame(&self.desktop)?.intersect(&region)?,
-                ))
-            })
-            .collect();
-        for (id, area) in targets {
-            self.paint_from_desktop(id, area);
         }
     }
 
@@ -895,20 +865,17 @@ impl<S: Sink> Router<S> {
     // gap: there are no pixels to fill that gap in a delta update.
     fn surface_updates(&mut self, mut updates: &mut [WindowUpdate]) {
         while let Some(first) = updates.first() {
+            let Ok(id) = u32::try_from(first.window_id) else {
+                updates = &mut updates[1..];
+                continue;
+            };
+            let size = (u32::from(first.width), u32::from(first.height));
             if !first.scroll_rows.is_empty() {
-                if let Ok(id) = u32::try_from(first.window_id)
-                    && let Some(Some(_)) = self.surfaced.get(&id)
-                {
-                    let r = &first.region;
+                if let Some(PaintSource::Surface(Some(_))) = self.sources.get(&id) {
                     self.sink.window_scroll(
                         id,
-                        (u32::from(first.width), u32::from(first.height)),
-                        Rect {
-                            x: i32::from(r.left),
-                            y: i32::from(r.top),
-                            width: u32::from(r.right - r.left),
-                            height: u32::from(r.bottom - r.top),
-                        },
+                        size,
+                        Rect::from(&first.region),
                         &first.scroll_rows,
                     );
                 }
@@ -923,21 +890,13 @@ impl<S: Sink> Router<S> {
             let (tiles, remaining) = updates.split_at_mut(count);
             updates = remaining;
             let first = &tiles[0];
-            let Ok(id) = u32::try_from(first.window_id) else {
+            let Some(source) = self.sources.get_mut(&id) else {
                 continue;
             };
-            if self.model.get(id).is_none() {
-                continue;
-            }
-            let subscription = self.surfaced.entry(id).or_default();
-            self.painted.remove(&id);
             let region = Rect {
-                x: i32::from(first.region.left),
-                y: i32::from(first.region.top),
                 width: u32::from(tiles[count - 1].region.right - first.region.left),
-                height: u32::from(first.region.bottom - first.region.top),
+                ..Rect::from(&first.region)
             };
-            let size = (u32::from(first.width), u32::from(first.height));
             let bgra = if count == 1 {
                 // Keep the common single-rectangle path in place.
                 tiles[0].data.as_mut_slice()
@@ -965,7 +924,9 @@ impl<S: Sink> Router<S> {
                 && region.height == size.1
                 && self.sink.accepts_window_scrolls()
             {
-                *subscription = tiles[0].track_scrolls();
+                *source = PaintSource::Surface(tiles[0].track_scrolls());
+            } else if matches!(source, PaintSource::Desktop(_)) {
+                *source = PaintSource::Surface(None);
             }
         }
     }
@@ -1037,26 +998,13 @@ fn premultiply_bgra(rgba: &mut [u8]) {
     }
 }
 
-/// Follows the moves and resizes Windows leaves to the Mac.
-#[derive(Default)]
-///
-/// Windows runs one move or resize at a time, and sends the window's size limits just
-/// before it starts, so one of each is kept.
-struct LocalMoves {
-    /// The size limits the server last sent, for the move or resize that follows.
-    limits: Option<MinMaxInfoPdu>,
-    /// The window the Mac is moving or resizing.
-    active: Option<u32>,
-}
-
-impl LocalMoves {
-    fn apply(&mut self, pdu: &LocalMoveSizePdu, router: &mut Router<impl Sink>) {
-        let sink = &mut router.sink;
+impl<S: Sink> Router<S> {
+    fn local_move(&mut self, pdu: &LocalMoveSizePdu) {
         let id = pdu.window_id;
         if !pdu.is_start {
-            if self.active == Some(id) {
-                self.active = None;
-                sink.move_size_ended(id);
+            if self.moving == Some(id) {
+                self.moving = None;
+                self.sink.move_size_ended(id);
             }
             return;
         }
@@ -1069,12 +1017,135 @@ impl LocalMoves {
             return;
         }
         // A start ends any move whose end never came.
-        if let Some(previous) = self.active.replace(id).filter(|&previous| previous != id) {
-            sink.move_size_ended(previous);
+        if let Some(previous) = self.moving.replace(id).filter(|&previous| previous != id) {
+            self.sink.move_size_ended(previous);
         }
-        let limits = self.limits.as_ref().filter(|limits| limits.window_id == id);
-        let margins = router.model.resize_margins.get(id);
-        sink.move_size_started(id, MoveSize::new(pdu, limits, margins));
+        let limits = self
+            .move_limits
+            .as_ref()
+            .filter(|limits| limits.window_id == id);
+        let margins = self.model.resize_margins.get(id);
+        self.sink
+            .move_size_started(id, MoveSize::new(pdu, limits, margins));
+    }
+
+    fn rail_control(&mut self, control: RailControlEvent) {
+        match control {
+            RailControlEvent::ZOrderSync(sync) => debug!(?sync, "Server z-order marker"),
+            RailControlEvent::Cloak(cloak) => {
+                debug!(?cloak, "Window cloak");
+                let change = self.model.set_cloaked(cloak.window_id, cloak.cloaked);
+                self.apply_changes(change);
+            }
+            RailControlEvent::MinMaxInfo(info) => self.move_limits = Some(info),
+            RailControlEvent::LocalMoveSize(pdu) => {
+                debug!(?pdu, "Local move or resize");
+                self.local_move(&pdu);
+            }
+            other => debug!(event = ?core::mem::discriminant(&other), "Unhandled RAIL control"),
+        }
+    }
+
+    fn output(&mut self, event: RdpOutputEvent) {
+        use RdpOutputEvent as Event;
+        match event {
+            Event::WindowingOrders(orders) if !self.full_desktop => {
+                tracing::trace!(?orders, "Windowing orders");
+                let changes = self.model.apply(orders);
+                self.apply_changes(changes);
+            }
+            Event::WindowSurfaceUpdates(mut updates) if !self.full_desktop => {
+                self.surface_updates(&mut updates)
+            }
+            Event::DesktopSize(_) if self.full_desktop => self.sink.desktop_reset(),
+            Event::DesktopUpdate(update) => {
+                let (buffer, width, height, region) = update.into_parts();
+                let region = Rect {
+                    x: i32::from(region.left),
+                    y: i32::from(region.top),
+                    width: u32::from(region.right - region.left) + 1,
+                    height: u32::from(region.bottom - region.top) + 1,
+                };
+                self.desktop_update(&buffer, width, height, region);
+            }
+            Event::TextInputArea(area) => self.sink.text_input_area(area.map(|area| Rect {
+                x: area.x,
+                y: area.y,
+                width: area.width,
+                height: area.height,
+            })),
+            Event::PointerDefault => self.sink.cursor(Cursor::Default),
+            Event::PointerHidden => self.sink.cursor(Cursor::Hidden),
+            Event::PointerBitmap(pointer) => self.sink.cursor(Cursor::Bitmap {
+                width: pointer.width,
+                height: pointer.height,
+                hotspot_x: pointer.hotspot_x,
+                hotspot_y: pointer.hotspot_y,
+                rgba: &pointer.bitmap_data,
+            }),
+            Event::RailExecuteResult(result) => {
+                let failure =
+                    (result.result != ExecuteResult::Ok).then(|| format!("{:?}", result.result));
+                self.sink.launch_result(&result.executable, failure);
+            }
+            Event::RailExecuteFailed {
+                executable, reason, ..
+            } => {
+                self.sink
+                    .launch_result(&executable, Some(format!("{reason:?}")));
+            }
+            Event::RailApplicationId {
+                window_id,
+                application_id,
+                ..
+            } => self.sink.application_id(window_id, &application_id),
+            Event::RailControl(control) => self.rail_control(control),
+            Event::LogonError(errors) => debug!(?errors, "Server logon notification"),
+            other => debug!(event = ?core::mem::discriminant(&other), "Unhandled session event"),
+        }
+    }
+
+    fn reconnect(
+        &mut self,
+        attempt: u32,
+        maximum: u32,
+        trust: Option<&TrustGuard>,
+    ) -> AutoReconnectDecision {
+        // Retrying cannot get past a refused certificate.
+        if trust.and_then(TrustGuard::refused).is_some() {
+            return AutoReconnectDecision::Stop;
+        }
+        info!(
+            attempt,
+            maximum_attempts = maximum,
+            "Session interrupted; reconnecting"
+        );
+        if attempt == 1 {
+            self.clear_windows();
+            self.desktop.pixels.clear();
+            self.sink.active_window(None);
+            self.sink.z_order(&[]);
+            self.sink.cursor(Cursor::Default);
+            self.sink.text_input_area(None);
+        }
+        self.sink.state(
+            SessionState::Reconnecting,
+            &format!("attempt {attempt} of {maximum}"),
+        );
+        AutoReconnectDecision::Continue
+    }
+
+    fn finish(&mut self, state: SessionState, detail: &str) {
+        self.clear_windows();
+        self.sink.state(state, detail);
+    }
+
+    fn failed(&mut self, trust: Option<&TrustGuard>, message: &str) {
+        // The app needs the fingerprint, rather than a transport error, to ask about trust.
+        match trust.and_then(TrustGuard::refused) {
+            Some(fingerprint) => self.finish(SessionState::CertificateRefused, &fingerprint),
+            None => self.finish(SessionState::Failed, message),
+        }
     }
 }
 
@@ -1083,24 +1154,13 @@ async fn pump<S: Sink>(
     mut router: Router<S>,
     trust: Option<TrustGuard>,
 ) {
-    // A refused certificate ends the session with its fingerprint, so the app can ask
-    // whether to trust it.
-    let failed = |router: &mut Router<S>, message: &str| match trust
-        .as_ref()
-        .and_then(TrustGuard::refused)
-    {
-        Some(fingerprint) => router
-            .sink
-            .state(SessionState::CertificateRefused, &fingerprint),
-        None => router.sink.state(SessionState::Failed, message),
-    };
-    let mut local_moves = LocalMoves::default();
+    let trust = trust.as_ref();
     let mut resize_fallback_seen = false;
     while let Some(event) = events.recv().await {
         match event {
             RdpOutputEvent::Connected | RdpOutputEvent::AutoReconnected => {
                 info!("Session connected");
-                if let Some(trust) = &trust {
+                if let Some(trust) = trust {
                     router.sink.server_trusted(&trust.connected());
                 }
                 router.sink.state(SessionState::Connected, "");
@@ -1124,129 +1184,25 @@ async fn pump<S: Sink>(
                 response,
                 ..
             } => {
-                info!(
-                    attempt,
-                    maximum_attempts, "Session interrupted; reconnecting"
-                );
-                // Retrying cannot get past a refused certificate.
-                if trust.as_ref().and_then(TrustGuard::refused).is_some() {
-                    let _ = response.send(AutoReconnectDecision::Stop);
-                    continue;
-                }
-                if attempt == 1 {
-                    local_moves = LocalMoves::default();
-                    let changes = router.model.clear();
-                    router.apply_changes(changes);
-                    router.frame.clear();
-                    router.sink.active_window(None);
-                    router.sink.z_order(&[]);
-                    router.sink.cursor(Cursor::Default);
-                    router.sink.text_input_area(None);
-                }
-                router.sink.state(
-                    SessionState::Reconnecting,
-                    &format!("attempt {attempt} of {maximum_attempts}"),
-                );
-                let _ = response.send(AutoReconnectDecision::Continue);
+                let _ = response.send(router.reconnect(attempt, maximum_attempts, trust));
             }
             RdpOutputEvent::ConnectionFailure(error) => {
                 let message = format!("{}", error.report());
                 warn!(%message, "Connection failed");
-                let changes = router.model.clear();
-                router.apply_changes(changes);
-                failed(&mut router, &message);
+                router.failed(trust, &message);
             }
-            RdpOutputEvent::Terminated(result) => {
-                let signed_out = result
-                    .as_ref()
-                    .is_ok_and(|reason| is_sign_out(reason, &router));
-                let changes = router.model.clear();
-                router.apply_changes(changes);
-                match result {
-                    Ok(reason) if signed_out => {
-                        router
-                            .sink
-                            .state(SessionState::SignedOut, &reason.to_string());
-                    }
-                    Ok(reason) => router.sink.state(SessionState::Ended, &reason.to_string()),
-                    Err(error) => failed(&mut router, &format!("{}", error.report())),
-                }
+            RdpOutputEvent::Terminated(Err(error)) => {
+                router.failed(trust, &error.report().to_string())
             }
-            RdpOutputEvent::WindowingOrders(orders) if !router.full_desktop => {
-                tracing::trace!(?orders, "Windowing orders");
-                let changes = router.model.apply(orders);
-                router.apply_changes(changes);
-            }
-            RdpOutputEvent::WindowSurfaceUpdates(mut updates) if !router.full_desktop => {
-                router.surface_updates(&mut updates)
-            }
-            RdpOutputEvent::DesktopSize(_) if router.full_desktop => router.sink.desktop_reset(),
-            RdpOutputEvent::DesktopUpdate(update) => {
-                let (buffer, width, height, region) = update.into_parts();
-                let region = Rect {
-                    x: i32::from(region.left),
-                    y: i32::from(region.top),
-                    width: u32::from(region.right - region.left) + 1,
-                    height: u32::from(region.bottom - region.top) + 1,
-                };
-                router.desktop_update(&buffer, width, height, region);
-            }
-            RdpOutputEvent::TextInputArea(area) => {
-                router.sink.text_input_area(area.map(|area| Rect {
-                    x: area.x,
-                    y: area.y,
-                    width: area.width,
-                    height: area.height,
-                }))
-            }
-            RdpOutputEvent::PointerDefault => router.sink.cursor(Cursor::Default),
-            RdpOutputEvent::PointerHidden => router.sink.cursor(Cursor::Hidden),
-            RdpOutputEvent::PointerBitmap(pointer) => router.sink.cursor(Cursor::Bitmap {
-                width: pointer.width,
-                height: pointer.height,
-                hotspot_x: pointer.hotspot_x,
-                hotspot_y: pointer.hotspot_y,
-                rgba: &pointer.bitmap_data,
-            }),
-            RdpOutputEvent::RailExecuteResult(result) => {
-                let ok = result.result == ExecuteResult::Ok;
-                let detail = if ok {
-                    String::new()
+            RdpOutputEvent::Terminated(Ok(reason)) => {
+                let state = if is_sign_out(&reason, &router) {
+                    SessionState::SignedOut
                 } else {
-                    format!("{:?}", result.result)
+                    SessionState::Ended
                 };
-                router.sink.launch_result(&result.executable, ok, &detail);
+                router.finish(state, &reason.to_string());
             }
-            RdpOutputEvent::RailExecuteFailed {
-                executable, reason, ..
-            } => {
-                router
-                    .sink
-                    .launch_result(&executable, false, &format!("{reason:?}"));
-            }
-            RdpOutputEvent::RailApplicationId {
-                window_id,
-                application_id,
-                ..
-            } => router.sink.application_id(window_id, &application_id),
-            RdpOutputEvent::RailControl(RailControlEvent::ZOrderSync(sync)) => {
-                debug!(?sync, "Server z-order marker");
-            }
-            RdpOutputEvent::RailControl(RailControlEvent::Cloak(cloak)) => {
-                debug!(?cloak, "Window cloak");
-                if let Some(change) = router.model.set_cloaked(cloak.window_id, cloak.cloaked) {
-                    router.apply_changes(vec![change]);
-                }
-            }
-            RdpOutputEvent::RailControl(RailControlEvent::MinMaxInfo(info)) => {
-                local_moves.limits = Some(info);
-            }
-            RdpOutputEvent::RailControl(RailControlEvent::LocalMoveSize(pdu)) => {
-                debug!(?pdu, "Local move or resize");
-                local_moves.apply(&pdu, &mut router);
-            }
-            RdpOutputEvent::LogonError(errors) => debug!(?errors, "Server logon notification"),
-            other => debug!(event = ?core::mem::discriminant(&other), "Unhandled session event"),
+            event => router.output(event),
         }
     }
 }
@@ -1271,11 +1227,13 @@ mod tests {
             username: "user".into(),
             password: String::new(),
             domain: None,
-            full_desktop: false,
+            mode: Mode::Apps {
+                work_area: rect(0, 0, 1600, 1000),
+                launch: None,
+            },
             desktop_width: 1600,
             desktop_height: 1000,
             scale_percent: 200,
-            work_area: rect(0, 0, 1600, 1000),
             command_key: CommandKey::Control,
             clipboard: ClipboardMode::Text,
             audio: true,
@@ -1307,12 +1265,12 @@ mod tests {
                 .contains(RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED)
         );
         assert!(config.connector().remote_application_mode);
-        settings.full_desktop = true;
+        let apps = std::mem::replace(&mut settings.mode, Mode::Desktop);
         let desktop = build_config(&settings, &trust).unwrap();
         assert!(!desktop.connector().remote_application_mode);
         assert!(desktop.channels().sound);
         assert!(desktop.connector().alternate_shell.is_empty());
-        settings.full_desktop = false;
+        settings.mode = apps;
         settings.audio = false;
         let config = build_config(&settings, &trust).unwrap();
         assert!(!config.channels().rdpdr.enabled);
@@ -1444,7 +1402,7 @@ mod tests {
         fn move_size_ended(&mut self, id: u32) {
             self.0.lock().unwrap().push(Seen::MoveSizeEnded(id));
         }
-        fn launch_result(&mut self, _: &str, _: bool, _: &str) {}
+        fn launch_result(&mut self, _: &str, _: Option<String>) {}
     }
 
     const DESKTOP: Rect = Rect {
@@ -1545,7 +1503,7 @@ mod tests {
                 bgra: vec![0x33, 0x22, 0x11, 255, 0x66, 0x55, 0x44, 255],
             }]
         );
-        assert!(router.frame.is_empty());
+        assert!(router.desktop.pixels.is_empty());
     }
 
     #[test]
@@ -2004,12 +1962,11 @@ mod tests {
             x: 40,
             y: 12,
         };
-        let mut moves = LocalMoves::default();
         let (mut router, sink) = router();
 
         // Without size limits, any size goes.
-        moves.apply(&pdu(MoveSizeType::Move, true), &mut router);
-        moves.apply(&pdu(MoveSizeType::Move, false), &mut router);
+        router.local_move(&pdu(MoveSizeType::Move, true));
+        router.local_move(&pdu(MoveSizeType::Move, false));
         // A move says where the pointer holds the window.
         let unlimited = MoveSize {
             kind: MoveSizeType::Move,
@@ -2023,12 +1980,12 @@ mod tests {
         );
 
         // The Min Max Info PDU before a resize sets its limits.
-        moves.limits = Some(MinMaxInfoPdu {
+        router.rail_control(RailControlEvent::MinMaxInfo(MinMaxInfoPdu {
             window_id: 7,
             values: [2586, 1562, 0, 0, 664, 404, 2590, 1630],
-        });
-        moves.apply(&pdu(MoveSizeType::BottomRight, true), &mut router);
-        moves.apply(&pdu(MoveSizeType::BottomRight, false), &mut router);
+        }));
+        router.local_move(&pdu(MoveSizeType::BottomRight, true));
+        router.local_move(&pdu(MoveSizeType::BottomRight, false));
         // A resize's start holds the pointer position, which the Mac does not need.
         let limited = MoveSize {
             kind: MoveSizeType::BottomRight,
@@ -2044,9 +2001,9 @@ mod tests {
         // Limits for another window do not apply, and a start ends a move whose end never came.
         let mut other = pdu(MoveSizeType::Move, true);
         other.window_id = 8;
-        moves.apply(&pdu(MoveSizeType::Move, true), &mut router);
-        moves.apply(&other, &mut router);
-        moves.apply(&pdu(MoveSizeType::Move, false), &mut router);
+        router.local_move(&pdu(MoveSizeType::Move, true));
+        router.local_move(&other);
+        router.local_move(&pdu(MoveSizeType::Move, false));
         assert_eq!(
             sink.take(),
             [
@@ -2064,14 +2021,14 @@ mod tests {
         );
         let mut other_end = pdu(MoveSizeType::Move, false);
         other_end.window_id = 8;
-        moves.apply(&other_end, &mut router);
+        router.local_move(&other_end);
         assert_eq!(sink.take(), [Seen::MoveSizeEnded(8)]);
 
         // Windows itself moves a window with the keyboard, and the Mac hears of neither end.
-        moves.apply(&pdu(MoveSizeType::KeyMove, true), &mut router);
-        moves.apply(&pdu(MoveSizeType::KeyMove, false), &mut router);
-        moves.apply(&pdu(MoveSizeType::KeySize, true), &mut router);
-        moves.apply(&pdu(MoveSizeType::KeySize, false), &mut router);
+        router.local_move(&pdu(MoveSizeType::KeyMove, true));
+        router.local_move(&pdu(MoveSizeType::KeyMove, false));
+        router.local_move(&pdu(MoveSizeType::KeySize, true));
+        router.local_move(&pdu(MoveSizeType::KeySize, false));
         assert_eq!(sink.take(), []);
     }
 }

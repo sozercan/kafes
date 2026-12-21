@@ -1,9 +1,12 @@
 import AppKit
 
-enum ConnectionState { case disconnected, connecting, connected, reconnecting }
-
 /// The main Kafes process owns Start even when another app owns the application menu.
 final class StartMenu: NSObject {
+    enum State: Equatable {
+        case disconnected, connecting(String), reconnecting(String), desktop(String)
+        case apps(String, programs: [String: URL] = [:], preferences: [StartMenuShortcuts.Entry] = [])
+    }
+
     enum Command: Equatable {
         case connect, runProgram, customize, toggleDesktop, disconnect, quit
         case launch(String, arguments: String = "")
@@ -12,7 +15,7 @@ final class StartMenu: NSObject {
     let menu = NSMenu(title: "Windows Start")
     var onSelect: ((Command) -> Void)?
     private var statusItem: NSStatusItem?
-    private var displayed: (ConnectionState, String, [String: URL], [StartMenuShortcuts.Entry], [String: [Int]], Bool)?
+    private var displayed: (State, [String: [Int]])?
     private static let icons = DispatchQueue(label: "dev.kafes.start-icons", qos: .userInitiated)
 
     static func icon(size: CGFloat) -> NSImage {
@@ -43,12 +46,10 @@ final class StartMenu: NSObject {
         menu.removeAllItems()
     }
 
-    func update(
-        _ state: ConnectionState, host: String, programs: [String: URL] = [:],
-        preferences: [StartMenuShortcuts.Entry] = [], fullDesktop: Bool = false
-    ) {
+    func update(_ state: State) {
         // DockAppBundle uses Finder's custom icon. Overwriting its resource
         // fork changes the icon file's metadata without touching the directory.
+        let programs: [String: URL] = if case let .apps(_, urls, _) = state { urls } else { [:] }
         let changes = programs.mapValues { url in
             let path = url.path
             return [path, path + "/Icon\r"].map { file in
@@ -57,50 +58,59 @@ final class StartMenu: NSObject {
                 return info.st_ctimespec.tv_sec * 1_000_000_000 + info.st_ctimespec.tv_nsec
             }
         }
-        let inputs = (state, host, programs, preferences, changes, fullDesktop)
+        let inputs = (state, changes)
         if let displayed, displayed == inputs { return }
         displayed = inputs
         menu.removeAllItems()
         menu.autoenablesItems = false
-        header(state, host: host)
-        menu.addItem(.separator())
         switch state {
         case .disconnected:
+            header("Kafes", "Disconnected", .tertiaryLabelColor)
             add("Connect to Windows…", "desktopcomputer", .connect)
-        case .connecting:
-            add("Cancel Connection", "xmark.circle", .disconnect)
-        case .reconnecting:
-            add("Disconnect", "eject", .disconnect)
-        case .connected where fullDesktop:
-            addDesktopSwitch(toDesktop: false)
-            add("Disconnect", "eject", .disconnect)
-        case .connected:
-            let shortcuts = StartMenuShortcuts(saved: programs, preferences: preferences)
-            let visible = shortcuts.visible
-            let groups = Dictionary(grouping: visible) { $0.name.lowercased() }
-            for entry in visible {
-                let name = entry.name
-                let title = entry.builtIn != nil || groups[name.lowercased()]?.count == 1 ? name : entry.program
-                let item = add(title, entry.icon, .launch(entry.program))
-                item.toolTip = entry.program
-                guard entry.builtIn == nil, programs[entry.program] != nil else { continue }
-                // Launch Services can take tens of milliseconds per new bundle.
-                Self.icons.async { [weak item] in
-                    guard item != nil else { return }
-                    let image = shortcuts.image(for: entry)
-                    DispatchQueue.main.async { [weak item] in item?.image = image }
-                }
-            }
-            if !visible.isEmpty { menu.addItem(.separator()) }
-            add("All Apps…", "square.grid.3x3", .launch("explorer.exe", arguments: "shell:AppsFolder"))
-            add("Run Program…", "terminal", .runProgram)
-            add("Customize Start Menu…", "slider.horizontal.3", .customize)
             menu.addItem(.separator())
-            addDesktopSwitch(toDesktop: true)
+        case let .connecting(host):
+            header(host, "Connecting…", .systemOrange)
+            add("Cancel Connection", "xmark.circle", .disconnect)
+            menu.addItem(.separator())
+        case let .reconnecting(host):
+            header(host, "Reconnecting…", .systemOrange)
+            add("Disconnect", "eject", .disconnect)
+            menu.addItem(.separator())
+        case let .apps(host, _, _), let .desktop(host):
+            header(host, "Connected", .systemGreen, title: "Connected to \(host)")
+            if case let .apps(_, _, preferences) = state {
+                addPrograms(programs, preferences: preferences)
+                addDesktopSwitch(toDesktop: true)
+            } else {
+                addDesktopSwitch(toDesktop: false)
+            }
             add("Disconnect", "eject", .disconnect)
         }
-        if state != .connected { menu.addItem(.separator()) }
         add("Quit Kafes", "power", .quit)
+    }
+
+    private func addPrograms(_ programs: [String: URL], preferences: [StartMenuShortcuts.Entry]) {
+        let shortcuts = StartMenuShortcuts(saved: programs, preferences: preferences)
+        let visible = shortcuts.visible
+        let groups = Dictionary(grouping: visible) { $0.name.lowercased() }
+        for entry in visible {
+            let name = entry.name
+            let title = entry.builtIn != nil || groups[name.lowercased()]?.count == 1 ? name : entry.program
+            let item = add(title, entry.icon, .launch(entry.program))
+            item.toolTip = entry.program
+            guard entry.builtIn == nil, programs[entry.program] != nil else { continue }
+            // Launch Services can take tens of milliseconds per new bundle.
+            Self.icons.async { [weak item] in
+                guard item != nil else { return }
+                let image = shortcuts.image(for: entry)
+                DispatchQueue.main.async { [weak item] in item?.image = image }
+            }
+        }
+        if !visible.isEmpty { menu.addItem(.separator()) }
+        add("All Apps…", "square.grid.3x3", .launch("explorer.exe", arguments: "shell:AppsFolder"))
+        add("Run Program…", "terminal", .runProgram)
+        add("Customize Start Menu…", "slider.horizontal.3", .customize)
+        menu.addItem(.separator())
     }
 
     private func addDesktopSwitch(toDesktop: Bool) {
@@ -112,17 +122,8 @@ final class StartMenu: NSObject {
     }
 
     // Only the status is custom. AppKit handles all interactive menu rows.
-    private func header(_ state: ConnectionState, host: String) {
-        let status: String
-        let color: NSColor
-        switch state {
-        case .disconnected: (status, color) = ("Disconnected", .tertiaryLabelColor)
-        case .connecting: (status, color) = ("Connecting…", .systemOrange)
-        case .reconnecting: (status, color) = ("Reconnecting…", .systemOrange)
-        case .connected: (status, color) = ("Connected", .systemGreen)
-        }
-
-        let name = NSTextField(labelWithString: state == .disconnected ? "Kafes" : host)
+    private func header(_ host: String, _ status: String, _ color: NSColor, title: String? = nil) {
+        let name = NSTextField(labelWithString: host)
         name.font = .systemFont(ofSize: 14, weight: .semibold)
         name.usesSingleLineMode = true
         name.lineBreakMode = .byTruncatingMiddle
@@ -148,12 +149,13 @@ final class StartMenu: NSObject {
             row.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14),
             row.centerYAnchor.constraint(equalTo: header.centerYAnchor),
         ])
-        let title = state == .connected ? "Connected to \(host)" : "\(name.stringValue), \(status)"
+        let title = title ?? "\(host), \(status)"
         let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
         item.isEnabled = false
         item.view = header
         item.toolTip = title
         item.setAccessibilityLabel(title)
+        menu.addItem(.separator())
     }
 
     private func add(_ title: String, _ symbol: String, _ command: Command) {

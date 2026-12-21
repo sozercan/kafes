@@ -1002,17 +1002,17 @@ final class ConnectWindowTests: XCTestCase {
         let redirect = "msauth.com.microsoft.rdc.macos://auth"
         let bundle = "com.microsoft.rdc.macos"
         let info: [String: Any] = ["CFBundleIdentifier": bundle, "KafesEntraRedirectURI": redirect]
-        XCTAssertTrue(EntraSignIn.usesBroker(redirect, info: info))
-        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: ["CFBundleIdentifier": bundle]))
-        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: ["CFBundleIdentifier": "dev.kafes.Kafes",
-                                                               "KafesEntraRedirectURI": redirect]))
-        XCTAssertTrue(EntraSignIn.usesBroker(redirect, info: info.merging(["KafesEntraBroker": true]) { _, new in new }))
-        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info.merging(["KafesEntraBroker": false]) { _, new in new }))
-        XCTAssertTrue(EntraSignIn.usesBroker(EntraBrowser.nativeRedirect,
-                                             info: ["KafesEntraBroker": true]))
-        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: ["KafesEntraRedirectURI": redirect]))
+        let mode = try EntraMode(info)
+        XCTAssertEqual(mode, .broker(redirect: redirect))
+        XCTAssertEqual(try EntraMode(["CFBundleIdentifier": bundle]), .embedded(redirect: EntraBrowser.nativeRedirect))
+        let embedded = EntraMode.embedded(redirect: redirect)
+        XCTAssertEqual(try EntraMode(["CFBundleIdentifier": "dev.kafes.Kafes", "KafesEntraRedirectURI": redirect]), embedded)
+        XCTAssertEqual(try EntraMode(info.merging(["KafesEntraBroker": true]) { _, new in new }), mode)
+        XCTAssertEqual(try EntraMode(info.merging(["KafesEntraBroker": false]) { _, new in new }), embedded)
+        XCTAssertEqual(try EntraMode(["KafesEntraBroker": true]), .broker(redirect: EntraBrowser.nativeRedirect))
+        XCTAssertEqual(try EntraMode(["KafesEntraRedirectURI": redirect]), embedded)
         for browser in [EntraBrowser.nativeRedirect, redirect + "/extra"] {
-            XCTAssertFalse(EntraSignIn.usesBroker(browser, info: info))
+            XCTAssertNotEqual(mode, .broker(redirect: browser))
         }
         let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
         let request = try EntraRequest(host: "desk-42", username: "user@example.com", tunnel: tunnel,
@@ -1040,41 +1040,35 @@ final class ConnectWindowTests: XCTestCase {
             "KafesEntraRedirectURI": redirect,
             "KafesEntraBrowser": "safari",
         ]
-        XCTAssertTrue(EntraSignIn.usesSystemBrowser(info))
-        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info))
-        XCTAssertTrue(EntraSignIn.status(for: info).contains("Safari"))
-        XCTAssertTrue(EntraSignIn.status(for: info).contains("Checking the PC"))
-        XCTAssertTrue(EntraSignIn.browserStatus(for: info).contains("Sign in with your work account in Safari"))
-        XCTAssertNoThrow(try EntraSignIn.validateMode(info))
-        XCTAssertThrowsError(try EntraSignIn.validateMode(
-            info.merging(["KafesEntraBroker": true]) { _, new in new }))
-        XCTAssertThrowsError(try EntraSignIn.validateMode(["KafesEntraBrowser": "invalid"]))
-        XCTAssertFalse(EntraSignIn.usesSystemBrowser([:]))
+        let mode = try EntraMode(info)
+        XCTAssertEqual(mode, .safari)
+        XCTAssertTrue(mode.status.contains("Safari"))
+        XCTAssertTrue(mode.status.contains("Checking the PC"))
+        XCTAssertTrue(mode.browserStatus.contains("Sign in with your work account in Safari"))
+        XCTAssertThrowsError(try EntraMode(info.merging(["KafesEntraBroker": true]) { _, new in new }))
+        XCTAssertThrowsError(try EntraMode(["KafesEntraBrowser": "invalid"]))
+        XCTAssertThrowsError(try EntraMode(["KafesEntraBrowser": false]))
+        XCTAssertThrowsError(try EntraMode(["KafesEntraBroker": "false"]))
+        XCTAssertEqual(try EntraMode([:]), .embedded(redirect: EntraBrowser.nativeRedirect))
     }
 
     func testSafariNativeModeUsesTheSystemBrowserWithoutTheBroker() throws {
         let info = ["CFBundleIdentifier": "com.microsoft.rdc.macos",
                     "KafesEntraRedirectURI": "msauth.com.microsoft.rdc.macos://auth",
                     "KafesEntraBrowser": "safari-native"]
-        XCTAssertTrue(EntraSignIn.usesSystemBrowser(info))
-        XCTAssertTrue(EntraSignIn.usesNativeCallback(info))
-        XCTAssertFalse(EntraSignIn.usesBroker("msauth.com.microsoft.rdc.macos://auth", info: info))
-        XCTAssertNoThrow(try EntraSignIn.validateMode(info))
-        XCTAssertTrue(EntraSignIn.browserStatus(for: info).contains("Paste Safari URL"))
-        XCTAssertFalse(EntraSignIn.usesNativeCallback(["KafesEntraBrowser": "safari"]))
+        let mode = try EntraMode(info)
+        XCTAssertEqual(mode, .native)
+        XCTAssertTrue(mode.browserStatus.contains("Paste Safari URL"))
+        XCTAssertEqual(try EntraMode(["KafesEntraBrowser": "safari"]), .safari)
     }
 
     func testSafariSystemSessionUsesConfiguredCallbackWithoutTheBroker() throws {
         let redirect = "msauth.com.microsoft.rdc.macos://auth"
         let info = ["CFBundleIdentifier": "com.microsoft.rdc.macos", "KafesEntraRedirectURI": redirect,
                     "KafesEntraBrowser": "safari-session"]
-        XCTAssertTrue(EntraSignIn.usesSystemBrowser(info))
-        XCTAssertTrue(EntraSignIn.usesSystemSession(info))
-        XCTAssertEqual(EntraSignIn.systemRedirect(info), redirect)
-        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info))
-        XCTAssertNoThrow(try EntraSignIn.validateMode(info))
-        XCTAssertThrowsError(try EntraSignIn.validateMode(["KafesEntraBrowser": "safari-session"]))
-        XCTAssertThrowsError(try EntraSignIn.validateMode([
+        XCTAssertEqual(try EntraMode(info), .systemSession(redirect: redirect))
+        XCTAssertThrowsError(try EntraMode(["KafesEntraBrowser": "safari-session"]))
+        XCTAssertThrowsError(try EntraMode([
             "KafesEntraBrowser": "safari-session", "KafesEntraRedirectURI": "https://example.com/callback",
         ]))
     }
@@ -1088,12 +1082,10 @@ final class ConnectWindowTests: XCTestCase {
         let redirect = "msauth.com.microsoft.rdc.macos://auth"
         XCTAssertEqual(info["CFBundleIdentifier"] as? String, "dev.kafes.Kafes")
         XCTAssertEqual(info["KafesEntraClientID"] as? String, client)
-        XCTAssertTrue(EntraSignIn.usesSystemSession(info))
-        XCTAssertEqual(EntraSignIn.systemRedirect(info), redirect)
-        XCTAssertFalse(EntraSignIn.usesBroker(redirect, info: info))
-        XCTAssertTrue(EntraSignIn.usesBroker("msauth.dev.kafes.Kafes://auth", info: [
+        XCTAssertEqual(try EntraMode(info), .systemSession(redirect: redirect))
+        XCTAssertEqual(try EntraMode([
             "CFBundleIdentifier": "dev.kafes.Kafes", "KafesEntraRedirectURI": "msauth.dev.kafes.Kafes://auth",
-        ]))
+        ]), .broker(redirect: "msauth.dev.kafes.Kafes://auth"))
         let saved = try enrollment(client: try XCTUnwrap(UUID(uuidString: "63896e48-3d27-4ce2-9968-610b4af62c5d")))
         let setup = try EntraEnrollment.setup(host: "desk-42", supplied: nil, saved: saved, clientID: info["KafesEntraClientID"] as? String)
         let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: setup)
@@ -1113,7 +1105,7 @@ final class ConnectWindowTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false },
-                                 info: ["KafesEntraBrowser": "embedded"], ssoAvailable: {
+                                 mode: .embedded(redirect: EntraBrowser.nativeRedirect), ssoAvailable: {
             XCTFail("An embedded browser does not need the Company Portal extension")
             return false
         })
@@ -1152,9 +1144,8 @@ final class ConnectWindowTests: XCTestCase {
         let opened = expectation(description: "The macOS authentication session starts")
         var session: FakeAuthenticationSession?
         var url: URL?
-        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false }, info: [
-            "KafesEntraBrowser": "safari-session", "KafesEntraRedirectURI": redirect,
-        ], sessionFactory: { value, scheme, completion in
+        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false },
+                                 mode: .systemSession(redirect: redirect), sessionFactory: { value, scheme, completion in
             url = value
             XCTAssertEqual(scheme, "msauth.com.microsoft.rdc.macos")
             let fake = FakeAuthenticationSession(completion)
@@ -1196,7 +1187,7 @@ final class ConnectWindowTests: XCTestCase {
         let opened = expectation(description: "Safari opens the native authorization URL")
         var url: URL?
         let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false },
-                                 info: ["KafesEntraBrowser": "safari-native"], openURL: { value, reply in
+                                 mode: .native, openURL: { value, reply in
             url = value
             reply(true)
         }, onBrowserReady: { opened.fulfill() })
@@ -1266,14 +1257,13 @@ final class ConnectWindowTests: XCTestCase {
         let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let info = ["KafesEntraBrowser": "safari"]
         let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
         for (setup, launch, expectsOpen) in [(tunnel.entraSetup, true, true), (tunnel.entraSetup, false, false),
                                              ("invalid", true, false)] {
             let done = expectation(description: "The Safari status is accurate")
             var opened = false
             var launched = false
-            let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false }, info: info, openURL: { url, reply in
+            let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false }, mode: .safari, openURL: { url, reply in
                 XCTAssertEqual(url.host, "login.microsoftonline.com")
                 launched = true
                 reply(launch)
@@ -1348,7 +1338,8 @@ final class ConnectWindowTests: XCTestCase {
         let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false }, broker: true)
+        let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false },
+                                 mode: .broker(redirect: EntraBrowser.nativeRedirect))
         let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: "unused")
         var outcome: Result<EntraRequest, Error>?
         signIn.start(host: "desk-42", username: "user@example.com", tunnel: tunnel, remember: false,

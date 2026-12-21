@@ -26,16 +26,12 @@ fn account(host: &str, username: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(identity))
 }
 
-pub(super) fn forget(host: &str, username: &str) -> bool {
-    forget_status(host, username) == 0
+pub(crate) fn forget_status(host: &str, username: &str) -> i32 {
+    remove(&account(host, username))
 }
 
-pub(super) fn forget_status(host: &str, username: &str) -> i32 {
-    removal_status(delete_generic_password(SERVICE, &account(host, username)))
-}
-
-fn remove(slot: &str) -> bool {
-    removal_status(delete_generic_password(SERVICE, slot)) == 0
+fn remove(slot: &str) -> i32 {
+    removal_status(delete_generic_password(SERVICE, slot))
 }
 
 fn removal_status(result: security_framework::base::Result<()>) -> i32 {
@@ -98,7 +94,7 @@ impl Cache {
     pub(super) fn save(&self, profile: &str, credential: Option<&str>) -> bool {
         let Some(credential) = credential else {
             // An interactive grant without offline access supersedes any previous grant.
-            return remove(&self.slot);
+            return remove(&self.slot) == 0;
         };
         let mut data = Zeroizing::new(Vec::with_capacity(32 + credential.len()));
         data.extend_from_slice(&self.tag(profile));
@@ -184,9 +180,9 @@ mod tests {
                 assert!(reopened.save("profile", None));
                 assert!(reopened.read("profile")?.is_none());
                 assert!(reopened.save("profile", Some("test-nonce\nfinal")));
-                assert!(forget(&host, user));
+                assert_eq!(forget_status(&host, user), 0);
                 assert!(reopened.read("profile")?.is_none());
-                assert!(forget(&host, user));
+                assert_eq!(forget_status(&host, user), 0);
             } else {
                 assert!(*stored == "test-nonce\ntest-refresh");
                 assert!(reopened.save("profile", Some("test-nonce\nrotated")));

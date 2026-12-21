@@ -228,7 +228,8 @@ final class MockHostTests: XCTestCase {
             switch event {
             case .connected: connected = true
             case let .failed(detail), let .ended(detail): failure = detail
-            default: manager?.handle(event)
+            case let .display(update): manager?.handle(update)
+            default: break
             }
         }
         defer { session.close() }
@@ -313,7 +314,7 @@ final class MockHostTests: XCTestCase {
         wait(for: "the resized window's close box") { shows(window, x: 790, y: 10, color: 0xD93025) }
 
         // Closing asks the server, which removes the window.
-        session.closeWindow(window.info.id)
+        session.send(.close(window.info.id))
         wait(for: "the window to close") { windows.remoteWindows.isEmpty }
         XCTAssertFalse(window.isVisible)
         XCTAssertNil(failure)

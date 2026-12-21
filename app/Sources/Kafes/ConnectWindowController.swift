@@ -60,19 +60,18 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private static let margin: CGFloat = 24
 
     private let hostField = NSTextField()
-    private let route = NSSegmentedControl(labels: ["Direct", "Tailcat"], trackingMode: .selectOne, target: nil, action: nil)
+    private lazy var route = NSSegmentedControl(labels: ["Direct", "Tailcat"], trackingMode: .selectOne,
+                                                target: self, action: #selector(routeChanged))
     private let addressField = NSSecureTextField()
-    private let addressLine = NSBox()
     private lazy var addressRow = fieldRow("Tailcat", symbol: "lock", field: addressField, placeholder: "tc… address")
-    private let copyKey = NSButton(title: "Copy Mac key", target: nil, action: nil)
+    private lazy var copyKey = NSButton(title: "Copy Mac key", target: self, action: #selector(copyPublicKey))
     private let usernameField = NSTextField()
     private let passwordField = NSSecureTextField()
-    private let entraBox = NSButton(checkboxWithTitle: "Sign in with Microsoft Entra", target: nil, action: nil)
+    private lazy var entraBox = NSButton(checkboxWithTitle: "Sign in with Microsoft Entra", target: self, action: #selector(signInChanged))
     private let rememberBox = NSButton(checkboxWithTitle: "Keep me signed in", target: nil, action: nil)
-    private let forgetButton = NSButton(title: "Forget Sign-In", target: nil, action: nil)
+    private lazy var forgetButton = NSButton(title: "Forget Sign-In", target: self, action: #selector(forgetClicked))
     private lazy var rememberRow = NSStackView(views: [rememberBox, forgetButton])
     var forgetSignIn: (String, String) -> OSStatus = EntraRequest.forget
-    private let credentialLine = NSBox()
     private lazy var passwordRow = fieldRow("Password", symbol: "key", field: passwordField, placeholder: "Enter password")
     private let domainField = NSTextField()
     private let launcherLabel = NSTextField(labelWithString: "")
@@ -80,7 +79,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private let sharingButton = NSButton(title: "Sharing", target: nil, action: nil)
     private let sharingSummary = NSTextField(labelWithString: "")
     private lazy var domainRow = fieldRow("Domain", symbol: "network", field: domainField, placeholder: "Optional")
-    private let domainLine = NSBox()
     private let savePasswordBox = NSButton(checkboxWithTitle: "Save password in Keychain", target: nil, action: nil)
     private let clipboardMenu = NSPopUpButton()
     private let audioSwitch = NSSwitch()
@@ -96,7 +94,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private let cameraSwitch = NSSwitch()
     private let printerSwitch = NSSwitch()
     private let folderLabel = NSTextField(labelWithString: "")
-    private let folderButton = NSButton(title: "Choose…", target: nil, action: nil)
+    private lazy var folderButton = NSButton(title: "Choose…", target: self, action: #selector(chooseFolder))
     private var sharedFolder: URL?
     private lazy var sharing = group([
         optionRow("Share microphone", control: microphoneSwitch),
@@ -109,10 +107,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private var pendingPermission: UUID?
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
-    private let safariPaste = NSButton(title: "Paste Safari URL", target: nil, action: nil)
-    private let connectButton = NSButton(title: "Connect", target: nil, action: nil)
-    private let statusRow = NSStackView()
-    private let statusMessage = NSStackView()
+    private lazy var safariPaste = NSButton(title: "Paste Safari URL", target: self, action: #selector(pasteSafariURL))
+    private lazy var connectButton = NSButton(title: "Connect", target: self, action: #selector(connectClicked))
+    private lazy var statusRow = column([NSStackView(views: [spinner, statusLabel]), safariPaste], spacing: 8)
     private let defaults: UserDefaults
     private let keychain: Keychain.Operations
     private let tailcat: Tailcat
@@ -163,6 +160,14 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         fatalError("not used")
     }
 
+    private func column(_ views: [NSView], spacing: CGFloat) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = spacing
+        return stack
+    }
+
     private func buildContent() {
         guard let window, let content = window.contentView else { return }
         window.titleVisibility = .hidden
@@ -172,36 +177,30 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         let title = NSTextField(labelWithString: "Connect to Windows")
         title.font = .systemFont(ofSize: 20, weight: .semibold)
         launcherLabel.isHidden = true
-        launcherLabel.font = .systemFont(ofSize: 12)
-        launcherLabel.textColor = .secondaryLabelColor
+        for label in [launcherLabel, sharingSummary, sharingNote] {
+            label.font = .systemFont(ofSize: 12)
+            label.textColor = .secondaryLabelColor
+            let width = label === launcherLabel ? Self.formWidth - 60 : Self.formWidth
+            label.widthAnchor.constraint(equalToConstant: width).isActive = true
+        }
         launcherLabel.lineBreakMode = .byTruncatingTail
-        launcherLabel.widthAnchor.constraint(equalToConstant: Self.formWidth - 60).isActive = true
-        let heading = NSStackView(views: [title, launcherLabel])
-        heading.orientation = .vertical
-        heading.alignment = .leading
-        heading.spacing = 3
+        sharingSummary.lineBreakMode = .byTruncatingTail
+        let heading = column([title, launcherLabel], spacing: 3)
         heading.setHuggingPriority(.required, for: .vertical)
         let header = NSStackView(views: [NSImageView(image: StartMenu.icon(size: 46)), heading])
         header.spacing = 14
 
         route.segmentDistribution = .fillEqually
         route.setAccessibilityLabel("Connection")
-        route.target = self
-        route.action = #selector(routeChanged)
         route.widthAnchor.constraint(equalToConstant: Self.formWidth).isActive = true
         copyKey.controlSize = .small
         copyKey.toolTip = "Copy this Mac’s public key for the Tailcat server’s allowlist."
-        copyKey.target = self
-        copyKey.action = #selector(copyPublicKey)
         addressRow.addArrangedSubview(copyKey)
-        entraBox.target = self
-        entraBox.action = #selector(signInChanged)
-        entraBox.toolTip = EntraSignIn.browserStatus
+        addressField.toolTip = "Paste the secret Tailcat address from the Windows PC. Kafes saves it in Keychain."
+        entraBox.toolTip = EntraMode.current?.browserStatus
         rememberBox.toolTip = "Save a Microsoft renewal credential in Keychain for this PC and account."
         forgetButton.controlSize = .small
         forgetButton.toolTip = "Remove this Microsoft sign-in from Kafes without changing Company Portal or Tailcat."
-        forgetButton.target = self
-        forgetButton.action = #selector(forgetClicked)
         rememberRow.spacing = 16
         let credentials = group([
             fieldRow("PC", symbol: "desktopcomputer", field: hostField, placeholder: "Name or IP address"),
@@ -210,14 +209,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             fieldRow("User name", symbol: "person", field: usernameField, placeholder: "Name or email"),
             passwordRow,
         ])
-        sharingSummary.font = .systemFont(ofSize: 12)
-        sharingSummary.textColor = .secondaryLabelColor
-        sharingSummary.lineBreakMode = .byTruncatingTail
-        sharingSummary.widthAnchor.constraint(equalToConstant: Self.formWidth).isActive = true
-        let account = NSStackView(views: [route, credentials, entraBox, rememberRow, savePasswordBox, sharingSummary])
-        account.orientation = .vertical
-        account.alignment = .leading
-        account.spacing = 12
+        let account = column([route, credentials, entraBox, rememberRow, savePasswordBox, sharingSummary], spacing: 12)
 
         clipboardMenu.addItems(withTitles: ClipboardMode.allCases.map(\.title))
         clipboardMenu.toolTip = "Choose what can be copied between this Mac and Windows in either direction."
@@ -231,15 +223,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         }
         folderLabel.lineBreakMode = .byTruncatingMiddle
         folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        folderButton.target = self
-        folderButton.action = #selector(chooseFolder)
-        sharingNote.font = .systemFont(ofSize: 12)
-        sharingNote.textColor = .secondaryLabelColor
-        sharingNote.widthAnchor.constraint(equalToConstant: Self.formWidth).isActive = true
         connectButton.controlSize = .large
         connectButton.keyEquivalent = "\r"
-        connectButton.target = self
-        connectButton.action = #selector(connectClicked)
         let actions = NSStackView(views: [optionsButton, sharingButton, NSView(), connectButton])
         actions.spacing = 16
 
@@ -249,23 +234,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.preferredMaxLayoutWidth = Self.formWidth - 24
         spinner.isHidden = true
-        statusMessage.addArrangedSubview(spinner)
-        statusMessage.addArrangedSubview(statusLabel)
         safariPaste.controlSize = .small
-        safariPaste.target = self
-        safariPaste.action = #selector(pasteSafariURL)
         safariPaste.isHidden = true
-        statusRow.orientation = .vertical
-        statusRow.alignment = .leading
-        statusRow.spacing = 8
-        statusRow.addArrangedSubview(statusMessage)
-        statusRow.addArrangedSubview(safariPaste)
         statusRow.isHidden = true
 
-        let stack = NSStackView(views: [header, account, statusRow, actions, options, sharing, sharingNote])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 20
+        let stack = column([header, account, statusRow, actions, options, sharing, sharingNote], spacing: 20)
         stack.setCustomSpacing(8, after: sharing)
         stack.edgeInsets = NSEdgeInsets(top: 40, left: Self.margin, bottom: Self.margin, right: Self.margin)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -330,12 +303,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         stack.spacing = 0
         for (index, row) in rows.enumerated() {
             if index > 0 {
-                let line: NSBox
-                if row === domainRow { line = domainLine }
-                else if row === addressRow { line = addressLine }
-                else if row === passwordRow { line = credentialLine }
-                else { line = NSBox() }
+                let line = NSBox()
                 line.boxType = .separator
+                line.bind(.hidden, to: row, withKeyPath: #keyPath(NSView.isHidden))
                 stack.addArrangedSubview(line)
                 line.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             }
@@ -362,7 +332,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         }
         // Never hide which account a saved password or launcher belongs to.
         domainRow.isHidden = usingEntra || (options.isHidden && domainField.stringValue.isEmpty)
-        domainLine.isHidden = domainRow.isHidden
         updateSharingSummary()
         window?.recalculateKeyViewLoop()
         sizeToFit()
@@ -373,49 +342,46 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         window.setContentSize(NSSize(width: content.bounds.width, height: content.fittingSize.height))
     }
 
-    private var routeKey: String {
-        "tailcat." + hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
+    private var host: String { hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var username: String { usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var domain: String { domainField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var address: String { addressField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var routeKey: String { "tailcat." + host.lowercased() }
+    private var setupKey: String { "entraSetup." + host.lowercased() }
 
-    private var usingEntra: Bool { route.selectedSegment == 1 && entraBox.state == .on }
+    private var usingTailcat: Bool { route.selectedSegment == 1 }
+    private var usingEntra: Bool { usingTailcat && entraBox.state == .on }
     private var savedEntra: Bool {
-        let account = Keychain.account(
-            host: hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
-            username: usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
-            domain: domainField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
+        let account = Keychain.account(host: host, username: username, domain: domain)
         return defaults.bool(forKey: "entraLogin." + account.lowercased())
     }
 
-    private var setupKey: String {
-        "entraSetup." + hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    private var entraAccount: String {
-        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let username = usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Keychain.account(host: host, username: username, domain: "").lowercased()
-    }
-
+    private var entraAccount: String { Keychain.account(host: host, username: username, domain: "").lowercased() }
     private var rememberKey: String { "rememberEntra." + entraAccount }
     private var pendingForgetKey: String { "entraForget." + entraAccount }
+    private var remembersEntra: Bool { defaults.object(forKey: rememberKey) as? Bool != false }
+    private var hasSignInToForget: Bool {
+        defaults.bool(forKey: pendingForgetKey) || (remembersEntra && defaults.object(forKey: "entraProfile." + entraAccount) != nil)
+    }
 
     private func loadRememberChoice() {
-        rememberBox.state = defaults.object(forKey: rememberKey) as? Bool == false ? .off : .on
-        forgetButton.isHidden = !defaults.bool(forKey: pendingForgetKey)
-            && (rememberBox.state == .off || defaults.object(forKey: "entraProfile." + entraAccount) == nil)
+        rememberBox.state = remembersEntra ? .on : .off
+        forgetButton.isHidden = !hasSignInToForget
         if forgetWarning?.account != entraAccount { forgetWarning = nil }
     }
 
+    private func forgetSavedSignIn(host: String, username: String) -> SessionError? {
+        let error = EntraRequest.forgetError(forgetSignIn(host, username))
+        if error == nil { defaults.removeObject(forKey: pendingForgetKey) }
+        else { defaults.set(true, forKey: pendingForgetKey) }
+        return error
+    }
+
     @objc private func forgetClicked() {
-        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let username = usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         forgetWarning = nil
-        if let error = EntraRequest.forgetError(forgetSignIn(host, username)) {
-            defaults.set(true, forKey: pendingForgetKey)
+        if let error = forgetSavedSignIn(host: host, username: username) {
             return show(status: error.localizedDescription)
         }
-        defaults.removeObject(forKey: pendingForgetKey)
         defaults.set(false, forKey: rememberKey)
         loadRememberChoice()
         show(status: "Removed the saved Microsoft sign-in for this PC and account.")
@@ -439,54 +405,50 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     // Verify before starting RDP. Commit the candidate only after Windows connects.
     func verifyProfile(
-        _ id: String?, for settings: ConnectionSettings, broker: Bool = EntraSignIn.usesBroker(EntraRequest.configuredRedirect)
+        _ id: String?, for settings: ConnectionSettings, broker: Bool = EntraMode.current?.usesBroker == true
     ) throws -> EntraProfiles.Check {
         guard let id, !id.isEmpty, let setup = settings.entraSetup else {
             throw SessionError(message: "Missing Microsoft Entra account identity.")
         }
         let identity = try EntraEnrollment.verified(setup, host: settings.host)
         let client = identity.registration
-        var profiles: EntraProfiles
-        var verification: (setup: String, subject: String)?
-        var previousClient: UUID?
-        if let saved = try EntraProfiles.load(for: settings, defaults: defaults) {
+        func confirmChange(from previous: UUID?) throws {
+            guard confirmRegistration(settings.host, settings.username, client, previous) else {
+                throw SessionError(message: "Registration change cancelled. Kafes kept the previous sign-in and launchers.")
+            }
+        }
+        if var saved = try EntraProfiles.load(for: settings, defaults: defaults) {
             guard saved.tenant == identity.tenant else { throw EntraProfiles.mismatch }
             if let previous = saved.subjects[client.uuidString] {
                 guard previous == id else { throw EntraProfiles.mismatch }
-                return EntraProfiles.Check(saved)
+            } else {
+                try confirmChange(from: nil)
+                saved.subjects[client.uuidString] = id
             }
-            profiles = saved
-        } else {
-            let legacyKey = "entraProfile." + settings.accountKey
-            guard let stored = defaults.object(forKey: legacyKey) else {
-                return EntraProfiles.Check(EntraProfiles(enrollment: identity, profile: id))
-            }
-            guard let legacy = stored as? String, !legacy.isEmpty else { throw EntraProfiles.mismatch }
-            if legacy == id { return EntraProfiles.Check(EntraProfiles(enrollment: identity, profile: id)) }
-            guard let oldSetup = defaults.string(forKey: "entraSetup." + settings.host.lowercased()) else {
-                throw EntraProfiles.mismatch
-            }
-            let old = try EntraEnrollment.verified(oldSetup, host: settings.host)
-            guard old.tenant == identity.tenant, old.registration != client else { throw EntraProfiles.mismatch }
-            // A legacy profile doesn't record its callback. A broker build cannot
-            // authenticate the old client or safely guess its browser callback.
-            if broker {
-                throw SessionError(message: "Connect once with the current Kafes version using the original client ID and callback, then retry with Company Portal.")
-            }
-            // Use the verified current PC. Only the registration comes from the prior enrollment.
-            let proofSetup = try EntraEnrollment.setup(
-                host: settings.host, supplied: nil, saved: setup,
-                clientID: old.registration.uuidString, serverKey: identity.serverKey
-            )
-            verification = (proofSetup, legacy)
-            previousClient = old.registration
-            profiles = EntraProfiles(enrollment: old, profile: legacy)
+            return .init(saved)
         }
-        guard confirmRegistration(settings.host, settings.username, client, previousClient) else {
-            throw SessionError(message: "Registration change cancelled. Kafes kept the previous sign-in and launchers.")
+
+        var profiles = EntraProfiles(enrollment: identity, profile: id)
+        guard let stored = defaults.object(forKey: "entraProfile." + settings.accountKey) else { return .init(profiles) }
+        guard let legacy = stored as? String, !legacy.isEmpty else { throw EntraProfiles.mismatch }
+        if legacy == id { return .init(profiles) }
+        guard let oldSetup = defaults.string(forKey: "entraSetup." + settings.host.lowercased()) else {
+            throw EntraProfiles.mismatch
         }
-        profiles.subjects[client.uuidString] = id
-        return EntraProfiles.Check(profiles, verification: verification)
+        let old = try EntraEnrollment.verified(oldSetup, host: settings.host)
+        guard old.tenant == identity.tenant, old.registration != client else { throw EntraProfiles.mismatch }
+        // The legacy profile didn't record its callback; a broker can't guess it.
+        if broker {
+            throw SessionError(message: "Connect once with the current Kafes version using the original client ID and callback, then retry with Company Portal.")
+        }
+        // Use the verified current PC. Only the registration comes from the prior enrollment.
+        let proofSetup = try EntraEnrollment.setup(
+            host: settings.host, supplied: nil, saved: setup,
+            clientID: old.registration.uuidString, serverKey: identity.serverKey
+        )
+        try confirmChange(from: old.registration)
+        profiles.subjects[old.registration.uuidString] = legacy
+        return .init(profiles, verification: (proofSetup, legacy))
     }
 
     // Remember the public setup and account identifier only after the PC proves its identity.
@@ -529,17 +491,15 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         addressField.stringValue = ""
         addressHost = nil
         updateRoute()
+        loadSharing()
     }
 
     private func updateRoute() {
-        let direct = route.selectedSegment == 0
         // Keep a saved tunnel visible even if this build has no helper.
-        route.isHidden = tailcat.helper == nil && direct
-        addressLine.isHidden = direct
-        addressRow.isHidden = direct
-        entraBox.isHidden = direct
+        route.isHidden = tailcat.helper == nil && !usingTailcat
+        addressRow.isHidden = !usingTailcat
+        entraBox.isHidden = !usingTailcat
         passwordRow.isHidden = usingEntra
-        credentialLine.isHidden = usingEntra
         savePasswordBox.isHidden = usingEntra
         rememberRow.isHidden = !usingEntra
         connectButton.title = usingEntra ? "Sign In" : "Connect"
@@ -547,7 +507,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             passwordField.stringValue = ""
             retryPasswordLookup = nil
         }
-        addressField.toolTip = "Paste the secret Tailcat address from the Windows PC. Kafes saves it in Keychain."
         let saved = usingEntra ? defaults.string(forKey: setupKey) != nil : defaults.object(forKey: routeKey) != nil
         addressField.placeholderString = saved ? "Saved in Keychain" : "tc… address"
         updateOptions()
@@ -574,7 +533,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     }
 
     private func updateSharingControls() {
-        let hasHost = !hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasHost = !host.isEmpty
         for control in [microphoneSwitch, cameraSwitch, printerSwitch, folderButton] {
             control.isEnabled = hasHost && connectButton.isEnabled
         }
@@ -617,7 +576,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     // Don't carry a grant to a new destination after an edit or a launcher request.
     private func loadSharing() {
-        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let mode = ClipboardMode.saved(for: host, defaults: defaults)
         clipboardMenu.selectItem(at: Int(mode.rawValue))
         loadDeviceSharing()
@@ -637,10 +595,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     }
 
     private func loadDeviceSharing() {
-        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let keys = captureKeys(for: host, tailcat: route.selectedSegment == 1)
+        let keys = captureKeys(for: host, tailcat: usingTailcat)
         // A newly entered address may lead to a different PC with the same name.
-        let saved = addressField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let saved = address.isEmpty
         microphoneSwitch.state = saved && defaults.bool(forKey: keys.microphone) ? .on : .off
         cameraSwitch.state = saved && defaults.bool(forKey: keys.camera) ? .on : .off
         resetTemporarySharing()
@@ -660,7 +617,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         usernameField.stringValue = defaults.string(forKey: "username") ?? ""
         domainField.stringValue = defaults.string(forKey: "domain") ?? ""
         loadRoute()
-        loadSharing()
         audioSwitch.state = defaults.object(forKey: "audio") as? Bool ?? true ? .on : .off
         videoSwitch.state = defaults.object(forKey: "video") as? Bool ?? true ? .on : .off
         commandSwitch.state = defaults.object(forKey: "commandAsControl") as? Bool ?? true ? .on : .off
@@ -705,7 +661,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         usernameField.stringValue = target.username
         domainField.stringValue = target.domain
         loadRoute()
-        loadSharing()
         loadSavedPassword()
     }
 
@@ -722,11 +677,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        let field = notification.object as? NSTextField
-        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let field = notification.object as? NSTextField else { return }
+        if field === passwordField { retryPasswordLookup = nil; return }
         if field === addressField {
             addressHost = host.isEmpty ? nil : host
-            loadDeviceSharing()
+            return loadDeviceSharing()
         }
         if field === hostField {
             if let addressHost, addressHost.lowercased() != host.lowercased() {
@@ -737,23 +692,20 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             if defaults.bool(forKey: routeKey) { route.selectedSegment = 1 }
             loadSharing()
         }
-        if field === hostField || field === usernameField || field === domainField {
-            retryPasswordLookup = nil
-            passwordField.stringValue = ""
-            if field !== domainField { loadRememberChoice() }
-            let saved = savedEntra
-            let active = saved || choseEntra
-            if field === hostField || active != usingEntra {
-                if saved, route.selectedSegment != 1 {
-                    route.selectedSegment = 1
-                    loadDeviceSharing()
-                }
-                entraBox.state = active ? .on : .off
-                updateRoute()
+        retryPasswordLookup = nil
+        passwordField.stringValue = ""
+        if field !== domainField { loadRememberChoice() }
+        let saved = savedEntra
+        let active = saved || choseEntra
+        if field === hostField || active != usingEntra {
+            if saved, !usingTailcat {
+                route.selectedSegment = 1
+                loadDeviceSharing()
             }
+            entraBox.state = active ? .on : .off
+            updateRoute()
         }
-        if field === passwordField { retryPasswordLookup = nil }
-        if field !== passwordField, field !== addressField, connectButton.isEnabled, pendingLauncher != nil {
+        if connectButton.isEnabled, pendingLauncher != nil {
             launchers = []
             show(status: "")
         }
@@ -763,7 +715,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         let field = notification.object as? NSTextField
         if field === hostField || field === usernameField || field === domainField {
             if field === hostField, !addressField.stringValue.isEmpty {
-                addressHost = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                addressHost = host
             }
             loadSavedPassword()
         }
@@ -774,7 +726,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         hostField.stringValue = host
         usernameField.stringValue = username
         loadRoute()
-        loadSharing()
         passwordField.stringValue = usingEntra ? "" : password
     }
 
@@ -812,12 +763,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     @objc func connectClicked() {
         guard connectButton.isEnabled else { return }
-        let trimmed = { (field: NSTextField) in field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
         var settings = ConnectionSettings(
-            host: trimmed(hostField),
-            username: trimmed(usernameField),
+            host: host,
+            username: username,
             password: usingEntra ? "" : passwordField.stringValue,
-            domain: usingEntra ? "" : trimmed(domainField),
+            domain: usingEntra ? "" : domain,
             commandAsControl: commandSwitch.state == .on,
             insecure: false,
             clipboard: ClipboardMode(rawValue: UInt32(clamping: clipboardMenu.indexOfSelectedItem)) ?? .text,
@@ -840,42 +790,16 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         }
         guard allowCapture(.audio, control: microphoneSwitch, name: "Microphone"),
               allowCapture(.video, control: cameraSwitch, name: "Camera") else { return }
-        if route.selectedSegment == 1 {
-            do {
-                settings.tunnel = try tailcat.tunnel(
-                    host: settings.host, address: trimmed(addressField), useEntra: usingEntra,
-                    savedSetup: defaults.string(forKey: setupKey), confirmReplacement: confirmReplacement
-                )
-            } catch {
-                show(status: error.localizedDescription)
-                return
-            }
-            defaults.set(true, forKey: routeKey)
-            addressField.stringValue = ""
-            // A blank retry after failed Entra enrollment goes back to the saved peer.
-            if settings.tunnel?.pendingPairing != nil { loadDeviceSharing() }
-            updateRoute()
-        } else if defaults.bool(forKey: routeKey) {
-            defaults.set(false, forKey: routeKey)
-        }
-        if usingEntra {
+        do { settings.tunnel = try prepareTunnel() }
+        catch { return show(status: error.localizedDescription) }
+        if settings.entraSetup != nil {
             settings.rememberEntra = rememberBox.state == .on
-            if !settings.rememberEntra {
-                let shouldForget = defaults.bool(forKey: pendingForgetKey)
-                    || (defaults.object(forKey: rememberKey) as? Bool != false
-                        && defaults.object(forKey: "entraProfile." + settings.accountKey) != nil)
-                defaults.set(false, forKey: rememberKey)
-                if shouldForget {
-                    if let error = EntraRequest.forgetError(forgetSignIn(settings.host, settings.username)) {
-                        defaults.set(true, forKey: pendingForgetKey)
-                        forgetWarning = (entraAccount, error.localizedDescription)
-                    } else {
-                        defaults.removeObject(forKey: pendingForgetKey)
-                        forgetWarning = nil
-                    }
+            let shouldForget = !settings.rememberEntra && hasSignInToForget
+            defaults.set(settings.rememberEntra, forKey: rememberKey)
+            if shouldForget {
+                forgetWarning = forgetSavedSignIn(host: settings.host, username: settings.username).map {
+                    (entraAccount, $0.localizedDescription)
                 }
-            } else {
-                defaults.set(true, forKey: rememberKey)
             }
             loadRememberChoice()
         } else {
@@ -888,6 +812,21 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         if settings.tunnel?.pendingPairing == nil { saveCaptureChoices(for: settings) }
         defaults.set(settings.commandAsControl, forKey: "commandAsControl")
         onConnect?(settings)
+    }
+
+    private func prepareTunnel() throws -> Tailcat.Tunnel? {
+        guard usingTailcat else {
+            if defaults.bool(forKey: routeKey) { defaults.set(false, forKey: routeKey) }
+            return nil
+        }
+        let tunnel = try tailcat.tunnel(host: host, address: address, useEntra: usingEntra,
+                                        savedSetup: defaults.string(forKey: setupKey), confirmReplacement: confirmReplacement)
+        defaults.set(true, forKey: routeKey)
+        addressField.stringValue = ""
+        // A blank retry after failed Entra enrollment goes back to the saved peer.
+        if tunnel.pendingPairing != nil { loadDeviceSharing() }
+        updateRoute()
+        return tunnel
     }
 
     // These three fields select one Keychain account on launch. An Entra
@@ -905,17 +844,15 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             defaults: defaults, forgetting: saving ? nil : account, rename: keychain.rename, remove: keychain.remove
         )
         defaults.set(saving, forKey: "savePassword")
-        if !saving {
+        guard saving else { retryPasswordLookup = nil; return }
+        guard !Keychain.isPendingAccount(account, defaults: defaults) else { return }
+        if !settings.password.isEmpty {
+            _ = keychain.save(settings.password, account)
+        } else if retryPasswordLookup == account, let password = keychain.read(account) {
+            // Only retry a failed lookup while the password field is untouched.
             retryPasswordLookup = nil
-        } else if !Keychain.isPendingAccount(account, defaults: defaults) {
-            if !settings.password.isEmpty {
-                _ = keychain.save(settings.password, account)
-            } else if retryPasswordLookup == account, let password = keychain.read(account) {
-                // Only retry a failed lookup while the password field is untouched.
-                retryPasswordLookup = nil
-                settings.password = password
-                passwordField.stringValue = password
-            }
+            settings.password = password
+            passwordField.stringValue = password
         }
     }
 
@@ -950,8 +887,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             launcherLabel.stringValue = prefix + names.joined(separator: ", ")
             launcherLabel.toolTip = launchers.map(\.program).joined(separator: "\n")
         }
-        let warning = forgetWarning?.account == entraAccount ? forgetWarning?.message : nil
-        let message = warning.map { status.isEmpty ? $0 : (status.contains($0) ? status : "\(status)\n\($0)") } ?? status
+        var message = status
+        if let warning = forgetWarning, warning.account == entraAccount, !status.contains(warning.message) {
+            message = status.isEmpty ? warning.message : "\(status)\n\(warning.message)"
+        }
         statusLabel.stringValue = message
         statusRow.isHidden = message.isEmpty && !busy
         let controls: [NSControl] = [

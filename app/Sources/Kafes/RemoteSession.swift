@@ -80,7 +80,7 @@ struct ConnectionSettings {
     }
 }
 
-struct RemoteWindowInfo: Codable {
+struct RemoteWindowInfo: Codable, Equatable {
     static let showMinimized = UInt32(KAFES_SHOW_MINIMIZED)
 
     var id: UInt32
@@ -93,6 +93,8 @@ struct RemoteWindowInfo: Codable {
     /// The part to show; `nil` while the window is hidden or minimized.
     var visible: KafesRect?
 
+    var isMinimized: Bool { showState == Self.showMinimized && !isTransient }
+
     /// Menus, tooltips and dropdowns: shown above everything and never focused.
     var isTransient: Bool {
         let popup: UInt32 = 0x8000_0000
@@ -100,20 +102,27 @@ struct RemoteWindowInfo: Codable {
         let toolWindow: UInt32 = 0x0000_0080
         let noActivate: UInt32 = 0x0800_0000
         let hasCaption = style & caption == caption
-        if extendedStyle & noActivate != 0 {
-            return true
-        }
-        if extendedStyle & toolWindow != 0, !hasCaption {
-            return true
-        }
-        return style & popup != 0 && !hasCaption && ownerID != 0
+        let ownedPopup = style & popup != 0 && ownerID != 0
+        return extendedStyle & noActivate != 0 || (!hasCaption && (extendedStyle & toolWindow != 0 || ownedPopup))
     }
 }
 
-enum RemoteCursor {
+enum RemoteCursor: Codable, Equatable {
     case standard
     case hidden
     case bitmap(width: Int, height: Int, hotspotX: Int, hotspotY: Int, rgba: Data)
+
+    init?(_ cursor: KafesCursor) {
+        switch Int(cursor.kind) {
+        case KAFES_CURSOR_HIDDEN: self = .hidden
+        case KAFES_CURSOR_BITMAP:
+            guard let rgba = cursor.rgba else { return nil }
+            self = .bitmap(width: Int(cursor.width), height: Int(cursor.height),
+                           hotspotX: Int(cursor.hotspot_x), hotspotY: Int(cursor.hotspot_y),
+                           rgba: Data(bytes: rgba, count: cursor.rgba_len))
+        default: self = .standard
+        }
+    }
 }
 
 enum SessionEvent {
@@ -122,13 +131,31 @@ enum SessionEvent {
     case ended(String)
     /// Windows signed the session out, as it does about 20 seconds after the last program
     /// closes. Nothing is left running in it.
-    case signedOut(String)
+    case signedOut
     case failed(String)
     /// The connection trusted the PC as this says; remember it for the next connection.
     case serverTrusted(ServerTrust)
     /// The PC presented a certificate the connection does not trust, with this SHA-256
     /// fingerprint, so the session ended before the password was sent.
     case certificateRefused(String)
+    case launchResult(program: String, failure: String?)
+    case display(WindowEvent)
+
+    init(state: UInt32, message: String) {
+        switch Int(state) {
+        case KAFES_STATE_CONNECTED: self = .connected
+        case KAFES_STATE_RECONNECTING: self = .reconnecting(message, resizeFallback: false)
+        case KAFES_STATE_RESIZE_FALLBACK: self = .reconnecting(message, resizeFallback: true)
+        case KAFES_STATE_ENDED: self = .ended(message)
+        case KAFES_STATE_SIGNED_OUT: self = .signedOut
+        case KAFES_STATE_CERTIFICATE_REFUSED: self = .certificateRefused(message)
+        default: self = .failed(message)
+        }
+    }
+}
+
+/// Local windows and Dock apps consume exactly the same updates.
+enum WindowEvent: Codable, Equatable {
     case desktopReset
     case windowUpserted(RemoteWindowInfo)
     case windowDeleted(UInt32)
@@ -138,7 +165,6 @@ enum SessionEvent {
     case zOrder([UInt32])
     case cursor(RemoteCursor)
     case textInputArea(KafesRect?)
-    case launchResult(program: String, ok: Bool, detail: String)
     /// The application that owns a window, in answer to `requestApplicationID`.
     case applicationID(window: UInt32, id: String)
     /// A window's icon as straight-alpha RGBA rows; `big` is the Alt-Tab size.
@@ -146,24 +172,43 @@ enum SessionEvent {
     /// The user started moving or resizing a window, which the Mac now does; `nil` when
     /// the server ended it.
     case moveSize(id: UInt32, MoveSizeRequest?)
+
+    /// The Dock socket carries these bytes outside the JSON header.
+    var payload: Data {
+        switch self {
+        case let .windowPixels(_, _, _, _, bytes), let .windowScroll(_, _, bytes),
+             let .windowIcon(_, _, _, _, bytes), let .cursor(.bitmap(_, _, _, _, bytes)):
+            return bytes
+        default: return Data()
+        }
+    }
+
+    var deliveryBytes: Int {
+        if case let .windowScroll(_, move, rows) = self { return max(rows.count, move.paintBytes) }
+        return payload.count
+    }
 }
 
-/// What the window code asks of the Windows side. The session does it directly; a Dock
-/// app forwards it to the Kafes process that holds the session.
-protocol RemoteControl: AnyObject {
-    func mouseMove(x: UInt16, y: UInt16)
-    func mouseButton(x: UInt16, y: UInt16, button: UInt8, pressed: Bool)
-    func mouseWheel(vertical: Bool, units: Int16)
-    func key(macKeyCode: UInt16, pressed: Bool)
-    func keyboardLayout(_ layout: UInt32)
-    func text(_ text: String)
-    func releaseAll()
-    func activateWindow(_ id: UInt32, active: Bool)
-    func minimizeWindow(_ id: UInt32)
-    func restoreWindow(_ id: UInt32)
-    func closeWindow(_ id: UInt32)
+enum RemoteInput: Codable, Equatable {
+    enum Button: UInt8, Codable { case left, middle, right, back, forward }
+
+    case mouseMove(x: UInt16, y: UInt16)
+    case mouseButton(x: UInt16, y: UInt16, button: Button, pressed: Bool)
+    case mouseWheel(vertical: Bool, units: Int16)
+    case keyboardLayout(UInt32)
+    case key(code: UInt16, pressed: Bool)
+    case text(String)
+    case releaseAll
+    case activateWindow(id: UInt32, active: Bool)
+    case minimize(UInt32)
+    case restore(UInt32)
+    case close(UInt32)
     /// `frame` is the whole window, as in `RemoteWindowInfo.frame`.
-    func moveWindow(_ id: UInt32, frame: KafesRect)
+    case move(id: UInt32, frame: KafesRect)
+}
+
+protocol RemoteControl: AnyObject {
+    func send(_ input: RemoteInput)
 }
 
 extension KafesRect: @retroactive Codable {
@@ -199,29 +244,22 @@ final class RemoteSession: RemoteControl {
 
         let budget = DeliveryBudget()
 
-        func post(_ event: SessionEvent) {
-            let bytes: Int
-            switch event {
-            case let .windowPixels(id, _, _, _, data):
-                FrameTrace.mark("Pixels ready", windowID: id)
-                bytes = data.count
-            case let .windowScroll(id, move, _):
-                FrameTrace.mark("Scroll ready", windowID: id)
-                bytes = move.paintBytes
-            case let .windowIcon(_, _, _, _, data), let .cursor(.bitmap(_, _, _, _, data)):
-                bytes = data.count
-            default:
-                bytes = 0
-            }
-            guard budget.reserve(bytes) else { return }
-            DispatchQueue.main.async {
-                defer { self.budget.release(bytes) }
-                self.handler?(event)
-            }
+        func post(_ event: WindowEvent) {
+            post(.display(event), bytes: event.deliveryBytes)
+        }
+
+        func post(_ event: SessionEvent, bytes: Int = 0) {
+            budget.deliver(bytes) { self.handler?(event) }
+        }
+
+        func paint(_ id: UInt32, _ width: UInt32, _ height: UInt32, _ region: KafesRect, _ pixels: Data) {
+            FrameTrace.mark("Pixels ready", windowID: id)
+            post(.windowPixels(id: id, contentWidth: Int(width), contentHeight: Int(height), region: region, bgra: pixels))
         }
     }
 
     private var handle: OpaquePointer?
+    private var clipboardTimer: Timer?
     private let relay = Relay()
     let keyboardSource = KeyboardLayout.currentSourceID
 
@@ -237,33 +275,61 @@ final class RemoteSession: RemoteControl {
         }
         defer { withExtendedLifetime(authorization) {} }
         relay.handler = handler
+        var callbacks = Self.callbacks(for: relay)
+        var errorBuffer = [CChar](repeating: 0, count: 512)
+        let errorCapacity = errorBuffer.count
+        let size = geometry.pixelSize
+        let sharing = settings.allowedSharing()
+        let layout = KeyboardLayout.windowsID(for: keyboardSource)
+        // Swift keeps each converted string alive for this call. Rust copies the config before returning.
+        func create(host: UnsafePointer<CChar>, username: UnsafePointer<CChar>, password: UnsafePointer<CChar>,
+                    domain: UnsafePointer<CChar>, sha256: UnsafePointer<CChar>?, folder: UnsafePointer<CChar>?,
+                    helper: UnsafePointer<CChar>?, input: UnsafePointer<CChar>?) -> OpaquePointer? {
+            var config = KafesConfig(
+                host: host, username: username, password: password, domain: domain,
+                desktop_width: size.width, desktop_height: size.height,
+                scale_percent: geometry.scalePercent, work_area: workArea,
+                full_desktop: settings.fullDesktop, command_as_control: settings.commandAsControl,
+                clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
+                audio: settings.audio && !settings.insecure, video: settings.video,
+                microphone: sharing.microphone, camera: sharing.camera, shared_folder: folder,
+                printer: sharing.printer, print_failed: {
+                    DispatchQueue.main.async { AppDelegate.reportPrintFailure() }
+                },
+                keyboard_layout: layout, insecure: settings.insecure,
+                server_trust: settings.serverTrust.kind, server_certificate_sha256: sha256,
+                tailcat_helper: helper, tailcat_input: input, entra: authorization?.handle
+            )
+            return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
+        }
+        guard let created = create(
+            host: settings.host, username: settings.username, password: settings.password, domain: settings.domain,
+            sha256: settings.serverTrust.sha256, folder: sharing.folder?.path,
+            helper: settings.tunnel?.helper.path, input: settings.tunnel?.input
+        ) else {
+            relay.handler = nil
+            throw SessionError(message: String(cString: errorBuffer))
+        }
+        handle = created
+        if settings.clipboard != .off, !settings.insecure {
+            clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                if let handle = self?.handle { kafes_poll_clipboard(handle) }
+            }
+        }
+    }
+
+    private static func callbacks(for relay: Relay) -> KafesCallbacks {
         var callbacks = KafesCallbacks()
         callbacks.context = Unmanaged.passUnretained(relay).toOpaque()
         callbacks.state = { context, state, message in
-            let message = message.map { String(cString: $0) } ?? ""
-            let event: SessionEvent
-            switch Int(state) {
-            case KAFES_STATE_CONNECTED: event = .connected
-            case KAFES_STATE_RECONNECTING: event = .reconnecting(message, resizeFallback: false)
-            case KAFES_STATE_RESIZE_FALLBACK: event = .reconnecting(message, resizeFallback: true)
-            case KAFES_STATE_ENDED: event = .ended(message)
-            case KAFES_STATE_SIGNED_OUT: event = .signedOut(message)
-            case KAFES_STATE_CERTIFICATE_REFUSED: event = .certificateRefused(message)
-            default: event = .failed(message)
-            }
-            RemoteSession.relay(context).post(event)
+            RemoteSession.relay(context).post(SessionEvent(state: state, message: message.map(String.init(cString:)) ?? ""))
         }
         callbacks.window_upserted = { context, window in
             guard let window = window?.pointee else { return }
             RemoteSession.relay(context).post(.windowUpserted(RemoteWindowInfo(
-                id: window.id,
-                ownerID: window.owner_id,
-                style: window.style,
-                extendedStyle: window.extended_style,
-                showState: window.show_state,
-                title: window.title.map { String(cString: $0) } ?? "",
-                frame: window.frame,
-                visible: window.is_visible ? window.visible : nil
+                id: window.id, ownerID: window.owner_id, style: window.style, extendedStyle: window.extended_style,
+                showState: window.show_state, title: window.title.map(String.init(cString:)) ?? "",
+                frame: window.frame, visible: window.is_visible ? window.visible : nil
             )))
         }
         callbacks.window_deleted = { context, id in
@@ -272,28 +338,20 @@ final class RemoteSession: RemoteControl {
         callbacks.desktop_reset = { context in
             RemoteSession.relay(context).post(.desktopReset)
         }
-        callbacks.window_pixels = { context, id, contentWidth, contentHeight, region, bgra, length in
+        callbacks.window_pixels = { context, id, width, height, region, bgra, length in
             guard let bgra else { return }
-            RemoteSession.relay(context).post(.windowPixels(
-                id: id,
-                contentWidth: Int(contentWidth),
-                contentHeight: Int(contentHeight),
-                region: region,
-                bgra: Data(bytes: bgra, count: length)
-            ))
+            RemoteSession.relay(context).paint(id, width, height, region, Data(bytes: bgra, count: length))
         }
-        callbacks.window_pixels_owned = { context, id, contentWidth, contentHeight, region, bgra, length in
+        callbacks.window_pixels_owned = { context, id, width, height, region, bgra, length in
             guard let bgra else { return }
             let pixels = Data(bytesNoCopy: bgra, count: length, deallocator: .custom { pointer, size in
                 kafes_pixels_free(pointer.assumingMemoryBound(to: UInt8.self), size)
             })
-            RemoteSession.relay(context).post(.windowPixels(
-                id: id, contentWidth: Int(contentWidth), contentHeight: Int(contentHeight),
-                region: region, bgra: pixels
-            ))
+            RemoteSession.relay(context).paint(id, width, height, region, pixels)
         }
         callbacks.window_scroll = { context, id, width, height, region, rows, count in
             guard let rows, count == Int(region.height) else { return }
+            FrameTrace.mark("Scroll ready", windowID: id)
             let move = WindowScroll(contentWidth: Int(width), contentHeight: Int(height), region: region)
             RemoteSession.relay(context).post(.windowScroll(
                 id: id, move: move, rows: Data(bytes: rows, count: count * MemoryLayout<UInt16>.size)
@@ -310,54 +368,30 @@ final class RemoteSession: RemoteControl {
             RemoteSession.relay(context).post(.textInputArea(valid ? area : nil))
         }
         callbacks.cursor = { context, cursor in
-            guard let cursor = cursor?.pointee else { return }
-            let event: RemoteCursor
-            switch Int(cursor.kind) {
-            case KAFES_CURSOR_HIDDEN:
-                event = .hidden
-            case KAFES_CURSOR_BITMAP:
-                guard let rgba = cursor.rgba else { return }
-                event = .bitmap(
-                    width: Int(cursor.width),
-                    height: Int(cursor.height),
-                    hotspotX: Int(cursor.hotspot_x),
-                    hotspotY: Int(cursor.hotspot_y),
-                    rgba: Data(bytes: rgba, count: cursor.rgba_len)
-                )
-            default:
-                event = .standard
-            }
-            RemoteSession.relay(context).post(.cursor(event))
+            guard let cursor, let shape = RemoteCursor(cursor.pointee) else { return }
+            RemoteSession.relay(context).post(.cursor(shape))
         }
         callbacks.window_icon = { context, id, big, width, height, rgba, length in
             guard let rgba else { return }
             RemoteSession.relay(context).post(.windowIcon(
-                id: id,
-                big: big,
-                width: Int(width),
-                height: Int(height),
-                rgba: Data(bytes: rgba, count: length)
+                id: id, big: big, width: Int(width), height: Int(height), rgba: Data(bytes: rgba, count: length)
             ))
         }
         callbacks.application_id = { context, id, application in
-            RemoteSession.relay(context).post(.applicationID(
-                window: id,
-                id: application.map { String(cString: $0) } ?? ""
-            ))
+            RemoteSession.relay(context).post(.applicationID(window: id, id: application.map(String.init(cString:)) ?? ""))
         }
         callbacks.launch_result = { context, program, ok, detail in
             RemoteSession.relay(context).post(.launchResult(
-                program: program.map { String(cString: $0) } ?? "",
-                ok: ok,
-                detail: detail.map { String(cString: $0) } ?? ""
+                program: program.map(String.init(cString:)) ?? "", failure: ok ? nil : (detail.map(String.init(cString:)) ?? "")
             ))
         }
 
         callbacks.move_size = { context, id, kind, minWidth, minHeight, maxWidth, maxHeight, grabX, grabY in
-            let request = Int(kind) == KAFES_MOVE_SIZE_ENDED ? nil : MoveSizeRequest(
+            let request = MoveSizeRequest(
                 kind: kind, minWidth: minWidth, minHeight: minHeight, maxWidth: maxWidth, maxHeight: maxHeight,
                 grabX: grabX, grabY: grabY
             )
+            guard request != nil || Int(kind) == KAFES_MOVE_SIZE_ENDED else { return }
             RemoteSession.relay(context).post(.moveSize(id: id, request))
         }
         callbacks.server_trusted = { context, kind, sha256 in
@@ -365,68 +399,7 @@ final class RemoteSession: RemoteControl {
             RemoteSession.relay(context).post(.serverTrusted(trust))
         }
 
-        var errorBuffer = [CChar](repeating: 0, count: 512)
-        let errorCapacity = errorBuffer.count
-        let size = geometry.pixelSize
-        let sharing = settings.allowedSharing()
-        let layout = KeyboardLayout.windowsID(for: keyboardSource)
-        let created: OpaquePointer? = settings.host.withCString { host in
-            settings.username.withCString { username in
-                settings.password.withCString { password in
-                    settings.domain.withCString { domain in
-                        (settings.serverTrust.sha256 ?? "").withCString { sha256 in
-                            var config = KafesConfig(
-                                host: host,
-                                username: username,
-                                password: password,
-                                domain: settings.domain.isEmpty ? nil : domain,
-                                desktop_width: size.width,
-                                desktop_height: size.height,
-                                scale_percent: geometry.scalePercent,
-                                work_area: workArea,
-                                full_desktop: settings.fullDesktop,
-                                command_as_control: settings.commandAsControl,
-                                clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
-                                audio: settings.audio && !settings.insecure,
-                                video: settings.video,
-                                microphone: sharing.microphone,
-                                camera: sharing.camera,
-                                shared_folder: nil,
-                                printer: sharing.printer,
-                                print_failed: {
-                                    DispatchQueue.main.async { AppDelegate.reportPrintFailure() }
-                                },
-                                keyboard_layout: layout,
-                                insecure: settings.insecure,
-                                server_trust: settings.serverTrust.kind,
-                                server_certificate_sha256: sha256,
-                                tailcat_helper: nil,
-                                tailcat_input: nil,
-                                entra: authorization?.handle
-                            )
-                            return (sharing.folder?.path ?? "").withCString { folder in
-                                config.shared_folder = folder
-                                if let tunnel = settings.tunnel {
-                                    return tunnel.helper.path.withCString { helper in
-                                        tunnel.input.withCString { input in
-                                            config.tailcat_helper = helper
-                                            config.tailcat_input = input
-                                            return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
-                                        }
-                                    }
-                                }
-                                return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        guard let created else {
-            relay.handler = nil
-            throw SessionError(message: String(cString: errorBuffer))
-        }
-        handle = created
+        return callbacks
     }
 
     deinit {
@@ -440,6 +413,7 @@ final class RemoteSession: RemoteControl {
 
     /// Ends the session. No event is delivered afterwards.
     func close() {
+        clipboardTimer?.invalidate()
         relay.handler = nil
         // Wake a producer waiting for AppKit before joining its thread.
         relay.budget.cancel()
@@ -451,67 +425,30 @@ final class RemoteSession: RemoteControl {
 
     @discardableResult
     func launch(program: String, arguments: String = "") -> Bool {
-        program.withCString { program in
-            arguments.withCString { arguments in
-                var launch = KafesLaunch(
-                    program: program,
-                    arguments: arguments,
-                    working_directory: nil,
-                    is_app_user_model_id: false
-                )
-                return kafes_session_launch(handle, &launch)
-            }
+        func launch(_ program: UnsafePointer<CChar>, _ arguments: UnsafePointer<CChar>) -> Bool {
+            var request = KafesLaunch(program: program, arguments: arguments, working_directory: nil, is_app_user_model_id: false)
+            return kafes_session_launch(handle, &request)
         }
+        return launch(program, arguments)
     }
 
-    func mouseMove(x: UInt16, y: UInt16) {
-        kafes_mouse_move(handle, x, y)
-    }
-
-    func mouseButton(x: UInt16, y: UInt16, button: UInt8, pressed: Bool) {
-        kafes_mouse_button(handle, x, y, button, pressed)
-    }
-
-    func mouseWheel(vertical: Bool, units: Int16) {
-        FrameTrace.mark("Wheel to session")
-        kafes_mouse_wheel(handle, vertical, units)
-    }
-
-    func key(macKeyCode: UInt16, pressed: Bool) {
-        kafes_key(handle, macKeyCode, pressed)
-    }
-
-    func keyboardLayout(_ layout: UInt32) {
-        kafes_keyboard_layout(handle, layout)
-    }
-
-    func text(_ text: String) {
-        kafes_text(handle, text)
-    }
-
-    func releaseAll() {
-        kafes_release_all(handle)
-    }
-
-    func activateWindow(_ id: UInt32, active: Bool) {
-        kafes_window_activate(handle, id, active)
-    }
-
-    func minimizeWindow(_ id: UInt32) {
-        kafes_window_command(handle, id, UInt32(KAFES_COMMAND_MINIMIZE))
-    }
-
-    func restoreWindow(_ id: UInt32) {
-        kafes_window_command(handle, id, UInt32(KAFES_COMMAND_RESTORE))
-    }
-
-    func closeWindow(_ id: UInt32) {
-        kafes_window_command(handle, id, UInt32(KAFES_COMMAND_CLOSE))
-    }
-
-    /// Asks the server to move and resize a window; `frame` is the whole window.
-    func moveWindow(_ id: UInt32, frame: KafesRect) {
-        kafes_window_move(handle, id, frame)
+    func send(_ input: RemoteInput) {
+        switch input {
+        case let .mouseMove(x, y): kafes_mouse_move(handle, x, y)
+        case let .mouseButton(x, y, button, pressed): kafes_mouse_button(handle, x, y, button.rawValue, pressed)
+        case let .mouseWheel(vertical, units):
+            FrameTrace.mark("Wheel to session")
+            kafes_mouse_wheel(handle, vertical, units)
+        case let .key(code, pressed): kafes_key(handle, code, pressed)
+        case let .keyboardLayout(layout): kafes_keyboard_layout(handle, layout)
+        case let .text(text): kafes_text(handle, text)
+        case .releaseAll: kafes_release_all(handle)
+        case let .activateWindow(id, active): kafes_window_activate(handle, id, active)
+        case let .minimize(id): kafes_window_command(handle, id, UInt32(KAFES_COMMAND_MINIMIZE))
+        case let .restore(id): kafes_window_command(handle, id, UInt32(KAFES_COMMAND_RESTORE))
+        case let .close(id): kafes_window_command(handle, id, UInt32(KAFES_COMMAND_CLOSE))
+        case let .move(id, frame): kafes_window_move(handle, id, frame)
+        }
     }
 
     func requestApplicationID(_ id: UInt32) {
@@ -521,10 +458,6 @@ final class RemoteSession: RemoteControl {
     func resizeDesktop(_ geometry: DesktopGeometry) -> Bool {
         let size = geometry.pixelSize
         return kafes_resize_desktop(handle, size.width, size.height, geometry.scalePercent)
-    }
-
-    func pollClipboard() {
-        kafes_poll_clipboard(handle)
     }
 }
 

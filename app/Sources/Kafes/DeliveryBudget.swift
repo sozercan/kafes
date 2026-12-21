@@ -12,6 +12,16 @@ final class DeliveryBudget {
         self.limit = limit
     }
 
+    @discardableResult
+    func deliver(_ bytes: Int, _ body: @escaping () -> Void) -> Bool {
+        guard reserve(bytes) else { return false }
+        DispatchQueue.main.async { [self] in
+            defer { release(bytes) }
+            body()
+        }
+        return true
+    }
+
     // Also charge small events, so a stream of control messages has a bound.
     func reserve(_ bytes: Int) -> Bool {
         condition.lock()

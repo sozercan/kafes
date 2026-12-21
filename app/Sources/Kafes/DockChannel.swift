@@ -1,60 +1,39 @@
 import CKafes
 import Foundation
 
-/// A message from Kafes to a Dock app. Bulk data (pixels, cursor and icon bitmaps) travels
-/// beside it as the frame's payload.
-enum DockCommand: Codable, Equatable {
+/// Each endpoint can only send the other endpoint's message type.
+protocol DockMessage: Codable {
+    associatedtype Reply: DockMessage where Reply.Reply == Self
+    var update: WindowEvent? { get }
+}
+
+enum DockCommand: DockMessage, Equatable {
+    typealias Reply = DockRequest
+
     /// The first message: the app's name and the desktop it shares with Kafes.
-    case setup(name: String, screenFrame: CGRect, scale: CGFloat)
-    case window(RemoteWindowInfo)
-    case deleted(UInt32)
-    /// Payload: BGRA pixels for `region`.
-    case pixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect)
-    /// Payload holds the source rows for this move, never pixel bytes.
-    case scroll(id: UInt32, move: WindowScroll)
-    case active(UInt32?)
-    case zOrder([UInt32])
-    case textInputArea(KafesRect?)
-    case standardCursor
-    case hiddenCursor
-    /// Payload: straight-alpha RGBA rows.
-    case bitmapCursor(width: Int, height: Int, hotspotX: Int, hotspotY: Int)
-    /// Payload: straight-alpha RGBA rows.
-    case icon(width: Int, height: Int)
-    /// `nil` when the server ended the move or resize.
-    case moveSize(id: UInt32, MoveSizeRequest?)
+    case setup(name: String, geometry: DesktopGeometry)
+    case display(WindowEvent)
     /// Come to the front: Windows activated one of this app's windows.
     case activate
     /// Let another Dock app come to the front.
     case yieldActivation(bundleID: String)
+
+    var update: WindowEvent? {
+        if case let .display(event) = self { return event }
+        return nil
+    }
 }
 
 /// A message from a Dock app to Kafes.
-enum DockRequest: Codable, Equatable {
+enum DockRequest: DockMessage, Equatable {
+    typealias Reply = DockCommand
+    var update: WindowEvent? { nil }
+
     /// The first message: which app this process is.
     case hello(key: String)
-    case mouseMove(x: UInt16, y: UInt16)
-    case mouseButton(x: UInt16, y: UInt16, button: UInt8, pressed: Bool)
-    case mouseWheel(vertical: Bool, units: Int16)
-    case keyboardLayout(UInt32)
-    case key(code: UInt16, pressed: Bool)
-    case text(String)
-    case releaseAll
-    case activateWindow(id: UInt32, active: Bool)
-    case minimize(UInt32)
-    case restore(UInt32)
-    case close(UInt32)
-    case move(id: UInt32, frame: KafesRect)
+    case input(RemoteInput)
     /// This app let `bundleID` come to the front, as Kafes asked.
     case yielded(bundleID: String)
-}
-
-extension RemoteWindowInfo: Equatable {
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id && lhs.ownerID == rhs.ownerID && lhs.style == rhs.style
-            && lhs.extendedStyle == rhs.extendedStyle && lhs.showState == rhs.showState
-            && lhs.title == rhs.title && lhs.frame == rhs.frame && lhs.visible == rhs.visible
-    }
 }
 
 extension KafesRect: @retroactive Equatable {
@@ -85,7 +64,7 @@ private final class DockPixels {
 /// Reads happen on a thread of their own and are delivered on the
 /// main queue; writes happen in order on a serial queue, so a slow reader never blocks the
 /// main thread.
-final class DockChannel<Incoming: Decodable> {
+final class DockChannel<Incoming: DockMessage> {
     private static var maxMessage: Int { 1 << 20 }
     private static var maxPayload: Int { 1 << 28 }
 
@@ -96,12 +75,14 @@ final class DockChannel<Incoming: Decodable> {
     private var closed = false
     private var started = false
     // Confined to the writer queue. A busy slot never blocks subsequent messages.
-    private var outgoing: DockPixels?
-    private var inUse = false
-    private var sharingFailed = false
+    private enum Slot {
+        case unallocated, unavailable
+        case ready(DockPixels), busy(DockPixels)
+    }
+    private var slot = Slot.unallocated
 
-    /// Called on the main queue for each message, with its payload.
-    var onMessage: ((Incoming, Data) -> Void)?
+    /// Called on the main queue with the complete message.
+    var onMessage: ((Incoming) -> Void)?
     /// Called once on the main queue when the other end goes away or a frame is bad.
     var onClose: (() -> Void)?
 
@@ -166,31 +147,33 @@ final class DockChannel<Incoming: Decodable> {
         thread.start()
     }
 
-    func send<Message: Encodable>(_ message: Message, payload: Data = Data()) {
-        guard let header = try? JSONEncoder().encode(message),
-              header.count <= Self.maxMessage, payload.count <= Self.maxPayload else {
-            shutDown()
-            return
+    func send(_ message: Incoming.Reply) {
+        // Each event has at most one Data field. Keep the bytes out of JSON (and base64).
+        let payload = message.update?.payload ?? Data()
+        let encoder = JSONEncoder()
+        encoder.dataEncodingStrategy = .custom { data, encoder in
+            var field = encoder.singleValueContainer()
+            try field.encode(data.count)
         }
-        let pixels: Bool
-        if case .pixels = message as? DockCommand {
-            pixels = payload.count >= 256 << 10 && payload.count <= DockPixels.capacity
-        } else {
-            pixels = false
+        guard let header = try? encoder.encode(message),
+              header.count <= Self.maxMessage, payload.count <= Self.maxPayload else {
+            close()
+            return
         }
         writes.async { [self] in
             guard !isClosed else { return }
             var reader: Int32 = -1
             defer { if reader >= 0 { Darwin.close(reader) } }
-            if pixels, outgoing == nil, !sharingFailed {
-                outgoing = kafes_dock_create(&reader).map(DockPixels.init)
-                sharingFailed = outgoing == nil
-            }
             var size = UInt32(payload.count)
-            if pixels, !inUse, let outgoing {
-                payload.copyBytes(to: outgoing.base.assumingMemoryBound(to: UInt8.self), count: payload.count)
-                inUse = true
-                size |= DockPixels.flag
+            if case .windowPixels = message.update, payload.count >= 256 << 10, payload.count <= DockPixels.capacity {
+                if case .unallocated = slot {
+                    slot = kafes_dock_create(&reader).map { .ready(DockPixels($0)) } ?? .unavailable
+                }
+                if case let .ready(pixels) = slot {
+                    payload.copyBytes(to: pixels.base.assumingMemoryBound(to: UInt8.self), count: payload.count)
+                    slot = .busy(pixels)
+                    size |= DockPixels.flag
+                }
             }
             var frame = Data(capacity: 8 + header.count)
             withUnsafeBytes(of: UInt32(header.count).littleEndian) { frame.append(contentsOf: $0) }
@@ -199,7 +182,7 @@ final class DockChannel<Incoming: Decodable> {
             guard writeAll(frame),
                   reader < 0 || kafes_dock_send_reader(fd, reader) != 0,
                   size & DockPixels.flag != 0 || writeAll(payload) else {
-                shutDown()
+                close()
                 return
             }
         }
@@ -213,20 +196,11 @@ final class DockChannel<Incoming: Decodable> {
         }
     }
 
-    /// Closes the socket; the other end sees the end of the stream.
-    func close() {
-        shutDown()
-    }
-
-    private var isClosed: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return closed
-    }
+    private var isClosed: Bool { lock.withLock { closed } }
 
     /// Shuts the socket down once. Under the lock, so it cannot race the reading thread
     /// closing the descriptor, whose number may then belong to another socket.
-    private func shutDown() {
+    func close() {
         lock.lock()
         defer { lock.unlock() }
         guard !closed else { return }
@@ -243,20 +217,18 @@ final class DockChannel<Incoming: Decodable> {
                 $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)
             }.littleEndian
             if messageLength == 0, size == 0, Incoming.self == DockRequest.self {
-                writes.async { [self] in inUse = false }
+                writes.async { [self] in
+                    if case let .busy(pixels) = slot { slot = .ready(pixels) }
+                }
                 continue
             }
             let payloadLength = Int(size & ~DockPixels.flag)
-            guard messageLength <= Self.maxMessage, payloadLength <= Self.maxPayload,
-                  let header = readExactly(messageLength),
-                  let message = try? JSONDecoder().decode(Incoming.self, from: header)
-            else {
-                break
-            }
+            guard messageLength > 0, messageLength <= Self.maxMessage, payloadLength <= Self.maxPayload,
+                  payloadLength == 0 || Incoming.self == DockCommand.self,
+                  let header = readExactly(messageLength) else { break }
             let payload: Data
             if size & DockPixels.flag != 0 {
-                guard case .pixels = message as? DockCommand,
-                      payloadLength > 0, payloadLength <= DockPixels.capacity else { break }
+                guard payloadLength > 0, payloadLength <= DockPixels.capacity else { break }
                 if incoming == nil { incoming = kafes_dock_receive(fd).map(DockPixels.init) }
                 guard let incoming else { break }
                 // Data may mutate its backing storage. The sender won't touch
@@ -269,20 +241,9 @@ final class DockChannel<Incoming: Decodable> {
                 guard let inline = readExactly(payloadLength) else { break }
                 payload = inline
             }
-            let bytes: Int
-            if case let .scroll(_, move) = message as? DockCommand {
-                guard payloadLength == Int(move.region.height) * MemoryLayout<UInt16>.size else { break }
-                bytes = messageLength + max(payloadLength, move.paintBytes)
-            } else {
-                bytes = messageLength + payloadLength
-            }
-            guard deliveries.reserve(bytes) else { break }
-            DispatchQueue.main.async { [weak self, deliveries] in
-                defer { deliveries.release(bytes) }
-                self?.onMessage?(message, payload)
-            }
+            guard deliver(header, payload: payload, shared: size & DockPixels.flag != 0) else { break }
         }
-        shutDown()
+        close()
         // Pending writes fail fast on the shut-down socket; then nothing uses it any more.
         writes.sync {}
         Darwin.close(fd)
@@ -295,46 +256,54 @@ final class DockChannel<Incoming: Decodable> {
         }
     }
 
+    private func deliver(_ header: Data, payload: Data, shared: Bool) -> Bool {
+        let decoder = JSONDecoder()
+        decoder.dataDecodingStrategy = .custom { decoder in
+            let field = try decoder.singleValueContainer()
+            guard try field.decode(Int.self) == payload.count else {
+                throw DecodingError.dataCorruptedError(in: field, debugDescription: "Wrong Dock payload length")
+            }
+            return payload
+        }
+        guard let message = try? decoder.decode(Incoming.self, from: header),
+              (message.update?.payload.count ?? 0) == payload.count else { return false }
+        if shared { guard case .windowPixels = message.update else { return false } }
+        if case let .windowScroll(_, move, rows) = message.update,
+           rows.count != Int(move.region.height) * MemoryLayout<UInt16>.size { return false }
+        return deliveries.deliver(header.count + (message.update?.deliveryBytes ?? 0)) { [weak self] in
+            self?.onMessage?(message)
+        }
+    }
+
     private func releasePixels() {
         writes.async { [self] in
-            if !isClosed, !writeAll(Data(count: 8)) { shutDown() }
+            if !isClosed, !writeAll(Data(count: 8)) { close() }
         }
     }
 
     private func readExactly(_ count: Int) -> Data? {
         var data = Data(count: count)
         let complete = data.withUnsafeMutableBytes { buffer in
-            var done = 0
-            while done < count {
-                let result = read(fd, buffer.baseAddress! + done, count - done)
-                if result > 0 {
-                    done += result
-                } else if result < 0, errno == EINTR {
-                    continue
-                } else {
-                    return false
-                }
-            }
-            return true
+            transfer(count) { read(fd, buffer.baseAddress! + $0, $1) }
         }
         return complete ? data : nil
     }
 
     private func writeAll(_ data: Data) -> Bool {
         data.withUnsafeBytes { buffer in
-            var done = 0
-            while done < buffer.count {
-                let result = write(fd, buffer.baseAddress! + done, buffer.count - done)
-                if result > 0 {
-                    done += result
-                } else if result < 0, errno == EINTR {
-                    continue
-                } else {
-                    return false
-                }
-            }
-            return true
+            transfer(buffer.count) { write(fd, buffer.baseAddress! + $0, $1) }
         }
+    }
+
+    private func transfer(_ count: Int, using io: (_ offset: Int, _ remaining: Int) -> Int) -> Bool {
+        var done = 0
+        while done < count {
+            let result = io(done, count - done)
+            if result < 0, errno == EINTR { continue }
+            guard result > 0 else { return false }
+            done += result
+        }
+        return true
     }
 }
 

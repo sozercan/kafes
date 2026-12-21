@@ -3,30 +3,47 @@ import CoreGraphics
 
 /// Windows left a move or resize to the Mac: the user pressed the mouse button on a
 /// window's title bar or edge. See `move_size` in `kafes.h`.
-struct MoveSizeRequest: Codable, Equatable {
-    /// A KAFES_MOVE_SIZE_* value.
-    var kind: UInt32
-    /// The whole window's size limits, in desktop pixels.
-    var minWidth: UInt32
-    var minHeight: UInt32
-    var maxWidth: UInt32
-    var maxHeight: UInt32
-    /// For a move, where the pointer holds the window: its offset from the window's
-    /// top-left corner, in desktop pixels.
-    var grabX: Int32 = 0
-    var grabY: Int32 = 0
+enum MoveSizeRequest: Codable, Equatable {
+    case move(grabX: Int32, grabY: Int32)
+    case resize(horizontal: Edge, vertical: Edge, width: ClosedRange<Int64>, height: ClosedRange<Int64>)
+
+    enum Edge: Codable {
+        case fixed, start, end
+
+        func resize(_ start: inout Int64, _ end: inout Int64, by delta: Int64, within size: ClosedRange<Int64>) {
+            switch self {
+            case .fixed: break
+            case .start: start = min(max(start + delta, end - size.upperBound), end - size.lowerBound)
+            case .end: end = max(min(end + delta, start + size.upperBound), start + size.lowerBound)
+            }
+        }
+    }
+
+    private static let edges: [Int: (Edge, Edge)] = [
+        KAFES_MOVE_SIZE_LEFT: (.start, .fixed), KAFES_MOVE_SIZE_RIGHT: (.end, .fixed),
+        KAFES_MOVE_SIZE_TOP: (.fixed, .start), KAFES_MOVE_SIZE_BOTTOM: (.fixed, .end),
+        KAFES_MOVE_SIZE_TOP_LEFT: (.start, .start), KAFES_MOVE_SIZE_TOP_RIGHT: (.end, .start),
+        KAFES_MOVE_SIZE_BOTTOM_LEFT: (.start, .end), KAFES_MOVE_SIZE_BOTTOM_RIGHT: (.end, .end),
+    ]
+
+    init?(kind: UInt32, minWidth: UInt32, minHeight: UInt32, maxWidth: UInt32, maxHeight: UInt32,
+          grabX: Int32, grabY: Int32) {
+        if Int(kind) == KAFES_MOVE_SIZE_MOVE {
+            self = .move(grabX: grabX, grabY: grabY)
+            return
+        }
+        guard let (x, y) = Self.edges[Int(kind)] else { return nil }
+        func limits(_ minimum: UInt32, _ maximum: UInt32) -> ClosedRange<Int64> {
+            let low = max(Int64(minimum), 1)
+            return low...max(Int64(maximum), low)
+        }
+        self = .resize(horizontal: x, vertical: y, width: limits(minWidth, maxWidth), height: limits(minHeight, maxHeight))
+    }
 }
 
 /// A move or resize in progress: the Mac window follows the pointer, and the server
 /// learns the window's new frame when the button comes up.
 struct LocalMoveSize {
-    private struct Edges {
-        var left = false
-        var top = false
-        var right = false
-        var bottom = false
-    }
-
     /// The window's shown part and the whole window, in desktop pixels.
     struct Frames: Equatable {
         /// The whole window, for the server.
@@ -35,7 +52,6 @@ struct LocalMoveSize {
         var visible: KafesRect?
     }
 
-    private let edges: Edges
     private let request: MoveSizeRequest
     /// Where the button went down, in screen points.
     private let startPointer: CGPoint
@@ -45,13 +61,10 @@ struct LocalMoveSize {
     /// went down: the invisible resize borders.
     private let insets: Insets
     private let geometry: DesktopGeometry
-    /// Whether the button came up and the server is yet to end the move.
-    var released = false
 
     private typealias Insets = (left: Int64, top: Int64, right: Int64, bottom: Int64)
 
-    /// `nil` for a kind the Mac does not track. Rectangles are in desktop pixels; `visible`
-    /// is the shown part of `startFrame`, clipped to the desktop.
+    /// `visible` is the shown part of `startFrame`, clipped to the desktop in pixels.
     init?(
         _ request: MoveSizeRequest,
         startPointer: CGPoint,
@@ -59,27 +72,12 @@ struct LocalMoveSize {
         visible: KafesRect,
         geometry: DesktopGeometry
     ) {
-        var edges = Edges()
-        switch Int(request.kind) {
-        case KAFES_MOVE_SIZE_MOVE:
-            edges = Edges(left: true, top: true, right: true, bottom: true)
-        case KAFES_MOVE_SIZE_LEFT: edges.left = true
-        case KAFES_MOVE_SIZE_RIGHT: edges.right = true
-        case KAFES_MOVE_SIZE_TOP: edges.top = true
-        case KAFES_MOVE_SIZE_BOTTOM: edges.bottom = true
-        case KAFES_MOVE_SIZE_TOP_LEFT: edges = Edges(left: true, top: true)
-        case KAFES_MOVE_SIZE_TOP_RIGHT: edges = Edges(top: true, right: true)
-        case KAFES_MOVE_SIZE_BOTTOM_LEFT: edges = Edges(left: true, bottom: true)
-        case KAFES_MOVE_SIZE_BOTTOM_RIGHT: edges = Edges(right: true, bottom: true)
-        default: return nil
-        }
         guard geometry.scale > 0 else { return nil }
-        self.edges = edges
         self.request = request
         self.startPointer = startPointer
         self.startFrame = startFrame
         self.geometry = geometry
-        insets = Self.insets(of: startFrame, visible: visible, desktop: Self.desktop(geometry))
+        insets = Self.insets(of: startFrame, visible: visible, desktop: geometry.pixelBounds)
     }
 
     /// The window with the pointer at `pointer`, given the server's latest `frame` and
@@ -88,15 +86,15 @@ struct LocalMoveSize {
     /// its size limits.
     func frames(pointer: CGPoint, frame current: KafesRect, visible currentVisible: KafesRect?) -> Frames {
         let scale = geometry.scale
-        let desktop = Self.desktop(geometry)
+        let desktop = geometry.pixelBounds
         var (left, top, right, bottom) = Self.sides(startFrame)
         var insets = self.insets
 
         // Desktop pixels grow downward from the display's top; screen points grow upward.
         let dx = Int64(((pointer.x - startPointer.x) * scale).rounded())
         let dy = Int64(((startPointer.y - pointer.y) * scale).rounded())
-        let isMove = edges.left && edges.right
-        if isMove {
+        switch request {
+        case let .move(grabX, grabY):
             let (width, height) = (Int64(current.width), Int64(current.height))
             if current.width == startFrame.width, current.height == startFrame.height {
                 // Windows can measure the grab after the first mouse movement.
@@ -107,28 +105,16 @@ struct LocalMoveSize {
                 // A restored window has a new grab point chosen by Windows.
                 let x = Int64(((pointer.x - geometry.screenFrame.minX) * scale).rounded())
                 let y = Int64(((geometry.screenFrame.maxY - pointer.y) * scale).rounded())
-                left = x - Self.grab(Int64(request.grabX), was: Int64(startFrame.width), now: width)
-                top = y - Self.grab(Int64(request.grabY), was: Int64(startFrame.height), now: height)
+                left = x - Self.grab(Int64(grabX), was: Int64(startFrame.width), now: width)
+                top = y - Self.grab(Int64(grabY), was: Int64(startFrame.height), now: height)
             }
             (right, bottom) = (left + width, top + height)
             if let currentVisible {
                 insets = Self.insets(of: current, visible: currentVisible, desktop: desktop)
             }
-        } else {
-            let (minWidth, maxWidth) = Self.limits(request.minWidth, request.maxWidth)
-            let (minHeight, maxHeight) = Self.limits(request.minHeight, request.maxHeight)
-            if edges.left {
-                left = min(max(left + dx, right - maxWidth), right - minWidth)
-            }
-            if edges.right {
-                right = max(min(right + dx, left + maxWidth), left + minWidth)
-            }
-            if edges.top {
-                top = min(max(top + dy, bottom - maxHeight), bottom - minHeight)
-            }
-            if edges.bottom {
-                bottom = max(min(bottom + dy, top + maxHeight), top + minHeight)
-            }
+        case let .resize(horizontal, vertical, width, height):
+            horizontal.resize(&left, &right, by: dx, within: width)
+            vertical.resize(&top, &bottom, by: dy, within: height)
         }
 
         let frame = Self.rect(left: left, top: top, right: right, bottom: bottom)
@@ -150,11 +136,6 @@ struct LocalMoveSize {
         let grab = max(grab, 0)
         guard grab >= now, was > 0 else { return grab }
         return min(grab * now / was, max(now - 1, 0))
-    }
-
-    private static func desktop(_ geometry: DesktopGeometry) -> KafesRect {
-        let size = geometry.pixelSize
-        return KafesRect(x: 0, y: 0, width: UInt32(size.width), height: UInt32(size.height))
     }
 
     /// How far `visible` sits inside `frame` on each side. On a side the desktop cuts off,
@@ -185,11 +166,5 @@ struct LocalMoveSize {
             width: UInt32(clamping: max(right - left, 1)),
             height: UInt32(clamping: max(bottom - top, 1))
         )
-    }
-
-    /// The size range a window takes along one axis, never below one pixel.
-    private static func limits(_ minimum: UInt32, _ maximum: UInt32) -> (Int64, Int64) {
-        let low = max(Int64(minimum), 1)
-        return (low, max(Int64(maximum), low))
     }
 }

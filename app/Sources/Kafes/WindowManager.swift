@@ -3,15 +3,15 @@ import Carbon.HIToolbox
 import CKafes
 
 /// Keeps one Mac window per remote window and keeps focus, order and size in step with the server.
-final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
+final class WindowManager: NSObject, NSWindowDelegate {
     let control: RemoteControl
     private(set) var geometry: DesktopGeometry
     /// Shown in the Window menu for windows without a title.
     let appName: String
     private(set) var cursor = NSCursor.arrow
-    private(set) var usesInputMethod = false
+    enum TextInput { case scancodes, inputMethod, desktopLayout }
+    private(set) var textInput = TextInput.scancodes
     private let initialKeyboardSource: String
-    private(set) var usesDesktopTextInput = false
 
     private var windows: [UInt32: RemoteWindow] = [:]
     /// The window the server last reported, or was last asked to make, active.
@@ -31,8 +31,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     private var deactivated = false
     private var observers: [NSObjectProtocol] = []
 
-    private(set) var workspace: WorkspaceWindow?
-    private var desktopView: RemoteContentView?
+    private var desktop: (window: WorkspaceWindow, view: RemoteContentView)?
+    var workspace: WorkspaceWindow? { desktop?.window }
     var onDesktopResize: ((DesktopGeometry) -> Bool)?
 
     init(control: RemoteControl, geometry: DesktopGeometry, appName: String = "Kafes",
@@ -67,45 +67,38 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     // MARK: Windows desktop
 
-    private var desktopArea: KafesRect {
-        let size = geometry.pixelSize
-        return KafesRect(x: 0, y: 0, width: UInt32(size.width), height: UInt32(size.height))
-    }
-
     /// Hand the Mac window to the next connection, keeping its size, display
     /// and full-screen Space. Remove views tied to the old session first.
     func takeWorkspace() -> WorkspaceWindow {
-        let host = workspace ?? WorkspaceWindow(desktopBounds: geometry.screenRect(for: desktopArea), name: appName)
+        let host = workspace ?? WorkspaceWindow(desktopBounds: geometry.screenRect(for: geometry.pixelBounds), name: appName)
         releaseKeys()
         host.stopResizing()
         host.onFocusChanged = nil
-        desktopView?.retireDesktop()
-        workspace = nil
-        desktopView = nil
+        desktop?.view.retireDesktop()
+        desktop = nil
         return host
     }
 
     func showDesktop(in host: WorkspaceWindow, onClose: @escaping () -> Void) {
-        workspace = host
+        desktop = (host, RemoteContentView(target: self))
         readInputSource()
-        host.desktopBounds = geometry.screenRect(for: desktopArea)
+        host.desktopBounds = geometry.screenRect(for: geometry.pixelBounds)
         host.onFocusChanged = { [weak self] focused in
             if focused { self?.readInputSource() } else { self?.releaseKeys() }
         }
         host.onClose = onClose
-        desktopView = RemoteContentView(target: self)
         host.showProgress("Waiting for Windows Desktop…")
         host.makeKeyAndOrderFront(nil)
     }
 
     func sessionReconnecting(resizeFallback: Bool = false) {
         releaseKeys()
-        guard let desktopView, let workspace else { return }
+        guard let (workspace, view) = desktop else { return }
         // A successful reconnect can precede the first paint. Keep input
         // detached until the new desktop is actually on screen.
         workspace.stopResizing(resizeFallback: resizeFallback)
-        desktopView.retireDesktop()
-        self.desktopView = RemoteContentView(target: self)
+        view.retireDesktop()
+        desktop = (workspace, RemoteContentView(target: self))
         workspace.showProgress("Reconnecting to Windows Desktop…")
     }
 
@@ -118,8 +111,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     // MARK: Session events
 
-    /// Applies an event that concerns windows; other events are left to the caller.
-    func handle(_ event: SessionEvent) {
+    func handle(_ event: WindowEvent) {
         switch event {
         case .desktopReset:
             workspace?.desktopReset()
@@ -138,13 +130,12 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             zOrderChanged(ids)
         case let .textInputArea(area):
             inputArea = area
-            (desktopView ?? keyWindow?.remoteView)?.inputAreaChanged()
+            (desktop?.view ?? keyWindow?.remoteView)?.inputAreaChanged()
         case let .cursor(cursor):
             cursorChanged(cursor)
         case let .moveSize(id, request):
             moveSize(id, request)
-        case .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
-             .launchResult, .applicationID, .windowIcon:
+        case .applicationID, .windowIcon:
             break
         }
     }
@@ -164,12 +155,9 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         _ info: RemoteWindowInfo, surface: WindowSurface? = nil,
         lastPlacement: (frame: KafesRect, visible: KafesRect)? = nil
     ) {
-        let window: RemoteWindow
-        if let existing = windows[info.id] {
-            window = existing
-            window.info = info
-        } else {
-            window = RemoteWindow(info: info, target: self)
+        let window = windows[info.id] ?? RemoteWindow(info: info, target: self)
+        window.info = info
+        if windows[info.id] == nil {
             window.delegate = self
             windows[info.id] = window
         }
@@ -180,43 +168,35 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             }
         }
 
-        if let surface {
-            window.remoteView.install(surface)
-            window.hasPixels = true
+        if let surface { window.remoteView.install(surface) }
+        if let visible = info.visible {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            // During a drag the Mac window leads and the server follows.
+            if window.drag == nil { place(window, frame: info.frame, visible: visible) }
+            if window.hasPixels, !window.isVisible { show(window) }
+        } else if info.isMinimized {
+            minimize(window, lastPlacement: lastPlacement)
+        } else {
+            window.orderOut(nil)
         }
-        guard let visible = info.visible else {
-            guard info.showState == RemoteWindowInfo.showMinimized, !info.isTransient else {
-                window.orderOut(nil)
-                return
+    }
+
+    private func minimize(_ window: RemoteWindow, lastPlacement: (frame: KafesRect, visible: KafesRect)?) {
+        guard !window.isMiniaturized else { return }
+        if !window.isVisible {
+            // AppKit needs an ordered window to create a restorable Dock tile.
+            if let lastPlacement {
+                place(window, frame: lastPlacement.frame, visible: lastPlacement.visible)
+            } else if window.frame.isEmpty {
+                // Without a prior placement, Windows may send an offscreen sentinel.
+                let screen = geometry.screenFrame
+                let visible = geometry.screenRect(for: window.info.frame).intersection(screen)
+                let fallback = screen.insetBy(dx: screen.width / 4, dy: screen.height / 4)
+                window.setFrame(visible.isEmpty ? fallback : visible, display: false)
             }
-            guard !window.isMiniaturized else { return }
-            if !window.isVisible {
-                // AppKit needs an ordered window to create a restorable Dock tile.
-                if let lastPlacement {
-                    place(window, frame: lastPlacement.frame, visible: lastPlacement.visible)
-                } else if window.frame.isEmpty {
-                    // No prior placement. Windows may send an offscreen sentinel.
-                    let frame = geometry.screenRect(for: info.frame)
-                    let visible = frame.intersection(geometry.screenFrame)
-                    window.setFrame(visible.isEmpty ? geometry.screenFrame.insetBy(
-                        dx: geometry.screenFrame.width / 4, dy: geometry.screenFrame.height / 4
-                    ) : visible, display: false)
-                }
-                window.orderFront(nil)
-            }
-            window.miniaturize(nil)
-            return
+            window.orderFront(nil)
         }
-        if window.isMiniaturized {
-            window.deminiaturize(nil)
-        }
-        // While the user drags the window or an edge, the Mac window leads and the server follows.
-        if window.moveSize == nil {
-            place(window, frame: info.frame, visible: visible)
-        }
-        if window.hasPixels, !window.isVisible {
-            show(window)
-        }
+        window.miniaturize(nil)
     }
 
     private func windowDeleted(_ id: UInt32) {
@@ -230,7 +210,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     }
 
     private func windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
-        if let desktopView, let workspace {
+        if let (workspace, desktopView) = desktop {
             if desktopView.surface?.width != contentWidth || desktopView.surface?.height != contentHeight {
                 // Windows may choose a different resolution from the one requested.
                 let scale = desktopView.superview == nil ? geometry.scale : workspace.backingScaleFactor
@@ -255,13 +235,9 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             return
         }
         guard let window = windows[id] else { return }
+        let firstPaint = !window.hasPixels
         window.remoteView.paint(contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: bgra)
-        if !window.hasPixels {
-            window.hasPixels = true
-            if window.info.visible != nil, !window.isMiniaturized {
-                show(window)
-            }
-        }
+        if firstPaint, window.hasPixels, window.info.visible != nil, !window.isMiniaturized { show(window) }
     }
 
     private func activeWindowChanged(_ id: UInt32?) {
@@ -290,61 +266,43 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     private func moveSize(_ id: UInt32, _ request: MoveSizeRequest?) {
         guard let window = windows[id] else { return }
-        guard let request else {
-            moveSizeEnded(window)
-            return
-        }
+        guard let request else { return moveSizeEnded(window) }
         // When the button came up before the server's message arrived, the release went
         // to the server, which then ends the move itself.
         guard NSEvent.pressedMouseButtons & 1 != 0, let press = window.press,
-              let moveSize = LocalMoveSize(
-                  request,
-                  startPointer: press.pointer,
-                  startFrame: press.frame,
-                  visible: press.visible,
-                  geometry: geometry
-              )
-        else {
-            return
-        }
-        window.moveSize = moveSize
-        window.moveSizeCount += 1
+              let move = LocalMoveSize(request, startPointer: press.pointer, startFrame: press.frame,
+                                       visible: press.visible, geometry: geometry) else { return }
+        window.drag = .tracking(move)
         // Catch up with the pointer, which moved while the message was on its way.
-        _ = pointerDragged(in: window)
+        _ = dragFrame(in: window)
     }
 
-    func pointerDragged(in window: RemoteWindow) -> Bool {
-        guard let moveSize = window.moveSize, !moveSize.released else { return false }
+    /// Place the window locally and return the frame Windows should receive on release.
+    func dragFrame(in window: RemoteWindow) -> KafesRect? {
+        guard case let .tracking(moveSize) = window.drag else { return nil }
         let frames = moveSize.frames(
             pointer: NSEvent.mouseLocation, frame: window.info.frame, visible: window.info.visible
         )
         // Off the desktop entirely, the window still follows the pointer.
         place(window, frame: frames.frame, visible: frames.visible ?? frames.frame)
-        return true
+        return frames.frame
     }
 
     /// Sends the new frame before the release, which ends the move on the server.
     func buttonReleasing(in window: RemoteWindow) {
-        guard var moveSize = window.moveSize, !moveSize.released else { return }
-        let frames = moveSize.frames(
-            pointer: NSEvent.mouseLocation, frame: window.info.frame, visible: window.info.visible
-        )
-        // Off the desktop entirely, the window still follows the pointer.
-        place(window, frame: frames.frame, visible: frames.visible ?? frames.frame)
-        control.moveWindow(window.info.id, frame: frames.frame)
-        moveSize.released = true
-        window.moveSize = moveSize
-        let count = window.moveSizeCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.moveSizeEndTimeout) { [weak self, weak window] in
-            guard let self, let window, window.moveSizeCount == count else { return }
-            moveSizeEnded(window)
+        guard let frame = dragFrame(in: window) else { return }
+        control.send(.move(id: window.info.id, frame: frame))
+        let timeout = DispatchWorkItem { [weak self, weak window] in
+            if let window { self?.moveSizeEnded(window) }
         }
+        window.drag = .awaitingServer(timeout: timeout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.moveSizeEndTimeout, execute: timeout)
     }
 
     /// The window follows the server again: its frame now, or once the server moves it.
     private func moveSizeEnded(_ window: RemoteWindow) {
-        guard window.moveSize != nil else { return }
-        window.moveSize = nil
+        guard window.drag != nil else { return }
+        window.drag = nil
         if let visible = window.info.visible {
             place(window, frame: window.info.frame, visible: visible)
         }
@@ -381,10 +339,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         }
         guard NSApp.isActive else { return }
         let pointer = pointerLocation(for: nil)
-        if let workspace {
-            if workspace.isKeyWindow, desktopView?.frame.contains(pointer) == true {
-                cursor.set()
-            }
+        if let desktop {
+            if desktop.window.isKeyWindow, desktop.view.frame.contains(pointer) { cursor.set() }
         } else if windows.values.contains(where: { $0.isVisible && $0.frame.contains(pointer) }) {
             cursor.set()
         }
@@ -397,10 +353,9 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         for window in windows.values {
             window.close()
         }
-        desktopView?.retireDesktop()
+        desktop?.view.retireDesktop()
         workspace?.disconnect()
-        workspace = nil
-        desktopView = nil
+        desktop = nil
         windows.removeAll()
         stacking = []
         inputArea = nil
@@ -428,7 +383,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         if serverActive != window.info.id || deactivated {
             deactivated = false
             serverActive = window.info.id
-            control.activateWindow(window.info.id, active: true)
+            control.send(.activateWindow(id: window.info.id, active: true))
         }
     }
 
@@ -439,8 +394,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     func windowDidDeminiaturize(_ notification: Notification) {
         // Restored from the Dock: the server still has the window minimized.
         guard let window = notification.object as? RemoteWindow, window.info.visible == nil else { return }
-        control.restoreWindow(window.info.id)
-        control.activateWindow(window.info.id, active: true)
+        control.send(.restore(window.info.id))
+        control.send(.activateWindow(id: window.info.id, active: true))
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
@@ -453,26 +408,26 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         let top = visible.y - frame.y
         let extraWidth = Int64(frame.width) - Int64(visible.width)
         let extraHeight = Int64(frame.height) - Int64(visible.height)
-        control.moveWindow(window.info.id, frame: KafesRect(
+        control.send(.move(id: window.info.id, frame: KafesRect(
             x: target.x - left,
             y: target.y - top,
             width: UInt32(max(Int64(target.width) + extraWidth, 1)),
             height: UInt32(max(Int64(target.height) + extraHeight, 1))
-        ))
+        )))
     }
 
     private func applicationDidResignActive() {
         releaseKeys()
         // Only for a window shown here: with Dock apps, another process may own it.
         if let serverActive, windows[serverActive] != nil {
-            control.activateWindow(serverActive, active: false)
+            control.send(.activateWindow(id: serverActive, active: false))
             deactivated = true
         }
     }
 
     private func releaseKeys() {
-        control.releaseAll()
-        desktopView?.keysWereReleased()
+        control.send(.releaseAll)
+        desktop?.view.keysWereReleased()
         windows.values.forEach { $0.remoteView.keysWereReleased() }
     }
 
@@ -480,8 +435,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
               let property = TISGetInputSourceProperty(source, kTISPropertyInputSourceType)
         else {
-            usesInputMethod = false
-            usesDesktopTextInput = false
+            textInput = .scancodes
             return
         }
         let type = Unmanaged<CFString>.fromOpaque(property).takeUnretainedValue()
@@ -489,12 +443,12 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     }
 
     func updateInputSource(_ source: String, inputMethod: Bool) {
-        usesInputMethod = inputMethod
         // Desktop sessions negotiate a layout at connection time and have no
         // RAIL channel for subsequent changes. Let the Mac translate text then.
-        usesDesktopTextInput = workspace != nil && !inputMethod && source != initialKeyboardSource
+        let translate = workspace != nil && source != initialKeyboardSource
+        textInput = inputMethod ? .inputMethod : (translate ? .desktopLayout : .scancodes)
         if workspace == nil, let window = keyWindow, windows[window.info.id] === window {
-            control.keyboardLayout(KeyboardLayout.windowsID(for: source))
+            control.send(.keyboardLayout(KeyboardLayout.windowsID(for: source)))
         }
     }
 

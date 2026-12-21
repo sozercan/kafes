@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use ironrdp::pdu::geometry::{ExclusiveRectangle, Rectangle as _};
 use ironrdp::pdu::window::{
     DesktopOrder, IconInfo, IconSource, MonitoredDesktop, ShowState, WindowIcon, WindowOrder,
     WindowOrderBody, WindowState, WindowingOrder,
@@ -21,12 +22,24 @@ pub const MAX_WINDOWS: usize = 512;
 const MAX_CACHED_ICON_BYTES: usize = 32 * 1024 * 1024;
 
 /// A rectangle in pixels: `x`/`y` may be negative, `width`/`height` are never negative.
+#[repr(C)] // KafesRect in kafes.h
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+impl From<&ExclusiveRectangle> for Rect {
+    fn from(rect: &ExclusiveRectangle) -> Self {
+        Self {
+            x: i32::from(rect.left),
+            y: i32::from(rect.top),
+            width: u32::from(rect.right.saturating_sub(rect.left)),
+            height: u32::from(rect.bottom.saturating_sub(rect.top)),
+        }
+    }
 }
 
 impl Rect {
@@ -71,10 +84,10 @@ pub struct Window {
     pub title: String,
     /// The window order's frame in desktop pixels, excluding separately reported resize margins.
     pub frame: Rect,
-    /// The visible region as the server last described it: its offset on the desktop and
-    /// rectangles relative to that offset. `None` until the server sends one.
+    /// The offset can change independently of the relative bounds. No bounds means
+    /// show the whole window; an explicitly empty region hides it.
     visible_offset: (i32, i32),
-    visibility_rects: Option<Vec<Rect>>,
+    visible_bounds: Option<Rect>,
     /// Whether the desktop window manager hides the window although it is shown, as
     /// Windows 11 does with shell windows such as the Snap bar between uses.
     cloaked: bool,
@@ -96,7 +109,7 @@ impl Window {
                 height: 1,
             },
             visible_offset: (0, 0),
-            visibility_rects: None,
+            visible_bounds: None,
             cloaked: false,
         }
     }
@@ -127,17 +140,12 @@ impl Window {
             self.visible_offset = (offset.x, offset.y);
         }
         if let Some(rects) = &state.visibility_rects {
-            self.visibility_rects = Some(
-                rects
-                    .iter()
-                    .map(|rect| Rect {
-                        x: i32::from(rect.left),
-                        y: i32::from(rect.top),
-                        width: u32::from(rect.right.saturating_sub(rect.left)),
-                        height: u32::from(rect.bottom.saturating_sub(rect.top)),
-                    })
-                    .collect(),
-            );
+            let bounds = rects
+                .iter()
+                .filter(|r| r.left < r.right && r.top < r.bottom)
+                .cloned()
+                .reduce(|a, b| a.union(&b));
+            self.visible_bounds = Some(bounds.as_ref().map(Rect::from).unwrap_or_default());
         }
     }
 
@@ -165,33 +173,13 @@ impl Window {
         {
             return None;
         }
-        let bounds = match &self.visibility_rects {
-            None => self.frame,
-            Some(rects) => {
-                let mut bounds: Option<(i64, i64, i64, i64)> = None;
-                for rect in rects.iter().filter(|rect| !rect.is_empty()) {
-                    let left = i64::from(rect.x) + i64::from(self.visible_offset.0);
-                    let top = i64::from(rect.y) + i64::from(self.visible_offset.1);
-                    let right = left + i64::from(rect.width);
-                    let bottom = top + i64::from(rect.height);
-                    bounds = Some(match bounds {
-                        None => (left, top, right, bottom),
-                        Some((l, t, r, b)) => {
-                            (l.min(left), t.min(top), r.max(right), b.max(bottom))
-                        }
-                    });
-                }
-                let (left, top, right, bottom) = bounds?;
-                Rect {
-                    x: i32::try_from(left).ok()?,
-                    y: i32::try_from(top).ok()?,
-                    width: u32::try_from(right - left).ok()?,
-                    height: u32::try_from(bottom - top).ok()?,
-                }
-                .intersect(&self.frame)?
-            }
+        let frame = self.frame.intersect(desktop)?;
+        let Some(mut bounds) = self.visible_bounds else {
+            return Some(frame);
         };
-        bounds.intersect(desktop)
+        bounds.x = bounds.x.checked_add(self.visible_offset.0)?;
+        bounds.y = bounds.y.checked_add(self.visible_offset.1)?;
+        bounds.intersect(&frame)
     }
 }
 
@@ -306,11 +294,11 @@ impl WindowModel {
 
     /// A desktop order resets the window list within the same connection.
     fn clear_windows(&mut self) -> Vec<Change> {
-        let ids: Vec<u32> = self.windows.keys().copied().collect();
+        let changes = self.windows.keys().copied().map(Change::Deleted).collect();
         self.windows.clear();
         self.resize_margins.entries().clear();
         self.cloaked.clear();
-        ids.into_iter().map(Change::Deleted).collect()
+        changes
     }
 
     pub fn apply(&mut self, orders: Vec<WindowingOrder>) -> Vec<Change> {
@@ -497,7 +485,6 @@ fn decode_icon(icon: &IconInfo) -> Option<Icon> {
 
 #[cfg(test)]
 mod tests {
-    use ironrdp::pdu::geometry::ExclusiveRectangle;
     use ironrdp::pdu::window::{CachedIconInfo, WindowPoint, WindowSize, WindowStyle};
 
     use super::*;
@@ -753,6 +740,55 @@ mod tests {
                 y: 50,
                 width: 786,
                 height: 593
+            })
+        );
+    }
+
+    #[test]
+    fn visibility_bounds_follow_offset_only_orders_and_ignore_empty_rectangles() {
+        let mut model = WindowModel::default();
+        model.apply(vec![state_order(
+            1,
+            true,
+            WindowState {
+                visibility_rects: Some(vec![
+                    ExclusiveRectangle {
+                        left: 2,
+                        top: 4,
+                        right: 15,
+                        bottom: 17,
+                    },
+                    ExclusiveRectangle {
+                        left: 10,
+                        top: 3,
+                        right: 25,
+                        bottom: 13,
+                    },
+                    ExclusiveRectangle {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 100,
+                    },
+                ]),
+                ..placed(0, 0, 100, 100)
+            },
+        )]);
+        model.apply(vec![state_order(
+            1,
+            false,
+            WindowState {
+                visible_offset: Some(WindowPoint { x: 10, y: 20 }),
+                ..WindowState::default()
+            },
+        )]);
+        assert_eq!(
+            model.get(1).unwrap().visible_frame(&DESKTOP),
+            Some(Rect {
+                x: 12,
+                y: 23,
+                width: 23,
+                height: 14
             })
         );
     }
