@@ -7,13 +7,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context as _;
 use ironrdp::client::config::{ClipboardType, Config, ConfigBuilder, Destination};
 use ironrdp::client::output_channel::{OutputEventReceiver, output_channel};
 use ironrdp::client::rail::{RailControlEvent, RailInputEvent};
-use ironrdp::client::rdp::{AutoReconnectDecision, RdpClient, RdpInputEvent, RdpOutputEvent};
+use ironrdp::client::rdp::{
+    AutoReconnectDecision, DisplayResizeFallbackReason, RdpClient, RdpInputEvent, RdpOutputEvent,
+};
 
 use ironrdp::input::{MouseButton, MousePosition, Operation};
 use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
@@ -139,6 +142,8 @@ pub struct Launch {
 pub enum SessionState {
     Connected,
     Reconnecting,
+    /// The replacement connection already requests the last submitted desktop dimensions.
+    ResizeFallback,
     /// The session ended normally.
     Ended,
     /// Windows signed the session out, so nothing is left running in it. It does that on
@@ -236,6 +241,8 @@ pub trait Sink: Send + 'static {
     /// `None` means the window is hidden or minimized.
     fn window_upserted(&mut self, window: &Window, visible: Option<Rect>);
     fn window_deleted(&mut self, id: u32);
+    /// The graphics pipeline reset or reactivated, even if the resolution stayed the same.
+    fn desktop_reset(&mut self) {}
     /// New pixels for `region` of a window's content. `content` is the size of the bitmap
     /// to fit to the whole window frame. `region` is in bitmap pixels, and `bgra` holds
     /// premultiplied BGRA8888 pixels, row-major. Full desktop sessions send the
@@ -268,6 +275,7 @@ pub trait Sink: Send + 'static {
 
 /// The handle the embedding app keeps. Dropping it ends the session.
 pub struct Session {
+    can_resize: Arc<AtomicBool>,
     full_desktop: bool,
     input: Arc<InputQueue>,
     resize_margins: ResizeMargins,
@@ -340,6 +348,7 @@ impl Session {
         runtime.spawn(input.clone().run());
         let router = Router::new(desktop, full_desktop, sink);
         let resize_margins = router.model.resize_margins.clone();
+        let can_resize = router.can_resize.clone();
         let thread = std::thread::Builder::new()
             .name("kafes-session".to_owned())
             .spawn(move || {
@@ -353,6 +362,7 @@ impl Session {
             .context("unable to start the session thread")?;
 
         Ok(Self {
+            can_resize,
             full_desktop,
             input,
             resize_margins,
@@ -469,6 +479,19 @@ impl Session {
         self.rail(RailInputEvent::GetApplicationId(
             GetApplicationIdRequestPdu { window_id: id },
         ));
+    }
+
+    /// Request a new resolution on the desktop session's Display Control channel.
+    pub fn resize_desktop(&self, width: u16, height: u16, scale_percent: u32) -> bool {
+        self.can_resize.load(Ordering::Relaxed)
+            && width >= 200
+            && height >= 200
+            && self.input.push(Input::Event(RdpInputEvent::Resize {
+                width,
+                height,
+                scale_factor: scale_percent,
+                physical_size: None,
+            }))
     }
 
     /// Tells the server which part of the desktop maximized windows may cover.
@@ -676,6 +699,7 @@ struct Router<S> {
     sink: S,
     model: WindowModel,
     full_desktop: bool,
+    can_resize: Arc<AtomicBool>,
     desktop: Rect,
     /// Opaque BGRA for windows the server has not given their own surface.
     frame: Vec<[u8; 4]>,
@@ -693,6 +717,7 @@ impl<S: Sink> Router<S> {
             sink,
             model: WindowModel::default(),
             full_desktop,
+            can_resize: Arc::new(AtomicBool::new(full_desktop)),
             desktop,
             frame: Vec::new(),
             surfaced: BTreeMap::new(),
@@ -1063,6 +1088,7 @@ async fn pump<S: Sink>(
         None => router.sink.state(SessionState::Failed, message),
     };
     let mut local_moves = LocalMoves::default();
+    let mut resize_fallback_seen = false;
     while let Some(event) = events.recv().await {
         match event {
             RdpOutputEvent::Connected | RdpOutputEvent::AutoReconnected => {
@@ -1071,6 +1097,19 @@ async fn pump<S: Sink>(
                     router.sink.server_trusted(&trust.connected());
                 }
                 router.sink.state(SessionState::Connected, "");
+            }
+            RdpOutputEvent::DisplayResizeFallback(reason) => {
+                // IronRDP reconnects at the requested size. Allow a later resize
+                // after one slow reactivation, but don't keep forcing sign-ins
+                // if the channel is unavailable or a second layout times out.
+                let retry = !resize_fallback_seen
+                    && reason == DisplayResizeFallbackReason::ReactivationTimedOut;
+                resize_fallback_seen = true;
+                router.can_resize.store(retry, Ordering::Relaxed);
+                warn!(?reason, retry, "Desktop resize requires a new connection");
+                router
+                    .sink
+                    .state(SessionState::ResizeFallback, "resizing desktop");
             }
             RdpOutputEvent::AutoReconnecting {
                 attempt,
@@ -1134,6 +1173,7 @@ async fn pump<S: Sink>(
             RdpOutputEvent::WindowSurfaceUpdates(mut updates) if !router.full_desktop => {
                 router.surface_updates(&mut updates)
             }
+            RdpOutputEvent::DesktopSize(_) if router.full_desktop => router.sink.desktop_reset(),
             RdpOutputEvent::DesktopUpdate(update) => {
                 let (buffer, width, height, region) = update.into_parts();
                 let region = Rect {
@@ -1442,6 +1482,40 @@ mod tests {
     fn full_desktop(router: &mut Router<Recorder>, pixels: [u32; 16]) {
         let four = NonZeroU16::new(4).unwrap();
         router.desktop_update(&pixels, four, four, DESKTOP);
+    }
+
+    #[tokio::test]
+    async fn retry_only_the_first_resize_timeout_even_with_graphics_startup_resets() {
+        use DisplayResizeFallbackReason::{
+            CapabilitiesTimedOut, DisplayControlUnavailable, ReactivationTimedOut,
+        };
+        use ironrdp::connector::DesktopSize;
+
+        for (reason, count, should_retry) in [
+            (ReactivationTimedOut, 1, true),
+            (ReactivationTimedOut, 2, false),
+            (CapabilitiesTimedOut, 1, false),
+            (DisplayControlUnavailable, 1, false),
+        ] {
+            let router = Router::new(Rect::default(), true, Recorder::default());
+            let can_resize = router.can_resize.clone();
+            let (tx, rx) = output_channel(8);
+            for _ in 0..count {
+                // Each new connection may report the size at negotiation and graphics startup.
+                for _ in 0..2 {
+                    tx.try_send(RdpOutputEvent::DesktopSize(DesktopSize {
+                        width: 900,
+                        height: 600,
+                    }))
+                    .unwrap();
+                }
+                tx.try_send(RdpOutputEvent::DisplayResizeFallback(reason))
+                    .unwrap();
+            }
+            drop(tx);
+            pump(rx, router, None).await;
+            assert_eq!(can_resize.load(Ordering::Relaxed), should_retry);
+        }
     }
 
     #[test]

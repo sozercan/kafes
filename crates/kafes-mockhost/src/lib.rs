@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context as _;
 use ironrdp_acceptor::RemoteAppCapabilities;
 use ironrdp_core::{decode, impl_as_any};
+use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp_pdu::gcc::ChannelName;
 use ironrdp_pdu::geometry::ExclusiveRectangle;
 use ironrdp_pdu::rdp::capability_sets::{Rail, RailSupportLevel, WindowList, WindowSupportLevel};
@@ -610,6 +611,20 @@ impl RdpServerDisplay for Display {
     async fn request_initial_size(&mut self, client_size: DesktopSize) -> DesktopSize {
         self.0.lock().expect("desk lock").size = (client_size.width, client_size.height);
         client_size
+    }
+
+    fn request_layout(&mut self, layout: DisplayControlMonitorLayout) {
+        let (width, height) = layout.desktop_size();
+        let (Ok(width), Ok(height)) = (u16::try_from(width), u16::try_from(height)) else {
+            return;
+        };
+        let mut desk = self.0.lock().expect("desk lock");
+        if desk.full_desktop {
+            desk.size = (width, height);
+            if let Some(display) = &desk.display {
+                let _ = display.send(DisplayUpdate::Resize(DesktopSize { width, height }));
+            }
+        }
     }
 
     async fn updates(

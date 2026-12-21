@@ -1,19 +1,20 @@
 import AppKit
 
-enum WindowMode {
-    case separate, single, desktop, transitioning
-}
-
-/// A standard Mac window containing either RemoteApp views or the Windows desktop.
-/// Its desktop uses the original display's coordinates, even on another screen.
+/// The Windows desktop and its progress view during connection changes.
 final class WorkspaceWindow: NSWindow, NSWindowDelegate {
     let desktop = NSView()
     var desktopBounds: CGRect {
         didSet { fitDesktop() }
     }
     private var progress: NSView?
+    private var resizeTimer: Timer?
+    private enum ResizePhase { case idle, requested, waitingForPaint }
+    private var resizePhase = ResizePhase.idle
+    var awaitingResize: Bool { resizePhase != .idle }
+    private var lastRequested: DesktopGeometry?
+    private var onResize: ((DesktopGeometry) -> Bool)?
     private var closeAfterExit = false
-    private(set) var transitioning = false
+    private var transitioning = false
     var onClose: (() -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
 
@@ -31,7 +32,7 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
         acceptsMouseMovedEvents = true
         collectionBehavior = [.fullScreenPrimary]
         contentMinSize = NSSize(width: 320, height: 200)
-        backgroundColor = NSColor(srgbRed: 0.09, green: 0.13, blue: 0.19, alpha: 1)
+        backgroundColor = .black
         desktop.autoresizesSubviews = false
         desktop.wantsLayer = true
         desktop.layer?.masksToBounds = true
@@ -61,17 +62,87 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
         progress = row
     }
 
+    /// Use the content area, excluding the title bar, on the window's current display.
+    var desktopGeometry: DesktopGeometry {
+        var size = contentView?.bounds.size ?? desktopBounds.size
+        // Keep the aspect ratio on displays exceeding the RDP size limit.
+        let fit = min(1, 8192 / (max(size.width, size.height) * backingScaleFactor))
+        size.width *= fit
+        size.height *= fit
+        return DesktopGeometry(screenFrame: CGRect(origin: .zero, size: size), scale: backingScaleFactor)
+    }
+
+    func startResizing(from geometry: DesktopGeometry, onResize: ((DesktopGeometry) -> Bool)?) {
+        if lastRequested == nil { lastRequested = geometry }
+        self.onResize = onResize
+        scheduleResize() // The window may have changed while signing in.
+    }
+
+    func stopResizing(resizeFallback: Bool = false) {
+        resizeTimer?.invalidate()
+        resizeTimer = nil
+        // A fallback reconnect already asks for the pending size. If Windows
+        // limits it, retry only after the user changes the window again.
+        if !resizeFallback { lastRequested = nil }
+        resizePhase = .idle
+        onResize = nil
+    }
+
+    func desktopReset() {
+        // A server-limited layout can reset at the same resolution.
+        if resizePhase == .requested { resizePhase = .waitingForPaint }
+    }
+
+    func desktopPainted() {
+        guard resizePhase == .waitingForPaint else { return }
+        resizePhase = .idle
+        // Keep only one request in IronRDP. It can replay queued input after
+        // reconnecting. Re-read the latest window size here or on reconnect.
+        scheduleResize()
+    }
+
+    private func scheduleResize() {
+        resizeTimer?.invalidate()
+        guard onResize != nil, !inLiveResize, !transitioning, !awaitingResize else { return }
+        resizeTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
+            guard let self, let onResize, !inLiveResize, !transitioning else { return }
+            let next = desktopGeometry
+            let size = next.pixelSize
+            guard size.width >= 200, size.height >= 200 else { return }
+            if let lastRequested, lastRequested.pixelSize == size, lastRequested.scalePercent == next.scalePercent {
+                return
+            }
+            guard onResize(next) else { return }
+            lastRequested = next
+            resizePhase = .requested
+        }
+    }
+
+    // Fit the last complete frame while the window is being dragged.
     private func fitDesktop() {
         guard let bounds = contentView?.bounds, !bounds.isEmpty else { return }
         let fit = min(bounds.width / desktopBounds.width, bounds.height / desktopBounds.height)
         let size = CGSize(width: desktopBounds.width * fit, height: desktopBounds.height * fit)
-        desktop.frame = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                               width: size.width, height: size.height)
+        // RDP rounds widths down to an even number of pixels.
+        if abs(bounds.width - size.width) * backingScaleFactor < 2,
+           abs(bounds.height - size.height) * backingScaleFactor < 2 {
+            desktop.frame = bounds
+        } else {
+            desktop.frame = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                                   width: size.width, height: size.height)
+        }
         desktop.bounds = desktopBounds
         (firstResponder as? RemoteContentView)?.inputAreaChanged()
     }
 
-    func windowDidResize(_ notification: Notification) { fitDesktop() }
+    func windowDidResize(_ notification: Notification) {
+        fitDesktop()
+        scheduleResize()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) { scheduleResize() }
+    func windowDidChangeBackingProperties(_ notification: Notification) { scheduleResize() }
+
     func windowDidMove(_ notification: Notification) {
         (firstResponder as? RemoteContentView)?.inputAreaChanged()
     }
@@ -79,30 +150,8 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) { onFocusChanged?(true) }
     func windowDidResignKey(_ notification: Notification) { onFocusChanged?(false) }
 
-    /// Windows reports front to back. AppKit draws subviews back to front.
-    /// Newly opened windows can arrive before the next stacking update.
-    func restack(_ ids: [UInt32]) {
-        guard desktop.subviews.count > 1 else { return }
-        var rank: [UInt32: Int] = [:]
-        for (index, id) in ids.enumerated() { rank[id] = index }
-        let views = desktop.subviews.compactMap { $0 as? RemoteContentView }
-        let ordered = views.sorted { lhs, rhs in
-            guard let a = lhs.remoteWindow?.info, let b = rhs.remoteWindow?.info else { return false }
-            if a.isTransient != b.isTransient { return b.isTransient }
-            return (rank[a.id] ?? -1) > (rank[b.id] ?? -1)
-        }
-        if ordered != views { desktop.subviews = ordered }
-    }
-
-    func updateFocus(_ id: UInt32?) {
-        let views = desktop.subviews.reversed().compactMap { $0 as? RemoteContentView }
-        let focused = views.first { $0.remoteWindow?.info.id == id && $0.acceptsFirstResponder }
-            ?? views.first { $0.acceptsFirstResponder }
-        if firstResponder !== focused { makeFirstResponder(focused) }
-    }
-
     /// Leaving native full screen alone keeps the workspace open.
-    func requestClose() {
+    private func requestClose() {
         guard !transitioning else { return }
         if styleMask.contains(.fullScreen) {
             closeAfterExit = true
@@ -126,6 +175,7 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
 
     /// During a transition, wait until AppKit finishes ordering the window.
     func disconnect() {
+        stopResizing()
         onClose = nil
         onFocusChanged = nil
         if !transitioning { close() }
@@ -145,5 +195,6 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
         transitioning = false
         if onClose == nil { close() }
         else if closeAfterExit { finishClosing() }
+        else { scheduleResize() }
     }
 }

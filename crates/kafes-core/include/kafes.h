@@ -152,6 +152,8 @@ enum {
      * own about 20 seconds after the last RemoteApp program closes.
      */
     KAFES_STATE_SIGNED_OUT = 6,
+    /* Reconnecting at the last requested desktop dimensions. */
+    KAFES_STATE_RESIZE_FALLBACK = 7,
 };
 
 /* Values of KafesWindow.show_state. */
@@ -256,6 +258,9 @@ typedef struct {
      * The array contains region.height entries and is borrowed for this call. */
     void (*window_scroll)(void *context, uint32_t window_id, uint32_t content_width,
                           uint32_t content_height, KafesRect region, const uint16_t *source_rows, size_t count);
+    /* The next desktop paint starts a new frame after reactivation or graphics reset.
+     * The server may have selected the same resolution as before. */
+    void (*desktop_reset)(void *context);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */
@@ -327,6 +332,8 @@ void kafes_window_command(KafesSession *session, uint32_t window_id, uint32_t co
 void kafes_window_move(KafesSession *session, uint32_t window_id, KafesRect frame);
 /* Asks which application owns a window; the answer comes through callbacks.application_id. */
 void kafes_window_request_application_id(KafesSession *session, uint32_t window_id);
+/* Queue a full desktop size in pixels and scaling in percent. False if no request was queued. */
+bool kafes_resize_desktop(KafesSession *session, uint16_t width, uint16_t height, uint32_t scale_percent);
 void kafes_set_work_area(KafesSession *session, KafesRect work_area);
 
 /* Exchanges clipboard changes with the Mac pasteboard. Call a few times a second. */

@@ -351,18 +351,11 @@ Windows account. Choose **All Apps…** to browse installed apps in a Windows
 File Explorer window, or **Run Program…** to enter a program name or path.
 These apps open in the same session.
 
-Choose **Use Single Window** to bring all your Windows apps together in one
-resizable Mac window. New apps join it automatically. Use the green window
-button for full screen. Leaving full screen keeps the apps together. Use
-Kafes’s **Window** menu to bring a covered or minimized app forward.
-
-Choose **Windows Start → Use Separate Windows** or close the shared window to
-return to individual Mac windows and their Dock icons. Switching views keeps
-the same Windows connection and leaves your apps running.
-
-Choose **Switch to Windows Desktop** to see the taskbar, Start menu and desktop
-in a resizable Mac window. Use the green button for native full screen.
-Choose **Switch to Windows Apps** to return to the previous window layout.
+Choose **Switch to Windows Desktop** for the entire desktop, including the
+taskbar and Start menu. Resize the Mac window or use the green button for
+native full screen. Windows adjusts its resolution to fit. If the PC doesn't
+support live resizing, Kafes may reconnect and then scale the desktop
+locally. Choose **Switch to Windows Apps** to return to individual Mac windows.
 Closing the desktop window disconnects.
 
 Switching between apps and the desktop reconnects to the same PC and account.
@@ -413,8 +406,8 @@ defaults write dev.kafes.Kafes dockIconPerApp -bool false
 
 ## Limitations
 
-- **One display.** The Windows session uses your main display at the size it had when
-  you connected.
+- **One display.** Individual Windows apps use the size of the main display at
+  connection time. The full desktop follows its Mac window.
 - **No generic USB passthrough or file drag and drop.** Use a shared folder or the clipboard for files.
 - **Server support varies.** Windows policies can disable clipboard transfer, audio or device sharing.
   Some Windows app IDs cannot be matched to a pinned launcher.

@@ -11,7 +11,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var activeAuthorization: EntraRequest?
     private var pendingAuthorization: EntraRequest?
     private var switchingWindow: WorkspaceWindow?
-    private var returnToSingleWindow = false
     private var state = ConnectionState.disconnected {
         didSet { startMenu.invalidate() }
     }
@@ -212,8 +211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard let screen = NSScreen.screens.first else {
             return sessionStopped(status: "No display is available.")
         }
-        let geometry = DesktopGeometry(screenFrame: screen.frame, scale: screen.backingScaleFactor)
-        let windowedArea = geometry.desktopRect(for: screen.visibleFrame)
+        let display = DesktopGeometry(screenFrame: screen.frame, scale: screen.backingScaleFactor)
+        let geometry = settings.fullDesktop ? (switchingWindow?.desktopGeometry ?? display) : display
+        let windowedArea = geometry.desktopRect(for: settings.fullDesktop ? geometry.screenFrame : screen.visibleFrame)
         do {
             let session = try RemoteSession(
                 settings: settings,
@@ -241,9 +241,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     }
                 )
             }
-            windows.onGroupingChanged = { [weak router] grouped in router?.setGrouped(grouped) }
-            if !settings.fullDesktop {
-                windows.onWorkAreaChanged = { [weak session] area in session?.setWorkArea(area ?? windowedArea) }
+            if settings.fullDesktop {
+                windows.onDesktopResize = { [weak session] in session?.resizeDesktop($0) ?? false }
             }
             if settings.clipboard != .off, !settings.insecure {
                 clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak session] _ in
@@ -313,7 +312,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .connected:
             let firstConnection = state == .connecting
             state = .connected
-            if !firstConnection { windows?.updateWorkArea() }
             guard let settings else { return }
             if firstConnection, activeAuthorization == nil {
                 do {
@@ -346,10 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 }
                 return
             }
-            if let switching {
-                if returnToSingleWindow { windows?.group(in: switching) }
-                else { switching.disconnect() }
-            }
+            switching?.disconnect()
             let requests = connectWindow.takeLaunchers(for: settings)
             if !requests.isEmpty {
                 launch(requests)
@@ -359,9 +354,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             } else if signingIn {
                 startMenu.open()
             }
-        case let .reconnecting(detail):
+        case let .reconnecting(detail, resizeFallback):
             state = .reconnecting
-            windows?.sessionReconnecting()
+            windows?.sessionReconnecting(resizeFallback: resizeFallback)
             NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", host, detail)
         case let .ended(detail):
             let reason = Self.readable(detail)
@@ -390,7 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 alert.informativeText = detail
                 alert.runModal()
             }
-        case .windowUpserted, .windowDeleted, .windowPixels, .windowScroll, .activeWindow, .zOrder, .cursor,
+        case .desktopReset, .windowUpserted, .windowDeleted, .windowPixels, .windowScroll, .activeWindow, .zOrder, .cursor,
              .applicationID, .windowIcon, .moveSize, .textInputArea:
             if case let .windowUpserted(info) = event, info.visible != nil {
                 retryLaunchers = nil
@@ -453,12 +448,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             connectWindow.show(status: "")
             return
         }
-        // The sign-out can arrive before or just after the apps window is reattached.
-        var window = switchingWindow
-        if let windows, windows.windowMode == .single {
-            window = windows.takeWorkspace()
-            returnToSingleWindow = true
-        }
+        let window = switchingWindow
         endSession(keeping: window)
         window?.showProgress("Reconnecting to Windows Apps…")
         let retry = DispatchWorkItem { [weak self] in
@@ -480,45 +470,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     // MARK: Menus
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if menu === NSApp.windowsMenu {
-            updateWindowMenu(menu)
-            return
-        }
         let programs = canLaunch ? settings.map { ProgramLaunchers.savedPrograms(for: $0) } : nil
         startMenu.update(state, host: host, programs: programs ?? [:], preferences: startMenuPreferences,
-                         windowMode: windows?.windowMode ?? .separate)
-    }
-
-    /// Embedded windows have no individual Dock tiles. Keep covered and
-    /// minimized apps reachable from the same Window menu as native windows.
-    private func updateWindowMenu(_ menu: NSMenu) {
-        let action = #selector(selectWindow(_:))
-        for item in menu.items where item.action == action { menu.removeItem(item) }
-        guard let windows, windows.workspace != nil else { return }
-        // AppKit manages the trailing list of native windows and its separator.
-        var index = menu.items.firstIndex(where: \.isSeparatorItem) ?? menu.numberOfItems
-        for window in windows.remoteWindows.sorted(by: { $0.title < $1.title }) {
-            let info = window.info
-            let minimized = info.showState == RemoteWindowInfo.showMinimized
-            guard !info.isTransient, info.visible != nil || minimized else { continue }
-            let title = info.title.isEmpty ? windows.appName : info.title
-            let item = menu.insertItem(withTitle: title, action: action, keyEquivalent: "", at: index)
-            index += 1
-            item.target = self
-            item.representedObject = info.id
-            if minimized {
-                item.image = NSImage(systemSymbolName: "minus.diamond", accessibilityDescription: "Minimized")
-            } else if window === windows.keyWindow {
-                item.state = .on
-            }
-        }
-    }
-
-    @objc private func selectWindow(_ sender: NSMenuItem) {
-        guard let windows, let workspace = windows.workspace, let id = sender.representedObject as? UInt32,
-              let window = windows.remoteWindows.first(where: { $0.info.id == id }) else { return }
-        workspace.makeKeyAndOrderFront(nil)
-        windows.focus(window)
+                         fullDesktop: settings?.fullDesktop == true)
     }
 
     private var canLaunch: Bool { state == .connected && settings?.fullDesktop == false }
@@ -535,16 +489,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .runProgram:
             runProgram(nil)
         case .toggleDesktop:
-            guard state == .connected, var settings, let windows, windows.windowMode != .transitioning else { return }
+            guard state == .connected, var settings, let windows else { return }
             activateKafes()
-            if !settings.fullDesktop { returnToSingleWindow = windows.windowMode == .single }
             settings.fullDesktop.toggle()
             connect(settings, switchingIn: windows.takeWorkspace())
-        case .toggleWindowMode:
-            guard let windows, canLaunch || (state == .reconnecting && windows.windowMode == .single)
-            else { return }
-            activateKafes()
-            windows.toggleWindowMode()
         case .customize:
             guard canLaunch, let session, let settings else { return }
             activateKafes()
@@ -615,7 +563,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         ])
         main.addItem(windowMenu)
         NSApp.windowsMenu = windowMenu.submenu
-        windowMenu.submenu?.delegate = self
         return main
     }
 

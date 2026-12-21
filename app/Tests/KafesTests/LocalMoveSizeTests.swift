@@ -104,20 +104,6 @@ final class LocalMoveSizeTests: XCTestCase {
         XCTAssertNil(move.frames(pointer: CGPoint(x: 500, y: -1000), frame: low, visible: shown).visible)
     }
 
-    func testWorkspaceMoveKeepsTheTitleBarReachableOutsideTheWindow() throws {
-        let shown = KafesRect(x: 207, y: 300, width: 1586, height: 993)
-        let move = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_MOVE, visible: shown))
-        for pointer in [CGPoint(x: -2000, y: 2000), CGPoint(x: 3000, y: -2000)] {
-            let frames = move.frames(pointer: pointer, frame: window, visible: shown, keepTitleBarVisible: true)
-            let visible = try XCTUnwrap(frames.visible)
-            XCTAssertGreaterThanOrEqual(visible.width, 320)
-            XCTAssertGreaterThanOrEqual(visible.height, 64)
-            XCTAssertEqual(visible.y, frames.frame.y)
-            XCTAssertEqual(frames.frame.width, window.width)
-            XCTAssertEqual(frames.frame.height, window.height)
-        }
-    }
-
     func testAResizeMovesOnlyTheDraggedEdges() throws {
         let topLeft = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_TOP_LEFT))
         // Left 10 points and up 10: the top-left corner grows the window by 20 pixels each way.

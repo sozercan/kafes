@@ -135,6 +135,7 @@ pub struct KafesCallbacks {
         Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, KafesRect, *mut u8, usize)>,
     window_scroll:
         Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, KafesRect, *const u16, usize)>,
+    desktop_reset: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 /// # Safety
@@ -206,6 +207,7 @@ impl Sink for KafesCallbacks {
             SessionState::Failed => 4,
             SessionState::CertificateRefused => 5,
             SessionState::SignedOut => 6,
+            SessionState::ResizeFallback => 7,
         };
         let message = c_text(message);
         // SAFETY: the pointer is valid for the call, as the header promises the callee.
@@ -238,6 +240,13 @@ impl Sink for KafesCallbacks {
         };
         // SAFETY: plain values only.
         unsafe { callback(self.context, id) }
+    }
+
+    fn desktop_reset(&mut self) {
+        if let Some(callback) = self.desktop_reset {
+            // SAFETY: plain values only.
+            unsafe { callback(self.context) }
+        }
     }
 
     fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]) {
@@ -924,6 +933,21 @@ pub unsafe extern "C" fn kafes_window_move(
     if let Some(session) = unsafe { live(session) } {
         session.move_window(window_id, frame.into());
     }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_resize_desktop(
+    session: *mut KafesSession,
+    width: u16,
+    height: u16,
+    scale_percent: u32,
+) -> bool {
+    // SAFETY: guaranteed by the caller.
+    unsafe { live(session) }
+        .is_some_and(|session| session.resize_desktop(width, height, scale_percent))
 }
 
 /// # Safety
