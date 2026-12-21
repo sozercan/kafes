@@ -848,6 +848,21 @@ final class DockAppBundleTests: XCTestCase {
         XCTAssertEqual(FileManager.default.contents(atPath: executable), Data("#!/bin/sh\nexit 0\n".utf8))
         XCTAssertNotEqual(inode(executable), inode(kafes))
 
+        // A copy that fails leaves the executable that was there, and nothing beside it.
+        let moved = kafes + ".moved"
+        try FileManager.default.moveItem(atPath: kafes, toPath: moved)
+        try FileManager.default.createDirectory(atPath: kafes, withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: kafes)
+        XCTAssertThrowsError(try prepare("PC", "App!One", "Paint/Tools"))
+        XCTAssertEqual(FileManager.default.contents(atPath: executable), Data("#!/bin/sh\nexit 0\n".utf8))
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: (executable as NSString).deletingLastPathComponent),
+            ["Kafes"]
+        )
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: kafes)
+        try FileManager.default.removeItem(atPath: kafes)
+        try FileManager.default.moveItem(atPath: moved, toPath: kafes)
+
         // Same app, different case and a new title: the same bundle and name.
         let again = try prepare("pc", "app!one", "Renamed")
         XCTAssertEqual(again.url.resolvingSymlinksInPath(), first.url.resolvingSymlinksInPath())

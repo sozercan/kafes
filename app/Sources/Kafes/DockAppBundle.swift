@@ -184,8 +184,17 @@ struct DockAppBundle {
         if let current = Self.fileState(target), current.id != wanted.id, current.version == wanted.version {
             return
         }
-        try? fileManager.removeItem(atPath: target)
-        try fileManager.copyItem(atPath: source, toPath: target)
+        // Copied beside the old executable and moved over it, so a failed copy leaves that one.
+        let fresh = macOS.appendingPathComponent(".Kafes-\(UUID().uuidString)").path
+        do {
+            try fileManager.copyItem(atPath: source, toPath: fresh)
+            guard rename(fresh, target) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } catch {
+            try? fileManager.removeItem(atPath: fresh)
+            throw error
+        }
     }
 
     /// Which file a path names, and the size and modification time a copy of it keeps.
