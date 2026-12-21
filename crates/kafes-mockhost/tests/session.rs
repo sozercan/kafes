@@ -713,11 +713,18 @@ fn tailcat_reconnect() {
 fn real_windows_starts_notepad_through_tailcat() {
     use tracing_subscriber::prelude::*;
     tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .compact()
-                .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
-        )
+        .with(tracing_subscriber::fmt::layer().compact().with_filter(
+            tracing_subscriber::filter::filter_fn(|meta| {
+                // Correlate changes in the Windows codec and the device's buffer
+                // with wave timings, without logging PDUs or their audio payload.
+                *meta.level() <= tracing::Level::INFO
+                    || (meta.target() == "ironrdp_rdpsnd_native::cpal"
+                        && (meta.fields().field("format").is_some()
+                            || meta.fields().field("target_ms").is_some()))
+                    || (meta.target() == "ironrdp_rdpsnd::client"
+                        && meta.fields().field("delay_ms").is_some())
+            }),
+        ))
         .with(
             AudioTiming.with_filter(tracing_subscriber::filter::filter_fn(|meta| {
                 meta.target().starts_with("ironrdp_rdpsnd")
