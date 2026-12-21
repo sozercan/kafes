@@ -8,8 +8,6 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-# The entire IronRDP stack follows one branch of the fork, for RemoteApp, device redirection
-# and Tailcat. Cargo.lock fixes the commit.
 ironrdp = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-tls = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-rail = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
