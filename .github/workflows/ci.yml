@@ -163,6 +163,7 @@ jobs:
           KAFES_TEST_TAILCAT_ADDRESS="$(cat "$host/address")" \
           KAFES_TEST_WINDOWS_HOST="$(cat "$host/name")" \
           KAFES_TEST_WINDOWS_USER=kafes \
+          KAFES_TEST_DYNAMIC_AUDIO=1 \
           KAFES_TEST_WINDOWS_PASSWORD="$(cat "$host/password")" \
           KAFES_LOG=info \
             cargo test --release --locked -p kafes-mockhost --test session real_windows_starts_notepad_through_tailcat -- --ignored --nocapture

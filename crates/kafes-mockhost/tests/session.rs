@@ -722,7 +722,8 @@ fn real_windows_starts_notepad_through_tailcat() {
                         && (meta.fields().field("format").is_some()
                             || meta.fields().field("target_ms").is_some()))
                     || (meta.target() == "ironrdp_rdpsnd::client"
-                        && meta.fields().field("delay_ms").is_some())
+                        && (meta.fields().field("delay_ms").is_some()
+                            || meta.fields().field("formats").is_some()))
             }),
         ))
         .with(
