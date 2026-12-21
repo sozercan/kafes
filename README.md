@@ -326,7 +326,8 @@ Disconnect and change the settings before starting a new session.
   **System Settings → Privacy & Security**. You can share the microphone with
   playback off. If Windows doesn't list a recording device, try reconnecting
   with playback enabled. Use headphones to avoid echo. The camera uses the
-  Mac's default device and requires 720p capture and hardware H.264 encoding.
+  Mac's default device, scales its picture to 720p and requires hardware
+  H.264 encoding.
 - **Folder.** Click **Choose…** and pick one folder. In Windows File Explorer,
   open `\\tsclient\Mac`. Windows apps can read, change and delete files there.
 - **Printer.** Set a default printer on the Mac. Windows needs the **Microsoft

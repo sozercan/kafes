@@ -611,6 +611,13 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
     );
     let sharing = settings.sharing();
     let playback = settings.audio && !settings.insecure;
+    // The app drops a device it has no permission for, so record what is left.
+    info!(
+        playback,
+        microphone = sharing.microphone,
+        camera = sharing.camera,
+        "Devices offered to the PC"
+    );
     let mut builder = ConfigBuilder::new()
         .with_destination(Destination::new(settings.host.as_str()).context("invalid host")?)
         .with_username(settings.username.clone())

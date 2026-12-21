@@ -220,29 +220,35 @@ docs/                   Design and the research behind it
 ```
 
 Kafes parses RDP in Rust using
-[the Kafes fork of IronRDP](https://github.com/sozercan/IronRDP/tree/kafes/tailcat-stream).
+[the Kafes fork of IronRDP](https://github.com/sozercan/IronRDP/tree/kafes/main).
 The fork copies adjacent pixels in runs when scaling RemoteApp windows and
 moves overlapping scroll rectangles in place. It handles microphone setup
-off the session thread, bounds audio backlog and lets Kafes register native
-camera channels. It also accepts a fresh stream for each connection and retry.
+off the session thread, bounds audio backlog, adapts playback latency to late
+audio and lets Kafes register native camera channels. It also accepts a fresh
+stream for each connection and retry.
 In Tailcat mode the core opens a private socket
 pair to the helper, keeping the PC name for TLS and sign-in. For Entra,
 the fork accepts either an administrator-pinned issuer or an exact server
 certificate obtained through an authenticated Tailcat connection to the PC.
 
-The fork stacks `kafes/remoteapp-scroll`, `kafes/media-redirection`, then
-`kafes/tailcat-stream`. Start new work at the top. When a lower branch changes,
-merge it forward in order. Check the published ancestry in the fork before
-updating Kafes. Both checks should exit successfully.
+All fork work lives on `kafes/main`. Branch from it for a change and merge the
+branch back when it is verified. Take upstream changes by merging `master` into
+it rather than rebasing, and never rewrite it: `Cargo.lock` names a commit on
+it, and builds use `--locked`.
+
+`Cargo.toml` follows `kafes/main` for every IronRDP dependency. To move Kafes
+to the newest commit there, update the lock file, test, and commit it:
 
 ```sh
-git fetch origin 'refs/heads/kafes/*:refs/remotes/origin/kafes/*'
-git merge-base --is-ancestor origin/kafes/remoteapp-scroll origin/kafes/media-redirection
-git merge-base --is-ancestor origin/kafes/media-redirection origin/kafes/tailcat-stream
+cargo update ironrdp
 ```
 
-Test the combined revision, pin every IronRDP dependency in `Cargo.toml` to
-its full commit SHA and refresh `Cargo.lock`.
+All IronRDP packages come from the one repository, so they move together.
+
+The older branches `kafes/remoteapp-scroll`, `kafes/media-redirection`,
+`kafes/tailcat-stream` and `kafes/adaptive-playout` are kept as they were. Each
+contains the one before it and `kafes/main` contains them all, so they mark
+where each piece of work ends if it is ever proposed on its own.
 
 The Mac side is plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this
 split, and [docs/design.md](docs/design.md) covers the design and what is planned.

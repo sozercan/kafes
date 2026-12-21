@@ -78,6 +78,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
     AVCaptureVideoDataOutput *_output;
     dispatch_queue_t _frames;
     VTCompressionSessionRef _encoder;
+    VTPixelTransferSessionRef _scaler;
     int64_t _frameIndex;
     bool _forceKey;
     bool _encodingFailed;
@@ -105,16 +106,26 @@ static NSData *annexB(CMSampleBufferRef sample) {
         CFRelease(_encoder);
         _encoder = NULL;
     }
+    if (_scaler) {
+        VTPixelTransferSessionInvalidate(_scaler);
+        CFRelease(_scaler);
+        _scaler = NULL;
+    }
 }
 
-- (void)fail {
+// Windows only sees an error response, so name the cause where the Mac can read it.
+- (void)fail:(NSString *)reason {
     if (self.stopped) return;
+    NSLog(@"Kafes camera stopped: %@", reason);
     [self shutdown];
     _deliver(_context, NULL, 0);
 }
 
 - (void)captureFailed:(NSNotification *)notification {
-    dispatch_async(cameraQueue(), ^{ [self fail]; });
+    NSError *error = notification.userInfo[AVCaptureSessionErrorKey];
+    NSString *reason = error ? [NSString stringWithFormat:@"%@ (%@)", notification.name, error.localizedDescription]
+                             : notification.name;
+    dispatch_async(cameraQueue(), ^{ [self fail:reason]; });
 }
 
 // Low-latency rate control disables lookahead and frame reordering. It chooses
@@ -133,33 +144,42 @@ static NSData *annexB(CMSampleBufferRef sample) {
     NSDictionary *properties = @{
         (__bridge NSString *)kVTCompressionPropertyKey_RealTime: @YES,
         (__bridge NSString *)kVTCompressionPropertyKey_ExpectedFrameRate: @(FPS),
-        (__bridge NSString *)kVTCompressionPropertyKey_AverageBitRate: @2000000,
+        (__bridge NSString *)kVTCompressionPropertyKey_AverageBitRate: @1000000,
     };
     return !VTSessionSetProperties(_encoder, (__bridge CFDictionaryRef)properties)
         && !VTCompressionSessionPrepareToEncodeFrames(_encoder);
 }
 
-- (BOOL)start {
+// Returns nil once capture runs, or why it could not start.
+- (NSString *)start {
     if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] != AVAuthorizationStatusAuthorized)
-        return NO;
+        return @"camera access is not granted";
     AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
-    if (!device || self.stopped) return NO;
-    AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:nil];
+    if (!device) return @"no camera found";
+    if (self.stopped) return @"stopped";
+    NSError *error;
+    AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
     _session = [AVCaptureSession new];
-    if (!input || ![_session canAddInput:input]) return NO;
+    if (!input || ![_session canAddInput:input])
+        return [NSString stringWithFormat:@"cannot open %@ (%@)", device.localizedName,
+                                          error.localizedDescription ?: @"the capture session refused it"];
     [_session addInput:input];
-    if (![_session canSetSessionPreset:AVCaptureSessionPreset1280x720]) return NO;
-    _session.sessionPreset = AVCaptureSessionPreset1280x720;
+    // The preset is a request. The camera may still deliver another size, which encoding fits.
+    if ([_session canSetSessionPreset:AVCaptureSessionPreset1280x720])
+        _session.sessionPreset = AVCaptureSessionPreset1280x720;
     _output = [AVCaptureVideoDataOutput new];
-    if (![_session canAddOutput:_output]) return NO;
+    if (![_session canAddOutput:_output]) return @"cannot add the video output";
     [_session addOutput:_output];
     NSNumber *nv12 = @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
-    if (![_output.availableVideoCVPixelFormatTypes containsObject:nv12]) return NO;
+    if (![_output.availableVideoCVPixelFormatTypes containsObject:nv12]) return @"camera offers no NV12 frames";
     _output.videoSettings = @{(__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: nv12};
     _output.alwaysDiscardsLateVideoFrames = YES;
     AVCaptureConnection *connection = [_output connectionWithMediaType:AVMediaTypeVideo];
     if (connection.supportsVideoMinFrameDuration) connection.videoMinFrameDuration = CMTimeMake(1, FPS);
-    if (!connection || self.stopped || ![self prepareEncoder]) return NO;
+    if (!connection) return @"camera has no video connection";
+    if (self.stopped) return @"stopped";
+    if (![self prepareEncoder])
+        return _encoder ? @"cannot set up the H.264 encoder" : @"no hardware H.264 encoder";
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
         DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
     _frames = dispatch_queue_create("dev.kafes.camera.frames", attr);
@@ -172,59 +192,88 @@ static NSData *annexB(CMSampleBufferRef sample) {
                    name:AVCaptureSessionWasInterruptedNotification object:_session];
     [center addObserver:self selector:@selector(captureFailed:)
                    name:AVCaptureDeviceWasDisconnectedNotification object:device];
-    if (self.stopped) return NO;
+    if (self.stopped) return @"stopped";
     [_session startRunning];
-    return _session.running;
+    return _session.running ? nil : @"capture session did not start";
 }
 
-- (BOOL)encode:(CVPixelBufferRef)image {
-    if (!image || CVPixelBufferGetWidth(image) != Width || CVPixelBufferGetHeight(image) != Height) return NO;
+// Windows was promised 1280x720. Scale any other size to it, with black bars
+// when the shape differs. Returns NULL when scaling fails.
+- (CVPixelBufferRef)fit:(CVPixelBufferRef)image CF_RETURNS_RETAINED {
+    if (CVPixelBufferGetWidth(image) == Width && CVPixelBufferGetHeight(image) == Height)
+        return CVPixelBufferRetain(image);
+    if (!_scaler) {
+        if (VTPixelTransferSessionCreate(NULL, &_scaler)) return NULL;
+        VTSessionSetProperty(_scaler, kVTPixelTransferPropertyKey_ScalingMode, kVTScalingMode_Letterbox);
+    }
+    CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(_encoder);
+    CVPixelBufferRef fitted = NULL;
+    if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &fitted)) return NULL;
+    if (VTPixelTransferSessionTransferImage(_scaler, image, fitted)) {
+        CFRelease(fitted);
+        return NULL;
+    }
+    return fitted;
+}
+
+// Returns nil when the picture was handled, or why encoding cannot continue.
+- (NSString *)encode:(CVPixelBufferRef)source {
+    if (!source) return @"capture delivered no image";
+    CVPixelBufferRef image = [self fit:source];
+    if (!image)
+        return [NSString stringWithFormat:@"cannot scale a %zux%zu picture to %dx%d",
+                CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source), Width, Height];
     NSDictionary *options = nil;
     if (_forceKey || _frameIndex % (FPS * 2) == 0)
         options = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
     dispatch_semaphore_t completed = dispatch_semaphore_create(0);
     __block NSData *frame;
     __block bool dropped = false;
+    __block OSStatus encoded = 0;
     VTEncodeInfoFlags info = 0;
     OSStatus result = VTCompressionSessionEncodeFrameWithOutputHandler(
         _encoder, image, CMTimeMake(_frameIndex++, FPS), CMTimeMake(1, FPS),
         (__bridge CFDictionaryRef)options, &info,
         ^(OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
             @autoreleasepool {
+                encoded = status;
                 dropped = !status && (flags & kVTEncodeInfo_FrameDropped) != 0;
                 if (!status && !dropped && sample) frame = annexB(sample);
             }
             dispatch_semaphore_signal(completed);
         });
-    if (result) return NO;
-    if (info & kVTEncodeInfo_FrameDropped) return YES;
+    CFRelease(image);
+    if (result) return [NSString stringWithFormat:@"encoder rejected a frame (%d)", (int)result];
+    if (info & kVTEncodeInfo_FrameDropped) return nil;
     // Keep one picture in flight while AVFoundation discards late raw frames.
     // A stalled encoder must not keep teardown waiting indefinitely. A late
     // callback owns only its result and semaphore, never the stream or context.
-    if (dispatch_semaphore_wait(completed, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) return NO;
-    if (dropped || self.stopped) return YES;
-    if (!frame) return NO;
+    if (dispatch_semaphore_wait(completed, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)))
+        return @"encoder did not finish a frame within a second";
+    if (dropped || self.stopped) return nil;
+    if (!frame) return [NSString stringWithFormat:@"encoder produced no usable frame (%d)", (int)encoded];
     _forceKey = !_deliver(_context, frame.bytes, frame.length);
-    return YES;
+    return nil;
 }
 
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample
        fromConnection:(AVCaptureConnection *)connection {
     if (self.stopped || _encodingFailed || !_pending(_context)) return;
-    if (![self encode:CMSampleBufferGetImageBuffer(sample)]) {
+    NSString *failure = [self encode:CMSampleBufferGetImageBuffer(sample)];
+    if (failure) {
         _encodingFailed = true;
-        dispatch_async(cameraQueue(), ^{ [self fail]; });
+        dispatch_async(cameraQueue(), ^{ [self fail:failure]; });
     }
 }
 
 // Exercise the same encode and recovery path in tests without camera access.
-- (int)encodeSyntheticFrames {
+- (int)encodeSyntheticFrames:(size_t)width height:(size_t)height {
     if (![self prepareEncoder]) return _encoder ? -1 : 1;
-    CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(_encoder);
-    if (!pool) return -1;
+    NSDictionary *attributes = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
     for (int i = 0; i < 3; i++) {
         CVPixelBufferRef image;
-        if (CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &image)) return -1;
+        if (CVPixelBufferCreate(NULL, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                (__bridge CFDictionaryRef)attributes, &image)) return -1;
         if (CVPixelBufferGetPlaneCount(image) != 2 || CVPixelBufferLockBaseAddress(image, 0)) {
             CFRelease(image);
             return -1;
@@ -234,21 +283,21 @@ static NSData *annexB(CMSampleBufferRef sample) {
                    CVPixelBufferGetBytesPerRowOfPlane(image, plane) * CVPixelBufferGetHeightOfPlane(image, plane));
         }
         CVPixelBufferUnlockBaseAddress(image, 0);
-        BOOL ok = [self encode:image];
+        NSString *failure = [self encode:image];
         CFRelease(image);
-        if (!ok) return -1;
+        if (failure) return -1;
     }
     return 0;
 }
 
 @end
 
-int kafes_camera_test_encode(void *context, Deliver deliver) {
+int kafes_camera_test_encode(void *context, Deliver deliver, size_t width, size_t height) {
     @autoreleasepool {
         KafesCamera *camera = [KafesCamera new];
         camera.context = context;
         camera.deliver = deliver;
-        int result = [camera encodeSyntheticFrames];
+        int result = [camera encodeSyntheticFrames:width height:height];
         [camera shutdown];
         return result;
     }
@@ -283,7 +332,8 @@ void *kafes_camera_start(void *context, Pending pending, Deliver deliver, Releas
             KafesCamera *previous = active;
             [previous shutdown];
             active = camera;
-            if (![camera start]) [camera fail];
+            NSString *failure = [camera start];
+            if (failure) [camera fail:failure];
         });
         return (__bridge_retained void *)camera;
     }

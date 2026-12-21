@@ -39,19 +39,22 @@ if [[ $1 == safari ]]; then
     test "$(plutil -extract KafesEntraBrowser raw "$contents/Info.plist")" = safari-session
 fi
 
+# Dock apps copy this executable, so every variant carries it, signed on its own.
+test -x "$dock"
+codesign --verify --strict "$dock"
+check_target "$dock" 13.0
+standalone=("$dock")
 if [[ $1 == broker ]]; then
     test -x "$msal/MSAL"
     otool -L "$main" | grep -F MSAL.framework/
-    test -x "$dock"
-    check_target "$dock" 13.0
-    standalone=$dock
 else
     test ! -e "$msal"
-    test ! -e "$dock"
-    standalone=$main
+    standalone+=("$main")
 fi
-links=$(otool -L "$standalone")
-if [[ $links == *MSAL.framework/* ]]; then
-    echo "$standalone must run without MSAL" >&2
-    exit 1
-fi
+for binary in "${standalone[@]}"; do
+    links=$(otool -L "$binary")
+    if [[ $links == *MSAL.framework/* ]]; then
+        echo "$binary must run without MSAL" >&2
+        exit 1
+    fi
+done

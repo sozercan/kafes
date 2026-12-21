@@ -60,9 +60,18 @@ Text-only mode restricts offers and requests to Unicode text. File and image sha
 requires opting in for the selected host. Keyboard layout changes use RAIL when
 negotiated. The text input channel supplies the location for Mac composition.
 
-Playback targets a 60 ms buffer. When trimming a burst after an underrun,
-the player keeps 60 ms queued after filling the current device callback.
-Device buffering and network delay add to that target.
+Playback starts from a 60 ms buffer. When audio arrives late enough to starve
+the device, as it can through a relay or under graphics load, the target grows
+to keep the burst that ends the stall, up to 400 ms. It returns toward 60 ms
+while the buffer keeps unused headroom. The first eight seconds of a sound
+never grow the target, because Windows starts a sound with bursts and pauses
+of its own. A silence longer than 400 ms ends a sound, so the next one starts
+that period again.
+When a burst exceeds the limit, the player keeps the current target queued
+after filling the current device callback and discards the rest. Windows also
+changes codec during the first seconds of a sound. The player keeps its
+device stream and buffered audio when the sample rate and channels stay the
+same. Device buffering and network delay add to the target.
 Microphone setup runs on a worker so a slow device open leaves the session
 responsive. If both workers are still closing earlier devices, a new channel can
 queue its negotiation until a worker is free. Windows chooses the packet size.
@@ -70,7 +79,7 @@ At most four microphone packets per channel wait for the session, and packets
 expire after 60 ms in that queue.
 
 The optional camera answers Windows sample requests with 720p H.264 at up to
-30 fps. Discovery, startup and teardown run separately from frame delivery.
+30 fps. A camera that delivers another size is scaled to fit. Discovery, startup and teardown run separately from frame delivery.
 AVFoundation discards late frames. VideoToolbox encodes only when a
 request and a queue slot are available. A failed send forces a keyframe on the
 next attempt. The folder and printer use the native RDPDR backend. Kafes never
@@ -157,7 +166,7 @@ Why this split:
 1. **Hosts:** a local VM only, any RDP host (VM, LAN PC, Tailscale), or both? Proposal: any RDP host, with VM start/pause as an optional v2 add-on.
 2. **Engine:** IronRDP first, falling back to FreeRDP? Proposal: yes, decided by spike 1.
 3. **Guest agent in v1:** zero install, using PowerShell through `\\tsclient` the way pstsc does, or an installed service from the start? Proposal: zero install in v1, the agent in v2.
-4. **⌘-Tab per app:** decided: one process per app. Each Dock app is the Kafes executable, hard-linked into a generated bundle, and draws its own windows from pixels Kafes forwards over a local socket.
+4. **⌘-Tab per app:** decided: one process per app. Each Dock app is a copy of the Dock executable from Kafes.app in a generated bundle, and draws its own windows from pixels Kafes forwards over a local socket.
 5. **Start from kkguai/pstsc code (MIT) or write it clean** using them as reference? Proposal: write it clean and borrow techniques with attribution. Their code is built around FreeRDP and has no tests.
 6. **License:** decided: MIT.
 7. **Distribution:** whether to sign and notarize with a Developer ID. It matters for trust, since this app handles passwords.
