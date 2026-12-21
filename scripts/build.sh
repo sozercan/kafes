@@ -5,6 +5,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
+identity=$(scripts/signing-identity.sh)
 cargo build --release --locked -p kafes-core
 tailcat=${KAFES_TAILCAT:-auto}
 if [ "$tailcat" = auto ]; then
@@ -48,14 +49,14 @@ cp app/Resources/Kafes.icns "$app/Contents/Resources/"
 # bundles; the main executable's signature covers the Info.plist of Kafes.app.
 mkdir -p "$app/Contents/Helpers"
 cp "$plain/Kafes" "$app/Contents/Helpers/KafesDock"
-codesign --force --sign - "$app/Contents/Helpers/KafesDock"
+codesign --force --timestamp=none --sign "$identity" "$app/Contents/Helpers/KafesDock"
 if [ "$tailcat" = 1 ]; then
     if [ "${KAFES_TAILCAT_PREBUILT:-}" != true ]; then
         scripts/build-tailcat.sh
     fi
     cp build/tailcat/KafesTailcat "$app/Contents/Helpers/"
     cp build/tailcat/LICENSE "$app/Contents/Resources/Tailcat-LICENSE"
-    codesign --force --sign - "$app/Contents/Helpers/KafesTailcat"
+    codesign --force --timestamp=none --sign "$identity" "$app/Contents/Helpers/KafesTailcat"
 else
     echo "Building without Tailcat. Set KAFES_TAILCAT=1 to require it."
 fi
@@ -66,6 +67,7 @@ if [ "$broker" = 1 ]; then
     plutil -replace LSMinimumSystemVersion -string 14.0 "$app/Contents/Info.plist"
     scripts/sign-entra.sh "$app" app/Kafes.entitlements
 else
-    codesign --force --sign - --entitlements app/Kafes.entitlements "$app"
+    codesign --force --timestamp=none --sign "$identity" --entitlements app/Kafes.entitlements "$app"
+    codesign --verify --deep --strict "$app"
 fi
 echo "Built $root/$app"

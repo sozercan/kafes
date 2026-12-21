@@ -19,11 +19,25 @@ scripts/build.sh        # builds build/Kafes.app
 open build/Kafes.app
 ```
 
-The build is signed ad hoc, so macOS may ask again for Keychain access after each rebuild.
-
 For [Tailcat](README.md#connect-through-tailcat), use macOS 14 or later, Swift 6
 and Go 1.27.4 or later. `KAFES_TAILCAT=1 scripts/build.sh` builds the arm64 helper
 from [TailcatKit 0.8.0](https://github.com/tailscale/tailcat/tree/v0.8.0/swift).
+
+### Local code signing
+
+Builds use ad hoc signing by default. To keep a stable identity across rebuilds,
+choose a valid certificate in your login keychain and save its SHA-1 fingerprint
+in the clone's local Git configuration:
+
+```sh
+security find-identity -v -p codesigning
+git config --local kafes.signingIdentity "YOUR_CERTIFICATE_FINGERPRINT"
+```
+
+The app and its helpers use that identity in all worktrees of this clone.
+The setting stays on your Mac. Run `git config --local --unset kafes.signingIdentity`
+to restore the default. Explicit `KAFES_SIGN_IDENTITY` settings take precedence.
+Company Portal still requires the [broker provisioning profile](#build-with-the-company-portal-broker).
 
 ## Try it without Windows
 
@@ -70,7 +84,7 @@ redirects to `wrongplace` after about three seconds; do not copy that URL.
 clipboard only on the user action and verifies the current OAuth state.
 `embedded` can also use the configured custom callback internally.
 
-Build without Apple signing or MSAL:
+Build with Safari and no MSAL dependency:
 
 ```sh
 KAFES_TAILCAT=1 scripts/build.sh
@@ -115,7 +129,7 @@ work account and the system browser.
 3. Run `KAFES_TAILCAT=1 scripts/build.sh`. Generated Dock apps use a separate executable
    without MSAL or its Keychain entitlement.
 
-An ad hoc build can run offline tests but cannot use Company Portal. The
+Without a provisioning profile, the build can run offline tests but cannot use Company Portal. The
 application reports missing client or signing settings; it does not silently
 fall back to the embedded passkey window.
 
