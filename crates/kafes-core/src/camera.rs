@@ -19,7 +19,7 @@ use tokio::sync::{Notify, Semaphore};
 
 type Deliver = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool;
 #[cfg(test)]
-use tests::{kafes_camera_authorized, kafes_camera_start, kafes_camera_stop};
+use tests::{kafes_camera_authorized, kafes_camera_request, kafes_camera_start, kafes_camera_stop};
 #[cfg(not(test))]
 unsafe extern "C" {
     fn kafes_camera_authorized() -> bool;
@@ -29,6 +29,7 @@ unsafe extern "C" {
         deliver: Deliver,
         release: unsafe extern "C" fn(*mut c_void),
     ) -> *mut c_void;
+    fn kafes_camera_request(camera: *mut c_void);
     fn kafes_camera_stop(camera: *mut c_void);
 }
 
@@ -102,8 +103,8 @@ struct Stream {
     failures: tokio::task::JoinHandle<()>,
 }
 
-// SAFETY: The opaque handle is only passed to stop, which schedules teardown
-// on the same serial queue that owns the AVFoundation objects.
+// SAFETY: Request and stop only enqueue work on the camera's serial queues.
+// The stream owns the handle until drop, which returns it exactly once.
 unsafe impl Send for Stream {}
 
 impl Drop for Stream {
@@ -250,6 +251,8 @@ impl CameraBackend for Camera {
 
     fn sample_requested(&mut self, _: u8) {
         if let Some(stream) = &self.stream {
+            // SAFETY: The stream owns the handle. Encoding runs off the session thread.
+            unsafe { kafes_camera_request(stream.handle.as_ptr()) };
             stream.context.requested.notify_one();
         }
     }
@@ -290,6 +293,8 @@ mod tests {
     ) -> *mut c_void {
         context
     }
+
+    pub(super) unsafe fn kafes_camera_request(_: *mut c_void) {}
 
     pub(super) unsafe fn kafes_camera_stop(handle: *mut c_void) {
         // SAFETY: The test handle owns the reference passed to start.
@@ -365,12 +370,19 @@ mod tests {
     }
 
     unsafe extern "C" {
+        fn kafes_camera_test_recent_frame() -> bool;
         fn kafes_camera_test_encode(
             context: *mut c_void,
             deliver: Deliver,
             width: usize,
             height: usize,
         ) -> i32;
+    }
+
+    #[test]
+    fn camera_only_reuses_the_latest_fresh_capture_once_while_streaming() {
+        // SAFETY: The native probe owns its synthetic inputs and uses no physical devices.
+        assert!(unsafe { kafes_camera_test_recent_frame() });
     }
 
     unsafe extern "C" fn collect(raw: *mut c_void, bytes: *const u8, len: usize) -> bool {
