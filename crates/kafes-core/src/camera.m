@@ -77,11 +77,23 @@ static NSData *annexB(CMSampleBufferRef sample) {
     AVCaptureSession *_session;
     AVCaptureVideoDataOutput *_output;
     dispatch_queue_t _frames;
+    CVPixelBufferRef _latest;
+    CMTime _capturedAt;
     VTCompressionSessionRef _encoder;
     VTPixelTransferSessionRef _scaler;
     int64_t _frameIndex;
     bool _forceKey;
     bool _encodingFailed;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        // Requests can arrive while the capture session is still starting.
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
+            DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
+        _frames = dispatch_queue_create("dev.kafes.camera.frames", attr);
+    }
+    return self;
 }
 
 - (void)dealloc {
@@ -94,13 +106,13 @@ static NSData *annexB(CMSampleBufferRef sample) {
     [_output setSampleBufferDelegate:nil queue:NULL];
     [_session stopRunning];
     _output = nil;
-    _session = nil;
     // Finish the single in-flight picture before releasing its encoder or
     // delivering an error. The frame queue never waits on the lifecycle queue.
-    if (_frames) {
-        dispatch_sync(_frames, ^{});
-        _frames = nil;
-    }
+    dispatch_sync(_frames, ^{
+        CVPixelBufferRelease(self->_latest);
+        self->_latest = NULL;
+    });
+    _session = nil;
     if (_encoder) {
         VTCompressionSessionInvalidate(_encoder);
         CFRelease(_encoder);
@@ -180,9 +192,6 @@ static NSData *annexB(CMSampleBufferRef sample) {
     if (self.stopped) return @"stopped";
     if (![self prepareEncoder])
         return _encoder ? @"cannot set up the H.264 encoder" : @"no hardware H.264 encoder";
-    dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
-        DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
-    _frames = dispatch_queue_create("dev.kafes.camera.frames", attr);
     [_output setSampleBufferDelegate:self queue:_frames];
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -256,14 +265,60 @@ static NSData *annexB(CMSampleBufferRef sample) {
     return nil;
 }
 
-- (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample
-       fromConnection:(AVCaptureConnection *)connection {
-    if (self.stopped || _encodingFailed || !_pending(_context)) return;
-    NSString *failure = [self encode:CMSampleBufferGetImageBuffer(sample)];
+- (void)submit:(CVPixelBufferRef)image {
+    NSString *failure = [self encode:image];
     if (failure) {
         _encodingFailed = true;
         dispatch_async(cameraQueue(), ^{ [self fail:failure]; });
     }
+}
+
+// Both callbacks run on _frames. Keep only the newest unencoded picture.
+// Encoding without a request could break the H.264 reference chain.
+- (void)captured:(CVPixelBufferRef)image at:(CMTime)capturedAt {
+    if (self.stopped || _encodingFailed) return;
+    CVPixelBufferRelease(_latest);
+    _latest = NULL;
+    if (_pending(_context)) {
+        [self submit:image];
+    } else if (CMTIME_IS_NUMERIC(capturedAt)) {
+        _latest = CVPixelBufferRetain(image);
+        _capturedAt = capturedAt;
+    }
+}
+
+- (CVPixelBufferRef)takeRecentAt:(CMTime)now CF_RETURNS_RETAINED {
+    CVPixelBufferRef image = _latest;
+    if (!image) return NULL;
+    _latest = NULL;
+    // Beyond half a frame period the next capture is closer to the request.
+    CMTime age = CMTimeSubtract(now, _capturedAt);
+    if (!self.stopped && !_encodingFailed && CMTIME_IS_NUMERIC(age) &&
+        age.value >= 0 && CMTimeCompare(age, CMTimeMake(1, 2 * FPS)) < 0 &&
+        _pending(_context)) return image;
+    CVPixelBufferRelease(image);
+    return NULL;
+}
+
+- (void)request {
+    dispatch_async(_frames, ^{
+        CVPixelBufferRef image = [self takeRecentAt:CMClockGetTime(CMClockGetHostTimeClock())];
+        if (image) {
+            [self submit:image];
+            CVPixelBufferRelease(image);
+        }
+    });
+}
+
+- (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample
+       fromConnection:(AVCaptureConnection *)connection {
+    // A delayed callback can deliver an old picture. Measure its age from
+    // the sample timestamp on the capture session's synchronization clock.
+    CMClockRef clock = _session.synchronizationClock;
+    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+    CMTime capturedAt = clock && CMTIME_IS_NUMERIC(pts)
+        ? CMSyncConvertTime(pts, clock, CMClockGetHostTimeClock()) : kCMTimeInvalid;
+    [self captured:CMSampleBufferGetImageBuffer(sample) at:capturedAt];
 }
 
 // Exercise the same encode and recovery path in tests without camera access.
@@ -291,6 +346,57 @@ static NSData *annexB(CMSampleBufferRef sample) {
 }
 
 @end
+
+static bool testPending(void *context) { return *(bool *)context; }
+
+// Drive the same selection logic without a camera, encoder or wall-clock sleeps.
+bool kafes_camera_test_recent_frame(void) {
+    @autoreleasepool {
+        KafesCamera *camera = [KafesCamera new];
+        bool pending = false;
+        camera.context = &pending;
+        camera.pending = testPending;
+        CVPixelBufferRef first = NULL, second = NULL;
+        if (CVPixelBufferCreate(NULL, 16, 16, kCVPixelFormatType_32BGRA, NULL, &first)) return false;
+        if (CVPixelBufferCreate(NULL, 16, 16, kCVPixelFormatType_32BGRA, NULL, &second)) {
+            CVPixelBufferRelease(first);
+            return false;
+        }
+        const int scale = 4 * FPS;
+        [camera captured:first at:kCMTimeZero];
+        [camera captured:second at:CMTimeMake(4, scale)];
+        pending = true;
+        CVPixelBufferRef fresh = [camera takeRecentAt:CMTimeMake(5, scale)];
+        CVPixelBufferRef duplicate = [camera takeRecentAt:CMTimeMake(5, scale)];
+        pending = false;
+        [camera captured:first at:CMTimeMake(8, scale)];
+        pending = true;
+        CVPixelBufferRef stale = [camera takeRecentAt:CMTimeMake(10, scale)];
+        pending = false;
+        [camera captured:first at:CMTimeMake(12, scale)];
+        pending = true;
+        CVPixelBufferRef future = [camera takeRecentAt:CMTimeMake(11, scale)];
+        pending = false;
+        [camera captured:first at:kCMTimeInvalid];
+        pending = true;
+        CVPixelBufferRef invalid = [camera takeRecentAt:CMTimeMake(13, scale)];
+        pending = false;
+        [camera captured:second at:CMTimeMake(16, scale)];
+        [camera shutdown];
+        pending = true;
+        CVPixelBufferRef stopped = [camera takeRecentAt:CMTimeMake(16, scale)];
+        bool ok = fresh == second && !duplicate && !stale && !future && !invalid && !stopped;
+        CVPixelBufferRelease(fresh);
+        CVPixelBufferRelease(duplicate);
+        CVPixelBufferRelease(stale);
+        CVPixelBufferRelease(future);
+        CVPixelBufferRelease(invalid);
+        CVPixelBufferRelease(stopped);
+        CVPixelBufferRelease(first);
+        CVPixelBufferRelease(second);
+        return ok;
+    }
+}
 
 int kafes_camera_test_encode(void *context, Deliver deliver, size_t width, size_t height) {
     @autoreleasepool {
@@ -337,6 +443,10 @@ void *kafes_camera_start(void *context, Pending pending, Deliver deliver, Releas
         });
         return (__bridge_retained void *)camera;
     }
+}
+
+void kafes_camera_request(void *handle) {
+    [(__bridge KafesCamera *)handle request];
 }
 
 void kafes_camera_stop(void *handle) {
