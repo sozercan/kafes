@@ -94,7 +94,7 @@ jobs:
         run: |
           $key = (Get-Content "$env:RUNNER_TEMP\mac\key" -Raw).Trim()
           Start-Process "$env:RUNNER_TEMP\tailcat.exe" `
-            -ArgumentList '--json', 'serve', '--key=new', "--allow=$key", '3389' `
+            -ArgumentList '--json', '--verbose', 'serve', '--log', '--key=new', "--allow=$key", '3389' `
             -RedirectStandardOutput "$env:RUNNER_TEMP\tailcat.out" `
             -RedirectStandardError "$env:RUNNER_TEMP\tailcat.err" -NoNewWindow
           foreach ($attempt in 1..60) {
@@ -119,6 +119,7 @@ jobs:
       - name: Wait for the Mac to finish
         shell: bash
         run: |
+          tasklist //FI "IMAGENAME eq tailcat.exe"
           for _ in $(seq 180); do
             if [ "$(gh run view "$GITHUB_RUN_ID" --json jobs -q '.jobs[] | select(.name == "mac-client") | .status')" = completed ]; then
               exit 0
@@ -132,7 +133,8 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          Get-Content "$env:RUNNER_TEMP\tailcat.err" -ErrorAction SilentlyContinue
+          Get-Process tailcat -ErrorAction SilentlyContinue
+          Get-Content "$env:RUNNER_TEMP\tailcat.err" -ErrorAction SilentlyContinue | Select-Object -Last 200
           Get-WinEvent -LogName 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational' -MaxEvents 30 -ErrorAction SilentlyContinue |
             Format-Table TimeCreated, Id, Message -Wrap
           Get-WinEvent -LogName 'Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational' -MaxEvents 30 -ErrorAction SilentlyContinue |
