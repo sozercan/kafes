@@ -76,7 +76,7 @@ final class DockAppHost: DockAppLink {
     func send(_ command: DockCommand, payload: Data) {
         guard !ended else { return }
         if case let .icon(width, height) = command, width > savedIconWidth,
-           let image = WindowManager.image(width: width, height: height, rgba: payload, scale: 1) {
+           let image = DockAppBundle.icon(width: width, height: height, rgba: payload) {
             savedIconWidth = width
             bundle.setIcon(image)
         }

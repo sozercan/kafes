@@ -95,37 +95,11 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         zOrderChanged(stacking)
     }
 
-    /// Take ownership of an existing bitmap when a window moves out of a Dock app.
-    func restore(
-        _ info: RemoteWindowInfo, surface: WindowSurface?,
+    /// A window moving back from a Dock app can bring its bitmap and restore geometry.
+    func windowUpserted(
+        _ info: RemoteWindowInfo, surface: WindowSurface? = nil,
         lastPlacement: (frame: KafesRect, visible: KafesRect)? = nil
     ) {
-        windowUpserted(info)
-        guard let window = windows[info.id] else { return }
-        if let surface {
-            window.remoteView.install(surface)
-            window.hasPixels = true
-        }
-        if info.visible != nil, window.hasPixels, !window.isMiniaturized {
-            show(window)
-        } else if recovering, info.showState == RemoteWindowInfo.showMinimized,
-                  !info.isTransient, !window.isMiniaturized {
-            if let lastPlacement {
-                place(window, frame: lastPlacement.frame, visible: lastPlacement.visible)
-            } else {
-                // The proxy may have received the window already minimized.
-                let frame = geometry.screenRect(for: info.frame)
-                let visible = frame.intersection(geometry.screenFrame)
-                window.setFrame(visible.isEmpty ? geometry.screenFrame.insetBy(
-                    dx: geometry.screenFrame.width / 4, dy: geometry.screenFrame.height / 4
-                ) : visible, display: false)
-            }
-            window.orderFront(nil)
-            window.miniaturize(nil)
-        }
-    }
-
-    private func windowUpserted(_ info: RemoteWindowInfo) {
         let window: RemoteWindow
         if let existing = windows[info.id] {
             window = existing
@@ -142,14 +116,31 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             }
         }
 
+        if let surface {
+            window.remoteView.install(surface)
+            window.hasPixels = true
+        }
         guard let visible = info.visible else {
-            if info.showState == RemoteWindowInfo.showMinimized, !info.isTransient {
-                if window.isVisible, !window.isMiniaturized {
-                    window.miniaturize(nil)
-                }
-            } else {
+            guard info.showState == RemoteWindowInfo.showMinimized, !info.isTransient else {
                 window.orderOut(nil)
+                return
             }
+            guard !window.isMiniaturized else { return }
+            if !window.isVisible {
+                // AppKit needs an ordered window to create a restorable Dock tile.
+                if let lastPlacement {
+                    place(window, frame: lastPlacement.frame, visible: lastPlacement.visible)
+                } else if window.frame.isEmpty {
+                    // No prior placement. Windows may send an offscreen sentinel.
+                    let frame = geometry.screenRect(for: info.frame)
+                    let visible = frame.intersection(geometry.screenFrame)
+                    window.setFrame(visible.isEmpty ? geometry.screenFrame.insetBy(
+                        dx: geometry.screenFrame.width / 4, dy: geometry.screenFrame.height / 4
+                    ) : visible, display: false)
+                }
+                window.orderFront(nil)
+            }
+            window.miniaturize(nil)
             return
         }
         if window.isMiniaturized {

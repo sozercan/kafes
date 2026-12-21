@@ -50,7 +50,9 @@ mkdir -p "$app/Contents/Helpers"
 cp "$plain/Kafes" "$app/Contents/Helpers/KafesDock"
 codesign --force --sign - "$app/Contents/Helpers/KafesDock"
 if [ "$tailcat" = 1 ]; then
-    scripts/build-tailcat.sh
+    if [ "${KAFES_TAILCAT_PREBUILT:-}" != true ]; then
+        scripts/build-tailcat.sh
+    fi
     cp build/tailcat/KafesTailcat "$app/Contents/Helpers/"
     cp build/tailcat/LICENSE "$app/Contents/Resources/Tailcat-LICENSE"
     codesign --force --sign - "$app/Contents/Helpers/KafesTailcat"

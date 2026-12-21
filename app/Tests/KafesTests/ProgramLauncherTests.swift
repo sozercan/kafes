@@ -6,6 +6,7 @@ import XCTest
 final class ProgramLauncherTests: XCTestCase {
     private let suite = "KafesTest-\(UUID().uuidString)"
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private var proxyRoot: URL { root.appendingPathComponent("Apps") }
     private var preferences: UserDefaults!
     private var launchers: ProgramLaunchers!
     private var settings = ConnectionSettings(
@@ -19,7 +20,7 @@ final class ProgramLauncherTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let executable = root.appendingPathComponent("Kafes")
         try Data().write(to: executable)
-        launchers = ProgramLaunchers(defaults: preferences, root: root, executable: executable.path)
+        launchers = ProgramLaunchers(defaults: preferences, root: root, proxyRoot: proxyRoot, executable: executable.path)
     }
 
     override func tearDownWithError() throws {
@@ -106,7 +107,7 @@ final class ProgramLauncherTests: XCTestCase {
         let updated = root.appendingPathComponent("new-kafes")
         let bytes = Data("new version".utf8)
         try bytes.write(to: updated)
-        var restarted = ProgramLaunchers(defaults: preferences, root: root, executable: updated.path)
+        var restarted = ProgramLaunchers(defaults: preferences, root: root, proxyRoot: proxyRoot, executable: updated.path)
         restarted.requested(paint)
         try restarted.completed(paint, ok: true, settings: settings)
         let refreshed = try XCTUnwrap(restarted.bundle(for: paint))
@@ -149,6 +150,70 @@ final class ProgramLauncherTests: XCTestCase {
         XCTAssertEqual(connected.other.map(\.program), ["one.exe", "three.exe"])
         other.insecure = true
         XCTAssertTrue(ProgramLaunchers.batch(for: documents, session: other, defaults: preferences).matching.isEmpty)
+    }
+
+    func testWindowsApplicationIDsUseOnlyConfirmedBuiltInLaunchers() throws {
+        for (program, id) in [
+            ("explorer.exe", "Microsoft.Windows.Explorer"),
+            ("calc.exe", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            ("notepad.exe", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+            ("mspaint.exe", "Microsoft.Paint_8wekyb3d8bbwe!App"),
+        ] {
+            let other = #"D:\Tools\"# + program
+            launchers.requested(other)
+            try launchers.completed(other, ok: true, settings: settings)
+            XCTAssertNil(launchers.bundle(for: id))
+            launchers.requested(program)
+            try launchers.completed(program, ok: true, settings: settings)
+            let bundle = try XCTUnwrap(launchers.bundle(for: id.uppercased()))
+            let document = bundle.url.appendingPathComponent("Contents/Info.plist")
+            XCTAssertEqual(ProgramLaunchers.target(for: document, defaults: preferences)?.program, program)
+            XCTAssertNil(launchers.bundle(for: id + ".other"))
+        }
+    }
+
+    func testPinnedProxyUpgradesInPlaceAndResolvesOnlyAnUnambiguousSavedLauncher() throws {
+        let id = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+        let old = root.appendingPathComponent("old")
+        try Data("old".utf8).write(to: old)
+        let pin = try DockAppBundle.prepare(
+            host: settings.host, appID: id, name: "Rechner", root: proxyRoot, executable: old.path
+        )
+        let document = pin.url.appendingPathComponent("Contents/Info.plist")
+        let legacy = try XCTUnwrap(NSMutableDictionary(contentsOf: document))
+        legacy.removeObject(forKey: DockAppBundle.launchableKey)
+        XCTAssertTrue(legacy.write(to: document, atomically: true))
+        func target() -> ProgramLaunchers.Target? {
+            ProgramLaunchers.target(for: document, defaults: preferences, proxyRoot: proxyRoot)
+        }
+        XCTAssertNil(target())
+        launchers.requested("calc.exe")
+        try launchers.completed("calc.exe", ok: true, settings: settings)
+        let executable = pin.url.appendingPathComponent("Contents/MacOS/Kafes")
+        XCTAssertEqual(try Data(contentsOf: executable), Data())
+        let updated = root.appendingPathComponent("updated")
+        try Data("updated".utf8).write(to: updated)
+        let restarted = ProgramLaunchers(
+            defaults: preferences, root: root, proxyRoot: proxyRoot, executable: updated.path
+        )
+        restarted.refreshDockPins()
+        let info = try XCTUnwrap(NSDictionary(contentsOf: document))
+        XCTAssertEqual(info[DockAppBundle.launchableKey] as? Bool, true)
+        XCTAssertEqual(info["CFBundleIdentifier"] as? String, pin.bundleID)
+        XCTAssertEqual(try Data(contentsOf: executable), Data("updated".utf8))
+        XCTAssertEqual(launchers.bundle(for: id)?.bundleID, pin.bundleID)
+        XCTAssertEqual(target()?.program, "calc.exe")
+        XCTAssertEqual(target()?.matches(settings), true)
+
+        var other = settings
+        other.username = "another"
+        launchers.requested("calc.exe")
+        try launchers.completed("calc.exe", ok: true, settings: other)
+        XCTAssertNil(target())
+        let second = try XCTUnwrap(launchers.bundle(for: "calc.exe"))
+        XCTAssertEqual(launchers.bundle(for: id)?.bundleID, second.bundleID)
+        try FileManager.default.removeItem(at: second.url)
+        XCTAssertEqual(target()?.matches(settings), true)
     }
 
     func testBareProgramCannotOverrideAnAmbiguousFilename() throws {
