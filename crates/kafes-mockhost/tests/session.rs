@@ -745,28 +745,64 @@ fn real_windows_starts_notepad_through_tailcat() {
     });
 
     let (sender, events) = channel();
-    let _session =
-        Session::start(config, Some(launch("notepad.exe")), ChannelSink(sender)).unwrap();
+    let session = Session::start(config, Some(launch("notepad.exe")), ChannelSink(sender)).unwrap();
     let mut screen = Screen {
         graphics: true,
         ..Screen::default()
     };
+    let notepad = |screen: &Screen| {
+        screen
+            .windows
+            .values()
+            .find(|(window, _)| window.title.contains("Notepad"))
+            .map(|(window, _)| window.id)
+    };
     wait_for(
         &events,
         &mut screen,
-        "a painted Notepad window",
+        "an active Notepad window",
         Duration::from_secs(180),
         |screen| {
             screen.connected
-                && screen.windows.values().any(|(window, _)| {
-                    window.title.contains("Notepad")
-                        && screen
-                            .canvases
-                            .get(&window.id)
-                            .is_some_and(|canvas| canvas.pixels.iter().any(Option::is_some))
+                && notepad(screen).is_some_and(|id| {
+                    screen.active == Some(id) && screen.canvases.contains_key(&id)
                 })
         },
     );
+    let id = notepad(&screen).unwrap();
+    // A new window starts with the cached desktop behind it. Only a change larger
+    // than a blinking caret shows that Notepad's own graphics arrive.
+    let before = &screen.canvases[&id];
+    let (size, before) = (before.size, before.pixels.clone());
+    session.text("Kafes on real Windows");
+    wait_for(
+        &events,
+        &mut screen,
+        "Notepad to repaint after typing",
+        Duration::from_secs(60),
+        |screen| {
+            screen.canvases.get(&id).is_some_and(|canvas| {
+                canvas.size == size
+                    && before
+                        .iter()
+                        .zip(&canvas.pixels)
+                        .filter(|(before, after)| differ(**before, **after))
+                        .count()
+                        >= 200
+            })
+        },
+    );
+}
+
+/// Whether two pixels differ by more than a lossy codec or font smoothing would.
+fn differ(before: Option<u32>, after: Option<u32>) -> bool {
+    match (before, after) {
+        (Some(before), Some(after)) => (0..3).any(|channel| {
+            let shift = channel * 8;
+            ((before >> shift) & 0xFF).abs_diff((after >> shift) & 0xFF) > 48
+        }),
+        (before, after) => before.is_some() != after.is_some(),
+    }
 }
 
 fn exercise_reconnect(host: &MockHost, config: Settings) {
