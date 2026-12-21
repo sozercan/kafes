@@ -826,11 +826,27 @@ final class DockAppBundleTests: XCTestCase {
         let info = try XCTUnwrap(NSDictionary(contentsOf: first.url.appendingPathComponent("Contents/Info.plist")))
         XCTAssertEqual(info["CFBundleIdentifier"] as? String, first.bundleID)
         XCTAssertEqual(info[DockAppBundle.markerKey] as? Bool, true)
-        // The executable is the same file as Kafes', not a copy.
+        // The executable is a copy: a second path to Kafes' own file would let macOS mistake
+        // the running Kafes for this bundle.
         let executable = first.url.appendingPathComponent("Contents/MacOS/Kafes").path
         let inode = { (path: String) in (try? FileManager.default.attributesOfItem(atPath: path))?[.systemFileNumber] as? Int }
-        XCTAssertNotNil(inode(executable))
-        XCTAssertEqual(inode(executable), inode(kafes))
+        let copied = try XCTUnwrap(inode(executable))
+        XCTAssertNotEqual(copied, inode(kafes))
+        XCTAssertEqual(FileManager.default.contents(atPath: executable), Data("#!/bin/sh\n".utf8))
+
+        // An unchanged Kafes keeps the copy; a hard link from an older Kafes is replaced.
+        _ = try prepare("PC", "App!One", "Paint/Tools")
+        XCTAssertEqual(inode(executable), copied)
+        try FileManager.default.removeItem(atPath: executable)
+        try FileManager.default.linkItem(atPath: kafes, toPath: executable)
+        _ = try prepare("PC", "App!One", "Paint/Tools")
+        XCTAssertNotEqual(inode(executable), inode(kafes))
+
+        // A rebuilt Kafes replaces the copy.
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: URL(fileURLWithPath: kafes))
+        _ = try prepare("PC", "App!One", "Paint/Tools")
+        XCTAssertEqual(FileManager.default.contents(atPath: executable), Data("#!/bin/sh\nexit 0\n".utf8))
+        XCTAssertNotEqual(inode(executable), inode(kafes))
 
         // Same app, different case and a new title: the same bundle and name.
         let again = try prepare("pc", "app!one", "Renamed")

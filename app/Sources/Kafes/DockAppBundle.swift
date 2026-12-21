@@ -32,7 +32,7 @@ struct DockAppBundle {
     let name: String
 
     // Broker builds carry a self-contained executable for the generated
-    // bundles. Hard-linking their main executable would strand its MSAL dependency.
+    // bundles. Their main executable would run there without its MSAL dependency.
     static var proxyExecutable: String? {
         #if KAFES_ENTRA_BROKER
         return Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/KafesDock").path
@@ -175,26 +175,25 @@ struct DockAppBundle {
             try plist.write(to: plistURL, options: .atomic)
         }
 
-        // A hard link to the Dock executable: no copy, and it is the same signed code.
-        // Relinked when Kafes is rebuilt or moved, so the two sides always match.
-        guard let source, let sourceID = Self.fileID(source) else { return }
+        // A copy of the Dock executable, which APFS clones without using more space. A hard link
+        // would give the running Kafes a second path: macOS then identifies it by a generated
+        // bundle, whose signature does not cover its Info.plist, and denies it the microphone.
+        // Copied again when Kafes is rebuilt or moved, so the two sides always match.
+        guard let source, let wanted = Self.fileState(source) else { return }
         let target = macOS.appendingPathComponent("Kafes").path
-        if Self.fileID(target) != sourceID {
-            try? fileManager.removeItem(atPath: target)
-            do {
-                try fileManager.linkItem(atPath: source, toPath: target)
-            } catch {
-                // Different volumes cannot share a file.
-                try fileManager.copyItem(atPath: source, toPath: target)
-            }
+        if let current = Self.fileState(target), current.id != wanted.id, current.version == wanted.version {
+            return
         }
+        try? fileManager.removeItem(atPath: target)
+        try fileManager.copyItem(atPath: source, toPath: target)
     }
 
-    /// The device and inode of a file, which hard links share.
-    private static func fileID(_ path: String) -> String? {
+    /// Which file a path names, and the size and modification time a copy of it keeps.
+    private static func fileState(_ path: String) -> (id: String, version: String)? {
         var info = stat()
         guard stat(path, &info) == 0 else { return nil }
-        return "\(info.st_dev):\(info.st_ino)"
+        let modified = info.st_mtimespec
+        return ("\(info.st_dev):\(info.st_ino)", "\(info.st_size):\(modified.tv_sec):\(modified.tv_nsec)")
     }
 
     /// Shows `image` as the bundle's icon in Finder and in the Dock while it is not running.
