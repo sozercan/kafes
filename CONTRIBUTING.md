@@ -225,6 +225,11 @@ git fetch origin 'refs/heads/kafes/*:refs/remotes/origin/kafes/*'
 git merge-base --is-ancestor <commit> origin/kafes/main
 ```
 
+The older branches `kafes/remoteapp-scroll`, `kafes/media-redirection`,
+`kafes/tailcat-stream` and `kafes/adaptive-playout` are kept as they were. Each
+contains the one before it and `kafes/main` contains them all, so they mark
+where each piece of work ends if it is ever proposed on its own.
+
 Test that revision, pin every IronRDP dependency in `Cargo.toml` to
 its full commit SHA and refresh `Cargo.lock`.
 
