@@ -102,6 +102,16 @@ final class DockRouterTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
+    // A busy main run loop can delay the resize timer. Don't send the next
+    // size or simulate a server reset until the request is actually in flight.
+    private func waitForDesktopResize(_ host: WorkspaceWindow, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(5)
+        while !host.awaitingResize && Date() < deadline {
+            wait(0.01)
+        }
+        XCTAssertTrue(host.awaitingResize, "Timed out waiting for a desktop resize request", file: file, line: line)
+    }
+
     func testDesktopLayoutChangesUseUnicodeForTypingAndPreserveShortcuts() throws {
         let us = "com.apple.keylayout.US"
         let manager = WindowManager(control: control, geometry: geometry, initialKeyboardSource: us)
@@ -212,7 +222,7 @@ final class DockRouterTests: XCTestCase {
         wait(0.25)
         XCTAssertTrue(requests.isEmpty)
         host.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification))
-        wait(0.25)
+        waitForDesktopResize(host)
         XCTAssertEqual(requests, [host.desktopGeometry])
 
         // Windows may already have moved the control under the pointer.
@@ -264,7 +274,7 @@ final class DockRouterTests: XCTestCase {
         host.setContentSize(CGSize(width: 520, height: 360))
         host.setContentSize(CGSize(width: 400, height: 400))
         host.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
-        wait(0.25)
+        waitForDesktopResize(host)
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(requests.last, host.desktopGeometry)
         paintResize()
@@ -291,7 +301,8 @@ final class DockRouterTests: XCTestCase {
                                                bgra: Data([1, 2, 3, 255]))
         local.handle(frame)
         host.setContentSize(CGSize(width: 690, height: 380))
-        wait(0.25)
+        waitForDesktopResize(host)
+        XCTAssertEqual(requests, [host.desktopGeometry])
         host.setContentSize(CGSize(width: 730, height: 440))
         wait(0.25)
         XCTAssertEqual(requests.count, 1)
@@ -302,7 +313,7 @@ final class DockRouterTests: XCTestCase {
         local.handle(.desktopReset)
         XCTAssertTrue(host.awaitingResize)
         local.handle(frame)
-        wait(0.25)
+        waitForDesktopResize(host)
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(requests.last, host.desktopGeometry)
         local.handle(.desktopReset)
@@ -313,19 +324,21 @@ final class DockRouterTests: XCTestCase {
         // A resize during reactivation must survive a reconnect, without
         // submitting old input to the replacement RDP connection.
         host.setContentSize(CGSize(width: 620, height: 330))
-        wait(0.25)
+        waitForDesktopResize(host)
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(requests.last, host.desktopGeometry)
         host.setContentSize(CGSize(width: 580, height: 420))
         local.sessionReconnecting()
         local.handle(.desktopReset)
         local.handle(frame)
-        wait(0.25)
+        waitForDesktopResize(host)
         XCTAssertEqual(requests.count, 4)
         XCTAssertEqual(requests.last, host.desktopGeometry)
         // A transport interruption loses the in-flight request.
         local.sessionReconnecting()
         local.handle(.desktopReset)
         local.handle(frame)
-        wait(0.25)
+        waitForDesktopResize(host)
         XCTAssertEqual(requests.count, 5)
         XCTAssertEqual(requests.last, host.desktopGeometry)
 
