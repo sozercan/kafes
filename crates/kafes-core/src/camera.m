@@ -178,7 +178,8 @@ static NSData *annexB(CMSampleBufferRef sample) {
     if (connection.supportsVideoMinFrameDuration) connection.videoMinFrameDuration = CMTimeMake(1, FPS);
     if (!connection) return @"camera has no video connection";
     if (self.stopped) return @"stopped";
-    if (![self prepareEncoder]) return @"no hardware H.264 encoder";
+    if (![self prepareEncoder])
+        return _encoder ? @"cannot set up the H.264 encoder" : @"no hardware H.264 encoder";
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
         DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
     _frames = dispatch_queue_create("dev.kafes.camera.frames", attr);

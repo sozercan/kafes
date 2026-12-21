@@ -63,8 +63,10 @@ negotiated. The text input channel supplies the location for Mac composition.
 Playback starts from a 60 ms buffer. When audio arrives late enough to starve
 the device, as it can through a relay or under graphics load, the target grows
 to keep the burst that ends the stall, up to 400 ms. It returns toward 60 ms
-while the buffer keeps unused headroom. The first second of a stream never
-grows the target, because Windows starts a sound with a burst of its own.
+while the buffer keeps unused headroom. The first eight seconds of a sound
+never grow the target, because Windows starts a sound with bursts and pauses
+of its own. A silence longer than 400 ms ends a sound, so the next one starts
+that period again.
 When a burst exceeds the limit, the player keeps the current target queued
 after filling the current device callback and discards the rest. Windows also
 changes codec during the first seconds of a sound. The player keeps its

@@ -238,7 +238,7 @@ impl CameraBackend for Camera {
         // strong reference, regardless of whether it accepts this request.
         let handle = unsafe { kafes_camera_start(raw, pending, deliver, release) };
         let handle = NonNull::new(handle).ok_or(ErrorCode::NotInitialized)?;
-        tracing::info!("Camera stream started");
+        tracing::info!("Camera stream requested");
         let failures = tokio::spawn(context.clone().report_failure());
         self.stream = Some(Stream {
             handle,
