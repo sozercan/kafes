@@ -28,6 +28,7 @@ private final class FakeLink: DockAppLink {
     let name: String
     var received: [DockCommand] = []
     var onSend: ((DockCommand, Data) -> Void)?
+    var onEnd: (() -> Void)?
     var ended = false
 
     init(bundleID: String, name: String) {
@@ -39,7 +40,14 @@ private final class FakeLink: DockAppLink {
         received.append(command)
         onSend?(command, payload)
     }
-    func end() { ended = true }
+    func replay(_ surface: WindowSurface, id: UInt32) {
+        surface.sendBands(id: id, to: send)
+    }
+
+    func end() {
+        ended = true
+        onEnd?()
+    }
 
     var windowIDs: [UInt32] {
         received.compactMap { if case let .window(info) = $0 { return info.id } else { return nil } }
@@ -127,6 +135,105 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(links.map(\.name), ["Notepad", "Calculator"])
         XCTAssertEqual(links[1].windowIDs, [4])
         XCTAssertFalse(local.remoteWindows.contains { $0.info.id == 4 })
+    }
+
+    func testGroupingAndRestoringLiveDockWindows() throws {
+        front = "dev.kafes.Kafes"
+        for id: UInt32 in [1, 2, 3] {
+            router.handle(window(id))
+            router.handle(pixels(id))
+            router.handle(.applicationID(window: id, id: id == 1 ? "paint" : id == 2 ? "calc" : ""))
+        }
+        let unknown = try XCTUnwrap(local.remoteWindows.first)
+        router.handle(window(4, owner: 1))
+        router.handle(pixels(4))
+        router.handle(.activeWindow(4))
+        router.handle(.zOrder([4, 1, 2, 3]))
+        router.setGrouped(true)
+        XCTAssertEqual(links.count, 2)
+        XCTAssertTrue(links.allSatisfy(\.ended))
+        XCTAssertTrue(router.appBundleIDs.isEmpty)
+        XCTAssertEqual(Set(local.remoteWindows.map(\.info.id)), [1, 2, 3, 4])
+        let paint = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 1 })
+        XCTAssertEqual(paint.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
+
+        // Change the bitmap size, close an app and open another with a dialog.
+        router.handle(.windowPixels(id: 1, contentWidth: 2, contentHeight: 1,
+                                    region: KafesRect(x: 0, y: 0, width: 2, height: 1),
+                                    bgra: Data([4, 5, 6, 255, 7, 8, 9, 255])))
+        router.handle(.windowDeleted(2))
+        router.handle(window(5))
+        router.handle(window(6, owner: 5))
+        router.handle(pixels(5))
+        router.handle(.applicationID(window: 5, id: "writer"))
+        router.handle(.activeWindow(6))
+        router.handle(.zOrder([6, 5, 4, 1, 3]))
+        XCTAssertEqual(links.count, 2)
+        XCTAssertEqual(Set(local.remoteWindows.map(\.info.id)), [1, 3, 4, 5, 6])
+
+        router.setGrouped(false)
+        XCTAssertEqual(local.remoteWindows.count, 1)
+        XCTAssertTrue(local.remoteWindows.first === unknown)
+        XCTAssertEqual(Set(router.appBundleIDs), ["app.paint", "app.writer"])
+        let writer = try XCTUnwrap(links.first { $0.bundleID == "app.writer" })
+        XCTAssertEqual(writer.windowIDs, [5, 6])
+        XCTAssertTrue(writer.received.contains(.active(6)))
+        XCTAssertTrue(writer.received.contains(.activate))
+        XCTAssertTrue(writer.received.contains(.zOrder([6, 5, 4, 1, 3])))
+        let restored = try XCTUnwrap(links.last { $0.bundleID == "app.paint" })
+        XCTAssertEqual(restored.windowIDs, [1, 4])
+        XCTAssertTrue(restored.received.contains(.pixels(
+            id: 1, contentWidth: 2, contentHeight: 1, region: KafesRect(x: 0, y: 0, width: 2, height: 1)
+        )))
+        router.setGrouped(true)
+        let again = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 1 })
+        XCTAssertEqual(again.remoteView.surface?.pixel(x: 1, y: 0), 0x090807)
+        XCTAssertFalse(control.calls.contains { $0.hasPrefix("close ") })
+    }
+
+    func testWindowFirstSeenMinimizedKeepsItsDockTileAfterGrouping() throws {
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "calc"))
+        var minimized = try XCTUnwrap(windowInfo(window(2, shown: false)))
+        minimized.showState = RemoteWindowInfo.showMinimized
+        minimized.frame.x = -32000
+        router.handle(.windowUpserted(minimized))
+        router.handle(.applicationID(window: 2, id: "calc"))
+        router.handle(.windowDeleted(1))
+
+        router.setGrouped(true)
+        XCTAssertEqual(local.remoteWindows.first?.info, minimized)
+        router.setGrouped(false)
+        XCTAssertEqual(links.count, 2)
+        XCTAssertTrue(try XCTUnwrap(links.last).received.contains(.window(minimized)))
+    }
+
+    func testGroupedMinimizedWindowAndHiddenHelperReturnWithTheirPixels() throws {
+        router.setGrouped(true)
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "calc"))
+        router.handle(pixels(1))
+        router.handle(window(2, owner: 1, shown: false))
+        router.handle(pixels(2))
+        var minimized = try XCTUnwrap(windowInfo(window(1, shown: false)))
+        minimized.showState = RemoteWindowInfo.showMinimized
+        minimized.frame.x = -32000
+        router.handle(.windowUpserted(minimized))
+        router.setGrouped(false)
+        let calc = try XCTUnwrap(links.first)
+        XCTAssertEqual(calc.windowIDs, [1, 1, 2])
+        XCTAssertTrue(calc.received.contains(.window(minimized)))
+        let closed = expectation(description: "hidden helper releases the proxy")
+        calc.onEnd = { closed.fulfill() }
+        router.handle(.windowDeleted(1))
+        wait(for: [closed], timeout: 5)
+        router.setGrouped(true)
+        router.handle(window(2))
+        XCTAssertEqual(local.remoteWindows.first?.remoteView.surface?.pixel(x: 0, y: 0), 0x030201)
+        router.setGrouped(false)
+        XCTAssertEqual(links.count, 2)
+        XCTAssertEqual(links.last?.windowIDs, [2])
+        XCTAssertTrue(local.remoteWindows.isEmpty)
     }
 
     func testLateAppIDReplaysFocusAndLatestPaintWithOwnedDialog() throws {
@@ -692,6 +799,66 @@ final class DockRouterTests: XCTestCase {
         recovered.deminiaturize(nil)
         wait(for: [reopened], timeout: 5)
         XCTAssertEqual(control.calls.filter { $0 == "restore 1" }.count, 1)
+    }
+
+    func testLargeGroupedWindowsWaitForTheProxyAndReplayOnlyCurrentPixels() throws {
+        let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
+        let host = DockAppHost(bundle: bundle, geometry: geometry, control: control)
+        router = DockRouter(local: local, requestApplicationID: { _ in }, makeApp: { _, _ in host })
+        host.onFailure = { [weak router] in router?.dockAppFailed(bundleID: "test") }
+        router.setGrouped(true)
+        // Together these surfaces exceed the proxy's 96 MiB startup queue.
+        let one = KafesRect(x: 0, y: 0, width: 1, height: 1)
+        for id: UInt32 in [1, 2, 3] {
+            router.handle(window(id))
+            router.handle(.applicationID(window: id, id: "paint"))
+            router.handle(.windowPixels(id: id, contentWidth: id == 3 ? 1 : 5120, contentHeight: id == 3 ? 2 : 2880,
+                                        region: one, bgra: Data([1, 2, 3, 255])))
+        }
+        router.handle(window(4))
+        router.handle(.applicationID(window: 4, id: "paint"))
+        router.handle(pixels(4))
+        router.setGrouped(false)
+        XCTAssertTrue(local.remoteWindows.isEmpty)
+        XCTAssertEqual(router.appBundleIDs, ["test"])
+
+        // Delete, resize and scroll before the process connects.
+        router.handle(.windowDeleted(1))
+        router.handle(pixels(2))
+        router.handle(.windowPixels(id: 3, contentWidth: 1, contentHeight: 2,
+                                    region: KafesRect(x: 0, y: 1, width: 1, height: 1), bgra: Data([8, 2, 3, 255])))
+        let scroll = WindowScroll(contentWidth: 1, contentHeight: 2, region: one)
+        router.handle(.windowScroll(id: 3, move: scroll, rows: Data([1, 0])))
+        router.handle(.activeWindow(4))
+        host.send(.activate, payload: Data())
+
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        let kafes = DockChannel<DockRequest>(fd: fds[0])
+        let app = DockChannel<DockCommand>(fd: fds[1])
+        defer { host.end(); app.close() }
+        let received = expectation(description: "all current bitmaps")
+        received.expectedFulfillmentCount = 3
+        var bitmaps: [UInt32: Data] = [:]
+        var activated = false
+        app.onMessage = { command, payload in
+            if case .scroll = command { XCTFail("Scroll already applied to the bitmap") }
+            if command == .activate {
+                XCTAssertNotNil(bitmaps[4])
+                XCTAssertNil(bitmaps[3])
+                activated = true
+            }
+            if case let .pixels(id, _, _, _) = command {
+                bitmaps[id] = payload
+                received.fulfill()
+            }
+        }
+        app.start()
+        kafes.start()
+        host.attach(kafes)
+        wait(for: [received], timeout: 3)
+        XCTAssertTrue(activated)
+        XCTAssertEqual(bitmaps, [2: Data([1, 2, 3, 255]), 3: Data([8, 2, 3, 255, 8, 2, 3, 255]), 4: Data([1, 2, 3, 255])])
     }
 
     func testStalledProxyFallsBackWithAllPixels() throws {

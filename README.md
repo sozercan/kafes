@@ -350,6 +350,13 @@ Windows account. Choose **All Apps…** to browse installed apps in a Windows
 File Explorer window, or **Run Program…** to enter a program name or path.
 These apps open in the same session.
 
+Choose **Enter Full Screen** to bring all your Windows apps together in one
+Mac Space. Apps you open there join the same Space. To return to separate
+Mac windows and per-app Dock icons, move the pointer to the top of the screen
+and choose **Windows Start → Exit Full Screen**. Both views use the same
+connection. Windows continues to show only your apps, without a desktop or
+taskbar.
+
 Choose **Customize Start Menu…** to add a Windows program by name or full path.
 Use the switches to show or hide apps and the arrows to move them, then click
 **Save**. Kafes remembers the list separately for each PC and Windows account.

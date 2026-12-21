@@ -5,8 +5,22 @@ import AppKit
 protocol DockAppLink: AnyObject {
     var bundleID: String { get }
     func send(_ command: DockCommand, payload: Data)
+    /// Start this window with the router's current recovery bitmap.
+    func replay(_ surface: WindowSurface, id: UInt32)
     /// Stops the Dock app; it quits once it sees the connection close.
     func end()
+}
+
+extension WindowSurface {
+    /// Keep each payload within 16 MiB, even on a large Retina display.
+    func sendBands(id: UInt32, to send: (DockCommand, Data) -> Void) {
+        let bandRows = max((16 << 20) / (width * 4), 1)
+        for top in stride(from: 0, to: height, by: bandRows) {
+            let rows = top..<min(top + bandRows, height)
+            let region = KafesRect(x: 0, y: Int32(top), width: UInt32(width), height: UInt32(rows.count))
+            send(.pixels(id: id, contentWidth: width, contentHeight: height, region: region), bgra(rows: rows))
+        }
+    }
 }
 
 private extension RemoteWindowInfo {
@@ -121,14 +135,7 @@ final class DockRouter {
             }
         }
 
-        /// The most pixel data one replayed update carries, well within what a Dock app
-        /// accepts in one message.
-        static let maxPixelBytes = 16 << 20
-
-        /// Hands `deliver` what the window's destination needs, the window first. The
-        /// pixels go in bands of rows, each copied only as it is delivered, so a large
-        /// window never makes one oversized message or a second copy of itself.
-        func replay(id: UInt32, info: RemoteWindowInfo?, to deliver: (SessionEvent) -> Void) {
+        func replayMetadata(_ info: RemoteWindowInfo?, to deliver: (SessionEvent) -> Void) {
             if let info {
                 // Give a new proxy the restore geometry before the minimized state.
                 // Pixels follow both updates, so the window never appears as open.
@@ -142,18 +149,6 @@ final class DockRouter {
                 deliver(.windowUpserted(info))
             }
             [false, true].compactMap { icons[$0] }.forEach(deliver)
-            guard let surface else { return }
-            let bandRows = max(Self.maxPixelBytes / (surface.width * 4), 1)
-            for top in stride(from: 0, to: surface.height, by: bandRows) {
-                let rows = top..<min(top + bandRows, surface.height)
-                deliver(.windowPixels(
-                    id: id,
-                    contentWidth: surface.width,
-                    contentHeight: surface.height,
-                    region: KafesRect(x: 0, y: Int32(top), width: UInt32(surface.width), height: UInt32(rows.count)),
-                    bgra: surface.bgra(rows: rows)
-                ))
-            }
         }
     }
 
@@ -200,6 +195,9 @@ final class DockRouter {
     /// The last state of every window, to name new apps and to recover from a lost one.
     private var infos: [UInt32: RemoteWindowInfo] = [:]
     private var apps: [String: DockApp] = [:]
+    /// While grouped, Kafes owns the live surfaces. Keep just the information
+    /// needed to give these windows back to their Dock apps.
+    private var grouped: [UInt32: BufferedWindow]?
 
     init(
         local: WindowManager,
@@ -262,6 +260,7 @@ final class DockRouter {
             resolve(window, appID: appID)
         case let .windowDeleted(id):
             infos[id] = nil
+            grouped?[id] = nil
             if activeID == id { activeID = nil }
             stacking.removeAll { $0 == id }
             if takeParked(id) != nil { return }
@@ -337,9 +336,57 @@ final class DockRouter {
         inputArea = nil
         destinations.removeAll()
         pending.removeAll()
+        grouped = nil
         parked.removeAll()
         infos.removeAll()
         local.closeAll()
+    }
+
+    /// Closing a proxy link lets it quit without telling Windows to close the app.
+    func setGrouped(_ enabled: Bool) {
+        guard enabled != (grouped != nil) else { return }
+        local.control.releaseAll()
+        local.recover(activeID: activeID) {
+            if let grouped {
+                self.grouped = nil
+                restoreDockApps(grouped)
+            } else {
+                grouped = [:]
+                for app in apps.values {
+                    moveToKafes(app)
+                }
+                apps.removeAll()
+            }
+        }
+    }
+
+    private func moveToKafes(_ app: DockApp) {
+        app.link.end()
+        for (id, buffer) in app.windows {
+            recoveryBytes -= buffer.surfaceBytes
+            buffer.appID = app.appID
+            attach(id, buffer, to: .local)
+        }
+    }
+
+    private func restoreDockApps(_ grouped: [UInt32: BufferedWindow]) {
+        for window in local.remoteWindows {
+            let id = window.info.id
+            guard let buffer = grouped[id] else { continue }
+            buffer.surface = window.remoteView.surface
+            local.handle(.windowDeleted(id))
+            destinations[id] = nil
+            pending[id] = buffer
+        }
+        // Resolve owners first so dialogs follow them. Each window also keeps
+        // its own app ID in case its owner closed or changed while grouped.
+        for (id, buffer) in grouped where infos[id]?.ownerID == 0 {
+            resolve(id, appID: buffer.appID, restoring: true)
+        }
+        for (id, buffer) in grouped where pending[id] != nil {
+            resolve(id, appID: buffer.appID, restoring: true)
+        }
+        local.handle(.zOrder(stacking))
     }
 
     /// Recover the complete contents, including pixels sent long before the
@@ -347,15 +394,9 @@ final class DockRouter {
     func dockAppFailed(bundleID: String) {
         guard let (key, app) = apps.first(where: { $0.value.link.bundleID == bundleID }) else { return }
         apps[key] = nil
-        app.link.end()
         local.control.releaseAll()
         local.recover(activeID: activeID) {
-            for (id, buffer) in app.windows {
-                recoveryBytes -= buffer.surfaceBytes
-                // A budget failure can interrupt attachment before the owner's
-                // dialogs are routed. Include them before recovery restores focus.
-                attach(id, buffer, to: .local)
-            }
+            moveToKafes(app)
             attachParkedWindows(for: key, to: .local)
         }
     }
@@ -367,7 +408,7 @@ final class DockRouter {
 
     // MARK: Routing
 
-    private func resolve(_ id: UInt32, appID: String?) {
+    private func resolve(_ id: UInt32, appID: String?, restoring: Bool = false) {
         guard let window = pending.removeValue(forKey: id), let info = infos[id] else { return }
         if info.ownerID != 0, let owner = destinations[info.ownerID] {
             route(id, window, owner: owner)
@@ -375,15 +416,15 @@ final class DockRouter {
         }
         window.appID = appID ?? ""
         let key = Self.key(window.appID)
-        // A minimize can arrive while waiting for the app ID. Keep initially
-        // invisible helpers parked until they have a window to restore.
+        // Park initially invisible helpers. A minimized window returning from
+        // full screen already had a Dock tile, even without a prior placement.
         if !key.isEmpty, apps[key] == nil, info.visible == nil,
-           window.lastPlacement == nil || !info.keepsDockAppOpen {
+           (!restoring && window.lastPlacement == nil) || !info.keepsDockAppOpen {
             parked[id] = window
             cacheParkedSurface(window)
             // A visible dialog can be the first visible window of a hidden app.
             for child in waitingChildren(of: id) {
-                resolve(child, appID: appID)
+                resolve(child, appID: appID, restoring: restoring)
             }
             return
         }
@@ -465,14 +506,25 @@ final class DockRouter {
                 dockAppFailed(bundleID: app.link.bundleID)
                 return
             }
-            window.replay(id: id, info: infos[id]) { event in
+            window.replayMetadata(infos[id]) { event in
                 if case .app = destinations[id] { deliver(event, to: destination, window: id) }
+            }
+            if case .app = destinations[id], let surface = window.surface {
+                app.link.replay(surface, id: id)
             }
             window.icons.removeAll()
         } else {
             destinations[id] = .local
             if let info = infos[id] {
                 local.windowUpserted(info, surface: window.surface, lastPlacement: window.lastPlacement)
+                if grouped != nil {
+                    if let owner = grouped?[info.ownerID] { window.appID = owner.appID }
+                    if !Self.key(window.appID).isEmpty {
+                        window.surface = nil
+                        if let visible = info.visible { window.lastPlacement = (info.frame, visible) }
+                        grouped?[id] = window
+                    }
+                }
             }
         }
         // State may have arrived before the proxy existed.
@@ -494,7 +546,7 @@ final class DockRouter {
 
     private func destination(appID: String?, title: String) -> Destination {
         let appID = appID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !appID.isEmpty else { return .local }
+        guard grouped == nil, !appID.isEmpty else { return .local }
         let key = Self.key(appID)
         if let app = apps[key] {
             return .app(app)
@@ -510,6 +562,12 @@ final class DockRouter {
     private func deliver(_ event: SessionEvent, to destination: Destination, window id: UInt32) {
         switch destination {
         case .local:
+            if let buffer = grouped?[id] {
+                if case let .windowUpserted(info) = event, let visible = info.visible {
+                    buffer.lastPlacement = (info.frame, visible)
+                }
+                if case .windowIcon = event { buffer.absorb(event) }
+            }
             local.handle(event)
         case let .app(app):
             if case let .windowUpserted(info) = event {

@@ -54,10 +54,11 @@ final class StartMenuTests: XCTestCase {
         try choose("All Apps…")
         try choose("Run Program…")
         try choose("Customize Start Menu…")
+        try choose("Enter Full Screen")
         try choose("Disconnect")
         XCTAssertEqual(selected, [
             .launch("explorer.exe"), .launch("explorer.exe", arguments: "shell:AppsFolder"),
-            .runProgram, .customize, .disconnect,
+            .runProgram, .customize, .toggleFullScreen, .disconnect,
         ])
 
         let previous = try XCTUnwrap(start.menu.item(withTitle: "Paint"))
@@ -68,12 +69,39 @@ final class StartMenuTests: XCTestCase {
             XCTAssertNil(start.menu.item(withTitle: "All Apps…"))
             XCTAssertNil(start.menu.item(withTitle: "Run Program…"))
             XCTAssertNil(start.menu.item(withTitle: "Customize Start Menu…"))
+            XCTAssertNil(start.menu.item(withTitle: "Enter Full Screen"))
+            XCTAssertNil(start.menu.item(withTitle: "Exit Full Screen"))
             XCTAssertNil(start.menu.item(withTitle: "Paint"))
         }
         try choose("Connect to Windows…")
         start.update(.connected, host: "HomePC")
         NSApp.sendAction(try XCTUnwrap(previous.action), to: previous.target, from: previous)
         XCTAssertEqual(selected, [.connect])
+    }
+
+    func testFullScreenToggleTracksTheSpaceAndAllowsExitWhileReconnecting() throws {
+        _ = NSApplication.shared
+        let start = StartMenu()
+        var selected: [StartMenu.Command] = []
+        start.onSelect = { selected.append($0) }
+        start.update(.connected, host: "WorkPC")
+        let enter = try XCTUnwrap(start.menu.item(withTitle: "Enter Full Screen"))
+        start.update(.connected, host: "WorkPC", fullScreen: .entering)
+        XCTAssertFalse(try XCTUnwrap(start.menu.item(withTitle: "Enter Full Screen")).isEnabled)
+        for state in [ConnectionState.connected, .reconnecting] {
+            start.update(state, host: "WorkPC", fullScreen: .fullScreen)
+            XCTAssertNil(start.menu.item(withTitle: "Enter Full Screen"))
+            let exit = try XCTUnwrap(start.menu.item(withTitle: "Exit Full Screen"))
+            XCTAssertNotNil(exit.image)
+            XCTAssertTrue(exit.isEnabled)
+            start.menu.performActionForItem(at: start.menu.index(of: exit))
+        }
+        NSApp.sendAction(try XCTUnwrap(enter.action), to: enter.target, from: enter)
+        XCTAssertEqual(selected, [.toggleFullScreen, .toggleFullScreen])
+        start.update(.connected, host: "WorkPC", fullScreen: .exiting)
+        XCTAssertFalse(try XCTUnwrap(start.menu.item(withTitle: "Exit Full Screen")).isEnabled)
+        start.update(.connected, host: "WorkPC")
+        XCTAssertTrue(try XCTUnwrap(start.menu.item(withTitle: "Enter Full Screen")).isEnabled)
     }
 
     func testStartGroupsAppsBeforeCommandsAndKeepsStatusVisible() throws {
@@ -97,7 +125,7 @@ final class StartMenuTests: XCTestCase {
         let hidden = StartMenuShortcuts.builtIns.map { StartMenuShortcuts.Entry(program: $0.program, hidden: true) }
         start.update(.connected, host: host, preferences: hidden)
         XCTAssertEqual(menu.items.compactMap { $0.action == nil ? nil : $0.title }, [
-            "All Apps…", "Run Program…", "Customize Start Menu…", "Disconnect", "Quit Kafes",
+            "All Apps…", "Run Program…", "Customize Start Menu…", "Enter Full Screen", "Disconnect", "Quit Kafes",
         ])
         XCTAssertFalse(zip(menu.items, menu.items.dropFirst()).contains { $0.isSeparatorItem && $1.isSeparatorItem })
     }

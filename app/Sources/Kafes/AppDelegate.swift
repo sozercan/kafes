@@ -192,11 +192,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return sessionStopped(status: "No display is available.")
         }
         let geometry = DesktopGeometry(screenFrame: screen.frame, scale: screen.backingScaleFactor)
+        let windowedArea = geometry.desktopRect(for: screen.visibleFrame)
         do {
             let session = try RemoteSession(
                 settings: settings,
                 geometry: geometry,
-                workArea: geometry.desktopRect(for: screen.visibleFrame),
+                workArea: windowedArea,
                 authorization: authorization
             ) { [weak self] event in self?.handle(event) }
             self.session = session
@@ -219,6 +220,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     }
                 )
             }
+            windows.onGroupingChanged = { [weak router] grouped in router?.setGrouped(grouped) }
+            windows.onWorkAreaChanged = { [weak session] area in session?.setWorkArea(area ?? windowedArea) }
             if settings.clipboard != .off, !settings.insecure {
                 clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak session] _ in
                     session?.pollClipboard()
@@ -280,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .connected:
             let firstConnection = state == .connecting
             state = .connected
+            if !firstConnection { windows?.updateWorkArea() }
             guard let settings else { return }
             if firstConnection {
                 do {
@@ -423,7 +427,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         let programs = state == .connected ? settings.map { ProgramLaunchers.savedPrograms(for: $0) } : nil
-        startMenu.update(state, host: host, programs: programs ?? [:], preferences: startMenuPreferences)
+        startMenu.update(state, host: host, programs: programs ?? [:], preferences: startMenuPreferences,
+                         fullScreen: windows?.fullScreenState ?? .windowed)
     }
 
     private func perform(_ command: StartMenu.Command) {
@@ -437,6 +442,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             launch(program, arguments: arguments)
         case .runProgram:
             runProgram(nil)
+        case .toggleFullScreen:
+            guard let windows, state == .connected || (state == .reconnecting && windows.fullScreenState == .fullScreen)
+            else { return }
+            activateKafes()
+            windows.toggleFullScreen()
         case .customize:
             guard state == .connected, let session, let settings else { return }
             activateKafes()

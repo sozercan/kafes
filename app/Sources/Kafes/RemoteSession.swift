@@ -509,6 +509,10 @@ final class RemoteSession: RemoteControl {
         kafes_window_request_application_id(handle, id)
     }
 
+    func setWorkArea(_ area: KafesRect) {
+        kafes_set_work_area(handle, area)
+    }
+
     func pollClipboard() {
         kafes_poll_clipboard(handle)
     }

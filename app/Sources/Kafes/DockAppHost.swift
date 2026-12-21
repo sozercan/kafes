@@ -16,6 +16,10 @@ final class DockAppHost: DockAppLink {
     private var channel: DockChannel<DockRequest>?
     private var unsent: [(DockCommand, Data)]
     private var unsentBytes = 0
+    /// References to live recovery surfaces, already charged to the router's
+    /// budget. Copy one window per write batch once the proxy is ready.
+    private var initialSurfaces: [UInt32: WindowSurface] = [:]
+    private var activeID: UInt32?
     private var writing = false
     private var ended = false
     /// The width of the icon saved into the bundle, to keep the largest.
@@ -73,8 +77,32 @@ final class DockAppHost: DockAppLink {
         flush()
     }
 
+    func replay(_ surface: WindowSurface, id: UInt32) {
+        guard !ended else { return }
+        initialSurfaces[id] = surface
+        flush()
+    }
+
     func send(_ command: DockCommand, payload: Data) {
         guard !ended else { return }
+        // The router has already applied these deltas. Replaying a scroll
+        // again after the initial bitmap would move its rows twice.
+        switch command {
+        case let .pixels(id, width, height, _):
+            if let surface = initialSurfaces[id] {
+                if surface.width == width, surface.height == height { return }
+                initialSurfaces[id] = nil
+            }
+        case let .scroll(id, _) where initialSurfaces[id] != nil:
+            return
+        case let .active(id):
+            activeID = id
+        case let .deleted(id):
+            if activeID == id { activeID = nil }
+            initialSurfaces[id] = nil
+        default:
+            break
+        }
         if case let .icon(width, height) = command, width > savedIconWidth,
            let image = DockAppBundle.icon(width: width, height: height, rgba: payload) {
             savedIconWidth = width
@@ -98,13 +126,25 @@ final class DockAppHost: DockAppLink {
     }
 
     private func flush() {
-        guard let channel, !writing, !unsent.isEmpty else { return }
+        guard let channel, !writing, !unsent.isEmpty || !initialSurfaces.isEmpty else { return }
         writing = true
+        var activate = false
         for (command, payload) in unsent {
+            if command == .activate {
+                activate = true
+                continue
+            }
             channel.send(command, payload: payload)
         }
         unsent.removeAll()
         unsentBytes = 0
+        // Give the active window pixels before bringing the proxy forward.
+        // Otherwise its first visible sibling can take keyboard focus.
+        let first = activeID.flatMap { initialSurfaces[$0] != nil ? $0 : nil } ?? initialSurfaces.keys.first
+        if let id = first, let surface = initialSurfaces.removeValue(forKey: id) {
+            surface.sendBands(id: id) { channel.send($0, payload: $1) }
+        }
+        if activate { channel.send(DockCommand.activate) }
         channel.afterWrites { [weak self] in
             self?.writing = false
             self?.flush()
@@ -114,6 +154,7 @@ final class DockAppHost: DockAppLink {
     func end() {
         ended = true
         unsent.removeAll()
+        initialSurfaces.removeAll()
         channel?.close()
         channel = nil
     }

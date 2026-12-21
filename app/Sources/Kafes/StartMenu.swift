@@ -5,14 +5,14 @@ enum ConnectionState { case disconnected, connecting, connected, reconnecting }
 /// The main Kafes process owns Start even when another app owns the application menu.
 final class StartMenu: NSObject {
     enum Command: Equatable {
-        case connect, runProgram, customize, disconnect, quit
+        case connect, runProgram, customize, toggleFullScreen, disconnect, quit
         case launch(String, arguments: String = "")
     }
 
     let menu = NSMenu(title: "Windows Start")
     var onSelect: ((Command) -> Void)?
     private var statusItem: NSStatusItem?
-    private var displayed: (ConnectionState, String, [String: URL], [StartMenuShortcuts.Entry], [String: [Int]])?
+    private var displayed: (ConnectionState, String, [String: URL], [StartMenuShortcuts.Entry], [String: [Int]], FullScreenState)?
     private static let icons = DispatchQueue(label: "dev.kafes.start-icons", qos: .userInitiated)
 
     static func icon(size: CGFloat) -> NSImage {
@@ -45,7 +45,7 @@ final class StartMenu: NSObject {
 
     func update(
         _ state: ConnectionState, host: String, programs: [String: URL] = [:],
-        preferences: [StartMenuShortcuts.Entry] = []
+        preferences: [StartMenuShortcuts.Entry] = [], fullScreen: FullScreenState = .windowed
     ) {
         // DockAppBundle uses Finder's custom icon. Overwriting its resource
         // fork changes the icon file's metadata without touching the directory.
@@ -57,7 +57,7 @@ final class StartMenu: NSObject {
                 return info.st_ctimespec.tv_sec * 1_000_000_000 + info.st_ctimespec.tv_nsec
             }
         }
-        let inputs = (state, host, programs, preferences, changes)
+        let inputs = (state, host, programs, preferences, changes, fullScreen)
         if let displayed, displayed == inputs { return }
         displayed = inputs
         menu.removeAllItems()
@@ -70,6 +70,7 @@ final class StartMenu: NSObject {
         case .connecting:
             add("Cancel Connection", "xmark.circle", .disconnect)
         case .reconnecting:
+            if fullScreen != .windowed { addFullScreen(fullScreen) }
             add("Disconnect", "eject", .disconnect)
         case .connected:
             let shortcuts = StartMenuShortcuts(saved: programs, preferences: preferences)
@@ -93,10 +94,19 @@ final class StartMenu: NSObject {
             add("Run Program…", "terminal", .runProgram)
             add("Customize Start Menu…", "slider.horizontal.3", .customize)
             menu.addItem(.separator())
+            addFullScreen(fullScreen)
             add("Disconnect", "eject", .disconnect)
         }
         if state != .connected { menu.addItem(.separator()) }
         add("Quit Kafes", "power", .quit)
+    }
+
+    private func addFullScreen(_ state: FullScreenState) {
+        let enter = state == .windowed || state == .entering
+        let symbol = enter ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"
+        let item = add(enter ? "Enter Full Screen" : "Exit Full Screen",
+                       NSImage(systemSymbolName: symbol, accessibilityDescription: nil), .toggleFullScreen)
+        item.isEnabled = state == .windowed || state == .fullScreen
     }
 
     // Only the status is custom. AppKit handles all interactive menu rows.

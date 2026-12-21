@@ -26,6 +26,7 @@ struct StartMenuPanel<Content: View>: View {
 
     func makePanel() -> NSPanel {
         let panel = NSPanel(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        panel.collectionBehavior.insert(.fullScreenAuxiliary)
         panel.title = title
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
