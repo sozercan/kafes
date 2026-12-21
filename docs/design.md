@@ -162,7 +162,7 @@ Why this split:
 1. **Hosts:** a local VM only, any RDP host (VM, LAN PC, Tailscale), or both? Proposal: any RDP host, with VM start/pause as an optional v2 add-on.
 2. **Engine:** IronRDP first, falling back to FreeRDP? Proposal: yes, decided by spike 1.
 3. **Guest agent in v1:** zero install, using PowerShell through `\\tsclient` the way pstsc does, or an installed service from the start? Proposal: zero install in v1, the agent in v2.
-4. **⌘-Tab per app:** decided: one process per app. Each Dock app is a copy of the Kafes executable in a generated bundle, and draws its own windows from pixels Kafes forwards over a local socket.
+4. **⌘-Tab per app:** decided: one process per app. Each Dock app is a copy of the Dock executable from Kafes.app in a generated bundle, and draws its own windows from pixels Kafes forwards over a local socket.
 5. **Start from kkguai/pstsc code (MIT) or write it clean** using them as reference? Proposal: write it clean and borrow techniques with attribution. Their code is built around FreeRDP and has no tests.
 6. **License:** decided: MIT.
 7. **Distribution:** whether to sign and notarize with a Developer ID. It matters for trust, since this app handles passwords.

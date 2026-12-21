@@ -31,14 +31,13 @@ struct DockAppBundle {
     let bundleID: String
     let name: String
 
-    // Broker builds carry a self-contained executable for the generated
-    // bundles. Their main executable would run there without its MSAL dependency.
+    // Kafes.app carries a self-contained executable for the generated bundles. The signature of
+    // its main executable covers Kafes' own Info.plist, so macOS refuses to start a copy of it
+    // in another bundle when it is signed by a team, and a broker build's would run there
+    // without its MSAL dependency. Kafes run outside a bundle has only its own executable.
     static var proxyExecutable: String? {
-        #if KAFES_ENTRA_BROKER
-        return Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/KafesDock").path
-        #else
-        return Bundle.main.executablePath
-        #endif
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/KafesDock").path
+        return FileManager.default.fileExists(atPath: helper) ? helper : Bundle.main.executablePath
     }
 
     /// Where the bundles live.

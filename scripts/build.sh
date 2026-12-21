@@ -44,9 +44,13 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Kafes" "$app/Contents/MacOS/Kafes"
 cp app/Info.plist "$app/Contents/Info.plist"
 cp app/Resources/Kafes.icns "$app/Contents/Resources/"
+# Dock apps run a copy of this executable. Signed on its own it stays valid in their
+# bundles; the main executable's signature covers the Info.plist of Kafes.app.
+mkdir -p "$app/Contents/Helpers"
+cp "$plain/Kafes" "$app/Contents/Helpers/KafesDock"
+codesign --force --sign - "$app/Contents/Helpers/KafesDock"
 if [ "$tailcat" = 1 ]; then
     scripts/build-tailcat.sh
-    mkdir -p "$app/Contents/Helpers"
     cp build/tailcat/KafesTailcat "$app/Contents/Helpers/"
     cp build/tailcat/LICENSE "$app/Contents/Resources/Tailcat-LICENSE"
     codesign --force --sign - "$app/Contents/Helpers/KafesTailcat"
@@ -54,11 +58,9 @@ else
     echo "Building without Tailcat. Set KAFES_TAILCAT=1 to require it."
 fi
 if [ "$broker" = 1 ]; then
-    mkdir -p "$app/Contents/Frameworks" "$app/Contents/Helpers"
+    mkdir -p "$app/Contents/Frameworks"
     ditto "$bin/MSAL.framework" "$app/Contents/Frameworks/MSAL.framework"
     cp broker/MSAL-LICENSE "$app/Contents/Resources/"
-    cp "$plain/Kafes" "$app/Contents/Helpers/KafesDock"
-    codesign --force --sign - "$app/Contents/Helpers/KafesDock"
     plutil -replace LSMinimumSystemVersion -string 14.0 "$app/Contents/Info.plist"
     scripts/sign-entra.sh "$app" app/Kafes.entitlements
 else
