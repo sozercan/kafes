@@ -263,6 +263,14 @@ so the lists below describe what those tests cover, not what works.
   packaged app against the mock host, checks that the separate Notepad
   Dock app shows a window, and verifies both processes quit together.
 
+**Covered in CI against a real Windows Server 2025 runner:**
+
+- The `test` job connects through Tailcat with Network Level Authentication to the
+  `windows-host` job, which runs `windows/setup.ps1`, and starts Notepad as a RemoteApp
+  window that Windows paints. The jobs exchange the Mac's key and the server's address as
+  artifacts; Remote Desktop stays closed to the network. The test is
+  `real_windows_starts_notepad_through_tailcat`, ignored outside that setup.
+
 **Written but not exercised by a test or by hand yet:**
 
 - Mouse and scroll wheel input from real Mac events, and ⌘ sent as Ctrl.
