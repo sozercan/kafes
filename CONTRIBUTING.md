@@ -215,23 +215,23 @@ the fork accepts either an administrator-pinned issuer or an exact server
 certificate obtained through an authenticated Tailcat connection to the PC.
 
 All fork work lives on `kafes/main`. Branch from it for a change and merge the
-branch back when it is verified. Kafes pins commits by SHA, so never rewrite
-`kafes/main`, and take upstream changes by merging `master` into it rather than
-rebasing. Before updating Kafes, check that the commit you pin is published
-there. The check should exit successfully.
+branch back when it is verified. Take upstream changes by merging `master` into
+it rather than rebasing, and never rewrite it: `Cargo.lock` names a commit on
+it, and builds use `--locked`.
+
+`Cargo.toml` follows `kafes/main` for every IronRDP dependency. To move Kafes
+to the newest commit there, update the lock file, test, and commit it:
 
 ```sh
-git fetch origin 'refs/heads/kafes/*:refs/remotes/origin/kafes/*'
-git merge-base --is-ancestor <commit> origin/kafes/main
+cargo update ironrdp
 ```
+
+All IronRDP packages come from the one repository, so they move together.
 
 The older branches `kafes/remoteapp-scroll`, `kafes/media-redirection`,
 `kafes/tailcat-stream` and `kafes/adaptive-playout` are kept as they were. Each
 contains the one before it and `kafes/main` contains them all, so they mark
 where each piece of work ends if it is ever proposed on its own.
-
-Test that revision, pin every IronRDP dependency in `Cargo.toml` to
-its full commit SHA and refresh `Cargo.lock`.
 
 The Mac side is plain AppKit. [docs/research.md](docs/research.md) covers the prior art and why this
 split, and [docs/design.md](docs/design.md) covers the design and what is planned.
