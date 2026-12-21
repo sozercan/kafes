@@ -93,10 +93,12 @@ jobs:
         shell: pwsh
         run: |
           $key = (Get-Content "$env:RUNNER_TEMP\mac\key" -Raw).Trim()
-          Start-Process "$env:RUNNER_TEMP\tailcat.exe" `
-            -ArgumentList '--json', '--verbose', 'serve', '--log', '--key=new', "--allow=$key", '3389' `
-            -RedirectStandardOutput "$env:RUNNER_TEMP\tailcat.out" `
-            -RedirectStandardError "$env:RUNNER_TEMP\tailcat.err" -NoNewWindow
+          # The runner ends a step's processes with the step. WMI starts the
+          # server outside it, so it keeps serving during the next steps.
+          $command = "cmd /c `"`"$env:RUNNER_TEMP\tailcat.exe`" --json --verbose serve --log --key=new --allow=$key 3389" +
+            " > `"$env:RUNNER_TEMP\tailcat.out`" 2> `"$env:RUNNER_TEMP\tailcat.err`"`""
+          $started = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{ CommandLine = $command }
+          if ($started.ReturnValue) { throw "Could not start Tailcat: $($started.ReturnValue)" }
           foreach ($attempt in 1..60) {
             $line = Get-Content "$env:RUNNER_TEMP\tailcat.out" -TotalCount 1 -ErrorAction SilentlyContinue
             if ($line) {
