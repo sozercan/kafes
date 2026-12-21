@@ -15,6 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  GO_VERSION: '1.27.4'
   # Omit debug info from cached builds. Stripping can break proc-macro dylibs on macOS.
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_DEV_STRIP: none
@@ -90,7 +91,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.4'
+          go-version: ${{ env.GO_VERSION }}
           # These scripts pin the Tailcat client and test server in lieu of a root go.mod.
           cache-dependency-path: |
             scripts/build-tailcat.sh
@@ -126,15 +127,31 @@ jobs:
       - *install-rust
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/setup-go@v6
+      # The default job always builds and exercises Tailcat. Only reuse it here
+      # when the runner image, Go version, build script and helper sources match.
+      - id: image
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6
+        id: tailcat
         with:
-          go-version: '1.27.4'
+          path: |
+            build/tailcat/KafesTailcat
+            build/tailcat/LICENSE
+          key: tailcat-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ env.GO_VERSION }}-${{ hashFiles('scripts/build-tailcat.sh', 'tailcat/**') }}
+
+      - uses: actions/setup-go@v6
+        if: steps.tailcat.outputs.cache-hit != 'true'
+        with:
+          go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: scripts/build-tailcat.sh
 
       - name: Build the mock host for app tests
         run: cargo build --locked -p kafes-mockhost
 
       - name: Check the app with the native Entra broker
+        env:
+          KAFES_TAILCAT_PREBUILT: ${{ steps.tailcat.outputs.cache-hit }}
         run: |
           KAFES_ENTRA_BROKER=1 KAFES_TAILCAT=1 scripts/build.sh
           scripts/check-bundle.sh broker
