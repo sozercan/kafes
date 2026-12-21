@@ -3,7 +3,7 @@ import CoreGraphics
 
 /// Maps between the session desktop, in pixels from its top-left corner, and one Mac
 /// display, in AppKit screen points from the bottom-left corner of the primary display.
-struct DesktopGeometry: Equatable {
+struct DesktopGeometry: Codable, Equatable {
     /// The display's frame in screen points.
     let screenFrame: CGRect
     /// Pixels per point.
@@ -15,6 +15,11 @@ struct DesktopGeometry: Equatable {
         let width = min(Int((screenFrame.width * scale).rounded(.down)), 8192) & ~1
         let height = min(Int((screenFrame.height * scale).rounded(.down)), 8192)
         return (UInt16(max(width, 0)), UInt16(max(height, 0)))
+    }
+
+    var pixelBounds: KafesRect {
+        let size = pixelSize
+        return KafesRect(x: 0, y: 0, width: UInt32(size.width), height: UInt32(size.height))
     }
 
     /// Windows display scaling in percent.

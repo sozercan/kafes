@@ -1,49 +1,24 @@
 //! The C interface declared in `include/kafes.h`.
+//!
+//! C sees `Session` and `SignIn` as opaque handles. Constructors and destructors
+//! transfer ownership; all other calls borrow for the duration of the call.
+//! `Option<&mut Session>` has the ABI of a nullable pointer.
 
 #![allow(unsafe_code)]
 
 use core::ffi::{CStr, c_char, c_void};
 use std::ffi::CString;
 
+use anyhow::Context as _;
 use ironrdp_rail::pdu::SystemCommand;
 
+use crate::entra::SignIn;
 use crate::keymap::CommandKey;
 use crate::session::{
-    ClipboardMode, Cursor, Launch, MoveSize, Session, SessionState, Settings, Sharing, Sink,
+    ClipboardMode, Cursor, Launch, Mode, MoveSize, Session, SessionState, Settings, Sharing, Sink,
 };
 use crate::trust::ServerTrust;
 use crate::windows::{Icon, Rect, Window};
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct KafesRect {
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-}
-
-impl From<Rect> for KafesRect {
-    fn from(rect: Rect) -> Self {
-        Self {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-        }
-    }
-}
-
-impl From<KafesRect> for Rect {
-    fn from(rect: KafesRect) -> Self {
-        Self {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-        }
-    }
-}
 
 #[repr(C)]
 pub struct KafesConfig {
@@ -54,7 +29,7 @@ pub struct KafesConfig {
     desktop_width: u16,
     desktop_height: u16,
     scale_percent: u32,
-    work_area: KafesRect,
+    work_area: Rect,
     full_desktop: bool,
     command_as_control: bool,
     clipboard_mode: u32,
@@ -71,7 +46,7 @@ pub struct KafesConfig {
     server_certificate_sha256: *const c_char,
     tailcat_helper: *const c_char,
     tailcat_input: *const c_char,
-    entra: *const KafesEntra,
+    entra: *const SignIn,
 }
 
 const TRUST_FIRST_USE: u32 = 0;
@@ -97,8 +72,8 @@ pub struct KafesWindow {
     extended_style: u32,
     show_state: u32,
     title: *const c_char,
-    frame: KafesRect,
-    visible: KafesRect,
+    frame: Rect,
+    visible: Rect,
     is_visible: bool,
 }
 
@@ -120,21 +95,20 @@ pub struct KafesCallbacks {
     state: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     window_upserted: Option<unsafe extern "C" fn(*mut c_void, *const KafesWindow)>,
     window_deleted: Option<unsafe extern "C" fn(*mut c_void, u32)>,
-    window_pixels:
-        Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, KafesRect, *const u8, usize)>,
+    window_pixels: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, Rect, *const u8, usize)>,
     window_icon: Option<unsafe extern "C" fn(*mut c_void, u32, bool, u32, u32, *const u8, usize)>,
     active_window: Option<unsafe extern "C" fn(*mut c_void, u32)>,
     z_order: Option<unsafe extern "C" fn(*mut c_void, *const u32, usize)>,
-    text_input_area: Option<unsafe extern "C" fn(*mut c_void, bool, KafesRect)>,
+    text_input_area: Option<unsafe extern "C" fn(*mut c_void, bool, Rect)>,
     cursor: Option<unsafe extern "C" fn(*mut c_void, *const KafesCursor)>,
     application_id: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     launch_result: Option<unsafe extern "C" fn(*mut c_void, *const c_char, bool, *const c_char)>,
     server_trusted: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     move_size: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32, i32, i32)>,
     window_pixels_owned:
-        Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, KafesRect, *mut u8, usize)>,
+        Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, Rect, *mut u8, usize)>,
     window_scroll:
-        Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, KafesRect, *const u16, usize)>,
+        Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, Rect, *const u16, usize)>,
     desktop_reset: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
@@ -153,7 +127,7 @@ fn owned_pixels_keep_the_original_allocation_after_callback() {
         _: u32,
         _: u32,
         _: u32,
-        _: KafesRect,
+        _: Rect,
         pixels: *mut u8,
         len: usize,
     ) {
@@ -200,18 +174,9 @@ fn c_text(text: &str) -> CString {
 impl Sink for KafesCallbacks {
     fn state(&mut self, state: SessionState, message: &str) {
         let Some(callback) = self.state else { return };
-        let state = match state {
-            SessionState::Connected => 1,
-            SessionState::Reconnecting => 2,
-            SessionState::Ended => 3,
-            SessionState::Failed => 4,
-            SessionState::CertificateRefused => 5,
-            SessionState::SignedOut => 6,
-            SessionState::ResizeFallback => 7,
-        };
         let message = c_text(message);
         // SAFETY: the pointer is valid for the call, as the header promises the callee.
-        unsafe { callback(self.context, state, message.as_ptr()) }
+        unsafe { callback(self.context, state as u32, message.as_ptr()) }
     }
 
     fn window_upserted(&mut self, window: &Window, visible: Option<Rect>) {
@@ -226,8 +191,8 @@ impl Sink for KafesCallbacks {
             extended_style: window.extended_style,
             show_state: u32::from(window.show_state.as_u8()),
             title: title.as_ptr(),
-            frame: window.frame.into(),
-            visible: visible.unwrap_or_default().into(),
+            frame: window.frame,
+            visible: visible.unwrap_or_default(),
             is_visible: visible.is_some(),
         };
         // SAFETY: `info` and the title it points to outlive the call.
@@ -260,7 +225,7 @@ impl Sink for KafesCallbacks {
                 id,
                 content.0,
                 content.1,
-                region.into(),
+                region,
                 bgra.as_ptr(),
                 bgra.len(),
             )
@@ -274,17 +239,7 @@ impl Sink for KafesCallbacks {
         let len = bgra.len();
         let pixels = Box::into_raw(bgra.into_boxed_slice()).cast::<u8>();
         // SAFETY: the receiver owns this independent allocation until kafes_pixels_free.
-        unsafe {
-            callback(
-                self.context,
-                id,
-                content.0,
-                content.1,
-                region.into(),
-                pixels,
-                len,
-            )
-        }
+        unsafe { callback(self.context, id, content.0, content.1, region, pixels, len) }
     }
 
     fn accepts_window_scrolls(&self) -> bool {
@@ -300,7 +255,7 @@ impl Sink for KafesCallbacks {
                     id,
                     content.0,
                     content.1,
-                    region.into(),
+                    region,
                     rows.as_ptr(),
                     rows.len(),
                 )
@@ -343,13 +298,7 @@ impl Sink for KafesCallbacks {
     fn text_input_area(&mut self, area: Option<Rect>) {
         if let Some(callback) = self.text_input_area {
             // SAFETY: passed by value to a live callback.
-            unsafe {
-                callback(
-                    self.context,
-                    area.is_some(),
-                    area.unwrap_or_default().into(),
-                )
-            }
+            unsafe { callback(self.context, area.is_some(), area.unwrap_or_default()) }
         }
     }
 
@@ -394,13 +343,21 @@ impl Sink for KafesCallbacks {
         unsafe { callback(self.context, window_id, application_id.as_ptr()) }
     }
 
-    fn launch_result(&mut self, program: &str, ok: bool, detail: &str) {
+    fn launch_result(&mut self, program: &str, failure: Option<String>) {
         let Some(callback) = self.launch_result else {
             return;
         };
-        let (program, detail) = (c_text(program), c_text(detail));
+        let program = c_text(program);
+        let detail = c_text(failure.as_deref().unwrap_or_default());
         // SAFETY: the pointers are valid for the call.
-        unsafe { callback(self.context, program.as_ptr(), ok, detail.as_ptr()) }
+        unsafe {
+            callback(
+                self.context,
+                program.as_ptr(),
+                failure.is_none(),
+                detail.as_ptr(),
+            )
+        }
     }
 
     fn server_trusted(&mut self, trust: &ServerTrust) {
@@ -449,8 +406,6 @@ impl Sink for KafesCallbacks {
     }
 }
 
-pub struct KafesSession(Session);
-
 /// Copies a C string, treating NULL and invalid UTF-8 as empty.
 ///
 /// # Safety
@@ -498,8 +453,6 @@ unsafe fn write_error(error: *mut c_char, error_len: usize, message: &str) {
     }
 }
 
-pub struct KafesEntra(crate::entra::SignIn);
-
 #[unsafe(no_mangle)]
 pub extern "C" fn kafes_entra_default_client_id() -> *const c_char {
     static ID: std::sync::LazyLock<CString> = std::sync::LazyLock::new(|| {
@@ -524,10 +477,10 @@ pub unsafe extern "C" fn kafes_entra_begin(
     saved_profile: *const c_char,
     error: *mut c_char,
     error_len: usize,
-) -> *mut KafesEntra {
+) -> *mut SignIn {
     // SAFETY: all inputs are NUL-terminated as required by the header.
     match unsafe {
-        crate::entra::SignIn::begin(
+        SignIn::begin(
             text(host),
             text(username),
             &text(setup),
@@ -545,7 +498,7 @@ pub unsafe extern "C" fn kafes_entra_begin(
             },
         )
     } {
-        Ok(request) => Box::into_raw(Box::new(KafesEntra(request))),
+        Ok(request) => Box::into_raw(Box::new(request)),
         Err(failure) => {
             // SAFETY: forwarded from the caller.
             unsafe { write_error(error, error_len, &failure.to_string()) };
@@ -554,22 +507,14 @@ pub unsafe extern "C" fn kafes_entra_begin(
     }
 }
 
-/// # Safety
-///
-/// See `include/kafes.h`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_entra_setup(handle: *const KafesEntra) -> *const c_char {
-    // SAFETY: the caller holds a live handle throughout the borrow.
-    unsafe { (*handle).0.setup.as_ptr() }
+pub extern "C" fn kafes_entra_setup(handle: &SignIn) -> *const c_char {
+    handle.setup.as_ptr()
 }
 
-/// # Safety
-///
-/// See `include/kafes.h`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_entra_url(handle: *const KafesEntra) -> *const c_char {
-    // SAFETY: the caller holds a live handle throughout the borrow.
-    unsafe { (*handle).0.url.as_ptr() }
+pub extern "C" fn kafes_entra_url(handle: &SignIn) -> *const c_char {
+    handle.url.as_ptr()
 }
 
 /// # Safety
@@ -577,13 +522,13 @@ pub unsafe extern "C" fn kafes_entra_url(handle: *const KafesEntra) -> *const c_
 /// See `include/kafes.h`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kafes_entra_complete(
-    handle: *mut KafesEntra,
+    handle: &mut SignIn,
     callback: *const c_char,
     error: *mut c_char,
     error_len: usize,
 ) -> bool {
     // SAFETY: the caller holds exclusive access and the callback is a C string.
-    match unsafe { (*handle).0.complete(&text(callback)) } {
+    match handle.complete(&unsafe { text(callback) }) {
         Ok(()) => true,
         Err(failure) => {
             // SAFETY: forwarded from the caller.
@@ -593,35 +538,23 @@ pub unsafe extern "C" fn kafes_entra_complete(
     }
 }
 
-/// # Safety
-///
-/// See `include/kafes.h`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_entra_profile_id(handle: *const KafesEntra) -> *const c_char {
-    // SAFETY: the caller holds a live handle throughout the borrow.
-    unsafe { &(*handle).0.ready }
-        .as_ref()
+pub extern "C" fn kafes_entra_profile_id(handle: &SignIn) -> *const c_char {
+    handle
+        .ready()
         .map_or(core::ptr::null(), |auth| auth.profile_id.as_ptr())
 }
 
-/// # Safety
-///
-/// See `include/kafes.h`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_entra_is_current(handle: *const KafesEntra) -> bool {
-    // SAFETY: the caller holds a live handle throughout the borrow.
-    unsafe { &(*handle).0.ready }
-        .as_ref()
-        .is_some_and(|auth| auth.is_current())
+pub extern "C" fn kafes_entra_is_current(handle: &SignIn) -> bool {
+    handle
+        .ready()
+        .is_some_and(crate::entra::Authorization::is_current)
 }
 
-/// # Safety
-///
-/// See `include/kafes.h`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_entra_remember(handle: *mut KafesEntra) -> bool {
-    // SAFETY: the caller owns the live sign-in until this call returns.
-    unsafe { (*handle).0.remember() }
+pub extern "C" fn kafes_entra_remember(handle: &mut SignIn) -> bool {
+    handle.remember()
 }
 
 /// # Safety
@@ -630,7 +563,7 @@ pub unsafe extern "C" fn kafes_entra_remember(handle: *mut KafesEntra) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kafes_entra_forget(host: *const c_char, username: *const c_char) -> bool {
     // SAFETY: both strings are NUL-terminated as required by the header.
-    unsafe { crate::entra::SignIn::forget(&text(host), &text(username)) }
+    unsafe { kafes_entra_forget_status(host, username) == 0 }
 }
 
 /// # Safety
@@ -642,14 +575,14 @@ pub unsafe extern "C" fn kafes_entra_forget_status(
     username: *const c_char,
 ) -> i32 {
     // SAFETY: both strings are NUL-terminated as required by the header.
-    unsafe { crate::entra::SignIn::forget_status(&text(host), &text(username)) }
+    unsafe { crate::entra::forget_status(&text(host), &text(username)) }
 }
 
 /// # Safety
 ///
 /// See `include/kafes.h`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_entra_free(handle: *mut KafesEntra) {
+pub unsafe extern "C" fn kafes_entra_free(handle: *mut SignIn) {
     if !handle.is_null() {
         // SAFETY: the caller returns the handle exactly once.
         drop(unsafe { Box::from_raw(handle) });
@@ -661,46 +594,60 @@ pub unsafe extern "C" fn kafes_entra_free(handle: *mut KafesEntra) {
 /// See `include/kafes.h`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kafes_session_new(
-    config: *const KafesConfig,
-    launch: *const KafesLaunch,
-    callbacks: *const KafesCallbacks,
+    config: Option<&KafesConfig>,
+    launch: Option<&KafesLaunch>,
+    callbacks: Option<&KafesCallbacks>,
     error: *mut c_char,
     error_len: usize,
-) -> *mut KafesSession {
-    // SAFETY: the header requires valid pointers; NULL is checked.
-    let (Some(config), Some(callbacks)) =
-        (unsafe { config.as_ref() }, unsafe { callbacks.as_ref() })
-    else {
-        // SAFETY: forwarded from the caller.
-        unsafe { write_error(error, error_len, "missing settings or callbacks") };
-        return core::ptr::null_mut();
+) -> *mut Session {
+    // SAFETY: all inputs are valid for this call by the header's contract.
+    match unsafe { start_session(config, launch, callbacks) } {
+        Ok(session) => Box::into_raw(Box::new(session)),
+        Err(failure) => {
+            // SAFETY: forwarded from the caller.
+            unsafe { write_error(error, error_len, &format!("{failure:#}")) };
+            core::ptr::null_mut()
+        }
+    }
+}
+
+/// # Safety
+/// Same input requirements as `kafes_session_new`.
+unsafe fn start_session(
+    config: Option<&KafesConfig>,
+    launch: Option<&KafesLaunch>,
+    callbacks: Option<&KafesCallbacks>,
+) -> anyhow::Result<Session> {
+    let (Some(config), Some(callbacks)) = (config, callbacks) else {
+        anyhow::bail!("missing settings or callbacks");
     };
     // SAFETY: the header requires the string to be NULL or NUL-terminated.
     let fingerprint = unsafe { text(config.server_certificate_sha256) };
     let server_trust = match config.server_trust {
-        TRUST_FIRST_USE => Ok(ServerTrust::FirstUse),
-        TRUST_AUTHORITY => Ok(ServerTrust::Authority),
-        TRUST_FINGERPRINT => ServerTrust::fingerprint(&fingerprint),
-        other => Err(anyhow::anyhow!("unknown server trust {other}")),
-    };
-    let server_trust = match server_trust {
-        Ok(server_trust) => server_trust,
-        Err(failure) => {
-            // SAFETY: forwarded from the caller.
-            unsafe { write_error(error, error_len, &format!("{failure:#}")) };
-            return core::ptr::null_mut();
-        }
+        TRUST_FIRST_USE => ServerTrust::FirstUse,
+        TRUST_AUTHORITY => ServerTrust::Authority,
+        TRUST_FINGERPRINT => ServerTrust::fingerprint(&fingerprint)?,
+        other => anyhow::bail!("unknown server trust {other}"),
     };
     // SAFETY: the handle is NULL or borrowed for the duration of session creation.
-    let entra = if let Some(sign_in) = unsafe { config.entra.as_ref() } {
-        let Some(authorization) = sign_in.0.ready.clone() else {
-            // SAFETY: forwarded from the caller.
-            unsafe { write_error(error, error_len, "Microsoft Entra sign-in is incomplete.") };
-            return core::ptr::null_mut();
-        };
-        Some(authorization)
-    } else {
-        None
+    let entra = unsafe { config.entra.as_ref() }
+        .map(|sign_in| {
+            sign_in
+                .ready()
+                .cloned()
+                .context("Microsoft Entra sign-in is incomplete.")
+        })
+        .transpose()?;
+    // SAFETY: `launch` is NULL or valid, as the header requires.
+    let launch = unsafe { launch.map(|launch| launch_from(launch)) }
+        .filter(|launch| !launch.program.is_empty());
+    let mode = match (config.full_desktop, launch) {
+        (true, Some(_)) => anyhow::bail!("program launches require RemoteApp"),
+        (true, None) => Mode::Desktop,
+        (false, launch) => Mode::Apps {
+            work_area: config.work_area,
+            launch,
+        },
     };
     // SAFETY: the header requires each string to be NULL or NUL-terminated.
     let settings = unsafe {
@@ -721,8 +668,7 @@ pub unsafe extern "C" fn kafes_session_new(
             desktop_width: config.desktop_width,
             desktop_height: config.desktop_height,
             scale_percent: config.scale_percent,
-            work_area: config.work_area.into(),
-            full_desktop: config.full_desktop,
+            mode,
             command_key: if config.command_as_control {
                 CommandKey::Control
             } else {
@@ -747,24 +693,14 @@ pub unsafe extern "C" fn kafes_session_new(
             server_trust,
         }
     };
-    // SAFETY: `launch` is NULL or valid, as the header requires.
-    let launch = unsafe { launch.as_ref().map(|launch| launch_from(launch)) }
-        .filter(|launch| !launch.program.is_empty());
-    match Session::start(settings, launch, *callbacks) {
-        Ok(session) => Box::into_raw(Box::new(KafesSession(session))),
-        Err(failure) => {
-            // SAFETY: forwarded from the caller.
-            unsafe { write_error(error, error_len, &format!("{failure:#}")) };
-            core::ptr::null_mut()
-        }
-    }
+    Session::start(settings, *callbacks)
 }
 
 /// # Safety
 ///
 /// `session` is NULL or came from `kafes_session_new` and was not freed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_session_free(session: *mut KafesSession) {
+pub unsafe extern "C" fn kafes_session_free(session: *mut Session) {
     if !session.is_null() {
         // SAFETY: guaranteed by the caller.
         drop(unsafe { Box::from_raw(session) });
@@ -773,23 +709,13 @@ pub unsafe extern "C" fn kafes_session_free(session: *mut KafesSession) {
 
 /// # Safety
 ///
-/// `session` is NULL or a live session.
-unsafe fn live<'a>(session: *mut KafesSession) -> Option<&'a mut Session> {
-    // SAFETY: guaranteed by the caller; the header confines calls to one thread.
-    unsafe { session.as_mut() }.map(|session| &mut session.0)
-}
-
-/// # Safety
-///
 /// See `include/kafes.h`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kafes_session_launch(
-    session: *mut KafesSession,
-    launch: *const KafesLaunch,
+    session: Option<&mut Session>,
+    launch: Option<&KafesLaunch>,
 ) -> bool {
-    // SAFETY: guaranteed by the caller.
-    let (Some(session), Some(launch)) = (unsafe { live(session) }, unsafe { launch.as_ref() })
-    else {
+    let (Some(session), Some(launch)) = (session, launch) else {
         return false;
     };
     // SAFETY: `launch` is valid.
@@ -797,190 +723,63 @@ pub unsafe extern "C" fn kafes_session_launch(
     !launch.program.is_empty() && session.launch(&launch)
 }
 
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_mouse_move(session: *mut KafesSession, x: u16, y: u16) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.mouse_move(x, y);
-    }
+// Only plain, by-value arguments. Pointer and command validation stay explicit below.
+macro_rules! session_call {
+    ($name:ident($($arg:ident: $ty:ty),*) => $method:ident) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name(session: Option<&mut Session>, $($arg: $ty),*) {
+            if let Some(session) = session {
+                session.$method($($arg),*);
+            }
+        }
+    };
 }
+
+session_call!(kafes_mouse_move(x: u16, y: u16) => mouse_move);
+session_call!(kafes_mouse_button(x: u16, y: u16, button: u8, pressed: bool) => mouse_button);
+session_call!(kafes_mouse_wheel(vertical: bool, units: i16) => mouse_wheel);
+session_call!(kafes_key(mac_key_code: u16, pressed: bool) => key);
+session_call!(kafes_keyboard_layout(layout: u32) => keyboard_layout);
+session_call!(kafes_release_all() => release_all);
+session_call!(kafes_window_activate(window_id: u32, active: bool) => activate_window);
+session_call!(kafes_window_request_application_id(window_id: u32) => request_application_id);
+session_call!(kafes_window_move(window_id: u32, frame: Rect) => move_window);
+session_call!(kafes_set_work_area(work_area: Rect) => set_work_area);
+session_call!(kafes_poll_clipboard() => poll_clipboard);
 
 /// # Safety
 ///
 /// See `include/kafes.h`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_mouse_button(
-    session: *mut KafesSession,
-    x: u16,
-    y: u16,
-    button: u8,
-    pressed: bool,
-) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.mouse_button(x, y, button, pressed);
-    }
-}
-
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_mouse_wheel(session: *mut KafesSession, vertical: bool, units: i16) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.mouse_wheel(vertical, units);
-    }
-}
-
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_key(session: *mut KafesSession, mac_key_code: u16, pressed: bool) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.key(mac_key_code, pressed);
-    }
-}
-
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_text(session: *mut KafesSession, utf8: *const c_char) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
+pub unsafe extern "C" fn kafes_text(session: Option<&mut Session>, utf8: *const c_char) {
+    if let Some(session) = session {
         // SAFETY: `utf8` is NULL or NUL-terminated.
         session.text(&unsafe { text(utf8) });
     }
 }
 
-/// # Safety
-///
-/// See `include/kafes.h`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_release_all(session: *mut KafesSession) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.release_all();
-    }
-}
-
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_window_activate(
-    session: *mut KafesSession,
-    window_id: u32,
-    active: bool,
-) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.activate_window(window_id, active);
-    }
-}
-
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_window_command(
-    session: *mut KafesSession,
+pub extern "C" fn kafes_window_command(
+    session: Option<&mut Session>,
     window_id: u32,
     command: u32,
 ) {
-    // SAFETY: guaranteed by the caller.
-    let Some(session) = (unsafe { live(session) }) else {
-        return;
-    };
-    if let Some(command) = u16::try_from(command)
-        .ok()
-        .and_then(|command| SystemCommand::try_from(command).ok())
+    if let Some(session) = session
+        && let Ok(value) = u16::try_from(command)
+        && let Ok(command) = SystemCommand::try_from(value)
     {
         session.window_command(window_id, command);
     }
 }
 
-/// # Safety
-///
-/// See `include/kafes.h`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_window_request_application_id(
-    session: *mut KafesSession,
-    window_id: u32,
-) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.request_application_id(window_id);
-    }
-}
-
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_window_move(
-    session: *mut KafesSession,
-    window_id: u32,
-    frame: KafesRect,
-) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.move_window(window_id, frame.into());
-    }
-}
-
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_resize_desktop(
-    session: *mut KafesSession,
+pub extern "C" fn kafes_resize_desktop(
+    session: Option<&mut Session>,
     width: u16,
     height: u16,
     scale_percent: u32,
 ) -> bool {
-    // SAFETY: guaranteed by the caller.
-    unsafe { live(session) }
-        .is_some_and(|session| session.resize_desktop(width, height, scale_percent))
-}
-
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_set_work_area(session: *mut KafesSession, work_area: KafesRect) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.set_work_area(work_area.into());
-    }
-}
-
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_keyboard_layout(session: *mut KafesSession, layout: u32) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.keyboard_layout(layout);
-    }
-}
-
-/// # Safety
-///
-/// See `include/kafes.h`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kafes_poll_clipboard(session: *mut KafesSession) {
-    // SAFETY: guaranteed by the caller.
-    if let Some(session) = unsafe { live(session) } {
-        session.poll_clipboard();
-    }
+    session.is_some_and(|session| session.resize_desktop(width, height, scale_percent))
 }
 
 /// # Safety

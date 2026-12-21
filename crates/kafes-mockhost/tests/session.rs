@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use ironrdp_server::{RdpServerHandle, ServerAutoReconnect};
 use kafes_core::keymap::CommandKey;
-use kafes_core::session::{Cursor, Launch, MoveSize, Session, SessionState, Settings, Sink};
+use kafes_core::session::{Cursor, Launch, Mode, MoveSize, Session, SessionState, Settings, Sink};
 use kafes_core::trust::ServerTrust;
 use kafes_core::windows::{Icon, Rect, Window};
 use kafes_mockhost::layout;
@@ -65,8 +65,10 @@ impl Sink for ChannelSink {
             .0
             .send(Event::ApplicationId(window_id, application_id.to_owned()));
     }
-    fn launch_result(&mut self, program: &str, ok: bool, _: &str) {
-        let _ = self.0.send(Event::LaunchResult(program.to_owned(), ok));
+    fn launch_result(&mut self, program: &str, failure: Option<String>) {
+        let _ = self
+            .0
+            .send(Event::LaunchResult(program.to_owned(), failure.is_none()));
     }
     // The mock host moves windows itself.
     fn move_size_started(&mut self, _: u32, _: MoveSize) {}
@@ -275,7 +277,7 @@ fn start_mock_host(graphics: bool) -> MockHost {
         .expect("the mock host did not start")
 }
 
-fn settings(port: u16, server_trust: ServerTrust) -> Settings {
+fn settings(port: u16, program: Option<&str>) -> Settings {
     Settings {
         host: format!("127.0.0.1:{port}"),
         tailcat: None,
@@ -283,15 +285,16 @@ fn settings(port: u16, server_trust: ServerTrust) -> Settings {
         username: "kafes".to_owned(),
         password: "kafes".to_owned(),
         domain: None,
-        full_desktop: false,
         desktop_width: 1600,
         desktop_height: 1000,
         scale_percent: 100,
-        work_area: Rect {
-            x: 0,
-            y: 0,
-            width: 1600,
-            height: 1000,
+        mode: Mode::Apps {
+            work_area: Rect {
+                width: 1600,
+                height: 1000,
+                ..Rect::default()
+            },
+            launch: program.map(launch),
         },
         command_key: CommandKey::Control,
         // The pasteboard needs the main thread, which a test does not run on.
@@ -301,7 +304,7 @@ fn settings(port: u16, server_trust: ServerTrust) -> Settings {
         sharing: Default::default(),
         keyboard_layout: 0,
         insecure: true,
-        server_trust,
+        server_trust: ServerTrust::FirstUse,
     }
 }
 
@@ -312,7 +315,9 @@ fn connect_with(
     server_trust: ServerTrust,
 ) -> (Option<ServerTrust>, SessionState, String) {
     let (sender, events) = channel();
-    let _session = Session::start(settings(port, server_trust), None, ChannelSink(sender)).unwrap();
+    let mut config = settings(port, None);
+    config.server_trust = server_trust;
+    let _session = Session::start(config, ChannelSink(sender)).unwrap();
     let mut trusted = None;
     loop {
         match events.recv_timeout(Duration::from_secs(10)) {
@@ -365,13 +370,7 @@ fn window_lifecycle_against_the_mock_host() {
     let port = host.port;
     let (sender, events) = channel();
     let session = Session::start(
-        settings(port, ServerTrust::FirstUse),
-        Some(Launch {
-            program: r"C:\Windows\System32\notepad.exe".to_owned(),
-            arguments: String::new(),
-            working_directory: String::new(),
-            is_app_user_model_id: false,
-        }),
+        settings(port, Some(r"C:\Windows\System32\notepad.exe")),
         ChannelSink(sender),
     )
     .unwrap();
@@ -508,12 +507,7 @@ fn window_lifecycle_against_the_mock_host() {
     });
 
     // A second program can be started in the same session.
-    assert!(session.launch(&Launch {
-        program: "||calc".to_owned(),
-        arguments: String::new(),
-        working_directory: String::new(),
-        is_app_user_model_id: false,
-    }));
+    assert!(session.launch(&launch("||calc")));
     wait_until(
         &events,
         &mut screen,
@@ -543,12 +537,7 @@ fn closing_a_window_in_the_background_activates_it_first() {
     let host = start_mock_host(false);
     let port = host.port;
     let (sender, events) = channel();
-    let session = Session::start(
-        settings(port, ServerTrust::FirstUse),
-        Some(launch("first.exe")),
-        ChannelSink(sender),
-    )
-    .unwrap();
+    let session = Session::start(settings(port, Some("first.exe")), ChannelSink(sender)).unwrap();
     let mut screen = Screen::default();
     wait_until(&events, &mut screen, "the first window opened", |screen| {
         screen.windows.len() == 1
@@ -587,12 +576,8 @@ fn closing_a_window_in_the_background_activates_it_first() {
 fn graphics_surfaces_preserve_alpha_and_partial_updates_across_a_reset() {
     let host = start_mock_host(true);
     let (sender, events) = channel();
-    let session = Session::start(
-        settings(host.port, ServerTrust::FirstUse),
-        Some(launch("first.exe")),
-        ChannelSink(sender),
-    )
-    .unwrap();
+    let session =
+        Session::start(settings(host.port, Some("first.exe")), ChannelSink(sender)).unwrap();
     let mut screen = Screen {
         graphics: true,
         ..Screen::default()
@@ -671,7 +656,7 @@ fn graphics_surfaces_preserve_alpha_and_partial_updates_across_a_reset() {
 #[test]
 fn reconnect_recreates_the_same_window_without_relaunching() {
     let host = start_mock_host(true);
-    exercise_reconnect(&host, settings(host.port, ServerTrust::FirstUse));
+    exercise_reconnect(&host, settings(host.port, Some("resume.exe")));
 }
 
 #[test]
@@ -712,7 +697,7 @@ fn tailcat_reconnect() {
         .unwrap();
     let info: serde_json::Value = serde_json::from_str(&line).unwrap();
     let address = info["listenAddr"].as_str().unwrap();
-    let mut config = settings(host.port, ServerTrust::FirstUse);
+    let mut config = settings(host.port, Some("resume.exe"));
     // Neither attempt can succeed by dialing the logical name directly.
     config.host = format!("pc.invalid:{}", host.port);
     config.tailcat = Some(kafes_core::tailcat::Tunnel {
@@ -734,7 +719,7 @@ fn real_windows_starts_notepad_through_tailcat() {
     let identity: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(var("KAFES_TEST_TAILCAT_IDENTITY")).unwrap())
             .unwrap();
-    let mut config = settings(3389, ServerTrust::FirstUse);
+    let mut config = settings(3389, Some("notepad.exe"));
     // The tunnel carries the connection. TLS and NLA still use the PC's own name.
     config.host = var("KAFES_TEST_WINDOWS_HOST");
     config.username = var("KAFES_TEST_WINDOWS_USER");
@@ -746,7 +731,7 @@ fn real_windows_starts_notepad_through_tailcat() {
     });
 
     let (sender, events) = channel();
-    let session = Session::start(config, Some(launch("notepad.exe")), ChannelSink(sender)).unwrap();
+    let session = Session::start(config, ChannelSink(sender)).unwrap();
     let mut screen = Screen {
         graphics: true,
         ..Screen::default()
@@ -808,7 +793,7 @@ fn differ(before: Option<u32>, after: Option<u32>) -> bool {
 
 fn exercise_reconnect(host: &MockHost, config: Settings) {
     let (sender, events) = channel();
-    let session = Session::start(config, Some(launch("resume.exe")), ChannelSink(sender)).unwrap();
+    let session = Session::start(config, ChannelSink(sender)).unwrap();
     let mut screen = Screen {
         graphics: true,
         ..Screen::default()

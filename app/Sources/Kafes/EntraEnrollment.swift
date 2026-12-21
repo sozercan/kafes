@@ -19,10 +19,12 @@ struct EntraEnrollment: Codable {
     // override equal to that default must still enforce the same subject.
     static let defaultClient = UUID(uuidString: String(cString: kafes_entra_default_client_id()))!
 
-    var registration: UUID {
-        guard let client, client != Self.empty, client != Self.placeholder else { return Self.defaultClient }
+    private var explicitClient: UUID? {
+        guard let client, client != Self.empty, client != Self.placeholder else { return nil }
         return client
     }
+
+    var registration: UUID { explicitClient ?? Self.defaultClient }
 
     // A pasted address can carry a tentative previousClient until Rust has
     // verified the device. Only use it to look up a candidate for renewal.
@@ -110,8 +112,8 @@ struct EntraEnrollment: Codable {
                 throw SessionError(message: "This build has an invalid Kafes Entra client ID.")
             }
             client = id
-        } else if sameDevice, let verified = previous?.client, verified != empty, verified != placeholder {
-            client = verified
+        } else if sameDevice {
+            client = previous?.explicitClient
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -123,8 +125,7 @@ struct EntraEnrollment: Codable {
         var request = ["pc": pc]
         request["serverKey"] = serverKey
         request["client"] = client?.uuidString
-        if client == nil, let previous = rediscovering, let verified = previous.client,
-           verified != empty, verified != placeholder {
+        if client == nil, let previous = rediscovering, let verified = previous.explicitClient {
             request["previousClient"] = verified.uuidString
             request["previousTenant"] = previous.tenant.uuidString
             request["previousDevice"] = previous.device.uuidString
@@ -157,17 +158,16 @@ struct EntraProfiles: Codable {
     // subject belongs to that registration.
     struct Check {
         private let candidate: EntraProfiles
-        private let requiredSubject: String?
-        let verificationSetup: String?
+        private let verification: (setup: String, subject: String)?
+        var verificationSetup: String? { verification?.setup }
 
         init(_ profiles: EntraProfiles, verification: (setup: String, subject: String)? = nil) {
             candidate = profiles
-            requiredSubject = verification?.subject
-            verificationSetup = verification?.setup
+            self.verification = verification
         }
 
         func finish(previousSubject: String? = nil) throws -> EntraProfiles {
-            guard previousSubject == requiredSubject else {
+            guard previousSubject == verification?.subject else {
                 throw SessionError(message: "Could not verify the saved account. Sign in with its original client ID in this version of Kafes before switching registrations.")
             }
             return candidate

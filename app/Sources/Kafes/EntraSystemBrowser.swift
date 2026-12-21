@@ -8,16 +8,15 @@ final class EntraSystemBrowser {
 
     private let descriptor: Int32
     private let source: DispatchSourceRead
-    private let queue = DispatchQueue(label: "Kafes.EntraSystemBrowser", qos: .userInitiated)
     private let lock = NSLock()
     private let openURL: (URL, @escaping (Bool) -> Void) -> Void
-    private var completion: ((Result<URL, Error>) -> Void)?
-    private var state: String?
-    private var stopped = false
+    private enum Phase {
+        case ready, ended
+        case waiting(state: String, completion: (Result<URL, Error>) -> Void)
+    }
+    private var phase = Phase.ready
 
-    init(openURL: @escaping (URL, @escaping (Bool) -> Void) -> Void = { url, completion in
-        EntraSystemBrowser.openSafari(url, completion: completion)
-    }) throws {
+    init(openURL: @escaping (URL, @escaping (Bool) -> Void) -> Void = EntraSystemBrowser.openSafari) throws {
         self.openURL = openURL
         let descriptor = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw Self.unavailable }
@@ -47,42 +46,37 @@ final class EntraSystemBrowser {
         _ = Darwin.fcntl(descriptor, F_SETFL, O_NONBLOCK)
         self.descriptor = descriptor
         self.redirect = redirect
-        source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
+        source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: .global(qos: .userInitiated))
         source.setEventHandler { [weak self] in self?.accept() }
         source.setCancelHandler { Darwin.close(descriptor) }
         source.resume()
     }
 
-    deinit { stop() }
+    deinit { source.cancel() }
 
     func open(_ url: URL, onOpen: (() -> Void)? = nil, completion: @escaping (Result<URL, Error>) -> Void) {
         guard let state = Self.authorizationState(in: url) else {
+            cancel()
             completion(.failure(SessionError(message: "Could not prepare Microsoft sign-in.")))
-            stop()
             return
         }
-        lock.lock()
-        guard !stopped, self.completion == nil else {
-            lock.unlock()
+        let started = lock.withLock {
+            guard case .ready = phase else { return false }
+            phase = .waiting(state: state, completion: completion)
+            return true
+        }
+        guard started else {
             completion(.failure(SessionError(message: "This Microsoft sign-in has already ended.")))
             return
         }
-        self.state = state
-        self.completion = completion
-        lock.unlock()
         openURL(url) { [weak self] opened in
-            if opened {
-                if let onOpen {
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self else { return }
-                        self.lock.lock()
-                        let active = !self.stopped && self.completion != nil
-                        self.lock.unlock()
-                        if active { onOpen() }
-                    }
-                }
-            } else {
+            if !opened {
                 self?.finish(.failure(SessionError(message: "Could not open Safari for Microsoft sign-in.")))
+            } else if let onOpen {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, case .waiting = self.lock.withLock({ self.phase }) else { return }
+                    onOpen()
+                }
             }
         }
     }
@@ -94,6 +88,10 @@ final class EntraSystemBrowser {
     static func authorizationState(in url: URL) -> String? {
         guard url.scheme == "https", url.host?.lowercased() == "login.microsoftonline.com",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        return uniqueState(in: items)
+    }
+
+    private static func uniqueState(in items: [URLQueryItem]) -> String? {
         let states = items.filter { $0.name == "state" }
         guard states.count == 1, let state = states.first?.value, !state.isEmpty else { return nil }
         return state
@@ -108,12 +106,8 @@ final class EntraSystemBrowser {
     }
 
     private static func matches(_ items: [URLQueryItem], state: String) -> Bool {
-        let states = items.filter { $0.name == "state" }
-        let codes = items.filter { $0.name == "code" }
-        let errors = items.filter { $0.name == "error" }
-        return states.count == 1 && states.first?.value == state && !state.isEmpty
-            && ((codes.count == 1 && codes.first?.value?.isEmpty == false && errors.isEmpty)
-                || (errors.count == 1 && errors.first?.value?.isEmpty == false && codes.isEmpty))
+        let result = items.filter { $0.name == "code" || $0.name == "error" }
+        return uniqueState(in: items) == state && result.count == 1 && result.first?.value?.isEmpty == false
     }
 
     static func openSafari(_ url: URL, completion: @escaping (Bool) -> Void) {
@@ -182,11 +176,8 @@ final class EntraSystemBrowser {
         let target = String(parts[1])
         guard target.hasPrefix("/?"), !target.contains("#"),
               let items = URLComponents(string: target)?.queryItems else { return nil }
-        lock.lock()
-        let expected = state
-        let active = !stopped && completion != nil
-        lock.unlock()
-        guard active, let expected, Self.matches(items, state: expected) else { return nil }
+        guard case let .waiting(expected, _) = lock.withLock({ phase }),
+              Self.matches(items, state: expected) else { return nil }
         return URL(string: redirect.absoluteString + String(target.dropFirst()))
     }
 
@@ -204,20 +195,12 @@ final class EntraSystemBrowser {
     }
 
     private func finish(_ result: Result<URL, Error>) {
-        lock.lock()
-        let deliver = completion
-        completion = nil
-        lock.unlock()
-        stop()
-        if let deliver { DispatchQueue.main.async { deliver(result) } }
-    }
-
-    private func stop() {
-        lock.lock()
-        guard !stopped else { lock.unlock(); return }
-        stopped = true
-        lock.unlock()
+        let previous = lock.withLock {
+            defer { phase = .ended }
+            return phase
+        }
         source.cancel()
+        if case let .waiting(_, deliver) = previous { DispatchQueue.main.async { deliver(result) } }
     }
 
     private static let unavailable = SessionError(message: "Could not listen for Microsoft sign-in on this Mac.")

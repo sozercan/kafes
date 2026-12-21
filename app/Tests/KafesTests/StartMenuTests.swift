@@ -12,7 +12,7 @@ final class StartMenuTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: bundle) }
         let saved = ["writer.exe": bundle]
         func open() throws -> NSMenuItem {
-            start.update(.connected, host: "WorkPC", programs: saved)
+            start.update(.apps("WorkPC", programs: saved))
             return try XCTUnwrap(start.menu.item(withTitle: "Writer"))
         }
 
@@ -27,10 +27,10 @@ final class StartMenuTests: XCTestCase {
         XCTAssertFalse(overwritten === refreshed)
         start.invalidate()
         XCTAssertFalse(try open() === overwritten)
-        start.update(.connected, host: "WorkPC", programs: saved, preferences: [.init(program: "writer.exe", hidden: true)])
+        start.update(.apps("WorkPC", programs: saved, preferences: [.init(program: "writer.exe", hidden: true)]))
         XCTAssertNil(start.menu.item(withTitle: "Writer"))
         _ = try open()
-        start.update(.connected, host: "WorkPC")
+        start.update(.apps("WorkPC"))
         XCTAssertNil(start.menu.item(withTitle: "Writer"))
     }
 
@@ -45,7 +45,7 @@ final class StartMenuTests: XCTestCase {
             start.menu.performActionForItem(at: start.menu.index(of: item))
         }
 
-        start.update(.connected, host: "WorkPC")
+        start.update(.apps("WorkPC"))
         XCTAssertEqual(start.menu.items.first?.title, "Connected to WorkPC")
         for item in start.menu.items where item.action != nil {
             XCTAssertNotNil(item.image, item.title)
@@ -65,8 +65,8 @@ final class StartMenuTests: XCTestCase {
         let previous = try XCTUnwrap(start.menu.item(withTitle: "Paint"))
         start.invalidate()
         selected.removeAll()
-        for state in [ConnectionState.reconnecting, .connecting, .disconnected] {
-            start.update(state, host: "WorkPC")
+        for state in [StartMenu.State.reconnecting("WorkPC"), .connecting("WorkPC"), .disconnected] {
+            start.update(state)
             XCTAssertNil(start.menu.item(withTitle: "All Apps…"))
             XCTAssertNil(start.menu.item(withTitle: "Run Program…"))
             XCTAssertNil(start.menu.item(withTitle: "Customize Start Menu…"))
@@ -76,7 +76,7 @@ final class StartMenuTests: XCTestCase {
             XCTAssertNil(start.menu.item(withTitle: "Switch to Windows Desktop"))
         }
         try choose("Connect to Windows…")
-        start.update(.connected, host: "HomePC")
+        start.update(.apps("HomePC"))
         NSApp.sendAction(try XCTUnwrap(previous.action), to: previous.target, from: previous)
         XCTAssertEqual(selected, [.connect])
     }
@@ -86,16 +86,16 @@ final class StartMenuTests: XCTestCase {
         let start = StartMenu()
         var selected: [StartMenu.Command] = []
         start.onSelect = { selected.append($0) }
-        start.update(.connected, host: "WorkPC")
+        start.update(.apps("WorkPC"))
         let enter = try XCTUnwrap(start.menu.item(withTitle: "Switch to Windows Desktop"))
         start.menu.performActionForItem(at: start.menu.index(of: enter))
-        start.update(.connected, host: "WorkPC", fullDesktop: true)
+        start.update(.desktop("WorkPC"))
         XCTAssertEqual(start.menu.items.filter { $0.isEnabled }.map(\.title),
                        ["Switch to Windows Apps", "Disconnect", "Quit Kafes"])
         let exit = try XCTUnwrap(start.menu.item(withTitle: "Switch to Windows Apps"))
         start.menu.performActionForItem(at: start.menu.index(of: exit))
         XCTAssertEqual(selected, [.toggleDesktop, .toggleDesktop])
-        start.update(.reconnecting, host: "WorkPC", fullDesktop: true)
+        start.update(.reconnecting("WorkPC"))
         XCTAssertNil(start.menu.item(withTitle: "Switch to Windows Apps"))
         XCTAssertNil(start.menu.item(withTitle: "Use Separate Windows"))
     }
@@ -104,7 +104,7 @@ final class StartMenuTests: XCTestCase {
         _ = NSApplication.shared
         let start = StartMenu()
         let host = String(repeating: "long-pc-name.", count: 8)
-        start.update(.connected, host: host)
+        start.update(.apps(host))
         let header = try XCTUnwrap(start.menu.items.first)
         XCTAssertFalse(header.isEnabled)
         XCTAssertEqual(header.toolTip, "Connected to \(host)")
@@ -119,7 +119,7 @@ final class StartMenuTests: XCTestCase {
         let menu = start.menu
         XCTAssertLessThan(menu.indexOfItem(withTitle: "Paint"), menu.indexOfItem(withTitle: "All Apps…"))
         let hidden = StartMenuShortcuts.builtIns.map { StartMenuShortcuts.Entry(program: $0.program, hidden: true) }
-        start.update(.connected, host: host, preferences: hidden)
+        start.update(.apps(host, preferences: hidden))
         XCTAssertEqual(menu.items.compactMap { $0.action == nil ? nil : $0.title }, [
             "All Apps…", "Run Program…", "Customize Start Menu…",
             "Switch to Windows Desktop", "Disconnect", "Quit Kafes",
@@ -161,7 +161,7 @@ final class StartMenuTests: XCTestCase {
         mock.insecure = true
         XCTAssertTrue(StartMenuShortcuts.load(for: mock, defaults: reopened).isEmpty)
         let start = StartMenu()
-        start.update(.connected, host: session.host, preferences: saved)
+        start.update(.apps(session.host, preferences: saved))
         let programs = start.menu.items.compactMap { item -> String? in
             guard case .launch(let program, "") = item.representedObject as? StartMenu.Command else { return nil }
             return program
@@ -201,7 +201,7 @@ final class StartMenuTests: XCTestCase {
         var saved = Dictionary(uniqueKeysWithValues: paths.map { ($0, bundle) })
         saved["NOTEPAD.EXE"] = bundle
         saved[#"C:\Program Files\Writer.exe"#] = bundle
-        start.update(.connected, host: "WorkPC", programs: saved)
+        start.update(.apps("WorkPC", programs: saved))
         var selected: [StartMenu.Command] = []
         start.onSelect = { selected.append($0) }
         for title in paths + ["Writer", "Notepad"] {

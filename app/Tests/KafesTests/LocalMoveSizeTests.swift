@@ -20,16 +20,11 @@ final class LocalMoveSizeTests: XCTestCase {
         grab: (Int32, Int32) = (800, 464)
     ) -> LocalMoveSize? {
         let frame = frame ?? window
-        return LocalMoveSize(
-            MoveSizeRequest(
-                kind: UInt32(kind), minWidth: min.0, minHeight: min.1, maxWidth: max.0, maxHeight: max.1,
-                grabX: grab.0, grabY: grab.1
-            ),
-            startPointer: press,
-            startFrame: frame,
-            visible: visible ?? frame,
-            geometry: geometry
-        )
+        guard let request = MoveSizeRequest(
+            kind: UInt32(kind), minWidth: min.0, minHeight: min.1, maxWidth: max.0, maxHeight: max.1,
+            grabX: grab.0, grabY: grab.1
+        ) else { return nil }
+        return LocalMoveSize(request, startPointer: press, startFrame: frame, visible: visible ?? frame, geometry: geometry)
     }
 
     func testAMoveKeepsThePointerWhereItHoldsTheWindow() throws {

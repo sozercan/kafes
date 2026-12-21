@@ -4,40 +4,84 @@ import CKafes
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let connectWindow = ConnectWindowController()
     private let startMenu = StartMenu()
-    private var startMenuPreferences: [StartMenuShortcuts.Entry] = []
-    private var session: RemoteSession?
-    private var signIn: EntraSignIn?
-    /// Keep the host-bound sign-in only for the lifetime of this connection and mode switches.
-    private var activeAuthorization: EntraRequest?
-    private var pendingAuthorization: EntraRequest?
-    private var switchingWindow: WorkspaceWindow?
-    private var state = ConnectionState.disconnected {
+    private final class Connection {
+        let session: RemoteSession
+        let windows: WindowManager
+        let router: DockRouter?
+        var settings: ConnectionSettings
+        var preferences: [StartMenuShortcuts.Entry]
+        var launchers: ProgramLaunchers?
+
+        init(_ session: RemoteSession, settings: ConnectionSettings, geometry: DesktopGeometry,
+             makeApp: @escaping (String, String) -> DockAppLink?) {
+            self.session = session
+            self.settings = settings
+            preferences = StartMenuShortcuts.load(for: settings)
+            windows = WindowManager(control: session, geometry: geometry, initialKeyboardSource: session.keyboardSource)
+            if settings.fullDesktop {
+                windows.onDesktopResize = { [weak session] in session?.resizeDesktop($0) ?? false }
+                router = nil
+            } else if UserDefaults.standard.object(forKey: "dockIconPerApp") as? Bool ?? true {
+                if !settings.insecure { launchers = ProgramLaunchers() }
+                router = DockRouter(local: windows, requestApplicationID: session.requestApplicationID, makeApp: makeApp)
+            } else {
+                router = nil
+            }
+        }
+    }
+
+    /// The account stays fixed through sign-in and the delay before a sign-out retry.
+    private enum Phase {
+        case disconnected
+        case signingIn(ConnectionSettings, EntraSignIn)
+        case retrying(ConnectionSettings, DispatchWorkItem)
+        case connecting(Connection), connected(Connection), reconnecting(Connection)
+    }
+    private var phase = Phase.disconnected {
         didSet { startMenu.invalidate() }
     }
-    /// Kafes' own windows: those whose Windows app is unknown, or all of them when Dock
-    /// apps are off.
-    private(set) var windows: WindowManager?
-    /// Sends each Windows app's windows to a Dock app of its own.
-    private var router: DockRouter?
+    private var isConnecting: Bool {
+        if case .connecting = phase { return true }
+        return false
+    }
+    private var connection: Connection? {
+        switch phase {
+        case let .connecting(live), let .connected(live), let .reconnecting(live): return live
+        case .disconnected, .signingIn, .retrying: return nil
+        }
+    }
+    private var settings: ConnectionSettings? {
+        switch phase {
+        case let .signingIn(settings, _), let .retrying(settings, _): return settings
+        default: return connection?.settings
+        }
+    }
+    private var apps: Connection? {
+        guard case let .connected(live) = phase, !live.settings.fullDesktop else { return nil }
+        return live
+    }
+    var windows: WindowManager? { connection?.windows }
+    /// Keep the host-bound sign-in only for the lifetime of this connection and mode switches.
+    private enum Authorization {
+        case pending(EntraRequest), active(EntraRequest)
+
+        var request: EntraRequest {
+            switch self { case let .pending(request), let .active(request): return request }
+        }
+    }
+    private var authorization: Authorization?
+    private var switchingWindow: WorkspaceWindow?
     /// Made when the first Dock app starts.
     private var hub: DockHub?
-    private var launchers: ProgramLaunchers?
-    private var clipboardTimer: Timer?
-    private var host = ""
-    /// The settings of the last connection, to connect again with.
-    private var settings: ConnectionSettings?
     private let trustStore = ServerTrustStore()
     /// Replay pending requests once if Windows signs out before showing a window.
     private var retryLaunchers: [ProgramLaunchers.Target]?
-    /// Connecting once more after such a sign-out; any other connection or disconnection
-    /// cancels it.
-    private var pendingRetry: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let environment = ProcessInfo.processInfo.environment
         kafes_init_logging(environment["KAFES_LOG"] ?? "warn")
         ProgramLaunchers().refreshDockPins()
-        NSApp.mainMenu = makeMainMenu()
+        NSApp.mainMenu = Self.makeMainMenu(minimize: #selector(minimize(_:)))
         startMenu.install(delegate: self)
         startMenu.onSelect = { [weak self] command in self?.perform(command) }
         connectWindow.onConnect = { [weak self] settings in self?.connect(settings) }
@@ -62,40 +106,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if session == nil {
-            connectWindow.showWindow(nil)
-        }
+        if connection == nil { connectWindow.showWindow(nil) }
         return true
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        // The account stays fixed during the delay before an automatic retry.
-        let connecting = state != .disconnected
-        let batch = ProgramLaunchers.batch(
-            for: urls, session: connecting ? settings : nil, pending: connectWindow.pendingLauncher
-        )
-        if connecting, settings?.fullDesktop == true, !batch.matching.isEmpty {
-            let alert = NSAlert()
-            alert.messageText = "Program launchers require Windows Apps."
-            alert.informativeText = "Choose Switch to Windows Apps in the Kafes menu bar, then open the launcher again."
-            alert.runModal()
-        } else if state == .connected {
-            launch(batch.matching)
+        let batch = ProgramLaunchers.batch(for: urls, session: settings, pending: connectWindow.pendingLauncher)
+        if settings?.fullDesktop == true, !batch.matching.isEmpty {
+            alert("Program launchers require Windows Apps.",
+                  "Choose Switch to Windows Apps in the Kafes menu bar, then open the launcher again.")
+        } else if let apps {
+            launch(batch.matching, in: apps)
         } else if !batch.matching.isEmpty {
-            connectWindow.prepareLaunchers(batch.matching, connecting: connecting)
+            connectWindow.prepareLaunchers(batch.matching, connecting: settings != nil)
         }
         if !batch.other.isEmpty {
-            let alert = NSAlert()
-            alert.messageText = "Some programs require another Windows session."
             let programs = batch.other.map { "\($0.program) as \($0.username) on \($0.host)" }
-            alert.informativeText = "Open these separately after disconnecting.\n" + programs.joined(separator: "\n")
-            alert.runModal()
+            alert("Some programs require another Windows session.",
+                  "Open these separately after disconnecting.\n" + programs.joined(separator: "\n"))
         }
     }
 
+    private func alert(_ title: String, _ detail: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.runModal()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        signIn?.cancel()
-        session?.close()
+        if case let .signingIn(_, attempt) = phase { attempt.cancel() }
+        connection?.session.close()
         hub?.removeSocketFile()
     }
 
@@ -128,82 +169,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if !settings.insecure, settings.entraSetup == nil {
             settings.serverTrust = trustStore.trust(host: settings.host)
         }
-        self.settings = settings
-        if let previous = activeAuthorization ?? pendingAuthorization, previous.isCurrent {
+        if let previous = authorization?.request, previous.isCurrent {
             // Rust checks the PC, tunnel and account again when opening the new connection.
             return startSession(settings, authorization: previous)
         }
-        activeAuthorization = nil
-        pendingAuthorization = nil
-        if let tunnel = settings.tunnel, tunnel.entraSetup != nil {
-            guard !settings.insecure, let window = connectWindow.window else {
-                return sessionStopped(status: "Microsoft Entra sign-in requires Tailcat.")
-            }
-            if switchingWindow != nil { connectWindow.showWindow(nil) }
-            let attempt = EntraSignIn(
-                window: window, confirmReplacement: connectWindow.confirmReplacement,
-                onBrowserReady: { [weak self] in self?.safariOpened() })
-            signIn = attempt
-            host = settings.host
-            state = .connecting
-            let savedProfile = settings.rememberEntra ? connectWindow.savedProfile(for: settings) : nil
-            connectWindow.show(status: savedProfile == nil ? EntraSignIn.status : "Signing in with Microsoft Entra…", busy: true)
-            attempt.start(
-                host: settings.host, username: settings.username, tunnel: tunnel,
-                remember: settings.rememberEntra, savedProfile: savedProfile
-            ) { [weak self] result in
-                guard let self else { return }
-                self.signIn = nil
-                do {
-                    try self.verifySignIn(result.get(), settings: settings, window: window)
-                } catch {
-                    self.sessionStopped(status: error.localizedDescription)
-                }
-            }
-        } else {
-            startSession(settings)
+        authorization = nil
+        guard let tunnel = settings.tunnel, tunnel.entraSetup != nil else { return startSession(settings) }
+        if switchingWindow != nil { connectWindow.showWindow(nil) }
+        let savedProfile = settings.rememberEntra ? connectWindow.savedProfile(for: settings) : nil
+        authenticate(settings, tunnel: tunnel, remember: settings.rememberEntra, savedProfile: savedProfile,
+                     status: savedProfile == nil ? nil : "Signing in with Microsoft Entra…") { app, request in
+            try app.verifySignIn(request, settings: settings)
         }
     }
 
-    private func verifySignIn(_ authorization: EntraRequest, settings: ConnectionSettings, window: NSWindow) throws {
+    private func authenticate(
+        _ settings: ConnectionSettings, tunnel: Tailcat.Tunnel, remember: Bool, savedProfile: String?, status: String?,
+        onSuccess: @escaping (AppDelegate, EntraRequest) throws -> Void
+    ) {
+        guard !settings.insecure, let window = connectWindow.window else {
+            return sessionStopped(status: "Microsoft Entra sign-in requires Tailcat.")
+        }
+        let mode: EntraMode
+        do { mode = try EntraMode.configured.get() }
+        catch { return sessionStopped(status: error.localizedDescription) }
+        let attempt = EntraSignIn(window: window, confirmReplacement: connectWindow.confirmReplacement, mode: mode,
+                                  onBrowserReady: { [weak self] in self?.safariOpened() })
+        phase = .signingIn(settings, attempt)
+        connectWindow.show(status: status ?? mode.status, busy: true)
+        attempt.start(host: settings.host, username: settings.username, tunnel: tunnel,
+                      remember: remember, savedProfile: savedProfile) { [weak self] result in
+            guard let self else { return }
+            do { try onSuccess(self, result.get()) }
+            catch { self.sessionStopped(status: error.localizedDescription) }
+        }
+    }
+
+    private func verifySignIn(_ authorization: EntraRequest, settings: ConnectionSettings) throws {
         var verified = settings
         verified.tunnel?.entraSetup = authorization.setup
         verified.tunnel?.previousDevice = nil
         let check = try connectWindow.verifyProfile(authorization.profileID, for: verified, broker: authorization.broker)
         guard let setup = check.verificationSetup, var tunnel = verified.tunnel else {
             verified.entraProfiles = try check.finish()
-            self.settings = verified
             return startSession(verified, authorization: authorization)
         }
         // Authenticate the legacy profile without replacing the authorization
         // or saving credentials under the old client.
         tunnel.entraSetup = setup
-        let proof = EntraSignIn(
-            window: window, confirmReplacement: connectWindow.confirmReplacement,
-            onBrowserReady: { [weak self] in self?.safariOpened() })
-        signIn = proof
-        connectWindow.show(status: "Verifying the previous Microsoft sign-in…", busy: true)
-        proof.start(
-            host: settings.host, username: settings.username, tunnel: tunnel, remember: false, savedProfile: nil
-        ) { [weak self] result in
-            guard let self else { return }
-            self.signIn = nil
-            do {
-                verified.entraProfiles = try check.finish(previousSubject: result.get().profileID)
-                self.settings = verified
-                self.startSession(verified, authorization: authorization)
-            } catch {
-                self.sessionStopped(status: error.localizedDescription)
-            }
+        authenticate(settings, tunnel: tunnel, remember: false, savedProfile: nil,
+                     status: "Verifying the previous Microsoft sign-in…") { app, proof in
+            verified.entraProfiles = try check.finish(previousSubject: proof.profileID)
+            app.startSession(verified, authorization: authorization)
         }
     }
 
     private func safariOpened() {
-        connectWindow.show(status: EntraSignIn.browserStatus, busy: true)
-        guard EntraSignIn.usesNativeCallback() else { return }
-        connectWindow.showSafariPaste { [weak self] text in
-            guard let signIn = self?.signIn else { return }
-            try signIn.pasteSafariURL(text)
+        guard case let .signingIn(_, attempt) = phase else { return }
+        connectWindow.show(status: attempt.mode.browserStatus, busy: true)
+        guard attempt.mode == .native else { return }
+        connectWindow.showSafariPaste { [weak attempt] text in
+            try attempt?.pasteSafariURL(text)
         }
     }
 
@@ -221,59 +247,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 workArea: windowedArea,
                 authorization: authorization
             ) { [weak self] event in self?.handle(event) }
-            self.session = session
-            if activeAuthorization == nil { pendingAuthorization = authorization }
-            let windows = WindowManager(control: session, geometry: geometry, initialKeyboardSource: session.keyboardSource)
-            self.windows = windows
-            host = settings.host
-            startMenuPreferences = StartMenuShortcuts.load(for: settings)
-            state = .connecting
-            if !settings.fullDesktop, UserDefaults.standard.object(forKey: "dockIconPerApp") as? Bool ?? true {
-                if !settings.insecure {
-                    launchers = ProgramLaunchers()
-                }
-                router = DockRouter(
-                    local: windows,
-                    requestApplicationID: { [weak session] id in session?.requestApplicationID(id) },
-                    makeApp: { [weak self, weak session] appID, name in
-                        guard let self, let session else { return nil }
-                        return self.startDockApp(appID: appID, name: name, geometry: geometry, session: session)
-                    }
-                )
-            }
-            if settings.fullDesktop {
-                windows.onDesktopResize = { [weak session] in session?.resizeDesktop($0) ?? false }
-            }
-            if settings.clipboard != .off, !settings.insecure {
-                clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak session] _ in
-                    session?.pollClipboard()
-                }
-            }
+            if self.authorization == nil { self.authorization = authorization.map(Authorization.pending) }
+            phase = .connecting(Connection(session, settings: settings, geometry: geometry) { [weak self] in
+                self?.startDockApp(appID: $0, name: $1)
+            })
             connectWindow.show(status: "Connecting to \(settings.host)…", busy: true)
         } catch {
             sessionStopped(status: error.localizedDescription)
         }
     }
 
-    private func startDockApp(appID: String, name: String, geometry: DesktopGeometry, session: RemoteSession) -> DockAppLink? {
-        if hub == nil {
-            hub = DockHub()
-        }
-        guard let hub else { return nil }
+    private func startDockApp(appID: String, name: String) -> DockAppLink? {
+        if hub == nil { hub = DockHub() }
+        guard let hub, let connection, let router = connection.router else { return nil }
         do {
             // Two distinct application IDs must never share one running proxy.
-            let launcher = launchers?.bundle(for: appID).flatMap {
-                router?.appBundleIDs.contains($0.bundleID) == true ? nil : $0
+            let launcher = connection.launchers?.bundle(for: appID).flatMap {
+                router.appBundleIDs.contains($0.bundleID) ? nil : $0
             }
             let app = try hub.start(
-                host: host, appID: appID, name: name, geometry: geometry, control: session, bundle: launcher
+                host: connection.settings.host, appID: appID, name: name, geometry: connection.windows.geometry,
+                control: connection.session, bundle: launcher
             )
-            app.onFailure = { [weak self, bundleID = app.bundleID] in
-                self?.router?.dockAppFailed(bundleID: bundleID)
-            }
-            app.onYielded = { [weak self] bundleID in
-                self?.router?.yielded(to: bundleID)
-            }
+            app.onFailure = { [weak router, bundleID = app.bundleID] in router?.dockAppFailed(bundleID: bundleID) }
+            app.onYielded = { [weak router] in router?.yielded(to: $0) }
             return app
         } catch {
             NSLog("Kafes: could not prepare a Dock app for %@: %@", appID, error.localizedDescription)
@@ -283,118 +280,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// Only a mode switch or its one automatic retry keeps the workspace and sign-in.
     private func endSession(keeping window: WorkspaceWindow? = nil) {
-        state = .disconnected
-        signIn?.cancel()
-        signIn = nil
-        if window == nil {
-            activeAuthorization = nil
-            pendingAuthorization = nil
+        let previous = phase
+        phase = .disconnected
+        switch previous {
+        case .disconnected: break
+        case let .signingIn(_, attempt): attempt.cancel()
+        case let .retrying(_, retry): retry.cancel()
+        case let .connecting(live), let .connected(live), let .reconnecting(live):
+            if let router = live.router { router.closeAll() } else { live.windows.closeAll() }
+            live.session.close()
         }
+        if window == nil { authorization = nil }
         if switchingWindow !== window { switchingWindow?.disconnect() }
         switchingWindow = window
         window?.onClose = { [weak self] in self?.disconnect(nil) }
         retryLaunchers = nil
-        pendingRetry?.cancel()
-        pendingRetry = nil
-        clipboardTimer?.invalidate()
-        clipboardTimer = nil
-        router?.closeAll()
-        router = nil
-        launchers = nil
-        windows?.closeAll()
-        windows = nil
-        session?.close()
-        session = nil
+    }
+
+    private func rememberEnrollment(_ settings: ConnectionSettings) throws {
+        if case .active = authorization { return }
+        try connectWindow.rememberEnrollment(for: settings)
+        connection?.settings.tunnel?.pendingPairing = nil
+        guard case let .pending(request) = authorization else { return }
+        authorization = .active(request)
+        if !request.remember() {
+            alert("Couldn’t update the saved Microsoft sign-in", "Windows is connected. Unlock Keychain before you sign in again.")
+        }
+    }
+
+    private func connected(_ live: Connection) {
+        let settings = live.settings
+        let firstConnection = isConnecting
+        phase = .connected(live)
+        if firstConnection {
+            do { try rememberEnrollment(settings) }
+            catch { return sessionStopped(status: error.localizedDescription) }
+            guard case .connected(let current) = phase, current === live else { return }
+        }
+        let switching = switchingWindow
+        switchingWindow = nil
+        let signingIn = firstConnection && (connectWindow.window?.isKeyWindow == true || switching != nil)
+        connectWindow.show(status: "")
+        connectWindow.close()
+        if settings.fullDesktop {
+            guard firstConnection else { return }
+            let workspace = switching ?? live.windows.takeWorkspace()
+            workspace.title = "Windows Desktop — \(settings.host)"
+            return live.windows.showDesktop(in: workspace) { [weak self] in self?.disconnect(nil) }
+        }
+        switching?.disconnect()
+        let requests = connectWindow.takeLaunchers(for: settings)
+        if !requests.isEmpty { launch(requests, in: live) }
+        else if firstConnection && settings.insecure { launch("notepad.exe", in: live) }
+        else if signingIn { startMenu.open() }
     }
 
     private func handle(_ event: SessionEvent) {
+        guard let connection else { return }
+        let settings = connection.settings
         switch event {
-        case .connected:
-            let firstConnection = state == .connecting
-            state = .connected
-            guard let settings else { return }
-            if firstConnection, activeAuthorization == nil {
-                do {
-                    try connectWindow.rememberEnrollment(for: settings)
-                } catch {
-                    return sessionStopped(status: error.localizedDescription)
-                }
-                self.settings?.tunnel?.pendingPairing = nil
-                let saved = pendingAuthorization?.remember()
-                activeAuthorization = pendingAuthorization
-                pendingAuthorization = nil
-                if saved == false {
-                    let alert = NSAlert()
-                    alert.messageText = "Couldn’t update the saved Microsoft sign-in"
-                    alert.informativeText = "Windows is connected. Unlock Keychain before you sign in again."
-                    alert.runModal()
-                    guard state == .connected else { return }
-                }
-            }
-            let switching = switchingWindow
-            switchingWindow = nil
-            let signingIn = firstConnection && (connectWindow.window?.isKeyWindow == true || switching != nil)
-            connectWindow.show(status: "")
-            connectWindow.close()
-            if settings.fullDesktop {
-                if firstConnection, let windows {
-                    let workspace = switching ?? windows.takeWorkspace()
-                    workspace.title = "Windows Desktop — \(host)"
-                    windows.showDesktop(in: workspace) { [weak self] in self?.disconnect(nil) }
-                }
-                return
-            }
-            switching?.disconnect()
-            let requests = connectWindow.takeLaunchers(for: settings)
-            if !requests.isEmpty {
-                launch(requests)
-            } else if firstConnection && settings.insecure {
-                // The development mock always opens a sample window.
-                launch("notepad.exe")
-            } else if signingIn {
-                startMenu.open()
-            }
+        case .connected: connected(connection)
         case let .reconnecting(detail, resizeFallback):
-            state = .reconnecting
-            windows?.sessionReconnecting(resizeFallback: resizeFallback)
-            NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", host, detail)
+            phase = .reconnecting(connection)
+            connection.windows.sessionReconnecting(resizeFallback: resizeFallback)
+            NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", settings.host, detail)
         case let .ended(detail):
             let reason = Self.readable(detail)
             sessionStopped(status: reason.isEmpty ? "Disconnected." : "Disconnected: \(reason)")
         case .signedOut:
-            signedOut()
+            signedOut(settings)
         case let .failed(detail):
-            sessionStopped(status: "Could not stay connected to \(host): \(Self.readable(detail))")
+            sessionStopped(status: "Could not stay connected to \(settings.host): \(Self.readable(detail))")
         case let .serverTrusted(trust):
-            if let settings, !settings.insecure {
-                trustStore.remember(trust, host: settings.host)
-            }
+            if !settings.insecure { trustStore.remember(trust, host: settings.host) }
         case let .certificateRefused(sha256):
-            certificateRefused(sha256)
-        case let .launchResult(program, ok, detail):
-            if let settings {
-                do {
-                    try launchers?.completed(program, ok: ok, settings: settings)
-                } catch {
-                    NSLog("Kafes: could not save a launcher: %@", error.localizedDescription)
-                }
-            }
-            if !ok {
-                let alert = NSAlert()
-                alert.messageText = "Windows could not start “\(program)”."
-                alert.informativeText = detail
-                alert.runModal()
-            }
-        case .desktopReset, .windowUpserted, .windowDeleted, .windowPixels, .windowScroll, .activeWindow, .zOrder, .cursor,
-             .applicationID, .windowIcon, .moveSize, .textInputArea:
+            certificateRefused(sha256, for: settings)
+        case let .launchResult(program, failure):
+            do { try connection.launchers?.completed(program, ok: failure == nil, settings: settings) }
+            catch { NSLog("Kafes: could not save a launcher: %@", error.localizedDescription) }
+            if let failure { alert("Windows could not start “\(program)”.", failure) }
+        case let .display(event):
             if case let .windowUpserted(info) = event, info.visible != nil {
                 retryLaunchers = nil
             }
-            if let router {
-                router.handle(event)
-            } else {
-                windows?.handle(event)
-            }
+            if let router = connection.router { router.handle(event) } else { connection.windows.handle(event) }
         }
     }
 
@@ -406,9 +375,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     /// Asks whether to trust a PC's new certificate, and connects again if so.
-    private func certificateRefused(_ sha256: String) {
-        sessionStopped(status: "Not connected: \(host) presented a certificate Kafes does not trust.")
-        guard let settings else { return }
+    private func certificateRefused(_ sha256: String, for settings: ConnectionSettings) {
+        sessionStopped(status: "Not connected: \(settings.host) presented a certificate Kafes does not trust.")
         let before: String
         if case let .fingerprint(previous) = settings.serverTrust {
             before = "Trusted until now:\n\(ServerTrust.readable(previous))"
@@ -440,10 +408,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Windows signs a RemoteApp session out about 20 seconds after its last program closes:
     /// the normal end of a session, so Kafes ends it quietly. A connection made while that
     /// sign-out was still under way ends before any window shows; Kafes connects once more.
-    private func signedOut() {
+    private func signedOut(_ settings: ConnectionSettings) {
         // A plain session can end without the user ever choosing an app.
-        guard let settings, let batch = retryLaunchers,
-              state == .connecting || !batch.isEmpty || connectWindow.pendingLauncher != nil else {
+        guard let batch = retryLaunchers,
+              isConnecting || !batch.isEmpty || connectWindow.pendingLauncher != nil else {
             endSession()
             connectWindow.show(status: "")
             return
@@ -456,8 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.connectWindow.restoreLaunchers(batch)
             self.connect(settings, afterSignOut: true, switchingIn: self.switchingWindow)
         }
-        pendingRetry = retry
-        state = .reconnecting
+        phase = .retrying(settings, retry)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: retry)
     }
 
@@ -470,48 +437,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     // MARK: Menus
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        let programs = canLaunch ? settings.map { ProgramLaunchers.savedPrograms(for: $0) } : nil
-        startMenu.update(state, host: host, programs: programs ?? [:], preferences: startMenuPreferences,
-                         fullDesktop: settings?.fullDesktop == true)
+        switch phase {
+        case .disconnected: startMenu.update(.disconnected)
+        case let .signingIn(settings, _): startMenu.update(.connecting(settings.host))
+        case let .retrying(settings, _): startMenu.update(.reconnecting(settings.host))
+        case let .connecting(live): startMenu.update(.connecting(live.settings.host))
+        case let .reconnecting(live): startMenu.update(.reconnecting(live.settings.host))
+        case let .connected(live):
+            let settings = live.settings
+            startMenu.update(settings.fullDesktop ? .desktop(settings.host) : .apps(
+                settings.host, programs: ProgramLaunchers.savedPrograms(for: settings), preferences: live.preferences
+            ))
+        }
     }
-
-    private var canLaunch: Bool { state == .connected && settings?.fullDesktop == false }
 
     func perform(_ command: StartMenu.Command) {
         switch command {
         case .connect:
-            guard state == .disconnected else { return }
-            activateKafes()
+            guard case .disconnected = phase else { return }
+            Self.activateKafes()
             connectWindow.showWindow(nil)
         case let .launch(program, arguments):
-            guard canLaunch else { return }
-            launch(program, arguments: arguments)
+            if let apps { launch(program, arguments: arguments, in: apps) }
         case .runProgram:
             runProgram(nil)
         case .toggleDesktop:
-            guard state == .connected, var settings, let windows else { return }
-            activateKafes()
+            guard case let .connected(live) = phase else { return }
+            Self.activateKafes()
+            var settings = live.settings
             settings.fullDesktop.toggle()
-            connect(settings, switchingIn: windows.takeWorkspace())
+            connect(settings, switchingIn: live.windows.takeWorkspace())
         case .customize:
-            guard canLaunch, let session, let settings else { return }
-            activateKafes()
+            guard let apps else { return }
+            Self.activateKafes()
+            let settings = apps.settings
             let shortcuts = StartMenuShortcuts(
-                saved: ProgramLaunchers.savedPrograms(for: settings), preferences: startMenuPreferences
+                saved: ProgramLaunchers.savedPrograms(for: settings), preferences: apps.preferences
             )
-            let account = Keychain.account(host: host, username: settings.username, domain: settings.domain)
+            let account = Keychain.account(host: settings.host, username: settings.username, domain: settings.domain)
             guard let updated = StartMenuEditor.edit(shortcuts, account: account) else { return }
             updated.save(for: settings)
-            if self.session === session { startMenuPreferences = updated.preferences }
+            apps.preferences = updated.preferences
         case .disconnect:
-            activateKafes()
+            Self.activateKafes()
             disconnect(nil)
         case .quit:
             NSApp.terminate(nil)
         }
     }
 
-    private func activateKafes() {
+    static func activateKafes() {
         if #available(macOS 14, *) {
             NSApp.activate()
         } else {
@@ -519,7 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
-    private func makeMainMenu() -> NSMenu {
+    static func makeMainMenu(dockApp: String? = nil, minimize: Selector) -> NSMenu {
         func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.keyEquivalentModifierMask = modifiers
@@ -534,19 +509,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
 
         let main = NSMenu()
-        main.addItem(submenu("Kafes", [
-            item("About Kafes", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
-            .separator(),
-            item("Run Program…", #selector(runProgram(_:))),
-            item("Disconnect", #selector(disconnect(_:))),
-            .separator(),
-            item("Hide Kafes", #selector(NSApplication.hide(_:)), "h"),
+        let name = dockApp ?? "Kafes"
+        var appItems: [NSMenuItem] = []
+        if dockApp == nil {
+            appItems = [
+                item("About Kafes", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+                .separator(),
+                item("Run Program…", #selector(runProgram(_:))),
+                item("Disconnect", #selector(disconnect(_:))),
+                .separator(),
+            ]
+        }
+        appItems += [
+            item("Hide \(name)", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
             .separator(),
-            item("Close Window", #selector(closeWindowOrQuit(_:)), "q"),
-            item("Quit Kafes", #selector(NSApplication.terminate(_:)), "q", [.command, .option]),
-        ]))
+        ]
+        if dockApp == nil { appItems.append(item("Close Window", #selector(closeWindowOrQuit(_:)), "q")) }
+        appItems.append(item("Quit \(name)", #selector(NSApplication.terminate(_:)), "q",
+                             dockApp == nil ? [.command, .option] : .command))
+        main.addItem(submenu(name, appItems))
         main.addItem(submenu("Edit", [
             item("Undo", Selector(("undo:")), "z"),
             item("Redo", Selector(("redo:")), "Z"),
@@ -557,7 +540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
         ]))
         let windowMenu = submenu("Window", [
-            item("Minimize", #selector(minimize(_:)), "m"),
+            item("Minimize", minimize, "m"),
             .separator(),
             item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))),
         ])
@@ -569,9 +552,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(runProgram(_:)):
-            return canLaunch
+            return apps != nil
         case #selector(disconnect(_:)):
-            return state != .disconnected
+            return settings != nil
         case #selector(closeWindowOrQuit(_:)):
             // ⌘Q closes the Windows window in front, so the app can still ask to save.
             menuItem.title = windows?.keyWindow == nil ? "Quit Kafes" : "Close Window"
@@ -585,7 +568,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @objc private func closeWindowOrQuit(_ sender: Any?) {
         if let window = windows?.keyWindow {
-            session?.closeWindow(window.info.id)
+            connection?.session.send(.close(window.info.id))
         } else {
             NSApp.terminate(sender)
         }
@@ -593,7 +576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @objc private func minimize(_ sender: Any?) {
         if let window = NSApp.keyWindow as? RemoteWindow {
-            session?.minimizeWindow(window.info.id)
+            connection?.session.send(.minimize(window.info.id))
         } else {
             NSApp.keyWindow?.performMiniaturize(sender)
         }
@@ -604,39 +587,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc private func runProgram(_ sender: Any?) {
-        guard canLaunch, let session else { return }
-        activateKafes()
-        guard let program = RunProgramDialog.prompt(host: host),
-              state == .connected, self.session === session else { return }
-        launch(program)
+        guard let apps else { return }
+        Self.activateKafes()
+        guard let program = RunProgramDialog.prompt(host: apps.settings.host), self.apps === apps else { return }
+        launch(program, in: apps)
     }
 
-    private func launch(_ program: String, arguments: String = "") {
-        guard let settings else { return }
+    private func launch(_ program: String, arguments: String = "", in live: Connection) {
+        let settings = live.settings
         launch([.init(
             host: settings.host, username: settings.username, domain: settings.domain,
             program: program, arguments: arguments
-        )])
+        )], in: live)
     }
 
-    private func launch(_ targets: [ProgramLaunchers.Target]) {
-        guard let session else { return }
+    private func launch(_ targets: [ProgramLaunchers.Target], in live: Connection) {
         // The transport can close before AppKit receives the sign-out event.
         // Retain the whole batch even if the core can no longer queue it.
         retryLaunchers?.append(contentsOf: targets)
         var failed = false
         for target in targets {
-            if session.launch(program: target.program, arguments: target.arguments) {
-                launchers?.requested(target.program, arguments: target.arguments)
+            if live.session.launch(program: target.program, arguments: target.arguments) {
+                live.launchers?.requested(target.program, arguments: target.arguments)
             } else {
                 failed = true
             }
         }
-        if failed {
-            let alert = NSAlert()
-            alert.messageText = "Could not send the program request."
-            alert.informativeText = "Check that the session is connected and try again."
-            alert.runModal()
-        }
+        if failed { alert("Could not send the program request.", "Check that the session is connected and try again.") }
     }
 }

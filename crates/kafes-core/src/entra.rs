@@ -3,6 +3,8 @@
 
 mod cache;
 
+pub(crate) use cache::forget_status;
+
 use std::ffi::CString;
 use std::sync::Arc;
 use std::time::Duration;
@@ -130,11 +132,16 @@ async fn discover_peer(
 }
 
 #[derive(Clone)]
-pub struct Authorization {
-    pub(crate) profile_id: CString,
+struct Target {
     host: String,
     username: String,
     tunnel: Tunnel,
+}
+
+#[derive(Clone)]
+pub struct Authorization {
+    pub(crate) profile_id: CString,
+    target: Target,
     auth: Arc<EntraAuthSession>,
 }
 
@@ -145,12 +152,12 @@ impl Authorization {
 
     pub(crate) fn for_session(&self, settings: &Settings) -> anyhow::Result<Arc<EntraAuthSession>> {
         ensure!(
-            settings.tailcat.as_ref() == Some(&self.tunnel)
+            settings.tailcat.as_ref() == Some(&self.target.tunnel)
                 && !settings.insecure
                 && settings.password.is_empty()
                 && settings.domain.is_none()
-                && self.host == settings.host
-                && self.username == settings.username,
+                && self.target.host == settings.host
+                && self.target.username == settings.username,
             "Entra sign-in requires the original PC and account over Tailcat without a password"
         );
         ensure!(self.is_current(), "Sign in to Microsoft Entra again.");
@@ -159,17 +166,34 @@ impl Authorization {
 }
 
 pub(crate) struct SignIn {
+    // Both strings are borrowed by C until the handle is freed, even after completion.
     pub url: CString,
     pub setup: CString,
-    tunnel: Tunnel,
-    host: String,
-    username: String,
     redirect: String,
     broker: bool,
-    pending: Option<EntraAuthorization>,
     cache: Option<cache::Cache>,
-    credential: Option<Zeroizing<String>>,
-    pub ready: Option<Authorization>,
+    phase: Phase,
+}
+
+enum Phase {
+    Pending(Box<EntraAuthorization>, Target),
+    Ready(Authorization, Option<Zeroizing<String>>),
+    Failed,
+}
+
+impl Phase {
+    fn authorized(target: Target, mut auth: EntraAuthSession) -> anyhow::Result<Self> {
+        let credential = auth.take_refresh_credential();
+        let profile = auth
+            .profile_id()
+            .context("Missing Microsoft Entra account identity.")?;
+        let authorization = Authorization {
+            profile_id: CString::new(profile)?,
+            target,
+            auth: Arc::new(auth),
+        };
+        Ok(Self::Ready(authorization, credential))
+    }
 }
 
 #[derive(Default)]
@@ -185,19 +209,11 @@ fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 }
 
 fn is_loopback_redirect(redirect: &str) -> bool {
-    let Ok(url) = url::Url::parse(redirect) else {
-        return false;
-    };
-    url.scheme() == "http"
-        && url.host_str() == Some("localhost")
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.path() == "/"
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && url
-            .port()
-            .is_some_and(|port| port > 1023 && redirect == format!("http://localhost:{port}/"))
+    // Compare the entire literal URI, not a URL parser's normalized endpoint.
+    url::Url::parse(redirect)
+        .ok()
+        .and_then(|url| url.port())
+        .is_some_and(|port| port > 1023 && redirect == format!("http://localhost:{port}/"))
 }
 
 impl SignIn {
@@ -302,6 +318,11 @@ impl SignIn {
             let cache = cache::Cache::new(&host, &username, &peer, client, trust);
             if broker { cache.for_broker() } else { cache }
         });
+        let target = Target {
+            host,
+            username,
+            tunnel,
+        };
         let new_request = || -> anyhow::Result<EntraAuthorization> {
             let request = runtime.block_on(EntraAuthorization::begin_with_redirect_uri(
                 &client.to_string(),
@@ -309,9 +330,9 @@ impl SignIn {
                 RdpResource::HostName(name.to_owned()),
             ))?;
             Ok(if remember {
-                request.with_refreshable_peer_account(peer.clone(), &username)
+                request.with_refreshable_peer_account(peer.clone(), &target.username)
             } else {
-                request.with_peer_account(peer.clone(), &username)
+                request.with_peer_account(peer.clone(), &target.username)
             })
         };
         let renewed = if let (Some(cache), Some(profile)) = (&cache, cache_options.saved_profile)
@@ -322,27 +343,10 @@ impl SignIn {
         } else {
             None
         };
-        let pending = if renewed.is_none() {
-            Some(new_request()?)
+        let (url, phase) = if let Some(auth) = renewed {
+            (CString::default(), Phase::authorized(target, auth)?)
         } else {
-            None
-        };
-        let mut flow = Self {
-            url: CString::default(),
-            setup: CString::new(setup)?,
-            tunnel,
-            host,
-            username,
-            redirect,
-            broker,
-            pending,
-            cache,
-            credential: None,
-            ready: None,
-        };
-        if let Some(auth) = renewed {
-            flow.authorize(auth)?;
-        } else if let Some(request) = &flow.pending {
+            let request = new_request()?;
             // The broker already handled user interaction. This second grant
             // binds the RDP token to IronRDP's own per-connection key.
             let mut url = request.authorization_url().clone();
@@ -361,57 +365,57 @@ impl SignIn {
                 // the broker path MSAL makes that request before this grant.
                 url.query_pairs_mut().append_pair("webauthn", "1");
             }
-            flow.url = CString::new(url.as_str())?;
+            (
+                CString::new(url.as_str())?,
+                Phase::Pending(Box::new(request), target),
+            )
+        };
+        Ok(Self {
+            url,
+            setup: CString::new(setup)?,
+            redirect,
+            broker,
+            cache,
+            phase,
+        })
+    }
+
+    pub fn ready(&self) -> Option<&Authorization> {
+        match &self.phase {
+            Phase::Ready(auth, _) => Some(auth),
+            _ => None,
         }
-        Ok(flow)
-    }
-
-    pub fn forget(host: &str, username: &str) -> bool {
-        cache::forget(host, username)
-    }
-
-    pub fn forget_status(host: &str, username: &str) -> i32 {
-        cache::forget_status(host, username)
     }
 
     // Called once, only after the matching RDP session reports Connected.
     pub fn remember(&mut self) -> bool {
-        let Some(ready) = &self.ready else {
+        let Phase::Ready(ready, credential) = &mut self.phase else {
             return false;
         };
         let Some(cache) = self.cache.take() else {
             return true;
         };
-        let credential = self.credential.take();
+        let credential = credential.take();
         ready.profile_id.to_str().is_ok_and(|profile| {
             cache.save(profile, credential.as_ref().map(|value| value.as_str()))
         })
     }
 
     pub fn complete(&mut self, callback: &str) -> anyhow::Result<()> {
-        let request = self
-            .pending
-            .take()
-            .context("This sign-in has already ended.")?;
+        // Consume the challenge even on error. A repeat callback must not revoke
+        // a completed sign-in or invalidate its borrowed profile ID.
+        let (request, target) = match std::mem::replace(&mut self.phase, Phase::Failed) {
+            Phase::Pending(request, target) => (request, target),
+            ended => {
+                self.phase = ended;
+                anyhow::bail!("This sign-in has already ended.");
+            }
+        };
         let code = authorization_code(callback, &self.redirect, self.broker, request.state())?;
         let state = request.state().to_owned();
         let auth = runtime()?.block_on(request.complete(&code, &state))
             .context("Microsoft Entra could not authorize RDP. Use the same work account and check the Kafes app permissions.")?;
-        self.authorize(auth)
-    }
-
-    fn authorize(&mut self, mut auth: EntraAuthSession) -> anyhow::Result<()> {
-        self.credential = auth.take_refresh_credential();
-        let profile_id = auth
-            .profile_id()
-            .context("Missing Microsoft Entra account identity.")?;
-        self.ready = Some(Authorization {
-            profile_id: CString::new(profile_id)?,
-            host: self.host.clone(),
-            username: self.username.clone(),
-            tunnel: self.tunnel.clone(),
-            auth: Arc::new(auth),
-        });
+        self.phase = Phase::authorized(target, auth)?;
         Ok(())
     }
 }
@@ -662,7 +666,7 @@ mod tests {
             flow.complete(&format!("{NATIVE_REDIRECT}?state=wrong&code=unused"))
                 .is_err()
         );
-        assert!(flow.ready.is_none());
+        assert!(flow.ready().is_none());
         assert!(
             flow.complete(&format!(
                 "{NATIVE_REDIRECT}?state={}&code=unused",
@@ -921,7 +925,7 @@ mod tests {
     #[test]
     fn an_authorized_session_cannot_be_retargeted_or_downgraded() {
         use crate::keymap::CommandKey;
-        use crate::session::ClipboardMode;
+        use crate::session::{ClipboardMode, Mode};
         use crate::trust::ServerTrust;
         use crate::windows::Rect;
         use ironrdp_client::entra::EntraPopKey;
@@ -936,27 +940,30 @@ mod tests {
         .unwrap();
         let authorization = Authorization {
             profile_id: CString::new("synthetic").unwrap(),
-            tunnel: test_tunnel(),
-            host: "pc".into(),
-            username: "user@example.com".into(),
+            target: Target {
+                tunnel: test_tunnel(),
+                host: "pc".into(),
+                username: "user@example.com".into(),
+            },
             auth: Arc::new(auth),
         };
         let mut settings = Settings {
-            host: authorization.host.clone(),
+            host: authorization.target.host.clone(),
             entra: Some(authorization.clone()),
-            username: authorization.username.clone(),
+            username: authorization.target.username.clone(),
             password: String::new(),
             domain: None,
             tailcat: Some(test_tunnel()),
-            full_desktop: false,
             desktop_width: 1600,
             desktop_height: 900,
             scale_percent: 100,
-            work_area: Rect {
-                x: 0,
-                y: 0,
-                width: 1600,
-                height: 900,
+            mode: Mode::Apps {
+                work_area: Rect {
+                    width: 1600,
+                    height: 900,
+                    ..Rect::default()
+                },
+                launch: None,
             },
             command_key: CommandKey::Control,
             clipboard: ClipboardMode::Off,
@@ -980,7 +987,7 @@ mod tests {
         assert!(!config.connector().enable_credssp);
         assert!(config.certificate_validation_callback().is_none());
         assert!(authorization.is_current());
-        settings.full_desktop = true;
+        settings.mode = Mode::Desktop;
         let desktop = crate::session::build_config(&settings, &trust).unwrap();
         assert!(!desktop.connector().remote_application_mode);
         assert!(desktop.connector().enable_tls);
@@ -993,7 +1000,7 @@ mod tests {
         settings.password.clear();
         settings.host = "another".into();
         assert!(crate::session::build_config(&settings, &trust).is_err());
-        settings.host = authorization.host.clone();
+        settings.host = authorization.target.host.clone();
         settings.tailcat.as_mut().unwrap().input = "different".into();
         assert!(crate::session::build_config(&settings, &trust).is_err());
         settings.tailcat = None;
