@@ -161,9 +161,11 @@ and never writes a Kafes RDP credential or connects to Windows.
 ```sh
 cargo test --workspace --locked                     # core and mock sessions
 cargo test --locked -p ironrdp-egfx --lib            # patched graphics compositor
-cargo build --release --locked -p kafes-mockhost
 scripts/build.sh && swift test --package-path app   # the app against the mock host
 ```
+
+The workspace tests build the debug mock host. Both the app tests and the
+packaged smoke test use it unless a release mock host is already present.
 
 After building with Tailcat, run `scripts/test-tailcat.sh`. It starts a Tailcat
 0.6.0 server with a local relay and temporary keys, interrupts a mock session,
@@ -257,9 +259,9 @@ so the lists below describe what those tests cover, not what works.
 - Popups such as menus are recognized, and a second program starts in the same session.
 - Windows are grouped by the application the server reports, each group goes to its own
   Dock app, and window events and input cross the link between Kafes and a Dock app.
-
-**Checked by hand against the mock host:** Kafes starts a separate "Notepad" Dock app that
-shows the window where the server put it, and the Dock app quits when Kafes does.
+- On a Mac with Kafes closed, `swift scripts/test-packaged-app.swift` starts the
+  packaged app against the mock host, checks that the separate Notepad
+  Dock app shows a window, and verifies both processes quit together.
 
 **Written but not exercised by a test or by hand yet:**
 

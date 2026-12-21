@@ -45,7 +45,9 @@ cp "$bin/Kafes" "$app/Contents/MacOS/Kafes"
 cp app/Info.plist "$app/Contents/Info.plist"
 cp app/Resources/Kafes.icns "$app/Contents/Resources/"
 if [ "$tailcat" = 1 ]; then
-    scripts/build-tailcat.sh
+    if [ "${KAFES_TAILCAT_PREBUILT:-}" != true ]; then
+        scripts/build-tailcat.sh
+    fi
     mkdir -p "$app/Contents/Helpers"
     cp build/tailcat/KafesTailcat "$app/Contents/Helpers/"
     cp build/tailcat/LICENSE "$app/Contents/Resources/Tailcat-LICENSE"
