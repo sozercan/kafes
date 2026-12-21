@@ -134,6 +134,8 @@ final class DockAppHost: DockAppLink {
                 activate = true
                 continue
             }
+            // A later handoff supersedes any activation waiting for pixels.
+            if case .yieldActivation = command { activate = false }
             channel.send(command, payload: payload)
         }
         unsent.removeAll()

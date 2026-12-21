@@ -1411,6 +1411,33 @@ final class DeliveryTests: XCTestCase {
         XCTAssertTrue(failed)
     }
 
+    func testQueuedYieldCancelsDeferredActivation() throws {
+        let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
+        let geometry = DesktopGeometry(screenFrame: .zero, scale: 1)
+        let host = DockAppHost(bundle: bundle, geometry: geometry, control: RecordingControl())
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        let kafes = DockChannel<DockRequest>(fd: fds[0])
+        let app = DockChannel<DockCommand>(fd: fds[1])
+        defer { host.end(); app.close() }
+        let flushed = expectation(description: "second write batch received")
+        let handoff = DockCommand.yieldActivation(bundleID: "other")
+        var focus: [DockCommand] = []
+        app.onMessage = { command, _ in
+            if command == .activate || command == handoff { focus.append(command) }
+            if command == .standardCursor { flushed.fulfill() }
+        }
+        app.start()
+        kafes.start()
+        host.send(.activate, payload: Data())
+        host.send(handoff, payload: Data())
+        host.attach(kafes)
+        // This marker follows any activation deferred to the end of the first batch.
+        host.send(.standardCursor, payload: Data())
+        wait(for: [flushed], timeout: 2)
+        XCTAssertEqual(focus, [handoff])
+    }
+
     func testSlowDockLaunchMergesOnlySupersededPaints() throws {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let geometry = DesktopGeometry(screenFrame: .zero, scale: 1)
