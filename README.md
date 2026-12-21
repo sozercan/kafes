@@ -411,8 +411,9 @@ defaults write dev.kafes.Kafes dockIconPerApp -bool false
 - **No generic USB passthrough or file drag and drop.** Use a shared folder or the clipboard for files.
 - **Server support varies.** Windows policies can disable clipboard transfer, audio or device sharing.
   Some Windows app IDs cannot be matched to a pinned launcher.
-- **Permission prompts after rebuilding.** The app is signed ad hoc, so macOS may ask
-  for Keychain, microphone or camera access again after each build.
+- **Permission prompts after rebuilding.** With the default ad hoc signature, macOS may
+  ask for Keychain, microphone or camera access again. [Configure local code signing](CONTRIBUTING.md#local-code-signing)
+  to use the same identity across builds.
 
 Found something broken? [Open an issue](https://github.com/sozercan/kafes/issues). Want to
 help? See [CONTRIBUTING.md](CONTRIBUTING.md).
