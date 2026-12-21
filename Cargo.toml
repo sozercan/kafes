@@ -13,6 +13,7 @@ publish = false
 ironrdp = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-tls = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-rail = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
+ironrdp-displaycontrol = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-dvc = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-rdpecam = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-rdpdr-native = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }

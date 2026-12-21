@@ -5,26 +5,42 @@ import CKafes
 /// Keeps one Mac window per remote window and keeps focus, order and size in step with the server.
 final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     let control: RemoteControl
-    let geometry: DesktopGeometry
+    private(set) var geometry: DesktopGeometry
     /// Shown in the Window menu for windows without a title.
     let appName: String
     private(set) var cursor = NSCursor.arrow
     private(set) var usesInputMethod = false
+    private let initialKeyboardSource: String
+    private(set) var usesDesktopTextInput = false
 
     private var windows: [UInt32: RemoteWindow] = [:]
     /// The window the server last reported, or was last asked to make, active.
     private var serverActive: UInt32?
     private var stacking: [UInt32] = []
     private var recovering = false
-    private(set) var textInputFrame: CGRect?
+    private var inputArea: KafesRect?
+    var textInputFrame: CGRect? {
+        guard let inputArea else { return nil }
+        var frame = geometry.screenRect(for: inputArea)
+        frame.size.width = max(frame.width, 1)
+        frame.size.height = max(frame.height, 1)
+        guard let workspace else { return frame }
+        return workspace.convertToScreen(workspace.desktop.convert(frame, to: nil))
+    }
     /// Whether the server was told that no window is active, when the app went to the background.
     private var deactivated = false
     private var observers: [NSObjectProtocol] = []
 
-    init(control: RemoteControl, geometry: DesktopGeometry, appName: String = "Kafes") {
+    private(set) var workspace: WorkspaceWindow?
+    private var desktopView: RemoteContentView?
+    var onDesktopResize: ((DesktopGeometry) -> Bool)?
+
+    init(control: RemoteControl, geometry: DesktopGeometry, appName: String = "Kafes",
+         initialKeyboardSource: String = KeyboardLayout.currentSourceID) {
         self.control = control
         self.geometry = geometry
         self.appName = appName
+        self.initialKeyboardSource = initialKeyboardSource
         super.init()
         let center = NotificationCenter.default
         observers.append(center.addObserver(
@@ -49,11 +65,64 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
         Array(windows.values)
     }
 
+    // MARK: Windows desktop
+
+    private var desktopArea: KafesRect {
+        let size = geometry.pixelSize
+        return KafesRect(x: 0, y: 0, width: UInt32(size.width), height: UInt32(size.height))
+    }
+
+    /// Hand the Mac window to the next connection, keeping its size, display
+    /// and full-screen Space. Remove views tied to the old session first.
+    func takeWorkspace() -> WorkspaceWindow {
+        let host = workspace ?? WorkspaceWindow(desktopBounds: geometry.screenRect(for: desktopArea), name: appName)
+        releaseKeys()
+        host.stopResizing()
+        host.onFocusChanged = nil
+        desktopView?.retireDesktop()
+        workspace = nil
+        desktopView = nil
+        return host
+    }
+
+    func showDesktop(in host: WorkspaceWindow, onClose: @escaping () -> Void) {
+        workspace = host
+        readInputSource()
+        host.desktopBounds = geometry.screenRect(for: desktopArea)
+        host.onFocusChanged = { [weak self] focused in
+            if focused { self?.readInputSource() } else { self?.releaseKeys() }
+        }
+        host.onClose = onClose
+        desktopView = RemoteContentView(target: self)
+        host.showProgress("Waiting for Windows Desktop…")
+        host.makeKeyAndOrderFront(nil)
+    }
+
+    func sessionReconnecting(resizeFallback: Bool = false) {
+        releaseKeys()
+        guard let desktopView, let workspace else { return }
+        // A successful reconnect can precede the first paint. Keep input
+        // detached until the new desktop is actually on screen.
+        workspace.stopResizing(resizeFallback: resizeFallback)
+        desktopView.retireDesktop()
+        self.desktopView = RemoteContentView(target: self)
+        workspace.showProgress("Reconnecting to Windows Desktop…")
+    }
+
+    /// Keep drags and hit testing in the same coordinates as the session.
+    func pointerLocation(for event: NSEvent?) -> CGPoint {
+        guard let workspace else { return NSEvent.mouseLocation }
+        let point = event?.locationInWindow ?? workspace.convertPoint(fromScreen: NSEvent.mouseLocation)
+        return workspace.desktop.convert(point, from: nil)
+    }
+
     // MARK: Session events
 
     /// Applies an event that concerns windows; other events are left to the caller.
     func handle(_ event: SessionEvent) {
         switch event {
+        case .desktopReset:
+            workspace?.desktopReset()
         case let .windowUpserted(info):
             windowUpserted(info)
         case let .windowDeleted(id):
@@ -68,13 +137,8 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
             stacking = ids
             zOrderChanged(ids)
         case let .textInputArea(area):
-            textInputFrame = area.map { area in
-                var frame = geometry.screenRect(for: area)
-                frame.size.width = max(frame.width, 1)
-                frame.size.height = max(frame.height, 1)
-                return frame
-            }
-            keyWindow?.remoteView.inputAreaChanged()
+            inputArea = area
+            (desktopView ?? keyWindow?.remoteView)?.inputAreaChanged()
         case let .cursor(cursor):
             cursorChanged(cursor)
         case let .moveSize(id, request):
@@ -166,6 +230,30 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
     }
 
     private func windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
+        if let desktopView, let workspace {
+            if desktopView.surface?.width != contentWidth || desktopView.surface?.height != contentHeight {
+                // Windows may choose a different resolution from the one requested.
+                let scale = desktopView.superview == nil ? geometry.scale : workspace.backingScaleFactor
+                let bounds = CGRect(x: 0, y: 0, width: CGFloat(contentWidth) / scale,
+                                    height: CGFloat(contentHeight) / scale)
+                geometry = DesktopGeometry(screenFrame: bounds, scale: scale)
+                workspace.desktopBounds = bounds
+                desktopView.frame = bounds
+                desktopView.setContentFrame(desktopView.bounds)
+            }
+            desktopView.paint(contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: bgra)
+            guard desktopView.surface != nil else { return }
+            if desktopView.superview == nil {
+                workspace.showProgress(nil)
+                workspace.desktop.addSubview(desktopView)
+                workspace.makeFirstResponder(desktopView)
+                workspace.startResizing(from: geometry, onResize: onDesktopResize)
+            } else if workspace.awaitingResize {
+                workspace.desktopPainted()
+                if !workspace.awaitingResize { desktopView.resumeModifiers() }
+            }
+            return
+        }
         guard let window = windows[id] else { return }
         window.remoteView.paint(contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: bgra)
         if !window.hasPixels {
@@ -291,21 +379,31 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
                 hotSpot: NSPoint(x: CGFloat(hotspotX) / geometry.scale, y: CGFloat(hotspotY) / geometry.scale)
             )
         }
-        let pointer = NSEvent.mouseLocation
-        if NSApp.isActive, windows.values.contains(where: { $0.isVisible && $0.frame.contains(pointer) }) {
+        guard NSApp.isActive else { return }
+        let pointer = pointerLocation(for: nil)
+        if let workspace {
+            if workspace.isKeyWindow, desktopView?.frame.contains(pointer) == true {
+                cursor.set()
+            }
+        } else if windows.values.contains(where: { $0.isVisible && $0.frame.contains(pointer) }) {
             cursor.set()
         }
     }
 
     func closeAll() {
+        // Closing the key window can otherwise activate the next one in the group.
+        serverActive = nil
+        windows.values.forEach { $0.delegate = nil }
         for window in windows.values {
-            window.delegate = nil
             window.close()
         }
+        desktopView?.retireDesktop()
+        workspace?.disconnect()
+        workspace = nil
+        desktopView = nil
         windows.removeAll()
         stacking = []
-        textInputFrame = nil
-        serverActive = nil
+        inputArea = nil
     }
 
     // MARK: Mac to server
@@ -374,6 +472,7 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
 
     private func releaseKeys() {
         control.releaseAll()
+        desktopView?.keysWereReleased()
         windows.values.forEach { $0.remoteView.keysWereReleased() }
     }
 
@@ -382,12 +481,20 @@ final class WindowManager: NSObject, RemoteInputTarget, NSWindowDelegate {
               let property = TISGetInputSourceProperty(source, kTISPropertyInputSourceType)
         else {
             usesInputMethod = false
+            usesDesktopTextInput = false
             return
         }
         let type = Unmanaged<CFString>.fromOpaque(property).takeUnretainedValue()
-        usesInputMethod = type != kTISTypeKeyboardLayout
-        if let window = keyWindow, windows[window.info.id] === window {
-            control.keyboardLayout(KeyboardLayout.currentWindowsID)
+        updateInputSource(KeyboardLayout.currentSourceID, inputMethod: type != kTISTypeKeyboardLayout)
+    }
+
+    func updateInputSource(_ source: String, inputMethod: Bool) {
+        usesInputMethod = inputMethod
+        // Desktop sessions negotiate a layout at connection time and have no
+        // RAIL channel for subsequent changes. Let the Mac translate text then.
+        usesDesktopTextInput = workspace != nil && !inputMethod && source != initialKeyboardSource
+        if workspace == nil, let window = keyWindow, windows[window.info.id] === window {
+            control.keyboardLayout(KeyboardLayout.windowsID(for: source))
         }
     }
 

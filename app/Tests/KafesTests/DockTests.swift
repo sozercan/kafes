@@ -39,6 +39,10 @@ private final class FakeLink: DockAppLink {
         received.append(command)
         onSend?(command, payload)
     }
+    func replay(_ surface: WindowSurface, id: UInt32) {
+        surface.sendBands(id: id, to: send)
+    }
+
     func end() { ended = true }
 
     var windowIDs: [UInt32] {
@@ -96,6 +100,282 @@ final class DockRouterTests: XCTestCase {
 
     private func wait(_ seconds: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    // A busy main run loop can delay the resize timer. Don't send the next
+    // size or simulate a server reset until the request is actually in flight.
+    private func waitForDesktopResize(_ host: WorkspaceWindow, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(5)
+        while !host.awaitingResize && Date() < deadline {
+            wait(0.01)
+        }
+        XCTAssertTrue(host.awaitingResize, "Timed out waiting for a desktop resize request", file: file, line: line)
+    }
+
+    func testDesktopLayoutChangesUseUnicodeForTypingAndPreserveShortcuts() throws {
+        let us = "com.apple.keylayout.US"
+        let manager = WindowManager(control: control, geometry: geometry, initialKeyboardSource: us)
+        defer { manager.closeAll() }
+        let host = manager.takeWorkspace()
+        manager.showDesktop(in: host, onClose: {})
+        manager.handle(pixels(0))
+        let view = try XCTUnwrap(host.firstResponder as? RemoteContentView)
+        func type(_ code: UInt16, _ text: String, flags: NSEvent.ModifierFlags = [], base: String? = nil) throws {
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = try XCTUnwrap(NSEvent.keyEvent(
+                    with: kind, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: host.windowNumber,
+                    context: nil, characters: text, charactersIgnoringModifiers: base ?? text, isARepeat: false, keyCode: code
+                ))
+                if kind == .keyDown { view.keyDown(with: event) } else { view.keyUp(with: event) }
+            }
+        }
+        control.calls.removeAll()
+        manager.updateInputSource("com.apple.keylayout.German", inputMethod: false)
+        try type(16, "z") // The physical US Y key
+        try type(16, "Z", flags: .shift)
+        try type(41, "ö")
+        XCTAssertEqual(control.calls, ["text z", "text Z", "text ö"])
+
+        func option(_ down: Bool, right: Bool = true) throws {
+            view.flagsChanged(with: try XCTUnwrap(NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero,
+                modifierFlags: down ? [.option, .init(rawValue: right ? 0x0040 : 0x0020)] : [],
+                timestamp: 0, windowNumber: host.windowNumber, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: right ? 0x3D : 0x3A
+            )))
+        }
+        control.calls.removeAll()
+        try option(true)
+        try type(37, "@", flags: .option, base: "l")
+        try option(false)
+        XCTAssertEqual(control.calls, ["text @"])
+        control.calls.removeAll()
+        try option(true)
+        try type(123, "\u{F702}", flags: .option)
+        try option(false)
+        XCTAssertEqual(control.calls, ["key 61 true", "key 123 true", "key 123 false", "key 61 false"])
+        control.calls.removeAll()
+        try option(true)
+        try option(false)
+        XCTAssertEqual(control.calls, ["key 61 true", "key 61 false"])
+        control.calls.removeAll()
+        try option(true, right: false)
+        try type(37, "@", flags: .option, base: "l")
+        try option(false, right: false)
+        try type(49, " ", flags: .shift)
+        XCTAssertEqual(control.calls, ["key 58 true", "key 37 true", "key 37 false", "key 58 false",
+                                       "key 49 true", "key 49 false"])
+
+        control.calls.removeAll()
+        try type(16, "z", flags: .command)
+        try type(16, "z", flags: .control)
+        try type(123, "\u{F702}")
+        try type(36, "\r")
+        try type(0x54, "2", flags: .numericPad)
+        XCTAssertEqual(control.calls, ["key 16 true", "key 16 false", "key 16 true", "key 16 false",
+                                       "key 123 true", "key 123 false", "key 36 true", "key 36 false",
+                                       "key 84 true", "key 84 false"])
+        control.calls.removeAll()
+        func startAccent() {
+            view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        startAccent()
+        try option(true, right: false)
+        try type(0x33, "\u{7f}", flags: .option)
+        try option(false, right: false)
+        XCTAssertEqual(control.calls, ["key 58 true", "key 51 true", "key 51 false", "key 58 false"])
+        control.calls.removeAll()
+        for (code, text) in [(UInt16(0x33), "\u{7f}"), (0x35, "\u{1b}")] {
+            startAccent()
+            try type(code, text)
+            XCTAssertFalse(view.hasMarkedText())
+        }
+        XCTAssertTrue(control.calls.isEmpty)
+        manager.updateInputSource(us, inputMethod: false)
+        try type(16, "y")
+        XCTAssertEqual(control.calls, ["key 16 true", "key 16 false"])
+    }
+
+    func testDesktopWaitsForFullScreenTransitionsAndCancelsStaleResizes() throws {
+        let host = local.takeWorkspace()
+        var requests: [DesktopGeometry] = []
+        local.onDesktopResize = {
+            requests.append($0)
+            return true
+        }
+        local.showDesktop(in: host, onClose: {})
+        local.handle(pixels(0))
+
+        let view = try XCTUnwrap(host.firstResponder as? RemoteContentView)
+        func key(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: host.windowNumber,
+                context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0
+            ))
+        }
+        view.keyDown(with: try key(.keyDown))
+
+        // Drive AppKit's transition notifications without changing the test runner's Space.
+        host.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
+        host.setContentSize(CGSize(width: 600, height: 300))
+        wait(0.25)
+        XCTAssertTrue(requests.isEmpty)
+        host.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification))
+        waitForDesktopResize(host)
+        XCTAssertEqual(requests, [host.desktopGeometry])
+
+        // Windows may already have moved the control under the pointer.
+        let click = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: CGPoint(x: 100, y: 150), modifierFlags: [], timestamp: 0,
+            windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        let wheelEvent = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                                wheel1: 1, wheel2: 0, wheel3: 0))
+        let wheel = try XCTUnwrap(NSEvent(cgEvent: wheelEvent))
+        XCTAssertTrue(wheel.phase.isEmpty)
+        control.calls.removeAll()
+        view.mouseDown(with: click)
+        view.scrollWheel(with: wheel)
+        view.keyUp(with: try key(.keyUp))
+        view.keyDown(with: try key(.keyDown))
+        view.insertText("stale", replacementRange: NSRange(location: NSNotFound, length: 0))
+        func modifier(_ code: UInt16, _ flags: UInt) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: .init(rawValue: flags), timestamp: 0,
+                windowNumber: host.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: code
+            ))
+        }
+        view.flagsChanged(with: try modifier(0x3B, 0x0001))
+        view.flagsChanged(with: try modifier(0x38, 0x0003))
+        view.flagsChanged(with: try modifier(0x38, 0x0001))
+        XCTAssertEqual(control.calls, ["key 0 false"])
+        control.calls.removeAll()
+        func paintResize() {
+            let size = host.desktopGeometry.pixelSize
+            local.handle(.desktopReset)
+            XCTAssertTrue(host.awaitingResize)
+            local.handle(.windowPixels(id: 0, contentWidth: Int(size.width), contentHeight: Int(size.height),
+                                       region: KafesRect(x: 0, y: 0, width: 1, height: 1), bgra: Data([1, 2, 3, 255])))
+        }
+        paintResize()
+        XCTAssertEqual(control.calls, ["key 59 true"])
+        view.flagsChanged(with: try modifier(0x3B, 0))
+        XCTAssertEqual(control.calls.last, "key 59 false")
+        control.calls.removeAll()
+        view.scrollWheel(with: wheel)
+        XCTAssertTrue(control.calls.first?.hasPrefix("move ") == true)
+        XCTAssertEqual(control.calls.last, "wheel")
+        view.mouseDown(with: click)
+        XCTAssertEqual(control.calls.last, "button")
+
+        host.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification))
+        host.setContentSize(CGSize(width: 520, height: 360))
+        host.setContentSize(CGSize(width: 400, height: 400))
+        host.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
+        waitForDesktopResize(host)
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.last, host.desktopGeometry)
+        paintResize()
+
+        host.windowDidResize(Notification(name: NSWindow.didResizeNotification))
+        wait(0.25)
+        XCTAssertEqual(requests.count, 2)
+        host.setContentSize(CGSize(width: 500, height: 300))
+        local.sessionReconnecting()
+        wait(0.25)
+        XCTAssertEqual(requests.count, 2)
+    }
+
+    func testDesktopForwardsLatestSizeAndWaitsForPaintEvenAtTheSameResolution() {
+        let host = local.takeWorkspace()
+        var requests: [DesktopGeometry] = []
+        local.onDesktopResize = {
+            requests.append($0)
+            return true
+        }
+        local.showDesktop(in: host, onClose: {})
+        let frame = SessionEvent.windowPixels(id: 0, contentWidth: 640, contentHeight: 480,
+                                               region: KafesRect(x: 0, y: 0, width: 1, height: 1),
+                                               bgra: Data([1, 2, 3, 255]))
+        local.handle(frame)
+        host.setContentSize(CGSize(width: 690, height: 380))
+        waitForDesktopResize(host)
+        XCTAssertEqual(requests, [host.desktopGeometry])
+        host.setContentSize(CGSize(width: 730, height: 440))
+        wait(0.25)
+        XCTAssertEqual(requests.count, 1)
+        // Ignore ordinary paints until Windows confirms the resize. This
+        // server limits both requested layouts to the original 640 × 480.
+        local.handle(frame)
+        XCTAssertTrue(host.awaitingResize)
+        local.handle(.desktopReset)
+        XCTAssertTrue(host.awaitingResize)
+        local.handle(frame)
+        waitForDesktopResize(host)
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.last, host.desktopGeometry)
+        local.handle(.desktopReset)
+        XCTAssertTrue(host.awaitingResize)
+        local.handle(frame)
+        XCTAssertFalse(host.awaitingResize)
+
+        // A resize during reactivation must survive a reconnect, without
+        // submitting old input to the replacement RDP connection.
+        host.setContentSize(CGSize(width: 620, height: 330))
+        waitForDesktopResize(host)
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(requests.last, host.desktopGeometry)
+        host.setContentSize(CGSize(width: 580, height: 420))
+        local.sessionReconnecting()
+        local.handle(.desktopReset)
+        local.handle(frame)
+        waitForDesktopResize(host)
+        XCTAssertEqual(requests.count, 4)
+        XCTAssertEqual(requests.last, host.desktopGeometry)
+        // A transport interruption loses the in-flight request.
+        local.sessionReconnecting()
+        local.handle(.desktopReset)
+        local.handle(frame)
+        waitForDesktopResize(host)
+        XCTAssertEqual(requests.count, 5)
+        XCTAssertEqual(requests.last, host.desktopGeometry)
+
+        // A resize fallback already requested that size. Do not immediately
+        // retry when the server chooses a smaller bitmap.
+        local.sessionReconnecting(resizeFallback: true)
+        local.handle(.desktopReset)
+        local.handle(frame)
+        wait(0.25)
+        XCTAssertEqual(requests.count, 5)
+    }
+
+    func testDesktopWaitsForFreshPixelsBeforeAcceptingInput() throws {
+        let host = local.takeWorkspace()
+        local.showDesktop(in: host, onClose: {})
+        XCTAssertTrue(host.desktop.subviews.isEmpty)
+        local.handle(pixels(0))
+        let old = try XCTUnwrap(host.firstResponder as? RemoteContentView)
+        local.sessionReconnecting()
+        XCTAssertTrue(host.desktop.subviews.isEmpty)
+        XCTAssertFalse(host.firstResponder === old)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        control.calls.removeAll()
+        old.mouseDragged(with: event)
+        old.insertText("stale", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(control.calls.isEmpty)
+        local.handle(.windowPixels(id: 0, contentWidth: 400, contentHeight: 250,
+                                   region: KafesRect(x: 0, y: 0, width: 1, height: 1), bgra: Data([1, 2, 3, 255])))
+        let fresh = try XCTUnwrap(host.firstResponder as? RemoteContentView)
+        XCTAssertFalse(fresh === old)
+        XCTAssertEqual(host.desktop.bounds.width, 400, accuracy: 0.001)
+        XCTAssertEqual(host.desktop.bounds.height, 250, accuracy: 0.001)
+        fresh.insertText("live", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(control.calls, ["text live"])
     }
 
     func testWindowWaitsForItsApplicationThenGoesToItsDockApp() throws {
@@ -694,6 +974,64 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(control.calls.filter { $0 == "restore 1" }.count, 1)
     }
 
+    func testLargeParkedWindowsWaitForTheProxyAndReplayOnlyCurrentPixels() throws {
+        let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
+        let host = DockAppHost(bundle: bundle, geometry: geometry, control: control)
+        router = DockRouter(local: local, requestApplicationID: { _ in }, makeApp: { _, _ in host })
+        host.onFailure = { [weak router] in router?.dockAppFailed(bundleID: "test") }
+        // Together these surfaces exceed the proxy's 96 MiB startup queue.
+        let one = KafesRect(x: 0, y: 0, width: 1, height: 1)
+        for id: UInt32 in [1, 2, 3] {
+            router.handle(window(id, shown: false))
+            router.handle(.applicationID(window: id, id: "paint"))
+            router.handle(.windowPixels(id: id, contentWidth: id == 3 ? 1 : 5120, contentHeight: id == 3 ? 2 : 2880,
+                                        region: one, bgra: Data([1, 2, 3, 255])))
+        }
+        router.handle(window(4))
+        router.handle(pixels(4))
+        router.handle(.applicationID(window: 4, id: "paint"))
+        XCTAssertTrue(local.remoteWindows.isEmpty)
+        XCTAssertEqual(router.appBundleIDs, ["test"])
+
+        // Delete, resize and scroll before the process connects.
+        router.handle(.windowDeleted(1))
+        router.handle(pixels(2))
+        router.handle(.windowPixels(id: 3, contentWidth: 1, contentHeight: 2,
+                                    region: KafesRect(x: 0, y: 1, width: 1, height: 1), bgra: Data([8, 2, 3, 255])))
+        let scroll = WindowScroll(contentWidth: 1, contentHeight: 2, region: one)
+        router.handle(.windowScroll(id: 3, move: scroll, rows: Data([1, 0])))
+        router.handle(.activeWindow(4))
+        host.send(.activate, payload: Data())
+
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        let kafes = DockChannel<DockRequest>(fd: fds[0])
+        let app = DockChannel<DockCommand>(fd: fds[1])
+        defer { host.end(); app.close() }
+        let received = expectation(description: "all current bitmaps")
+        received.expectedFulfillmentCount = 3
+        var bitmaps: [UInt32: Data] = [:]
+        var activated = false
+        app.onMessage = { command, payload in
+            if case .scroll = command { XCTFail("Scroll already applied to the bitmap") }
+            if command == .activate {
+                XCTAssertNotNil(bitmaps[4])
+                XCTAssertNil(bitmaps[3])
+                activated = true
+            }
+            if case let .pixels(id, _, _, _) = command {
+                bitmaps[id] = payload
+                received.fulfill()
+            }
+        }
+        app.start()
+        kafes.start()
+        host.attach(kafes)
+        wait(for: [received], timeout: 3)
+        XCTAssertTrue(activated)
+        XCTAssertEqual(bitmaps, [2: Data([1, 2, 3, 255]), 3: Data([8, 2, 3, 255, 8, 2, 3, 255]), 4: Data([1, 2, 3, 255])])
+    }
+
     func testStalledProxyFallsBackWithAllPixels() throws {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let host = DockAppHost(bundle: bundle, geometry: geometry, control: control)
@@ -1115,6 +1453,33 @@ final class DeliveryTests: XCTestCase {
         XCTAssertFalse(failed)
         host.send(.scroll(id: 1, move: move), payload: rows)
         XCTAssertTrue(failed)
+    }
+
+    func testQueuedYieldCancelsDeferredActivation() throws {
+        let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
+        let geometry = DesktopGeometry(screenFrame: .zero, scale: 1)
+        let host = DockAppHost(bundle: bundle, geometry: geometry, control: RecordingControl())
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        let kafes = DockChannel<DockRequest>(fd: fds[0])
+        let app = DockChannel<DockCommand>(fd: fds[1])
+        defer { host.end(); app.close() }
+        let flushed = expectation(description: "second write batch received")
+        let handoff = DockCommand.yieldActivation(bundleID: "other")
+        var focus: [DockCommand] = []
+        app.onMessage = { command, _ in
+            if command == .activate || command == handoff { focus.append(command) }
+            if command == .standardCursor { flushed.fulfill() }
+        }
+        app.start()
+        kafes.start()
+        host.send(.activate, payload: Data())
+        host.send(handoff, payload: Data())
+        host.attach(kafes)
+        // This marker follows any activation deferred to the end of the first batch.
+        host.send(.standardCursor, payload: Data())
+        wait(for: [flushed], timeout: 2)
+        XCTAssertEqual(focus, [handoff])
     }
 
     func testSlowDockLaunchMergesOnlySupersededPaints() throws {

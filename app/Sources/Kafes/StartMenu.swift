@@ -5,14 +5,14 @@ enum ConnectionState { case disconnected, connecting, connected, reconnecting }
 /// The main Kafes process owns Start even when another app owns the application menu.
 final class StartMenu: NSObject {
     enum Command: Equatable {
-        case connect, runProgram, customize, disconnect, quit
+        case connect, runProgram, customize, toggleDesktop, disconnect, quit
         case launch(String, arguments: String = "")
     }
 
     let menu = NSMenu(title: "Windows Start")
     var onSelect: ((Command) -> Void)?
     private var statusItem: NSStatusItem?
-    private var displayed: (ConnectionState, String, [String: URL], [StartMenuShortcuts.Entry], [String: [Int]])?
+    private var displayed: (ConnectionState, String, [String: URL], [StartMenuShortcuts.Entry], [String: [Int]], Bool)?
     private static let icons = DispatchQueue(label: "dev.kafes.start-icons", qos: .userInitiated)
 
     static func icon(size: CGFloat) -> NSImage {
@@ -45,7 +45,7 @@ final class StartMenu: NSObject {
 
     func update(
         _ state: ConnectionState, host: String, programs: [String: URL] = [:],
-        preferences: [StartMenuShortcuts.Entry] = []
+        preferences: [StartMenuShortcuts.Entry] = [], fullDesktop: Bool = false
     ) {
         // DockAppBundle uses Finder's custom icon. Overwriting its resource
         // fork changes the icon file's metadata without touching the directory.
@@ -57,7 +57,7 @@ final class StartMenu: NSObject {
                 return info.st_ctimespec.tv_sec * 1_000_000_000 + info.st_ctimespec.tv_nsec
             }
         }
-        let inputs = (state, host, programs, preferences, changes)
+        let inputs = (state, host, programs, preferences, changes, fullDesktop)
         if let displayed, displayed == inputs { return }
         displayed = inputs
         menu.removeAllItems()
@@ -70,6 +70,9 @@ final class StartMenu: NSObject {
         case .connecting:
             add("Cancel Connection", "xmark.circle", .disconnect)
         case .reconnecting:
+            add("Disconnect", "eject", .disconnect)
+        case .connected where fullDesktop:
+            addDesktopSwitch(toDesktop: false)
             add("Disconnect", "eject", .disconnect)
         case .connected:
             let shortcuts = StartMenuShortcuts(saved: programs, preferences: preferences)
@@ -93,10 +96,19 @@ final class StartMenu: NSObject {
             add("Run Program…", "terminal", .runProgram)
             add("Customize Start Menu…", "slider.horizontal.3", .customize)
             menu.addItem(.separator())
+            addDesktopSwitch(toDesktop: true)
             add("Disconnect", "eject", .disconnect)
         }
         if state != .connected { menu.addItem(.separator()) }
         add("Quit Kafes", "power", .quit)
+    }
+
+    private func addDesktopSwitch(toDesktop: Bool) {
+        let title = toDesktop ? "Switch to Windows Desktop" : "Switch to Windows Apps"
+        let symbol = toDesktop ? "desktopcomputer" : "macwindow.on.rectangle"
+        let item = add(title, NSImage(systemSymbolName: symbol, accessibilityDescription: nil), .toggleDesktop)
+        if #available(macOS 14.4, *) { item.subtitle = "Reconnects to this PC" }
+        item.toolTip = "Reconnect to the same PC and account. Windows may ask you to sign in again."
     }
 
     // Only the status is custom. AppKit handles all interactive menu rows.

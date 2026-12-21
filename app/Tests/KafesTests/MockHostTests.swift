@@ -52,7 +52,11 @@ final class MockHostTests: XCTestCase {
 
     /// Whether a pixel has `color`, give or take what a lossy codec changes.
     private func shows(_ window: RemoteWindow, x: Int, y: Int, color: UInt32) -> Bool {
-        guard let pixel = window.remoteView.surface?.pixel(x: x, y: y) else { return false }
+        shows(window.remoteView, x: x, y: y, color: color)
+    }
+
+    private func shows(_ view: RemoteContentView, x: Int, y: Int, color: UInt32) -> Bool {
+        guard let pixel = view.surface?.pixel(x: x, y: y) else { return false }
         return [0, 8, 16].allSatisfy { shift in
             abs(Int((pixel >> shift) & 0xFF) - Int((color >> shift) & 0xFF)) <= 8
         }
@@ -64,6 +68,113 @@ final class MockHostTests: XCTestCase {
 
     func testPerWindowGraphicsAgainstTheMockHost() throws {
         try exerciseWindow(graphics: true)
+    }
+
+    func testSwitchBetweenAppsAndInteractiveDesktop() throws {
+        try exerciseDesktop(graphics: false)
+    }
+
+    func testSwitchBetweenAppsAndInteractiveDesktopWithGraphics() throws {
+        try exerciseDesktop(graphics: true)
+    }
+
+    private func exerciseDesktop(graphics: Bool) throws {
+        _ = NSApplication.shared
+        let address = try startMockHost(graphics: graphics)
+        // The mock uses a different background for output-mapped graphics.
+        // A fallback to bitmap updates must not pass the graphics test.
+        let background: UInt32 = graphics ? 0x20384C : 0x202428
+        Thread.sleep(forTimeInterval: 1)
+        // Keep the mock windows in the test process.
+        let defaults = UserDefaults.standard
+        let dock = defaults.object(forKey: "dockIconPerApp")
+        defaults.set(false, forKey: "dockIconPerApp")
+        defer { defaults.set(dock, forKey: "dockIconPerApp") }
+        let app = AppDelegate()
+        app.connect(ConnectionSettings(host: address, username: "kafes", password: "kafes", domain: "",
+                                       commandAsControl: true, insecure: true))
+        defer { app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
+        wait(for: "RemoteApp") { app.windows?.remoteWindows.first?.hasPixels == true }
+        app.perform(.toggleDesktop)
+        wait(for: "interactive desktop") { app.windows?.workspace?.firstResponder is RemoteContentView }
+        let workspace = try XCTUnwrap(app.windows?.workspace)
+        XCTAssertTrue(workspace.collectionBehavior.contains(.fullScreenPrimary))
+        XCTAssertFalse(workspace.styleMask.contains(.fullScreen))
+        XCTAssertTrue(app.windows?.remoteWindows.isEmpty == true)
+        let view = try XCTUnwrap(workspace.firstResponder as? RemoteContentView)
+        XCTAssertNil(view.remoteWindow)
+        wait(for: "desktop background and sample window") {
+            shows(view, x: 10, y: 10, color: background) && shows(view, x: 130, y: 130, color: 0x2662D9)
+                && shows(view, x: 200, y: 200, color: 0xF4F1EA)
+        }
+        let content = try XCTUnwrap(workspace.contentView)
+        func checkResolution() {
+            let width = Int(content.bounds.width * workspace.backingScaleFactor) & ~1
+            let height = Int(content.bounds.height * workspace.backingScaleFactor)
+            wait(for: "Windows to paint the full \(width) × \(height) desktop") {
+                view.surface?.width == width && view.surface?.height == height
+                    && shows(view, x: width - 1, y: 0, color: background)
+                    && shows(view, x: 0, y: height - 1, color: background)
+                    && !workspace.awaitingResize
+            }
+            XCTAssertEqual(workspace.desktop.frame, content.bounds)
+            XCTAssertFalse(workspace.awaitingResize)
+        }
+        checkResolution()
+        // Reproduce a 1412 × 400 Retina window. Leave room for the click at y=200 on 1× displays.
+        workspace.setContentSize(CGSize(width: 706, height: workspace.backingScaleFactor == 1 ? 240 : 200))
+        checkResolution()
+
+        // A click in the resized desktop must still hit the sample window.
+        let surface = try XCTUnwrap(view.surface)
+        let point = view.convert(CGPoint(x: 200 * view.bounds.width / CGFloat(surface.width),
+                                         y: 200 * view.bounds.height / CGFloat(surface.height)), to: nil)
+        XCTAssertTrue(workspace.contentView?.hitTest(point) === view)
+        let snapshot = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: snapshot)
+        let body = try XCTUnwrap(snapshot.colorAt(
+            x: Int(point.x * CGFloat(snapshot.pixelsWide) / content.bounds.width),
+            y: Int((content.bounds.height - point.y) * CGFloat(snapshot.pixelsHigh) / content.bounds.height)
+        )?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(body.redComponent, 0.8)
+        func click(_ location: CGPoint, right: Bool = false) throws {
+            let types: [NSEvent.EventType] = right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+            for type in types {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: [], timestamp: 0, windowNumber: workspace.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ))
+                workspace.sendEvent(event)
+            }
+        }
+        try click(point)
+        wait(for: "desktop click") { shows(view, x: 200, y: 200, color: 0xDCEBF7) }
+        // A new login would reset the sample window's color.
+        workspace.setContentSize(CGSize(width: 461, height: 600))
+        checkResolution()
+        XCTAssertTrue(shows(view, x: 200, y: 200, color: 0xDCEBF7))
+        XCTAssertTrue(workspace.firstResponder === view)
+        // Clicking outside a Windows menu must reach the remote desktop.
+        let scale = workspace.backingScaleFactor
+        try click(view.convert(CGPoint(x: 200 / scale, y: 200 / scale), to: nil), right: true)
+        wait(for: "Windows popup") { shows(view, x: 210, y: 210, color: 0xFAFAFA) }
+        try click(view.convert(CGPoint(x: 10 / scale, y: 10 / scale), to: nil))
+        wait(for: "background click dismissing popup") { shows(view, x: 210, y: 210, color: 0xDCEBF7) }
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: workspace.windowNumber,
+                context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0
+            ))
+            workspace.sendEvent(event)
+        }
+        wait(for: "desktop key press") { shows(view, x: 134, y: 162, color: 0x333A45) }
+
+        app.perform(.toggleDesktop)
+        wait(for: "separate windows after switching back") { app.windows?.remoteWindows.first?.isVisible == true }
+        XCTAssertNil(app.windows?.workspace)
+        XCTAssertNil(view.window)
+        XCTAssertFalse(workspace.isVisible)
+        app.windows?.closeAll()
     }
 
     func testMissingTailcatHelperStopsBeforeDirectSignIn() throws {

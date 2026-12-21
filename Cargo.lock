@@ -2337,6 +2337,7 @@ dependencies = [
  "bytes",
  "ironrdp-acceptor",
  "ironrdp-core",
+ "ironrdp-displaycontrol",
  "ironrdp-dvc",
  "ironrdp-egfx",
  "ironrdp-pdu",

@@ -1,4 +1,4 @@
-//! Per-window graphics for the mock host. The display task owns all surface state.
+//! Desktop and per-window graphics for the mock host. The display task owns all surface state.
 //! RAIL, input, and EGFX callbacks only wake it, including when an acknowledgement
 //! makes room to finish a paint that did not fit in the previous batch.
 
@@ -7,15 +7,15 @@ use std::sync::Arc;
 
 use ironrdp_egfx::pdu::{CapabilitiesAdvertisePdu, CapabilitySet, PixelFormat};
 use ironrdp_egfx::server::{GraphicsPipelineHandler, GraphicsPipelineServer};
-use ironrdp_pdu::geometry::ExclusiveRectangle;
+use ironrdp_pdu::geometry::{ExclusiveRectangle, Rectangle as _};
 use ironrdp_server::{
-    DisplayUpdate, EgfxServerMessage, GfxContext, GfxServerFactory, GfxServerHandle,
+    DesktopSize, DisplayUpdate, EgfxServerMessage, GfxContext, GfxServerFactory, GfxServerHandle,
     RdpServerDisplayUpdates, ServerError, ServerErrorExt, ServerEvent, ServerEventSender,
     ServerResult,
 };
 use tokio::sync::{Notify, mpsc};
 
-use super::{MockWindow, SharedDesk, TITLE_BAR_HEIGHT};
+use super::{Desk, MockWindow, SharedDesk, TITLE_BAR_HEIGHT};
 
 #[derive(Clone)]
 pub(super) struct Factory(pub Arc<Notify>);
@@ -46,6 +46,7 @@ pub(super) struct Updates {
     desk: SharedDesk,
     wake: Arc<Notify>,
     handle: GfxServerHandle,
+    desktop_surface: Option<u16>,
     surfaces: BTreeMap<u32, Surface>,
 }
 
@@ -55,32 +56,105 @@ impl Updates {
             desk,
             wake,
             handle,
+            desktop_surface: None,
             surfaces: BTreeMap::new(),
         }
     }
 
-    fn flush(&mut self) -> ServerResult<()> {
-        let desk = self.desk.lock().expect("desk lock");
+    fn flush(&mut self) -> ServerResult<Option<DisplayUpdate>> {
+        let mut desk = self.desk.lock().expect("desk lock");
         let mut gfx = self.handle.lock().expect("graphics lock");
         // Either channel may finish its handshake first. Send the window orders
         // before any surface referencing them, including when reconnecting.
-        if !desk.announced || !gfx.is_ready() {
-            return Ok(());
+        if (!desk.full_desktop && !desk.announced) || !gfx.is_ready() {
+            return Ok(None);
         }
         let channel = gfx.channel_id().expect("ready channel");
         gfx.set_output_dimensions(desk.size.0, desk.size.1);
+        let resize = if desk.full_desktop {
+            Self::paint_desktop(&mut self.desktop_surface, &mut gfx, &mut desk)?
+        } else {
+            Self::paint_windows(&mut self.surfaces, &mut gfx, &desk)?;
+            None
+        };
+        let output = gfx.drain_output();
+        if !output.is_empty() {
+            let messages = ironrdp_dvc::encode_dvc_messages(
+                channel,
+                output,
+                ironrdp_svc::ChannelFlags::empty(),
+            )
+            .map_err(ServerError::encode)?;
+            let _ = desk
+                .events
+                .send(ServerEvent::Egfx(EgfxServerMessage::SendMessages {
+                    messages,
+                }));
+        }
+        Ok(resize)
+    }
 
+    fn paint_desktop(
+        surface: &mut Option<u16>,
+        gfx: &mut GraphicsPipelineServer,
+        desk: &mut Desk,
+    ) -> ServerResult<Option<DisplayUpdate>> {
+        let (width, height) = desk.size;
+        let resize = if std::mem::take(&mut desk.graphics_resize) {
+            gfx.resize(width, height);
+            *surface = None;
+            Some(DisplayUpdate::GraphicsResize(DesktopSize { width, height }))
+        } else {
+            None
+        };
+        let id = *surface.get_or_insert_with(|| {
+            let id = gfx
+                .create_surface(width, height)
+                .expect("ready graphics pipeline");
+            assert!(gfx.map_surface_to_output(id, 0, 0));
+            // A reset discards pending strips from the previous resolution.
+            desk.desktop_damage = Some(ExclusiveRectangle {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            });
+            id
+        });
+        while !gfx.should_backpressure() {
+            let Some(mut region) = desk.desktop_damage.take() else {
+                break;
+            };
+            let rows = (512 * 1024 / u32::from(region.width())).min(region.height().into()) as u16;
+            if rows < region.height() {
+                desk.desktop_damage = Some(ExclusiveRectangle {
+                    top: region.top + rows,
+                    ..region
+                });
+                region.bottom = region.top + rows;
+            }
+            gfx.try_send_uncompressed_region(id, &desk.pixels(&region), region, 0)
+                .map_err(|e| ServerError::custom("paint mock desktop", e))?;
+        }
+        Ok(resize)
+    }
+
+    fn paint_windows(
+        surfaces: &mut BTreeMap<u32, Surface>,
+        gfx: &mut GraphicsPipelineServer,
+        desk: &Desk,
+    ) -> ServerResult<()> {
         // Exercise a full graphics reset on resize. The desktop size is unchanged,
         // but every mapping, including those of other windows, must be restored.
         if desk.windows.iter().any(|w| {
-            self.surfaces
+            surfaces
                 .get(&w.id)
                 .is_some_and(|s| s.size != (w.width, w.height))
         }) {
             gfx.resize(desk.size.0, desk.size.1);
-            self.surfaces.clear();
+            surfaces.clear();
         }
-        self.surfaces.retain(|id, surface| {
+        surfaces.retain(|id, surface| {
             if !desk.windows.iter().any(|w| w.id == *id) {
                 gfx.delete_surface(surface.id);
                 return false;
@@ -91,7 +165,7 @@ impl Updates {
             if gfx.should_backpressure() {
                 break;
             }
-            let surface = self.surfaces.entry(window.id).or_insert_with(|| {
+            let surface = surfaces.entry(window.id).or_insert_with(|| {
                 let id = gfx
                     .create_surface_with_format(
                         window.width as u16,
@@ -113,21 +187,7 @@ impl Updates {
                     alpha_row: 0,
                 }
             });
-            surface.paint(&mut gfx, window, desk.active == Some(window.id))?;
-        }
-        let output = gfx.drain_output();
-        if !output.is_empty() {
-            let messages = ironrdp_dvc::encode_dvc_messages(
-                channel,
-                output,
-                ironrdp_svc::ChannelFlags::empty(),
-            )
-            .map_err(ServerError::encode)?;
-            let _ = desk
-                .events
-                .send(ServerEvent::Egfx(EgfxServerMessage::SendMessages {
-                    messages,
-                }));
+            surface.paint(gfx, window, desk.active == Some(window.id))?;
         }
         Ok(())
     }
@@ -139,7 +199,9 @@ impl RdpServerDisplayUpdates for Updates {
         // EGFX updates are server events, not bitmap display updates.
         loop {
             self.wake.notified().await;
-            self.flush()?;
+            if let Some(resize) = self.flush()? {
+                return Ok(Some(resize));
+            }
         }
     }
 }

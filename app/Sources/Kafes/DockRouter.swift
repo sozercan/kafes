@@ -5,8 +5,22 @@ import AppKit
 protocol DockAppLink: AnyObject {
     var bundleID: String { get }
     func send(_ command: DockCommand, payload: Data)
+    /// Start this window with the router's current recovery bitmap.
+    func replay(_ surface: WindowSurface, id: UInt32)
     /// Stops the Dock app; it quits once it sees the connection close.
     func end()
+}
+
+extension WindowSurface {
+    /// Keep each payload within 16 MiB, even on a large Retina display.
+    func sendBands(id: UInt32, to send: (DockCommand, Data) -> Void) {
+        let bandRows = max((16 << 20) / (width * 4), 1)
+        for top in stride(from: 0, to: height, by: bandRows) {
+            let rows = top..<min(top + bandRows, height)
+            let region = KafesRect(x: 0, y: Int32(top), width: UInt32(width), height: UInt32(rows.count))
+            send(.pixels(id: id, contentWidth: width, contentHeight: height, region: region), bgra(rows: rows))
+        }
+    }
 }
 
 private extension RemoteWindowInfo {
@@ -77,7 +91,7 @@ extension DockCommand {
             return (.icon(width: width, height: height), rgba)
         case let .moveSize(id, request):
             return (.moveSize(id: id, request), Data())
-        case .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
+        case .desktopReset, .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
              .launchResult, .applicationID:
             return nil
         }
@@ -121,14 +135,7 @@ final class DockRouter {
             }
         }
 
-        /// The most pixel data one replayed update carries, well within what a Dock app
-        /// accepts in one message.
-        static let maxPixelBytes = 16 << 20
-
-        /// Hands `deliver` what the window's destination needs, the window first. The
-        /// pixels go in bands of rows, each copied only as it is delivered, so a large
-        /// window never makes one oversized message or a second copy of itself.
-        func replay(id: UInt32, info: RemoteWindowInfo?, to deliver: (SessionEvent) -> Void) {
+        func replayMetadata(_ info: RemoteWindowInfo?, to deliver: (SessionEvent) -> Void) {
             if let info {
                 // Give a new proxy the restore geometry before the minimized state.
                 // Pixels follow both updates, so the window never appears as open.
@@ -142,18 +149,6 @@ final class DockRouter {
                 deliver(.windowUpserted(info))
             }
             [false, true].compactMap { icons[$0] }.forEach(deliver)
-            guard let surface else { return }
-            let bandRows = max(Self.maxPixelBytes / (surface.width * 4), 1)
-            for top in stride(from: 0, to: surface.height, by: bandRows) {
-                let rows = top..<min(top + bandRows, surface.height)
-                deliver(.windowPixels(
-                    id: id,
-                    contentWidth: surface.width,
-                    contentHeight: surface.height,
-                    region: KafesRect(x: 0, y: Int32(top), width: UInt32(surface.width), height: UInt32(rows.count)),
-                    bgra: surface.bgra(rows: rows)
-                ))
-            }
         }
     }
 
@@ -320,7 +315,7 @@ final class DockRouter {
         case let .textInputArea(area):
             inputArea = area
             broadcast(event)
-        case .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
+        case .desktopReset, .connected, .reconnecting, .ended, .signedOut, .failed, .serverTrusted, .certificateRefused,
              .launchResult:
             break
         }
@@ -465,8 +460,11 @@ final class DockRouter {
                 dockAppFailed(bundleID: app.link.bundleID)
                 return
             }
-            window.replay(id: id, info: infos[id]) { event in
+            window.replayMetadata(infos[id]) { event in
                 if case .app = destinations[id] { deliver(event, to: destination, window: id) }
+            }
+            if case .app = destinations[id], let surface = window.surface {
+                app.link.replay(surface, id: id)
             }
             window.icons.removeAll()
         } else {

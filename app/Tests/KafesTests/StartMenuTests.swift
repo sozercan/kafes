@@ -54,10 +54,12 @@ final class StartMenuTests: XCTestCase {
         try choose("All Apps…")
         try choose("Run Program…")
         try choose("Customize Start Menu…")
+        XCTAssertNil(start.menu.item(withTitle: "Use Single Window"))
+        try choose("Switch to Windows Desktop")
         try choose("Disconnect")
         XCTAssertEqual(selected, [
             .launch("explorer.exe"), .launch("explorer.exe", arguments: "shell:AppsFolder"),
-            .runProgram, .customize, .disconnect,
+            .runProgram, .customize, .toggleDesktop, .disconnect,
         ])
 
         let previous = try XCTUnwrap(start.menu.item(withTitle: "Paint"))
@@ -68,12 +70,34 @@ final class StartMenuTests: XCTestCase {
             XCTAssertNil(start.menu.item(withTitle: "All Apps…"))
             XCTAssertNil(start.menu.item(withTitle: "Run Program…"))
             XCTAssertNil(start.menu.item(withTitle: "Customize Start Menu…"))
+            XCTAssertNil(start.menu.item(withTitle: "Use Single Window"))
+            XCTAssertNil(start.menu.item(withTitle: "Use Separate Windows"))
             XCTAssertNil(start.menu.item(withTitle: "Paint"))
+            XCTAssertNil(start.menu.item(withTitle: "Switch to Windows Desktop"))
         }
         try choose("Connect to Windows…")
         start.update(.connected, host: "HomePC")
         NSApp.sendAction(try XCTUnwrap(previous.action), to: previous.target, from: previous)
         XCTAssertEqual(selected, [.connect])
+    }
+
+    func testDesktopOffersOnlySessionCommandsAndSwitchingBack() throws {
+        _ = NSApplication.shared
+        let start = StartMenu()
+        var selected: [StartMenu.Command] = []
+        start.onSelect = { selected.append($0) }
+        start.update(.connected, host: "WorkPC")
+        let enter = try XCTUnwrap(start.menu.item(withTitle: "Switch to Windows Desktop"))
+        start.menu.performActionForItem(at: start.menu.index(of: enter))
+        start.update(.connected, host: "WorkPC", fullDesktop: true)
+        XCTAssertEqual(start.menu.items.filter { $0.isEnabled }.map(\.title),
+                       ["Switch to Windows Apps", "Disconnect", "Quit Kafes"])
+        let exit = try XCTUnwrap(start.menu.item(withTitle: "Switch to Windows Apps"))
+        start.menu.performActionForItem(at: start.menu.index(of: exit))
+        XCTAssertEqual(selected, [.toggleDesktop, .toggleDesktop])
+        start.update(.reconnecting, host: "WorkPC", fullDesktop: true)
+        XCTAssertNil(start.menu.item(withTitle: "Switch to Windows Apps"))
+        XCTAssertNil(start.menu.item(withTitle: "Use Separate Windows"))
     }
 
     func testStartGroupsAppsBeforeCommandsAndKeepsStatusVisible() throws {
@@ -97,7 +121,8 @@ final class StartMenuTests: XCTestCase {
         let hidden = StartMenuShortcuts.builtIns.map { StartMenuShortcuts.Entry(program: $0.program, hidden: true) }
         start.update(.connected, host: host, preferences: hidden)
         XCTAssertEqual(menu.items.compactMap { $0.action == nil ? nil : $0.title }, [
-            "All Apps…", "Run Program…", "Customize Start Menu…", "Disconnect", "Quit Kafes",
+            "All Apps…", "Run Program…", "Customize Start Menu…",
+            "Switch to Windows Desktop", "Disconnect", "Quit Kafes",
         ])
         XCTAssertFalse(zip(menu.items, menu.items.dropFirst()).contains { $0.isSeparatorItem && $1.isSeparatorItem })
     }

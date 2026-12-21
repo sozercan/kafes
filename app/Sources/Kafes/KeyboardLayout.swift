@@ -29,14 +29,14 @@ enum KeyboardLayout {
 }
 
 extension KeyboardLayout {
-    /// Windows KLIDs for corresponding physical layouts. Unknown input sources
-    /// keep the Windows session layout. An IME supplies its own composed text.
-    static var currentWindowsID: UInt32 {
+    static var currentSourceID: String {
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return 0 }
-        return windowsID(for: Unmanaged<CFString>.fromOpaque(value).takeUnretainedValue() as String)
+              let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return "" }
+        return Unmanaged<CFString>.fromOpaque(value).takeUnretainedValue() as String
     }
 
+    /// Windows KLIDs for corresponding physical layouts. Unknown input sources
+    /// keep the Windows session layout. An IME supplies its own composed text.
     static func windowsID(for source: String) -> UInt32 {
         guard source.hasPrefix("com.apple.keylayout.") else { return 0 }
         switch source.dropFirst("com.apple.keylayout.".count) {

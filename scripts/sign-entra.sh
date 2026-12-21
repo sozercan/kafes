@@ -7,9 +7,9 @@ entitlements=${2:-}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-identity=${KAFES_SIGN_IDENTITY:--}
 profile=${KAFES_PROVISIONING_PROFILE:-}
-if [ "$identity" != - ] || [ -n "$profile" ]; then
+if [ -n "$profile" ]; then
+    identity=${KAFES_SIGN_IDENTITY:--}
     if [ "$identity" = - ] || [ ! -f "$profile" ]; then
         echo "Provide both KAFES_SIGN_IDENTITY and KAFES_PROVISIONING_PROFILE." >&2
         exit 1
