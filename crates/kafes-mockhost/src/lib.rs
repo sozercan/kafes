@@ -15,7 +15,7 @@ use ironrdp_acceptor::RemoteAppCapabilities;
 use ironrdp_core::{decode, impl_as_any};
 use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp_pdu::gcc::ChannelName;
-use ironrdp_pdu::geometry::ExclusiveRectangle;
+use ironrdp_pdu::geometry::{ExclusiveRectangle, Rectangle as _};
 use ironrdp_pdu::rdp::capability_sets::{Rail, RailSupportLevel, WindowList, WindowSupportLevel};
 use ironrdp_pdu::window::{
     DesktopOrder, MonitoredDesktop, ShowState, WindowOrder, WindowOrderBody, WindowPoint,
@@ -42,6 +42,8 @@ const CLOSE_BOX_SIZE: i32 = 28;
 const POPUP_SIZE: (u32, u32) = (180, 120);
 const MIN_SIZE: (u32, u32) = (200, 120);
 const BACKGROUND: u32 = 0x0020_2428;
+// A distinct desktop color makes an unexpected bitmap fallback visible to tests.
+const GRAPHICS_BACKGROUND: u32 = 0x0020_384C;
 const ACTIVE_TITLE_BAR: u32 = 0x0026_62D9;
 const CLOSE_BOX: u32 = 0x00D9_3025;
 const KEY_SQUARE: u32 = 0x0033_3A45;
@@ -118,12 +120,22 @@ struct Desk {
     drag: Option<(u32, i32, i32)>,
     display: Option<mpsc::UnboundedSender<DisplayUpdate>>,
     graphics: Arc<Notify>,
+    desktop_damage: Option<ExclusiveRectangle>,
+    graphics_resize: bool,
     announced: bool,
     full_desktop: bool,
     events: mpsc::UnboundedSender<ServerEvent>,
 }
 
 impl Desk {
+    fn start_desktop(&mut self) {
+        // Provide an interactive desktop even without a RemoteApp launch.
+        if self.windows.is_empty() {
+            self.open("Desktop sample".into(), None, None);
+        }
+        self.repaint((0, 0, self.size.0.into(), self.size.1.into()));
+    }
+
     fn window(&mut self, id: u32) -> Option<&mut MockWindow> {
         self.windows.iter_mut().find(|window| window.id == id)
     }
@@ -444,11 +456,11 @@ impl Desk {
     }
 
     /// Draws the desktop and sends the part inside `dirty`.
-    fn repaint(&self, (x, y, width, height): (i32, i32, u32, u32)) {
-        let Some(display) = &self.display else {
+    fn repaint(&mut self, (x, y, width, height): (i32, i32, u32, u32)) {
+        if self.display.is_none() && !self.full_desktop {
             self.graphics.notify_one();
             return;
-        };
+        }
         let (desk_width, desk_height) = (i32::from(self.size.0), i32::from(self.size.1));
         let left = x.clamp(0, desk_width);
         let top = y.clamp(0, desk_height);
@@ -461,22 +473,41 @@ impl Desk {
             return;
         };
 
+        let region = ExclusiveRectangle {
+            left: left as u16,
+            top: top as u16,
+            right: right as u16,
+            bottom: bottom as u16,
+        };
+        let Some(display) = &self.display else {
+            self.desktop_damage = Some(match &self.desktop_damage {
+                Some(previous) => previous.union(&region),
+                None => region,
+            });
+            self.graphics.notify_one();
+            return;
+        };
         let stride = usize::from(update_width.get()) * 4;
-        let mut data = Vec::with_capacity(stride * usize::from(update_height.get()));
-        for row in top..bottom {
-            for column in left..right {
-                data.extend_from_slice(&self.pixel(column, row).to_le_bytes());
-            }
-        }
         let _ = display.send(DisplayUpdate::Bitmap(BitmapUpdate {
             x: left as u16,
             y: top as u16,
             width: update_width,
             height: update_height,
             format: PixelFormat::BgrX32,
-            data: data.into(),
+            data: self.pixels(&region).into(),
             stride: NonZeroUsize::new(stride).expect("the update is not empty"),
         }));
+    }
+
+    fn pixels(&self, region: &ExclusiveRectangle) -> Vec<u8> {
+        let mut data =
+            Vec::with_capacity(usize::from(region.width()) * usize::from(region.height()) * 4);
+        for row in region.top..region.bottom {
+            for column in region.left..region.right {
+                data.extend_from_slice(&self.pixel(column.into(), row.into()).to_le_bytes());
+            }
+        }
+        data
     }
 
     /// The color of one desktop pixel, `0x00RRGGBB`: the topmost window there, or the background.
@@ -487,7 +518,11 @@ impl Desk {
             .rev()
             .find(|window| window.contains(x, y))
         else {
-            return BACKGROUND;
+            return if self.display.is_none() {
+                GRAPHICS_BACKGROUND
+            } else {
+                BACKGROUND
+            };
         };
         window.pixel(x - window.x, y - window.y, self.active == Some(window.id))
     }
@@ -623,6 +658,9 @@ impl RdpServerDisplay for Display {
             desk.size = (width, height);
             if let Some(display) = &desk.display {
                 let _ = display.send(DisplayUpdate::Resize(DesktopSize { width, height }));
+            } else {
+                desk.graphics_resize = true;
+                desk.graphics.notify_one();
             }
         }
     }
@@ -632,11 +670,13 @@ impl RdpServerDisplay for Display {
         context: DisplayContext,
     ) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
         let mut desk = self.0.lock().expect("desk lock");
-        // The mock graphics pipeline maps surfaces only to RemoteApp windows.
-        if !desk.full_desktop
-            && let Some(handle) = context.gfx_handle
-        {
+        desk.desktop_damage = None;
+        desk.graphics_resize = false;
+        if let Some(handle) = context.gfx_handle {
             desk.display = None;
+            if desk.full_desktop {
+                desk.start_desktop();
+            }
             return Ok(Box::new(graphics::Updates::new(
                 self.0.clone(),
                 desk.graphics.clone(),
@@ -646,11 +686,7 @@ impl RdpServerDisplay for Display {
         let (sender, receiver) = mpsc::unbounded_channel();
         desk.display = Some(sender);
         if desk.full_desktop {
-            // Provide an interactive desktop even without a RemoteApp launch.
-            if desk.windows.is_empty() {
-                desk.open("Desktop sample".into(), None, None);
-            }
-            desk.repaint((0, 0, desk.size.0.into(), desk.size.1.into()));
+            desk.start_desktop();
         }
         Ok(Box::new(Updates(receiver)))
     }
@@ -717,8 +753,9 @@ impl SvcProcessor for RailChannel {
                 orders.push(desktop(false));
                 desk.send_orders(orders);
                 desk.announced = true;
-                for window in &desk.windows {
-                    desk.repaint(window.rect());
+                for i in 0..desk.windows.len() {
+                    let rect = desk.windows[i].rect();
+                    desk.repaint(rect);
                 }
             }
             RailPdu::Execute(execute) => {
@@ -812,7 +849,7 @@ pub fn build(port: u16) -> anyhow::Result<RdpServer> {
     build_server(port, false)
 }
 
-/// Offers the graphics pipeline, with one alpha-capable surface per RemoteApp window.
+/// Offers the graphics pipeline for the desktop or individual RemoteApp windows.
 pub fn build_with_graphics(port: u16) -> anyhow::Result<RdpServer> {
     build_server(port, true)
 }
@@ -829,6 +866,8 @@ fn build_server(port: u16, graphics: bool) -> anyhow::Result<RdpServer> {
         drag: None,
         display: None,
         graphics: wake.clone(),
+        desktop_damage: None,
+        graphics_resize: false,
         announced: false,
         full_desktop: false,
         events: placeholder,

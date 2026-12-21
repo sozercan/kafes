@@ -71,8 +71,19 @@ final class MockHostTests: XCTestCase {
     }
 
     func testSwitchBetweenAppsAndInteractiveDesktop() throws {
+        try exerciseDesktop(graphics: false)
+    }
+
+    func testSwitchBetweenAppsAndInteractiveDesktopWithGraphics() throws {
+        try exerciseDesktop(graphics: true)
+    }
+
+    private func exerciseDesktop(graphics: Bool) throws {
         _ = NSApplication.shared
-        let address = try startMockHost(graphics: false)
+        let address = try startMockHost(graphics: graphics)
+        // The mock uses a different background for output-mapped graphics.
+        // A fallback to bitmap updates must not pass the graphics test.
+        let background: UInt32 = graphics ? 0x20384C : 0x202428
         Thread.sleep(forTimeInterval: 1)
         // Keep the mock windows in the test process.
         let defaults = UserDefaults.standard
@@ -93,7 +104,7 @@ final class MockHostTests: XCTestCase {
         let view = try XCTUnwrap(workspace.firstResponder as? RemoteContentView)
         XCTAssertNil(view.remoteWindow)
         wait(for: "desktop background and sample window") {
-            shows(view, x: 10, y: 10, color: 0x202428) && shows(view, x: 130, y: 130, color: 0x2662D9)
+            shows(view, x: 10, y: 10, color: background) && shows(view, x: 130, y: 130, color: 0x2662D9)
                 && shows(view, x: 200, y: 200, color: 0xF4F1EA)
         }
         let content = try XCTUnwrap(workspace.contentView)
@@ -102,8 +113,9 @@ final class MockHostTests: XCTestCase {
             let height = Int(content.bounds.height * workspace.backingScaleFactor)
             wait(for: "Windows to paint the full \(width) × \(height) desktop") {
                 view.surface?.width == width && view.surface?.height == height
-                    && shows(view, x: width - 1, y: 0, color: 0x202428)
-                    && shows(view, x: 0, y: height - 1, color: 0x202428)
+                    && shows(view, x: width - 1, y: 0, color: background)
+                    && shows(view, x: 0, y: height - 1, color: background)
+                    && !workspace.awaitingResize
             }
             XCTAssertEqual(workspace.desktop.frame, content.bounds)
             XCTAssertFalse(workspace.awaitingResize)
@@ -125,19 +137,29 @@ final class MockHostTests: XCTestCase {
             y: Int((content.bounds.height - point.y) * CGFloat(snapshot.pixelsHigh) / content.bounds.height)
         )?.usingColorSpace(.sRGB))
         XCTAssertGreaterThan(body.redComponent, 0.8)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(
-                with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: workspace.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            ))
-            workspace.sendEvent(event)
+        func click(_ location: CGPoint, right: Bool = false) throws {
+            let types: [NSEvent.EventType] = right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+            for type in types {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: [], timestamp: 0, windowNumber: workspace.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ))
+                workspace.sendEvent(event)
+            }
         }
+        try click(point)
         wait(for: "desktop click") { shows(view, x: 200, y: 200, color: 0xDCEBF7) }
         // A new login would reset the sample window's color.
         workspace.setContentSize(CGSize(width: 461, height: 600))
         checkResolution()
         XCTAssertTrue(shows(view, x: 200, y: 200, color: 0xDCEBF7))
         XCTAssertTrue(workspace.firstResponder === view)
+        // Clicking outside a Windows menu must reach the remote desktop.
+        let scale = workspace.backingScaleFactor
+        try click(view.convert(CGPoint(x: 200 / scale, y: 200 / scale), to: nil), right: true)
+        wait(for: "Windows popup") { shows(view, x: 210, y: 210, color: 0xFAFAFA) }
+        try click(view.convert(CGPoint(x: 10 / scale, y: 10 / scale), to: nil))
+        wait(for: "background click dismissing popup") { shows(view, x: 210, y: 210, color: 0xDCEBF7) }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             let event = try XCTUnwrap(NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: workspace.windowNumber,
