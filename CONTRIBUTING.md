@@ -36,7 +36,8 @@ git config --local kafes.signingIdentity "YOUR_CERTIFICATE_FINGERPRINT"
 
 The app and its helpers use that identity in all worktrees of this clone.
 The setting stays on your Mac. Run `git config --local --unset kafes.signingIdentity`
-to restore the default. Explicit `KAFES_SIGN_IDENTITY` settings take precedence.
+to restore the default. `KAFES_SIGN_IDENTITY` overrides this setting for one
+build, including offline builds with MSAL.
 Company Portal still requires the [broker provisioning profile](#build-with-the-company-portal-broker).
 
 ## Try it without Windows
