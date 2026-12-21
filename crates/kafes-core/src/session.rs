@@ -646,10 +646,6 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         })
         // The Mac draws the pointer itself, from the shapes the server sends.
         .with_pointer_software_rendering(false);
-    if std::env::var_os("KAFES_TEST_DYNAMIC_AUDIO").is_some() {
-        builder =
-            builder.with_audio_quality_mode(ironrdp::client::config::AudioQualityMode::Dynamic);
-    }
     if let Mode::Apps { work_area, .. } = &settings.mode {
         builder = builder
             .with_rail_system_parameters(vec![work_area_parameter(work_area)])
