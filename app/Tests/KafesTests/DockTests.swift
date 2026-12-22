@@ -553,7 +553,8 @@ final class DockRouterTests: XCTestCase {
             }
 
             router.handle(resizable(full, visible: false))
-            wait(0.3)
+            let deadline = Date().addingTimeInterval(5)
+            while !first.ended, Date() < deadline { wait(0.05) }
             XCTAssertTrue(first.ended)
             // The next one.
             router.handle(resizable(full))
