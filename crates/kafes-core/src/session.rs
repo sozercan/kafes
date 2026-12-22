@@ -274,7 +274,7 @@ pub trait Sink: Send + 'static {
     fn window_deleted(&mut self, id: u32);
     /// The graphics pipeline reset or reactivated, even if the resolution stayed the same.
     /// RemoteApp sessions report only a new resolution, before the windows on it.
-    fn desktop_reset(&mut self) {}
+    fn desktop_reset(&mut self, _width: u32, _height: u32) {}
     /// New pixels for `region` of a window's content. `content` is the size of the bitmap
     /// to fit to the whole window frame. `region` is in bitmap pixels, and `bgra` holds
     /// premultiplied BGRA8888 pixels, row-major. Full desktop sessions send the
@@ -893,7 +893,7 @@ impl<S: Sink> Router<S> {
         }
         (bounds.width, bounds.height) = (width, height);
         self.desktop.pixels.clear();
-        self.sink.desktop_reset();
+        self.sink.desktop_reset(width, height);
         // The desktop clips each window's visible part.
         let ids: Vec<u32> = self.model.iter().map(|window| window.id).collect();
         self.apply_changes(ids.into_iter().map(Change::Upserted));
@@ -1127,7 +1127,9 @@ impl<S: Sink> Router<S> {
             Event::WindowSurfaceUpdates(mut updates) if !self.full_desktop => {
                 self.surface_updates(&mut updates)
             }
-            Event::DesktopSize(_) if self.full_desktop => self.sink.desktop_reset(),
+            Event::DesktopSize(size) if self.full_desktop => self
+                .sink
+                .desktop_reset(u32::from(size.width), u32::from(size.height)),
             Event::DesktopSize(size) => {
                 self.desktop_resized(u32::from(size.width), u32::from(size.height))
             }
@@ -1485,7 +1487,7 @@ mod tests {
                 rows: rows.to_vec(),
             });
         }
-        fn desktop_reset(&mut self) {
+        fn desktop_reset(&mut self, _: u32, _: u32) {
             self.0.lock().unwrap().push(Seen::DesktopReset);
         }
         fn window_icon(&mut self, _: u32, _: bool, _: &Icon) {}

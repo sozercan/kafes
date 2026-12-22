@@ -7,6 +7,30 @@ extension KafesRect {
     }
 }
 
+/// Keeps the desktop Windows has apart from the one that fits the Mac's displays. Windows
+/// may answer a request late, or keep the size it has and answer nothing.
+struct DesktopRequest {
+    /// The size Windows last reported.
+    var size: KafesRect
+    private(set) var wanted: DesktopGeometry
+
+    init(_ geometry: DesktopGeometry) {
+        size = geometry.pixelBounds
+        wanted = geometry
+    }
+
+    /// Whether Windows has to be asked for this desktop.
+    mutating func want(_ geometry: DesktopGeometry) -> Bool {
+        // An answer to an earlier request can still come.
+        let ask = geometry.pixelBounds != size || geometry.pixelBounds != wanted.pixelBounds
+        wanted = geometry
+        return ask
+    }
+
+    /// The desktop to follow, once Windows has it.
+    var granted: DesktopGeometry? { wanted.pixelBounds == size ? wanted : nil }
+}
+
 /// Maps between the session desktop, in pixels from its top-left corner, and the Mac
 /// displays, in AppKit screen points from the bottom-left corner of the primary display.
 struct DesktopGeometry: Codable, Equatable {

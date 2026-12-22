@@ -292,6 +292,10 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(links[1].received.contains(.display(.interrupted(true))))
 
         router.handle(.interrupted(false))
+        window.remoteView.paste(nil)
+        XCTAssertTrue(control.calls.isEmpty, "The window may have closed meanwhile")
+        XCTAssertEqual(window.remoteView.subviews.count, views + 1)
+        router.handle(self.window(1))
         XCTAssertEqual(window.remoteView.subviews.count, views)
         XCTAssertEqual(control.calls, [.down(0x37)], "⌘ is still held")
     }
@@ -409,7 +413,7 @@ final class DockRouterTests: XCTestCase {
         control.calls.removeAll()
         func paintResize() {
             let size = host.desktopGeometry.pixelSize
-            local.handle(.desktopReset)
+            local.handle(.desktopReset(width: 1600, height: 1000))
             XCTAssertTrue(host.awaitingResize)
             local.handle(.windowPixels(id: 0, contentWidth: Int(size.width), contentHeight: Int(size.height),
                                        region: KafesRect(x: 0, y: 0, width: 1, height: 1), bgra: Data([1, 2, 3, 255])))
@@ -466,13 +470,13 @@ final class DockRouterTests: XCTestCase {
         // server limits both requested layouts to the original 640 × 480.
         local.handle(frame)
         XCTAssertTrue(host.awaitingResize)
-        local.handle(.desktopReset)
+        local.handle(.desktopReset(width: 1600, height: 1000))
         XCTAssertTrue(host.awaitingResize)
         local.handle(frame)
         waitForDesktopResize(host)
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(requests.last, host.desktopGeometry)
-        local.handle(.desktopReset)
+        local.handle(.desktopReset(width: 1600, height: 1000))
         XCTAssertTrue(host.awaitingResize)
         local.handle(frame)
         XCTAssertFalse(host.awaitingResize)
@@ -485,14 +489,14 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(requests.last, host.desktopGeometry)
         host.setContentSize(CGSize(width: 580, height: 420))
         local.sessionReconnecting()
-        local.handle(.desktopReset)
+        local.handle(.desktopReset(width: 1600, height: 1000))
         local.handle(frame)
         waitForDesktopResize(host)
         XCTAssertEqual(requests.count, 4)
         XCTAssertEqual(requests.last, host.desktopGeometry)
         // A transport interruption loses the in-flight request.
         local.sessionReconnecting()
-        local.handle(.desktopReset)
+        local.handle(.desktopReset(width: 1600, height: 1000))
         local.handle(frame)
         waitForDesktopResize(host)
         XCTAssertEqual(requests.count, 5)
@@ -501,7 +505,7 @@ final class DockRouterTests: XCTestCase {
         // A resize fallback already requested that size. Do not immediately
         // retry when the server chooses a smaller bitmap.
         local.sessionReconnecting(resizeFallback: true)
-        local.handle(.desktopReset)
+        local.handle(.desktopReset(width: 1600, height: 1000))
         local.handle(frame)
         wait(0.25)
         XCTAssertEqual(requests.count, 5)

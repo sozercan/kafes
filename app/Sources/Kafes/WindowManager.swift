@@ -135,8 +135,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
             window.drag = nil
             // The server closes menus and tooltips when it loses the connection.
             if window.info.isTransient, interrupted { window.orderOut(nil) }
-            window.remoteView.setInterrupted(interrupted)
-            if !interrupted { window.remoteView.resumeModifiers() }
+            // Afterwards, a window waits until Windows lists it again: it may have closed.
+            if interrupted { window.remoteView.setInterrupted(true) }
         }
     }
 
@@ -212,8 +212,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
         if windows[info.id] == nil {
             window.delegate = self
             windows[info.id] = window
-            window.remoteView.setInterrupted(interrupted)
         }
+        window.remoteView.setInterrupted(interrupted)
         if window.title != info.title {
             window.title = info.title
             if !info.isTransient {
@@ -380,7 +380,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     /// Asks the server to put a window where the Mac shows it.
     private func requestFrame(of window: RemoteWindow, timeout: TimeInterval = WindowManager.moveTimeout) {
         window.drag = nil
-        guard let visible = window.info.visible, let placed = window.placedFrame, !interrupted else { return }
+        guard let visible = window.info.visible, let placed = window.placedFrame,
+              !window.remoteView.isInterrupted else { return }
         // Windows would keep the old size of a maximized window for later.
         if window.info.isMaximized { send(.restore(window.info.id)) }
         let frame = LocalMoveSize.frame(window.info.frame, visible: visible, movedFrom: placed, to: window.frame, geometry: geometry)
@@ -551,6 +552,12 @@ final class WindowManager: NSObject, NSWindowDelegate {
         if workspace == nil, let window = keyWindow, windows[window.info.id] === window {
             send(.keyboardLayout(KeyboardLayout.windowsID(for: source)))
         }
+    }
+
+    /// The key that types `character` in Windows.
+    func keyCode(for character: Character) -> UInt16? {
+        // A desktop session keeps the layout it started with.
+        KeyboardLayout.keyCode(for: character, source: workspace == nil ? nil : initialKeyboardSource)
     }
 
     /// An image from straight-alpha RGBA rows, `scale` pixels per point.

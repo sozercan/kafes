@@ -94,8 +94,8 @@ final class RemoteWindow: NSWindow {
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(performClose(_:)): return true
-        case #selector(performMiniaturize(_:)): return target?.interrupted == false && info.canMinimize
-        case #selector(performZoom(_:)): return target?.interrupted == false && info.canMaximize
+        case #selector(performMiniaturize(_:)): return !remoteView.isInterrupted && info.canMinimize
+        case #selector(performZoom(_:)): return !remoteView.isInterrupted && info.canMaximize
         default: return super.validateMenuItem(menuItem)
         }
     }
@@ -422,12 +422,15 @@ final class RemoteContentView: NSView {
         surfaceView.frame = frame
     }
 
-    /// Keeps the last picture, dimmed, while the connection is down.
+    var isInterrupted: Bool { interruption != nil }
+
+    /// Keeps the last picture, dimmed, until Windows shows the window again.
     func setInterrupted(_ interrupted: Bool) {
-        guard interrupted != (interruption != nil) else { return }
+        guard interrupted != isInterrupted else { return }
         guard interrupted else {
             interruption?.removeFromSuperview()
             interruption = nil
+            resumeModifiers()
             return
         }
         surfaceView.cancelScroll()
@@ -440,7 +443,7 @@ final class RemoteContentView: NSView {
 
     /// Windows takes no input while its desktop resizes or the connection is down.
     private var inputPaused: Bool {
-        (window as? WorkspaceWindow)?.awaitingResize == true || target?.interrupted == true
+        (window as? WorkspaceWindow)?.awaitingResize == true || isInterrupted
     }
 
     private func button(_ button: RemoteInput.Button, pressed: Bool, event: NSEvent) {
@@ -824,7 +827,7 @@ extension RemoteContentView: NSMenuItemValidation {
     override func selectAll(_ sender: Any?) { pressControl("a") }
 
     private func pressControl(_ character: Character) {
-        guard !inputPaused, let key = KeyboardLayout.keyCode(for: character) else { return }
+        guard !inputPaused, let key = target?.keyCode(for: character) else { return }
         let control = UInt16(kVK_Control)
         for (code, pressed) in [(control, true), (key, true), (key, false), (control, false)] {
             target?.send(.key(code: code, pressed: pressed))

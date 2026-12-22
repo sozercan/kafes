@@ -162,7 +162,7 @@ enum SessionEvent {
 enum WindowEvent: Codable, Equatable {
     /// The connection is down, or up again. Its windows stay, but take no input meanwhile.
     case interrupted(Bool)
-    case desktopReset
+    case desktopReset(width: UInt32, height: UInt32)
     case windowUpserted(RemoteWindowInfo)
     case windowDeleted(UInt32)
     case windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data)
@@ -342,8 +342,8 @@ final class RemoteSession: RemoteControl {
         callbacks.window_deleted = { context, id in
             RemoteSession.relay(context).post(.windowDeleted(id))
         }
-        callbacks.desktop_reset = { context in
-            RemoteSession.relay(context).post(.desktopReset)
+        callbacks.desktop_reset = { context, width, height in
+            RemoteSession.relay(context).post(.desktopReset(width: width, height: height))
         }
         callbacks.window_pixels = { context, id, width, height, region, bgra, length in
             guard let bgra else { return }

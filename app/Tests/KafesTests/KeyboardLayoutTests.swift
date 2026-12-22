@@ -13,6 +13,17 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertEqual(KeyboardLayout.keyCode(grave, iso: false), grave)
     }
 
+    func testEditMenuKeysFollowTheLayoutWindowsHas() {
+        func key(_ character: Character, _ layout: String) -> Int? {
+            KeyboardLayout.keyCode(for: character, source: "com.apple.keylayout." + layout).map(Int.init)
+        }
+        XCTAssertEqual(key("a", "US"), kVK_ANSI_A)
+        XCTAssertEqual(key("a", "French"), kVK_ANSI_Q)
+        XCTAssertEqual(key("z", "German"), kVK_ANSI_Y)
+        // Without Latin letters, the Mac's own shortcuts use another layout as well.
+        XCTAssertEqual(key("c", "Russian"), KeyboardLayout.keyCode(for: "c").map(Int.init))
+    }
+
     func testMacTextShortcutsHaveWindowsKeys() {
         func keys(_ code: Int, _ modifiers: NSEvent.ModifierFlags) -> [Int]? {
             TextShortcut(keyCode: UInt16(code), modifiers: modifiers.union([.function, .numericPad]))

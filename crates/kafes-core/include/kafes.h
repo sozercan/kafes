@@ -260,8 +260,8 @@ typedef struct {
                           uint32_t content_height, KafesRect region, const uint16_t *source_rows, size_t count);
     /* The next desktop paint starts a new frame after reactivation or graphics reset.
      * The server may have selected the same resolution as before. A RemoteApp session
-     * calls this only once the server applied a new size from kafes_resize_desktop. */
-    void (*desktop_reset)(void *context);
+     * calls this only when the server's desktop has another size than before. */
+    void (*desktop_reset)(void *context, uint32_t width, uint32_t height);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */

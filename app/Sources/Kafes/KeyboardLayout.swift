@@ -29,10 +29,21 @@ enum KeyboardLayout {
 }
 
 extension KeyboardLayout {
-    /// The key that types `character` without modifiers in the current layout.
-    static func keyCode(for character: Character) -> UInt16? {
-        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+    /// The key that types `character` without modifiers in the layout `source`, or in the
+    /// current one if that is missing or has no such key.
+    static func keyCode(for character: Character, source: String? = nil) -> UInt16? {
+        if let source {
+            let filter = [kTISPropertyInputSourceID as String: source] as CFDictionary
+            let found = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource]
+            if let layout = found?.first, let code = keyCode(for: character, in: layout) { return code }
+        }
+        return TISCopyCurrentASCIICapableKeyboardLayoutInputSource().flatMap {
+            keyCode(for: character, in: $0.takeRetainedValue())
+        }
+    }
+
+    private static func keyCode(for character: Character, in source: TISInputSource) -> UInt16? {
+        guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
         let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
         return data.withUnsafeBytes { bytes in
             guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return nil }

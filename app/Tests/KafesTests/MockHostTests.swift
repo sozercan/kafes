@@ -230,7 +230,7 @@ final class MockHostTests: XCTestCase {
             case .connected: connected = true
             case let .failed(detail), let .ended(detail): failure = detail
             case let .display(update):
-                if update == .desktopReset { resets += 1 }
+                if case .desktopReset(width: 3200, height: 1000) = update { resets += 1 }
                 manager?.handle(update)
             default: break
             }

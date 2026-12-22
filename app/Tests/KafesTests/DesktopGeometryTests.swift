@@ -169,4 +169,36 @@ final class WindowSurfaceTests: XCTestCase {
         XCTAssertEqual(surface.bgra(rows: 3..<9), all.subdata(in: 36..<48), "rows past the bottom are left out")
         XCTAssertEqual(surface.bgra(rows: 4..<6), Data())
     }
+
+    func testWindowsKeepTheirDesktopUntilWindowsReportsAnother() {
+        let one = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2)
+        let left = DesktopGeometry(screenFrame: CGRect(x: -800, y: 0, width: 1600, height: 500), scale: 2)
+        let right = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1600, height: 500), scale: 2)
+        var desktop = DesktopRequest(one)
+        XCTAssertFalse(desktop.want(one))
+        XCTAssertEqual(desktop.granted, one)
+
+        // Windows may never answer, or choose something else.
+        XCTAssertTrue(desktop.want(left))
+        XCTAssertNil(desktop.granted)
+        desktop.size = KafesRect(x: 0, y: 0, width: 1024, height: 768)
+        XCTAssertNil(desktop.granted)
+        desktop.size = left.pixelBounds
+        XCTAssertEqual(desktop.granted, left)
+        // The same desktop, with the display on the other side.
+        XCTAssertFalse(desktop.want(right))
+        XCTAssertEqual(desktop.granted, right)
+
+        // The display goes and comes back before Windows answers.
+        XCTAssertTrue(desktop.want(one))
+        XCTAssertTrue(desktop.want(right))
+        desktop.size = one.pixelBounds
+        XCTAssertNil(desktop.granted)
+        desktop.size = right.pixelBounds
+        XCTAssertEqual(desktop.granted, right)
+
+        // A new connection starts at its first size again.
+        desktop.size = one.pixelBounds
+        XCTAssertTrue(desktop.want(right))
+    }
 }

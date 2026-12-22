@@ -11,8 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         var settings: ConnectionSettings
         var preferences: [StartMenuShortcuts.Entry]
         var launchers: ProgramLaunchers?
-        /// The desktop Windows was asked for after the Mac's displays changed.
-        private(set) var pendingGeometry: DesktopGeometry?
+        private var desktop: DesktopRequest
         private var workArea: KafesRect?
 
         init(_ session: RemoteSession, settings: ConnectionSettings, geometry: DesktopGeometry, workArea: KafesRect,
@@ -20,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.session = session
             self.settings = settings
             self.workArea = workArea
+            desktop = DesktopRequest(geometry)
             preferences = StartMenuShortcuts.load(for: settings)
             windows = WindowManager(
                 control: session, geometry: geometry,
@@ -42,36 +42,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
 
         /// Asks for a desktop that fits the displays. The windows keep to the one they have
-        /// until Windows answers.
+        /// until Windows reports the new one.
         func displaysChanged(reconnected: Bool) {
             if reconnected { workArea = nil }
             guard let geometry = AppDelegate.displayGeometry(scale: windows.geometry.scale) else { return }
-            let target = pendingGeometry ?? windows.geometry
-            if geometry.pixelSize != target.pixelSize {
-                guard session.resizeDesktop(geometry) else { return }
-                pendingGeometry = geometry
-                // Windows may keep the size it has, and then reports nothing.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-                    if self?.pendingGeometry == geometry { self?.desktopResized() }
-                }
-                return
-            }
-            if reconnected {
-                // A new connection starts at the size of the first one.
-                _ = session.resizeDesktop(geometry)
-                pendingGeometry = nil
-            }
-            if pendingGeometry != nil { pendingGeometry = geometry } else { follow(geometry) }
+            if desktop.want(geometry) { _ = session.resizeDesktop(geometry) }
+            followDesktop()
         }
 
-        /// Windows cannot be told where its windows go while the connection is down.
-        func desktopResized() {
-            guard let geometry = pendingGeometry, !windows.interrupted else { return }
-            pendingGeometry = nil
-            follow(geometry)
+        func desktopResized(width: UInt32, height: UInt32) {
+            desktop.size = KafesRect(x: 0, y: 0, width: width, height: height)
+            followDesktop()
         }
 
-        private func follow(_ geometry: DesktopGeometry) {
+        private func followDesktop() {
+            // Windows cannot be told where its windows go while the connection is down.
+            guard !windows.interrupted, let geometry = desktop.granted else { return }
             if geometry != windows.geometry {
                 if let router { router.follow(geometry) } else { windows.follow(geometry) }
             }
@@ -459,7 +445,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if case let .windowUpserted(info) = event, info.visible != nil {
                 retryLaunchers = nil
             }
-            if case .desktopReset = event, !settings.fullDesktop { connection.desktopResized() }
+            if case let .desktopReset(width, height) = event, !settings.fullDesktop {
+                connection.desktopResized(width: width, height: height)
+            }
             connection.deliver(event)
         }
     }

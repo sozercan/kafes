@@ -408,22 +408,23 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     func remove(_ pc: SavedPC) {
         guard connectButton.isEnabled, confirmRemoval(pc) else { return }
         let account = pc.account
+        let entraKey = "entraLogin." + account.lowercased()
+        // Keep the PC while its sign-in is still there, to try again.
+        if defaults.bool(forKey: entraKey), let failure = forgetSavedSignIn(host: pc.host, username: pc.username) {
+            return show(status: failure.localizedDescription)
+        }
+        defaults.removeObject(forKey: entraKey)
         let current = pc == SavedPC(host: host, username: username, domain: domain)
         pc.remove(from: defaults)
         Keychain.reconcileSavedAccounts(
             defaults: defaults, forgetting: account, rename: keychain.rename, remove: keychain.remove
         )
-        var failure: SessionError?
-        if defaults.bool(forKey: "entraLogin." + account.lowercased()) {
-            failure = forgetSavedSignIn(host: pc.host, username: pc.username)
-            defaults.removeObject(forKey: "entraLogin." + account.lowercased())
-        }
         if pc == SavedPC(host: defaults.string(forKey: "host") ?? "", username: defaults.string(forKey: "username") ?? "",
                          domain: defaults.string(forKey: "domain") ?? "") {
             for key in ["host", "username", "domain"] { defaults.removeObject(forKey: key) }
         }
         if current { select(nil) }
-        show(status: failure?.localizedDescription ?? "")
+        show(status: "")
     }
 
     /// Windows accepted this account, so offer it again.

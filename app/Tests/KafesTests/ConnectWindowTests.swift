@@ -1764,6 +1764,28 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(attempts.count, 1, "The form still named the removed PC")
     }
 
+    func testASavedPCStaysUntilItsSignInIsGone() throws {
+        let defaults = try isolatedDefaults()
+        let saved = SavedPC(host: "pc", username: "me", domain: "")
+        saved.save(in: defaults)
+        let key = "entraLogin." + saved.account.lowercased()
+        defaults.set(true, forKey: key)
+        let controller = ConnectWindowController(defaults: defaults, keychain: .init(
+            rename: { _, _ in errSecItemNotFound }, remove: { _ in errSecSuccess },
+            read: { _ in nil }, save: { _, _ in true }
+        ))
+        defer { controller.close() }
+        controller.confirmRemoval = { _ in true }
+        controller.forgetSignIn = { _, _ in errSecInteractionNotAllowed }
+        controller.remove(saved)
+        XCTAssertEqual(SavedPC.all(in: defaults), [saved])
+        XCTAssertTrue(defaults.bool(forKey: key))
+        controller.forgetSignIn = { _, _ in errSecSuccess }
+        controller.remove(saved)
+        XCTAssertTrue(SavedPC.all(in: defaults).isEmpty)
+        XCTAssertFalse(defaults.bool(forKey: key))
+    }
+
     func testOnlyARealConnectionIsSaved() throws {
         let defaults = try isolatedDefaults()
         let controller = ConnectWindowController(defaults: defaults)
