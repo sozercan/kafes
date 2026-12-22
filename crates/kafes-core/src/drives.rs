@@ -12,10 +12,10 @@ use ironrdp::pdu::PduResult;
 use ironrdp::rdpdr::backend::RdpdrBackend;
 use ironrdp::rdpdr::pdu::RdpdrPdu;
 use ironrdp::rdpdr::pdu::efs::{
-    ClientDriveSetInformationResponse, CreateDisposition, DesiredAccess, DeviceControlRequest,
-    DeviceCreateResponse, DeviceIoRequest, DeviceIoResponse, DeviceWriteResponse,
-    FileInformationClass, Information, NtStatus, PrinterIoRequest, ServerDeviceAnnounceResponse,
-    ServerDriveIoRequest,
+    ClientDriveSetInformationResponse, CreateDisposition, DesiredAccess, DeviceCloseRequest,
+    DeviceControlRequest, DeviceCreateResponse, DeviceIoRequest, DeviceIoResponse,
+    DeviceWriteResponse, FileInformationClass, Information, MajorFunction, NtStatus,
+    PrinterIoRequest, ServerDeviceAnnounceResponse, ServerDriveIoRequest,
 };
 use ironrdp::rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
 use ironrdp::svc::SvcMessage;
@@ -188,10 +188,13 @@ impl Backend {
             {
                 let path = create.path.trim_start_matches('\\').replace('\\', "/");
                 let empties = empties.contains(&create.create_disposition);
+                let is_new = self.root.join(&path).symlink_metadata().is_err();
+                let request = create.device_io_request.clone();
+                let refused = refusal(&req);
                 let marked = if empties {
                     match self.mark_existing(&path) {
                         Ok(marked) => marked,
-                        Err(_) => return Ok(refusal(&req)),
+                        Err(_) => return Ok(refused),
                     }
                 } else {
                     None
@@ -204,7 +207,7 @@ impl Backend {
                 }
                 // The backend refused any path that leads outside the folder.
                 if let Some(file_id) = opened_id(&reply)
-                    && let Ok(file) = File::open(self.root.join(path))
+                    && let Ok(file) = File::open(self.root.join(&path))
                     && let Ok(metadata) = file.metadata()
                     && metadata.is_file()
                 {
@@ -214,17 +217,30 @@ impl Backend {
                         writing: false,
                     };
                     let identity = writer.identity;
-                    if empties {
+                    if is_new || empties {
                         self.broken.remove(&identity);
-                        writer.mark();
+                        if !writer.mark() {
+                            // Without a mark, the app would take the empty file for a save.
+                            if is_new {
+                                let _ = std::fs::remove_file(self.root.join(&path));
+                            }
+                            self.files
+                                .handle_drive_io_request(Request::DeviceCloseRequest(
+                                    DeviceCloseRequest {
+                                        device_io_request: DeviceIoRequest {
+                                            file_id,
+                                            major_function: MajorFunction::Close,
+                                            ..request
+                                        },
+                                    },
+                                ))?;
+                            return Ok(refused);
+                        }
                     } else if is_marked(&writer.file) {
                         let mut others = self.open.values();
                         if !others.any(|other| other.writing && other.identity == identity) {
                             self.broken.entry(identity).or_default();
                         }
-                    } else if metadata.len() == 0 {
-                        // New.
-                        writer.mark();
                     }
                     self.open.insert(file_id, writer);
                 }
@@ -444,8 +460,8 @@ fn device(req: &ServerDriveIoRequest) -> u32 {
 mod tests {
     use super::*;
     use ironrdp::rdpdr::pdu::efs::{
-        CreateOptions, DeviceCloseRequest, DeviceCreateRequest, DeviceWriteRequest, FileAttributes,
-        MajorFunction, MinorFunction, SharedAccess,
+        CreateOptions, DeviceCreateRequest, DeviceWriteRequest, FileAttributes, MinorFunction,
+        SharedAccess,
     };
 
     fn header(device_id: u32, file_id: u32, major_function: MajorFunction) -> DeviceIoRequest {
