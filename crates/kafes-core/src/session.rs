@@ -4,10 +4,8 @@ pub use crate::clipboard::ClipboardMode;
 use crate::input::{Input, InputQueue};
 use core::num::NonZeroU16;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-#[cfg(test)]
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -312,6 +310,7 @@ pub struct Session {
     full_desktop: bool,
     input: Arc<InputQueue>,
     resize_margins: ResizeMargins,
+    work_area: Arc<Mutex<Rect>>,
     command_key: CommandKey,
     clipboard: Option<MacClipboard>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -327,6 +326,10 @@ impl Session {
             height: u32::from(settings.desktop_height),
         };
         let command_key = settings.command_key;
+        let initial_work_area = match &settings.mode {
+            Mode::Apps { work_area, .. } => Some(*work_area),
+            Mode::Desktop => None,
+        };
         let trust = TrustGuard::new(settings.server_trust.clone());
         let config = build_config(&settings, &trust)?;
         let full_desktop = !config.connector().remote_application_mode;
@@ -377,6 +380,10 @@ impl Session {
         runtime.spawn(input.clone().run());
         let router = Router::new(desktop, full_desktop, sink);
         let resize_margins = router.model.resize_margins.clone();
+        let work_area = router.model.work_area.clone();
+        if let Some(area) = initial_work_area {
+            *work_area.lock().expect("work area") = area;
+        }
         let can_resize = router.can_resize.clone();
         let thread = std::thread::Builder::new()
             .name("kafes-session".to_owned())
@@ -395,6 +402,7 @@ impl Session {
             full_desktop,
             input,
             resize_margins,
+            work_area,
             command_key,
             clipboard,
             thread: Some(thread),
@@ -526,6 +534,7 @@ impl Session {
 
     /// Tells the server which part of the desktop maximized windows may cover.
     pub fn set_work_area(&self, work_area: Rect) {
+        *self.work_area.lock().expect("work area") = work_area;
         self.remote_app(RdpInputEvent::RailSystemParameters(vec![
             work_area_parameter(&work_area),
         ]));
