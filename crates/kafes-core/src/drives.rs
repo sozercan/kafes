@@ -1,7 +1,7 @@
 //! The drives a session shares. IronRDP's backend serves one folder, so opened Mac files
 //! have a backend of their own beside the folder and printer the user shares.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::File;
 use std::ops::Range;
 use std::os::fd::AsRawFd as _;
@@ -84,7 +84,7 @@ impl RdpdrBackendFactory for Devices {
             files,
             root: root.clone(),
             open: HashMap::new(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
             broken: HashMap::new(),
         };
         Ok(RdpdrBackendProduct::new(Box::new(backend), drives).with_printers(printers))
@@ -99,8 +99,9 @@ struct Backend {
     root: PathBuf,
     /// The opened files Windows may write to, by file ID.
     open: HashMap<u32, Writer>,
-    /// Files the Mac could not store part of, until every program is done with them.
-    failed: HashSet<(u64, u64)>,
+    /// Files the Mac could not store part of, until every program is done with them, and where
+    /// that part ends. A save that never gets that far again is cut short.
+    failed: HashMap<(u64, u64), u64>,
     /// Files an earlier save left incomplete, and what has been written of each since. Only
     /// writing all of it makes one whole again.
     broken: HashMap<(u64, u64), Written>,
@@ -309,7 +310,6 @@ impl Backend {
                         .open
                         .values()
                         .any(|other| other.writing && other.identity == writer.identity)
-                    && !self.failed.remove(&writer.identity)
                     && self.is_whole(&writer)
                 {
                     writer.finish();
@@ -321,18 +321,23 @@ impl Backend {
         self.files.handle_drive_io_request(req)
     }
 
-    /// Whether nothing of an earlier, broken save is left in a file.
+    /// Whether nothing of a broken save is left in a file that every program is done with.
     fn is_whole(&mut self, writer: &Writer) -> bool {
-        let Some(written) = self.broken.get(&writer.identity) else {
+        let failed = self.failed.remove(&writer.identity);
+        let Some(written) = self.broken.get_mut(&writer.identity) else {
             return true;
         };
         let whole = writer.writing
             && writer
                 .file
                 .metadata()
-                .is_ok_and(|metadata| written.covers(metadata.len()));
-        if whole {
+                .is_ok_and(|metadata| written.covers(metadata.len().max(failed.unwrap_or(0))));
+        if whole || !is_marked(&writer.file) {
+            // Without a mark, nothing has changed it.
             self.broken.remove(&writer.identity);
+        } else if failed.is_some() {
+            // The next save cannot tell what is missing, so it has to write everything.
+            *written = Written::default();
         }
         whole
     }
@@ -364,6 +369,17 @@ impl Backend {
         file_id: u32,
         req: ServerDriveIoRequest,
     ) -> PduResult<Vec<SvcMessage>> {
+        use ServerDriveIoRequest as Request;
+        let end = match &req {
+            Request::DeviceWriteRequest(write) => {
+                write.offset.saturating_add(write.write_data.len() as u64)
+            }
+            Request::ServerDriveSetInformationRequest(set) => match &set.set_buffer {
+                FileInformationClass::EndOfFile(end) => u64::try_from(end.end_of_file).unwrap_or(0),
+                _ => 0,
+            },
+            _ => 0,
+        };
         let refused = self
             .open
             .get_mut(&file_id)
@@ -376,11 +392,10 @@ impl Backend {
         if let Some(writer) = self.open.get(&file_id)
             && status(&reply).is_some_and(|status| status != 0)
         {
-            self.failed.insert(writer.identity);
+            let failed = self.failed.entry(writer.identity).or_default();
+            *failed = end.max(*failed);
             // Also for a program that opened the file before and saves to it later.
-            if !refused {
-                self.broken.insert(writer.identity, Written::default());
-            }
+            self.broken.insert(writer.identity, Written::default());
         }
         Ok(reply)
     }
@@ -694,6 +709,20 @@ mod tests {
         assert!(is_marked(&file), "part of it is still missing");
         save(backend.as_mut(), overwrite(), true);
         assert!(!is_marked(&file));
+        // Nothing was stored after the file was emptied, which is not an empty save.
+        let emptied = open(
+            backend.as_mut(),
+            FILES_DEVICE,
+            "report.txt",
+            write(),
+            overwrite(),
+        )
+        .unwrap();
+        write_file(backend.as_mut(), emptied, u64::MAX, b"lost");
+        close_file(backend.as_mut(), emptied);
+        assert!(is_marked(&file));
+        save(backend.as_mut(), overwrite(), true);
+        assert!(!is_marked(&file));
         save(backend.as_mut(), overwrite(), false);
         backend.reset().unwrap();
         assert!(is_marked(&file));
@@ -716,6 +745,78 @@ mod tests {
             assert!(written.covers(covered) && !written.covers(covered + 1));
         }
         assert_eq!(written.0.len(), 1);
+    }
+
+    #[test]
+    fn a_program_can_write_everything_again_after_a_failure() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("kafes-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("report.txt");
+        let devices = Devices::new(None, root.to_str()).unwrap();
+        let mut backend = devices.build_rdpdr_backend().unwrap().into_parts().0;
+        // What the program writes after the Mac could not store the second half, and whether
+        // that is all of it.
+        for (retry, whole) in [
+            (&[(0, b"half"), (4, b"more")][..], true),
+            (&[(4, b"more")][..], false),
+            (&[(0, b"half")][..], false),
+            (&[][..], true),
+        ] {
+            std::fs::write(&file, "torn").unwrap();
+            let mut save = |parts: &[(u64, &[u8; 4])], fails: bool| {
+                let id = open(
+                    backend.as_mut(),
+                    FILES_DEVICE,
+                    "report.txt",
+                    DesiredAccess::GENERIC_WRITE,
+                    CreateDisposition::FILE_OPEN,
+                )
+                .unwrap();
+                let mut write = |offset, data: &[u8]| {
+                    let reply = backend
+                        .handle_drive_io_request(ServerDriveIoRequest::DeviceWriteRequest(
+                            DeviceWriteRequest {
+                                device_io_request: header(FILES_DEVICE, id, MajorFunction::Write),
+                                offset,
+                                write_data: data.to_vec(),
+                            },
+                        ))
+                        .unwrap();
+                    status(&reply) == Some(0)
+                };
+                if fails {
+                    let access = std::fs::Permissions::from_mode;
+                    std::fs::set_permissions(&file, access(0o400)).unwrap();
+                    assert!(!write(4, b"more"));
+                    std::fs::set_permissions(&file, access(0o600)).unwrap();
+                }
+                for (offset, data) in parts {
+                    assert!(write(*offset, *data));
+                }
+                backend
+                    .handle_drive_io_request(ServerDriveIoRequest::DeviceCloseRequest(
+                        DeviceCloseRequest {
+                            device_io_request: header(FILES_DEVICE, id, MajorFunction::Close),
+                        },
+                    ))
+                    .unwrap();
+            };
+            save(retry, true);
+            assert_eq!(is_marked(&file), !whole, "{retry:?}");
+            if !whole {
+                // A later save of a part cannot tell what is missing.
+                save(&[(0, b"half")], false);
+                assert_eq!(is_marked(&file), std::fs::read(&file).unwrap().len() > 4);
+                save(&[(0, b"half"), (4, b"more")], false);
+                assert!(!is_marked(&file));
+            } else {
+                // Nor does anything of the failure remain.
+                save(&[(0, b"part")], false);
+                assert!(!is_marked(&file));
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
