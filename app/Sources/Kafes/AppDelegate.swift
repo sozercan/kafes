@@ -48,8 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
         /// Asks for a desktop that fits the displays. The windows keep to the one they have
         /// until Windows reports the new one.
-        func displaysChanged(reconnected: Bool) {
-            if reconnected { workArea = nil }
+        func displaysChanged() {
+            // A new connection starts with the first work area again, so tell Windows in any case.
+            workArea = nil
             guard let geometry = AppDelegate.displayGeometry(scale: windows.geometry.scale) else { return }
             if desktop.want(geometry) { _ = session.resizeDesktop(geometry) }
             followDesktop()
@@ -206,12 +207,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     /// Waits a moment, as plugging in one display can change them several times.
-    private func updateDisplays(reconnected: Bool = false) {
+    private func updateDisplays() {
         guard let live = apps else { return }
         displayUpdate?.cancel()
         let update = DispatchWorkItem { [weak self, weak live] in
             guard let self, let live, self.apps === live else { return }
-            live.displaysChanged(reconnected: reconnected)
+            live.displaysChanged()
         }
         displayUpdate = update
         DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: update)
@@ -425,7 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         // The displays may have changed while nothing could follow them. This waits until
         // Windows has listed its windows. A full desktop fits its own window instead.
-        updateDisplays(reconnected: !firstConnection)
+        updateDisplays()
         let switching = switchingWindow
         switchingWindow = nil
         let signingIn = firstConnection && (connectWindow.window?.isKeyWindow == true || switching != nil)
