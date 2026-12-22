@@ -150,6 +150,7 @@ final class TrayIcons: NSObject {
     private func forgetBalloon(_ id: TrayIcon.ID) -> Bool {
         guard let balloon = balloons.removeValue(forKey: id) else { return false }
         balloon.timeout.cancel()
+        notifications?.expire(id)
         return true
     }
 
