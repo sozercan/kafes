@@ -186,6 +186,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             alert("Some programs require another Windows session.",
                   "Open these separately after disconnecting.\n" + programs.joined(separator: "\n"))
         }
+        if !batch.unclaimed.isEmpty {
+            alert("Kafes can't tell which PC these files are for.",
+                  "Open the app from the Start menu, then drop the files on its Dock icon, or drop them on the Kafes icon.")
+        }
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {

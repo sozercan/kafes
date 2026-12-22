@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::ops::Range;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -100,9 +101,32 @@ struct Backend {
     open: HashMap<u32, Writer>,
     /// Files the Mac could not store part of, until every program is done with them.
     failed: HashSet<(u64, u64)>,
-    /// Files an earlier save left incomplete, and how much of each, from its start, has been
-    /// written since. Only writing all of it makes one whole again.
-    broken: HashMap<(u64, u64), u64>,
+    /// Files an earlier save left incomplete, and what has been written of each since. Only
+    /// writing all of it makes one whole again.
+    broken: HashMap<(u64, u64), Written>,
+}
+
+/// The parts of a file that were written, in order and apart from each other.
+#[derive(Debug, Default)]
+struct Written(Vec<Range<u64>>);
+
+impl Written {
+    fn add(&mut self, mut part: Range<u64>) {
+        self.0.retain(|other| {
+            let apart = other.end < part.start || part.end < other.start;
+            if !apart {
+                part = part.start.min(other.start)..part.end.max(other.end);
+            }
+            apart
+        });
+        let at = self.0.partition_point(|other| other.start < part.start);
+        self.0.insert(at, part);
+    }
+
+    fn covers(&self, length: u64) -> bool {
+        let first = self.0.first();
+        length == 0 || first.is_some_and(|part| part.start == 0 && part.end >= length)
+    }
 }
 
 #[derive(Debug)]
@@ -253,10 +277,9 @@ impl Backend {
                 let reply = self.changing_request(file_id, req)?;
                 if let Some(writer) = self.open.get(&file_id)
                     && let Some(written) = self.broken.get_mut(&writer.identity)
-                    && start <= *written
                     && status(&reply) == Some(0)
                 {
-                    *written = (*written).max(start.saturating_add(length as u64));
+                    written.add(start..start.saturating_add(length as u64));
                 }
                 return Ok(reply);
             }
@@ -295,7 +318,7 @@ impl Backend {
             && writer
                 .file
                 .metadata()
-                .is_ok_and(|metadata| metadata.len() <= *written);
+                .is_ok_and(|metadata| written.covers(metadata.len()));
         if whole {
             self.broken.remove(&writer.identity);
         }
@@ -344,7 +367,7 @@ impl Backend {
             self.failed.insert(writer.identity);
             // Also for a program that opened the file before and saves to it later.
             if !refused {
-                self.broken.insert(writer.identity, 0);
+                self.broken.insert(writer.identity, Written::default());
             }
         }
         Ok(reply)
@@ -590,6 +613,23 @@ mod tests {
         std::fs::write(&file, "torn").unwrap();
         save(backend.as_mut(), CreateDisposition::FILE_OPEN, true);
         assert!(!is_marked(&file));
+        // In any order.
+        save(backend.as_mut(), overwrite(), false);
+        backend = start();
+        std::fs::write(&file, "eight by").unwrap();
+        let id = open(
+            backend.as_mut(),
+            FILES_DEVICE,
+            "report.txt",
+            write(),
+            CreateDisposition::FILE_OPEN,
+        )
+        .unwrap();
+        for offset in [6, 2, 0, 4] {
+            write_file(backend.as_mut(), id, offset, b"ab");
+        }
+        close_file(backend.as_mut(), id);
+        assert!(!is_marked(&file));
         save(backend.as_mut(), overwrite(), false);
         backend = start();
         // The next complete save clears what the broken connection left.
@@ -627,6 +667,24 @@ mod tests {
         backend.reset().unwrap();
         assert!(is_marked(&file));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn written_parts_cover_a_file_only_without_gaps() {
+        let mut written = Written::default();
+        assert!(written.covers(0) && !written.covers(1));
+        for (part, covered) in [
+            (4..6, 0),
+            (0..2, 2),
+            (1..3, 3),
+            (8..9, 3),
+            (3..4, 6),
+            (0..20, 20),
+        ] {
+            written.add(part);
+            assert!(written.covers(covered) && !written.covers(covered + 1));
+        }
+        assert_eq!(written.0.len(), 1);
     }
 
     #[test]

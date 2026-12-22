@@ -159,17 +159,20 @@ struct ProgramLaunchers {
 
     /// Kafes can open one Windows session at a time. Without an active session,
     /// the first recognized launcher across open events determines the account.
-    /// Files belong to the one launcher they came with.
+    /// Files belong to the one launcher they came with. If its account is unknown or there are
+    /// more, they are `unclaimed`: they must not reach another PC.
     static func batch(
         for documents: [URL], session: ConnectionSettings?, pending: Target? = nil,
         defaults: UserDefaults = .standard
-    ) -> (matching: [Target], other: [Target]) {
+    ) -> (matching: [Target], other: [Target], unclaimed: [URL]) {
         var targets = documents.compactMap { target(for: $0, defaults: defaults) }
-        let files = documents.filter { $0.isFileURL && bundle(of: $0) == nil }
-        if !files.isEmpty {
-            if targets.count == 1 { targets[0].files = files } else { targets.append(.defaultProgram(for: files)) }
+        let launchers = documents.filter { bundle(of: $0) != nil }.count
+        var files = documents.filter { $0.isFileURL && bundle(of: $0) == nil }
+        if !files.isEmpty, launchers == targets.count, launchers <= 1 {
+            if launchers == 1 { targets[0].files = files } else { targets.append(.defaultProgram(for: files)) }
+            files = []
         }
-        guard let first = pending ?? targets.first(where: { !$0.isForAnyPC }) ?? targets.first else { return ([], []) }
+        guard let first = pending ?? targets.first(where: { !$0.isForAnyPC }) ?? targets.first else { return ([], [], files) }
         var matching: [Target] = []
         var other: [Target] = []
         for target in targets {
@@ -177,7 +180,7 @@ struct ProgramLaunchers {
                 ?? (target.isForAnyPC || target.matches(host: first.host, username: first.username, domain: first.domain))
             if matches { matching.append(target) } else { other.append(target) }
         }
-        return (matching, other)
+        return (matching, other, files)
     }
 
     /// A launcher opens its own Info.plist with Kafes, including when Kafes is already
