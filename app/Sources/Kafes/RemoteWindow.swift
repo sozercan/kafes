@@ -5,7 +5,9 @@ import IOSurface
 
 /// One remote window: a borderless Mac window showing the window's pixels.
 final class RemoteWindow: NSWindow {
-    var info: RemoteWindowInfo
+    var info: RemoteWindowInfo {
+        didSet { if info.ownerID != oldValue.ownerID { collectionBehavior = Self.behavior(for: info) } }
+    }
     let remoteView: RemoteContentView
     /// Whether any pixels arrived yet; the window stays off screen until then.
     var hasPixels: Bool { remoteView.surface != nil }
@@ -34,7 +36,32 @@ final class RemoteWindow: NSWindow {
     var movesWhenListed = false
     /// Where Zoom returns a window that fills a display other than the main one.
     var unzoomedFrame: CGRect?
+    /// A window in a Space of its own. Windows knows nothing of it: there, the window just has
+    /// the size of the display. `placed` keeps the place it returns to.
+    struct FullScreen {
+        enum Phase { case entering, active, leaving }
+        var phase = Phase.entering
+        /// Whether it was maximized and becomes so again.
+        let wasMaximized: Bool
+        /// Whether Windows has restored it, so that it can be moved. From then on, maximizing
+        /// it in Windows ends full screen.
+        var isRestored: Bool
+        /// Where Windows restored it to.
+        var restored: KafesRect?
+        /// Something happened that full screen cannot show, before it could end.
+        var mustLeave = false
+    }
+    var fullScreen: FullScreen? {
+        // What the window does not cover is not the desktop behind it.
+        didSet { backgroundColor = fullScreen == nil ? .clear : .black }
+    }
     private weak var target: WindowManager?
+
+    private static func behavior(for info: RemoteWindowInfo) -> CollectionBehavior {
+        if info.isTransient { return [.transient, .ignoresCycle, .fullScreenAuxiliary] }
+        // A dialog joins its owner's Space.
+        return [.managed, info.ownerID == 0 ? .fullScreenPrimary : .fullScreenAuxiliary]
+    }
 
     init(info: RemoteWindowInfo, target: WindowManager) {
         self.info = info
@@ -50,7 +77,7 @@ final class RemoteWindow: NSWindow {
         acceptsMouseMovedEvents = true
         isRestorable = false
         tabbingMode = .disallowed
-        collectionBehavior = info.isTransient ? [.transient, .ignoresCycle] : [.managed]
+        collectionBehavior = Self.behavior(for: info)
         level = info.isTransient ? .popUpMenu : .normal
         contentView = remoteView
         initialFirstResponder = remoteView
@@ -93,11 +120,23 @@ final class RemoteWindow: NSWindow {
         target?.zoom(self)
     }
 
+    override func toggleFullScreen(_ sender: Any?) {
+        target?.toggleFullScreen(self)
+    }
+
+    /// Past `toggleFullScreen`, which decides whether it may.
+    func animateFullScreen() {
+        super.toggleFullScreen(nil)
+    }
+
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(toggleFullScreen(_:)):
+            menuItem.title = fullScreen == nil ? "Enter Full Screen" : "Exit Full Screen"
+            return target?.canToggleFullScreen(self) ?? false
         case #selector(performClose(_:)): return true
         case #selector(performMiniaturize(_:)): return !remoteView.isInterrupted && info.canMinimize
-        case #selector(performZoom(_:)): return !remoteView.isInterrupted && info.canMaximize
+        case #selector(performZoom(_:)): return !remoteView.isInterrupted && info.canMaximize && fullScreen == nil
         default: return super.validateMenuItem(menuItem)
         }
     }
@@ -417,6 +456,9 @@ final class RemoteContentView: NSView {
         surfaceView.surface = bitmap
     }
 
+    /// Where the whole Windows window is, in the coordinates of this view.
+    var surfaceFrame: CGRect { surfaceView.frame }
+
     /// A scaled graphics surface can have more pixels than the window. Fit it to the
     /// whole window so clipping at a desktop edge only changes which part is shown.
     func setContentFrame(_ frame: CGRect) {
@@ -566,10 +608,8 @@ final class RemoteContentView: NSView {
         guard event.type == .keyDown, event.modifierFlags.contains(.command), window?.isKeyWindow == true else {
             return false
         }
-        if window is WorkspaceWindow {
-            guard window?.firstResponder === self else { return false }
-            if event.keyCode == 0x03, event.modifierFlags.contains(.control) { return false } // ⌃⌘F
-        }
+        if window is WorkspaceWindow, window?.firstResponder !== self { return false }
+        if event.keyCode == 0x03, event.modifierFlags.contains(.control) { return false } // ⌃⌘F
         let keptByTheMac: Set<UInt16> = [0x0C, 0x04, 0x2E, 0x32] // Q, H, M, `
         if keptByTheMac.contains(event.keyCode) {
             return false

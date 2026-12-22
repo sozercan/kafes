@@ -30,6 +30,7 @@ from the Mac menu bar.
   app menu and place in ⌘-Tab.
 - **Mac shortcuts carry over.** ⌘C, ⌘V, ⌘S and the rest arrive in Windows as Ctrl, and
   ⌘← or ⌥⌫ edit text the way they do in Mac apps.
+- **Full screen.** Give a Windows app a Space of its own with ⌃⌘F.
 - **All your displays.** Windows apps can sit on any of them, and stay where macOS tiling
   or a window manager puts them.
 - **Open Mac files in Windows apps.** Drop a document on an app's Dock icon or use Open With
@@ -402,6 +403,7 @@ brings back the four built-in shortcuts and all saved launchers.
 | ⌘Q | Closes the Windows window in front, so its app can ask to save |
 | ⌥⌘Q | Quits Kafes. The Windows apps keep running on the PC. |
 | ⌘M · ⌘H · ⌘` | Minimize, hide and switch windows, as in any Mac app |
+| ⌃⌘F | Full screen in a Space of its own, and back |
 | ⌘, | Kafes Settings while the menu bar says Kafes. A Windows app with its own Dock icon gets Ctrl + , instead. |
 
 Add ⇧ to a movement shortcut to select text. The four rows for editing text need **Send ⌘
@@ -411,6 +413,12 @@ with their own Dock icon always get the keys as you press them.
 
 In Windows apps, the **Edit** menu sends the Windows shortcuts for its commands, and
 **Window → Zoom** maximizes a window or fills the display it is on.
+
+**Window → Enter Full Screen** (⌃⌘F) moves a window you can resize to a Space of its own, as
+in Mac apps. Leaving full screen returns it to its old place and size. The Windows maximize
+button and double-clicking the title bar still maximize the window in the current Space, and
+end full screen if it was on. Windows apps that have a full screen mode of their own, often
+F11, use it inside the current Space.
 
 Kafes asks Windows to use the corresponding keyboard layout for common Mac input
 sources. If you change layouts while using Windows Desktop, Kafes sends the
