@@ -1,7 +1,7 @@
 //! The drives a session shares. IronRDP's backend serves one folder, so opened Mac files
 //! have a backend of their own beside the folder and printer the user shares.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::MetadataExt as _;
@@ -80,6 +80,7 @@ impl RdpdrBackendFactory for Devices {
             files,
             root: root.clone(),
             open: HashMap::new(),
+            failed: HashSet::new(),
         };
         Ok(RdpdrBackendProduct::new(Box::new(backend), drives).with_printers(printers))
     }
@@ -93,6 +94,8 @@ struct Backend {
     root: PathBuf,
     /// The opened files Windows may write to, by file ID.
     open: HashMap<u32, Writer>,
+    /// Files the Mac could not store part of, until every program is done with them.
+    failed: HashSet<(u64, u64)>,
 }
 
 #[derive(Debug)]
@@ -101,8 +104,6 @@ struct Writer {
     /// The device and inode. A program can open the same file more than once.
     identity: (u64, u64),
     writing: bool,
-    /// The Mac could not store part of what the program wrote.
-    failed: bool,
 }
 
 impl Writer {
@@ -125,7 +126,7 @@ impl Writer {
 
     /// Windows closed the file, so what it holds is what the program saved.
     fn finish(self) {
-        if self.writing && !self.failed {
+        if self.writing {
             // SAFETY: the name is NUL-terminated.
             unsafe { libc::fremovexattr(self.file.as_raw_fd(), WRITING.as_ptr(), 0) };
         }
@@ -163,7 +164,6 @@ impl Backend {
                         file,
                         identity: (metadata.dev(), metadata.ino()),
                         writing: false,
-                        failed: false,
                     };
                     // New, or emptied to be written again.
                     if metadata.len() == 0 {
@@ -191,6 +191,7 @@ impl Backend {
                         .open
                         .values()
                         .any(|other| other.writing && other.identity == writer.identity)
+                    && !self.failed.remove(&writer.identity)
                 {
                     writer.finish();
                 }
@@ -210,10 +211,10 @@ impl Backend {
             writer.mark();
         }
         let reply = self.files.handle_drive_io_request(req)?;
-        if let Some(writer) = self.open.get_mut(&file_id)
+        if let Some(writer) = self.open.get(&file_id)
             && status(&reply).is_some_and(|status| status != 0)
         {
-            writer.failed = true;
+            self.failed.insert(writer.identity);
         }
         Ok(reply)
     }
@@ -243,6 +244,7 @@ impl RdpdrBackend for Backend {
     fn reset(&mut self) -> PduResult<()> {
         self.shared.reset()?;
         self.open.clear();
+        self.failed.clear();
         self.files.reset()
     }
 
@@ -421,6 +423,7 @@ mod tests {
         backend = start();
         save(backend.as_mut(), overwrite(), true);
         assert!(!is_marked(&file));
+        let other = save(backend.as_mut(), CreateDisposition::FILE_OPEN, false);
         // The Mac cannot store a write, here because no file reaches that far.
         let refused = open(
             backend.as_mut(),
@@ -440,7 +443,10 @@ mod tests {
             ))
             .unwrap();
         close_file(backend.as_mut(), refused);
-        assert!(is_marked(&file));
+        close_file(backend.as_mut(), other);
+        assert!(is_marked(&file), "part of it is missing");
+        save(backend.as_mut(), overwrite(), true);
+        assert!(!is_marked(&file));
         save(backend.as_mut(), overwrite(), false);
         backend.reset().unwrap();
         assert!(is_marked(&file));
