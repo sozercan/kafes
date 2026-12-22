@@ -1,7 +1,7 @@
 //! End to end: the Kafes session core against the mock host, over a real TCP and TLS connection.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use ironrdp_server::{RdpServerHandle, ServerAutoReconnect};
@@ -201,9 +201,11 @@ fn wait_for(
 ) {
     let deadline = Instant::now() + timeout;
     while !done(screen) {
+        // What `done` looks at can also change without an event, such as a file.
         let remaining = deadline.saturating_duration_since(Instant::now());
-        match events.recv_timeout(remaining) {
+        match events.recv_timeout(remaining.min(Duration::from_millis(250))) {
             Ok(event) => screen.apply(event),
+            Err(RecvTimeoutError::Timeout) if !remaining.is_zero() => {}
             Err(_) => panic!(
                 "timed out waiting until {what}; connected: {}, windows: {:?}, launched: {:?}",
                 screen.connected,
