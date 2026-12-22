@@ -16,6 +16,7 @@ struct DockAppBundle {
     static let originBundleKey = "KafesOriginBundleID"
     static let proxyArgument = "--kafes-dock"
     static let launcherPrefix = "dev.kafes.launch."
+    static let proxyPrefix = "dev.kafes.app."
 
     /// Where Kafes listens for its Dock apps. A Dock app says which one it is with its
     /// bundle ID.
@@ -73,7 +74,7 @@ struct DockAppBundle {
         let url = existing ?? folder.appendingPathComponent("\(fileName(name)).app", isDirectory: true)
         let bundle = DockAppBundle(
             url: url,
-            bundleID: (launcher ? launcherPrefix : "dev.kafes.app.") + id,
+            bundleID: (launcher ? launcherPrefix : proxyPrefix) + id,
             name: url.deletingPathExtension().lastPathComponent
         )
         let builtIn = ProgramLaunchers.programsByAppID[appID.lowercased()]
@@ -98,7 +99,7 @@ struct DockAppBundle {
               let url = files.first(where: { $0.pathExtension == "app" }),
               let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
               info[markerKey] as? Bool == true, info["CFBundleExecutable"] as? String == "Kafes",
-              let bundleID = info["CFBundleIdentifier"] as? String, bundleID == "dev.kafes.app." + id
+              let bundleID = info["CFBundleIdentifier"] as? String, bundleID == proxyPrefix + id
         else { return nil }
         return DockAppBundle(url: url, bundleID: bundleID, name: url.deletingPathExtension().lastPathComponent)
     }

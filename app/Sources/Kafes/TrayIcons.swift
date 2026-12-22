@@ -1,0 +1,253 @@
+import AppKit
+import CKafes
+import UserNotifications
+
+/// An icon Windows would show in its notification area.
+struct TrayIcon: Equatable {
+    struct ID: Hashable {
+        let window: UInt32
+        let icon: UInt32
+    }
+
+    let id: ID
+    /// What the app understands: from version 3 on, more than plain mouse messages.
+    var version: UInt32 = 0
+    var tooltip = ""
+    /// Straight-alpha RGBA rows. Empty until Windows sends an icon.
+    var width = 0
+    var height = 0
+    var rgba = Data()
+}
+
+/// A notification from an app's tray icon.
+struct TrayBalloon: Equatable {
+    let id: TrayIcon.ID
+    let title: String
+    /// An empty text takes the last one away.
+    let text: String
+    var isSilent = false
+}
+
+enum TrayEvent: Equatable {
+    case icon(TrayIcon)
+    case removed(TrayIcon.ID)
+    case balloon(TrayBalloon)
+}
+
+/// Shows the tray icons of Windows apps in the menu bar, and their balloons as notifications.
+final class TrayIcons: NSObject {
+    /// Sends a KAFES_NOTIFY_* message to the owner of an icon.
+    typealias Notify = (TrayIcon.ID, Int) -> Void
+
+    private let notify: Notify
+    private let send: (RemoteInput) -> Void
+    /// The desktop pixel under a screen point.
+    private let desktopPoint: (CGPoint) -> (x: UInt16, y: UInt16)
+    private let notifications: Notifications?
+    private var icons: [TrayIcon.ID: (icon: TrayIcon, item: NSStatusItem)] = [:]
+    /// The window whose menu may still be open.
+    private var clicked: UInt32?
+    private var observer: NSObjectProtocol?
+    private var keyMonitor: Any?
+
+    init(
+        notifications: Notifications? = Notifications.system,
+        desktopPoint: @escaping (CGPoint) -> (x: UInt16, y: UInt16),
+        send: @escaping (RemoteInput) -> Void, notify: @escaping Notify
+    ) {
+        self.notifications = notifications
+        self.desktopPoint = desktopPoint
+        self.send = send
+        self.notify = notify
+        super.init()
+        notifications?.onAnswer = { [weak self] id, message in
+            // An icon that is gone has nobody left to answer.
+            guard let self, self.icons[id] != nil else { return }
+            if message == KAFES_NOTIFY_BALLOON_CLICK { AppDelegate.activateKafes() }
+            self.notify(id, message)
+        }
+        // A tray app's menu belongs to no window here that could lose the focus, so Windows
+        // would keep it open when the user turns to another app.
+        observer = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if let app, !Self.isKafes(app) { self?.closeMenu() }
+        }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.clicked != nil, NSApp.keyWindow == nil, event.keyCode == 0x35 else { return event }
+            self.send(.key(code: event.keyCode, pressed: true))
+            self.send(.key(code: event.keyCode, pressed: false))
+            return nil
+        }
+    }
+
+    var items: [TrayIcon.ID: NSStatusItem] { icons.mapValues(\.item) }
+
+    func handle(_ event: TrayEvent) {
+        switch event {
+        case let .icon(icon): show(icon)
+        case let .removed(id): remove(id)
+        case let .balloon(balloon):
+            guard !balloon.text.isEmpty else { notifications?.remove(balloon.id); return }
+            // Windows shows the app's name there when the app has no title for it.
+            let name = icons[balloon.id]?.icon.tooltip.split(whereSeparator: \.isNewline).first.map(String.init)
+            notifications?.show(TrayBalloon(
+                id: balloon.id, title: balloon.title.isEmpty ? name ?? "" : balloon.title,
+                text: balloon.text, isSilent: balloon.isSilent
+            )) { [weak self] in self?.notify(balloon.id, KAFES_NOTIFY_BALLOON_SHOW) }
+        }
+    }
+
+    func close() {
+        icons.keys.forEach(remove)
+        notifications?.onAnswer = nil
+        if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        observer = nil
+        keyMonitor = nil
+    }
+
+    private func show(_ icon: TrayIcon) {
+        let previous = icons[icon.id]
+        let item = previous?.item ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        icons[icon.id] = (icon, item)
+        guard let button = item.button else { return }
+        if previous == nil {
+            button.target = self
+            button.action = #selector(clicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        if previous.map({ $0.icon.rgba != icon.rgba }) ?? true { button.image = Self.image(for: icon) }
+        button.toolTip = icon.tooltip
+        button.setAccessibilityLabel(icon.tooltip.isEmpty ? "Windows app" : icon.tooltip)
+    }
+
+    private func remove(_ id: TrayIcon.ID) {
+        notifications?.remove(id)
+        guard let item = icons.removeValue(forKey: id)?.item else { return }
+        NSStatusBar.system.removeStatusItem(item)
+        if clicked == id.window { clicked = nil }
+    }
+
+    private static func image(for icon: TrayIcon) -> NSImage? {
+        guard let image = WindowManager.image(width: icon.width, height: icon.height, rgba: icon.rgba, scale: 1) else {
+            return NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil)
+        }
+        let scale = 18 / max(image.size.width, image.size.height)
+        image.size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        return image
+    }
+
+    // MARK: Clicks
+
+    @objc private func clicked(_ button: NSStatusBarButton) {
+        guard let id = icons.first(where: { $0.value.item.button === button })?.key, let event = NSApp.currentEvent else { return }
+        let right = event.type == .rightMouseUp || event.modifierFlags.contains(.control)
+        let frame = button.window?.frame ?? CGRect(origin: NSEvent.mouseLocation, size: .zero)
+        click(id, at: CGPoint(x: frame.midX, y: frame.minY), right: right, double: !right && event.clickCount == 2)
+    }
+
+    /// `point` is where on the screen a menu should open.
+    func click(_ id: TrayIcon.ID, at point: CGPoint, right: Bool, double: Bool = false) {
+        guard let icon = icons[id]?.icon else { return }
+        clicked = id.window
+        AppDelegate.activateKafes()
+        let position = desktopPoint(point)
+        send(.mouseMove(x: position.x, y: position.y))
+        let messages = right
+            ? [KAFES_NOTIFY_RIGHT_DOWN, KAFES_NOTIFY_RIGHT_UP, KAFES_NOTIFY_CONTEXT_MENU]
+            : [double ? KAFES_NOTIFY_LEFT_DOUBLE_CLICK : KAFES_NOTIFY_LEFT_DOWN, KAFES_NOTIFY_LEFT_UP, KAFES_NOTIFY_SELECT]
+        // Older apps only know mouse messages, and Windows sends no selection for a second click.
+        for message in icon.version >= 3 && !double ? messages : Array(messages.dropLast()) { notify(id, message) }
+    }
+
+    private func closeMenu() {
+        guard let window = clicked else { return }
+        clicked = nil
+        send(.activateWindow(id: window, active: false))
+    }
+
+    /// Kafes itself or one of its Dock apps, which may just be showing what the icon opened.
+    private static func isKafes(_ app: NSRunningApplication) -> Bool {
+        app == .current || app.bundleIdentifier.map { id in
+            [DockAppBundle.proxyPrefix, DockAppBundle.launcherPrefix].contains { id.hasPrefix($0) }
+        } ?? false
+    }
+}
+
+/// Balloons as Mac notifications.
+class Notifications: NSObject {
+    /// The user clicked or dismissed one: the message its icon's owner expects.
+    var onAnswer: ((TrayIcon.ID, Int) -> Void)?
+
+    func show(_ balloon: TrayBalloon, shown: @escaping () -> Void) {}
+    func remove(_ id: TrayIcon.ID) {}
+
+    /// `nil` outside an app bundle, such as in tests, where macOS has no notifications.
+    static let system: Notifications? = Bundle.main.bundleURL.pathExtension == "app" ? SystemNotifications() : nil
+}
+
+private final class SystemNotifications: Notifications, UNUserNotificationCenterDelegate {
+    private static let category = "tray"
+    private static let window = "window"
+    private static let icon = "icon"
+    private static let run = "run"
+
+    private let center = UNUserNotificationCenter.current()
+    /// Tells this run's notifications from any left by an earlier one.
+    private let run = UUID().uuidString
+
+    override init() {
+        super.init()
+        center.delegate = self
+        center.setNotificationCategories([UNNotificationCategory(
+            identifier: Self.category, actions: [], intentIdentifiers: [], options: .customDismissAction
+        )])
+    }
+
+    private func identifier(_ id: TrayIcon.ID) -> String { "\(run)-\(id.window)-\(id.icon)" }
+
+    override func show(_ balloon: TrayBalloon, shown: @escaping () -> Void) {
+        let content = UNMutableNotificationContent()
+        content.title = balloon.title
+        content.body = balloon.text
+        content.sound = balloon.isSilent ? nil : .default
+        content.categoryIdentifier = Self.category
+        content.threadIdentifier = identifier(balloon.id)
+        content.userInfo = [Self.run: run, Self.window: balloon.id.window, Self.icon: balloon.id.icon]
+        let request = UNNotificationRequest(identifier: identifier(balloon.id), content: content, trigger: nil)
+        // macOS asks the user only the first time.
+        center.requestAuthorization(options: [.alert, .sound]) { [center] allowed, _ in
+            guard allowed else { return }
+            center.add(request) { error in
+                if error == nil { DispatchQueue.main.async(execute: shown) }
+            }
+        }
+    }
+
+    override func remove(_ id: TrayIcon.ID) {
+        center.removeDeliveredNotifications(withIdentifiers: [identifier(id)])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let info = response.notification.request.content.userInfo
+        let clicked = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        DispatchQueue.main.async {
+            if info[Self.run] as? String == self.run, let window = info[Self.window] as? UInt32, let icon = info[Self.icon] as? UInt32 {
+                self.onAnswer?(.init(window: window, icon: icon), clicked ? KAFES_NOTIFY_BALLOON_CLICK : KAFES_NOTIFY_BALLOON_TIMEOUT)
+            }
+            completionHandler()
+        }
+    }
+}

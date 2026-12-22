@@ -1,0 +1,90 @@
+import AppKit
+import CKafes
+import XCTest
+
+@testable import Kafes
+
+final class TrayIconsTests: XCTestCase {
+    private final class FakeNotifications: Notifications {
+        var shown: [TrayBalloon] = []
+        var removed: [TrayIcon.ID] = []
+        override func show(_ balloon: TrayBalloon, shown: @escaping () -> Void) {
+            self.shown.append(balloon)
+            shown()
+        }
+        override func remove(_ id: TrayIcon.ID) { removed.append(id) }
+    }
+
+    private let id = TrayIcon.ID(window: 9, icon: 1)
+    private let notifications = FakeNotifications()
+    private var inputs: [RemoteInput] = []
+    private var messages: [Int] = []
+    private var tray: TrayIcons!
+
+    override func setUp() {
+        _ = NSApplication.shared
+        let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2)
+        tray = TrayIcons(
+            notifications: notifications, desktopPoint: geometry.desktopPoint,
+            send: { [unowned self] in inputs.append($0) },
+            notify: { [unowned self] in XCTAssertEqual($0, id); messages.append($1) }
+        )
+    }
+
+    override func tearDown() {
+        tray.close()
+        tray = nil
+    }
+
+    private func icon(version: UInt32 = 4, tooltip: String = "Sync\nUp to date") -> TrayIcon {
+        TrayIcon(id: id, version: version, tooltip: tooltip, width: 32, height: 16, rgba: Data(count: 32 * 16 * 4))
+    }
+
+    func testAnIconComesChangesAndGoes() throws {
+        tray.handle(.icon(TrayIcon(id: id)))
+        let item = try XCTUnwrap(tray.items[id])
+        XCTAssertNotNil(item.button?.image, "Windows can send the icon later")
+        tray.handle(.icon(icon()))
+        XCTAssertTrue(tray.items[id] === item)
+        XCTAssertEqual(item.button?.toolTip, "Sync\nUp to date")
+        XCTAssertEqual(item.button?.image?.size, CGSize(width: 18, height: 9))
+        tray.handle(.removed(id))
+        tray.handle(.removed(id))
+        XCTAssertTrue(tray.items.isEmpty)
+        tray.click(id, at: .zero, right: false)
+        XCTAssertTrue(messages.isEmpty)
+    }
+
+    func testClicksMoveThePointerAndMatchTheAppsVersion() {
+        let point = CGPoint(x: 100, y: 476)
+        for (version, right, double, expected) in [
+            (4, false, false, [KAFES_NOTIFY_LEFT_DOWN, KAFES_NOTIFY_LEFT_UP, KAFES_NOTIFY_SELECT]),
+            (4, false, true, [KAFES_NOTIFY_LEFT_DOUBLE_CLICK, KAFES_NOTIFY_LEFT_UP]),
+            (3, true, false, [KAFES_NOTIFY_RIGHT_DOWN, KAFES_NOTIFY_RIGHT_UP, KAFES_NOTIFY_CONTEXT_MENU]),
+            (0, true, false, [KAFES_NOTIFY_RIGHT_DOWN, KAFES_NOTIFY_RIGHT_UP]),
+            (0, false, false, [KAFES_NOTIFY_LEFT_DOWN, KAFES_NOTIFY_LEFT_UP]),
+        ] {
+            tray.handle(.icon(icon(version: UInt32(version))))
+            inputs = []
+            messages = []
+            tray.click(id, at: point, right: right, double: double)
+            XCTAssertEqual(inputs, [.mouseMove(x: 200, y: 48)])
+            XCTAssertEqual(messages, expected)
+        }
+    }
+
+    func testBalloonsBecomeNotificationsThatAnswer() {
+        tray.handle(.icon(icon()))
+        tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Done")))
+        XCTAssertEqual(notifications.shown, [TrayBalloon(id: id, title: "Sync", text: "Done")])
+        XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_SHOW])
+        notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_CLICK)
+        XCTAssertEqual(messages.last, KAFES_NOTIFY_BALLOON_CLICK)
+        tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "")))
+        XCTAssertEqual(notifications.removed, [id])
+
+        tray.handle(.removed(id))
+        notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
+        XCTAssertEqual(messages.count, 2, "Nobody is left to tell")
+    }
+}

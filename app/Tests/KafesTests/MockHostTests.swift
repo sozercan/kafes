@@ -206,6 +206,41 @@ final class MockHostTests: XCTestCase {
         XCTAssertFalse(message.contains(tunnel.input))
     }
 
+    func testTrayIconAgainstTheMockHost() throws {
+        _ = NSApplication.shared
+        let address = try startMockHost(graphics: false)
+        Thread.sleep(forTimeInterval: 1)
+        let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2)
+        var connected = false
+        var icon: TrayIcon?
+        var balloon: TrayBalloon?
+        let session = try RemoteSession(
+            settings: ConnectionSettings(
+                host: address, username: "kafes", password: "kafes", domain: "", commandAsControl: true, insecure: true
+            ),
+            geometry: geometry, workArea: KafesRect(x: 0, y: 0, width: 1600, height: 1000)
+        ) { event in
+            switch event {
+            case .connected: connected = true
+            case let .tray(.icon(new)): icon = new
+            case let .tray(.balloon(new)): balloon = new
+            default: break
+            }
+        }
+        defer { session.close() }
+        wait(for: "the connection") { connected }
+        session.launch(program: "tray.exe")
+        wait(for: "the icon and its balloon") { icon != nil && balloon != nil }
+        let shown = try XCTUnwrap(icon)
+        XCTAssertEqual(shown.version, 4)
+        XCTAssertEqual([shown.width, shown.height, shown.rgba.count], [16, 16, 1024])
+        XCTAssertEqual(Array(shown.rgba.prefix(4)), [0x26, 0x62, 0xD9, 0xFF])
+        XCTAssertEqual(balloon?.title, "Mock host")
+        session.send(.mouseMove(x: 300, y: 48))
+        session.notify(shown.id, KAFES_NOTIFY_CONTEXT_MENU)
+        wait(for: "the click to arrive") { icon?.tooltip == "ContextMenu at 300,48" }
+    }
+
     private func exerciseWindow(graphics: Bool) throws {
         _ = NSApplication.shared
         let address = try startMockHost(graphics: graphics)
