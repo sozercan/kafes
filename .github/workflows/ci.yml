@@ -4,7 +4,7 @@ on:
   pull_request:
     paths-ignore: &docs [README.md, CONTRIBUTING.md, 'docs/**']
   push:
-    branches: [ci/kafes-av-live]
+    branches: [main, ci/kafes-av-live]
     paths-ignore: *docs
 
 permissions:

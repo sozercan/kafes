@@ -712,6 +712,7 @@ fn tailcat_reconnect() {
 #[ignore = "requires a Windows host serving Remote Desktop through Tailcat"]
 fn real_windows_starts_notepad_through_tailcat() {
     use tracing_subscriber::prelude::*;
+    let audio = AudioTiming::default();
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().compact().with_filter(
             tracing_subscriber::filter::filter_fn(|meta| {
@@ -726,11 +727,9 @@ fn real_windows_starts_notepad_through_tailcat() {
             }),
         ))
         .with(
-            AudioTiming.with_filter(tracing_subscriber::filter::filter_fn(|meta| {
-                meta.target().starts_with("ironrdp_rdpsnd")
-                    && (meta.fields().field("delay_ms").is_some()
-                        || meta.fields().field("target_ms").is_some())
-            })),
+            audio
+                .clone()
+                .with_filter(tracing_subscriber::filter::filter_fn(audio_event)),
         )
         .init();
     let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
@@ -841,7 +840,7 @@ fn real_windows_starts_notepad_through_tailcat() {
         },
     );
     eprintln!("KAFES_LIVE Notepad repainted after typing");
-    measure_windows_media(&session, &events, &mut screen);
+    measure_windows_media(&session, &events, &mut screen, &audio);
 }
 
 include!("runner_media.inc");
