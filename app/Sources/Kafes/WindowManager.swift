@@ -269,8 +269,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
             if !interrupted { moveAsListed(window) }
             // The server moved the window where the Mac asked.
             if case let .awaitingServer(frame?, _) = window.drag, frame == info.frame { window.drag = nil }
-            // During a drag the Mac window leads and the server follows.
-            if window.drag == nil { place(window, frame: info.frame, visible: visible) }
+            // During a drag the Mac window leads and the server follows. So it does until a window
+            // from full screen can be sent back to its place.
+            let returnsLater = interrupted && window.fullScreen == nil && window.afterFullScreen != nil
+            if window.drag == nil, !returnsLater { place(window, frame: info.frame, visible: visible) }
             if window.hasPixels, !window.isVisible { show(window) }
         } else if info.isMinimized {
             minimize(window, lastPlacement: lastPlacement)
