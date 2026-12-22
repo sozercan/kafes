@@ -385,6 +385,32 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(window.remoteView.surfaceFrame, window.remoteView.bounds)
     }
 
+    func testFullScreenShowsAllOfAWindowThatHungOffTheDesktop() throws {
+        let place = KafesRect(x: -100, y: 100, width: 500, height: 300)
+        // The desktop cuts off its left side, and the others have an invisible border.
+        let shown = KafesRect(x: 0, y: 100, width: 393, height: 293)
+        var info = RemoteWindowInfo(id: 1, ownerID: 0, style: 0x10CF_0000, extendedStyle: 0,
+                                    showState: UInt32(KAFES_SHOW_NORMAL), title: "", frame: place, visible: shown)
+        let (window, frame) = try enterFullScreen(from: .windowUpserted(info))
+        let full = local.geometry.pixelBounds
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: KafesRect(x: 0, y: 0, width: full.width + 7, height: full.height + 7))])
+
+        // A dialog is in the same Space, unlike other windows.
+        local.handle(self.window(2, owner: 1))
+        local.handle(self.window(3, owner: 2))
+        local.handle(self.window(4))
+        let inSpace = local.remoteWindows.filter(local.isInFullScreenSpace).map(\.info.id)
+        XCTAssertEqual(Set(inSpace), [1, 2, 3])
+
+        info.frame = full
+        info.visible = full
+        local.handle(.windowUpserted(info))
+        window.toggleFullScreen(nil)
+        control.calls.removeAll()
+        finishLeaving(window, frame: frame)
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: place)])
+    }
+
     func testOnlyTheWindowTakesThePointerInFullScreen() throws {
         let (window, _) = try enterFullScreen(from: resizable(KafesRect(x: 10, y: 10, width: 200, height: 100)))
         local.handle(resizable(KafesRect(x: 50, y: 20, width: 300, height: 200)))

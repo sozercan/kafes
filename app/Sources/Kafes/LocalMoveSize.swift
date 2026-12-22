@@ -157,6 +157,16 @@ struct LocalMoveSize {
         return rect(left: left, top: top, right: right, bottom: bottom)
     }
 
+    /// The whole window when its shown part fills `screen`, with its invisible borders around it.
+    static func frame(
+        _ frame: KafesRect, visible: KafesRect, filling screen: CGRect, geometry: DesktopGeometry
+    ) -> KafesRect {
+        let insets = insets(of: frame, visible: visible, desktop: geometry.pixelBounds)
+        let target = sides(geometry.desktopRect(for: screen))
+        return rect(left: target.left - insets.left, top: target.top - insets.top,
+                    right: target.right + insets.right, bottom: target.bottom + insets.bottom)
+    }
+
     /// Where the pointer holds a window that is now `now` long along one axis. A grab that
     /// falls outside it was measured before Windows resized the window, such as when it
     /// restored a maximized one, so the pointer keeps the same proportion instead.

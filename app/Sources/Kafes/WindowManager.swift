@@ -350,12 +350,23 @@ final class WindowManager: NSObject, NSWindowDelegate {
     /// Restacks the Mac windows to match the server, which decides where a click lands.
     private func zOrderChanged(_ ids: [UInt32]) {
         // Ordering a window next to one in another Space would mix the two.
-        let wanted = ids.compactMap { windows[$0] }.filter { $0.isVisible && !$0.info.isTransient && $0.fullScreen == nil }
+        let wanted = ids.compactMap { windows[$0] }.filter { $0.isVisible && !$0.info.isTransient && !isInFullScreenSpace($0) }
         let current = NSApp.orderedWindows.compactMap { $0 as? RemoteWindow }.filter { wanted.contains($0) }
         guard wanted.count > 1, wanted != current else { return }
         for (above, below) in zip(wanted, wanted.dropFirst()) {
             below.order(.below, relativeTo: above.windowNumber)
         }
+    }
+
+    /// Whether it is in full screen or, like a dialog, belongs to a window that is.
+    func isInFullScreenSpace(_ window: RemoteWindow) -> Bool {
+        var seen: Set<UInt32> = []
+        var next: RemoteWindow? = window
+        while let window = next, seen.insert(window.info.id).inserted {
+            if window.fullScreen != nil { return true }
+            next = windows[window.info.ownerID]
+        }
+        return false
     }
 
     // MARK: Moves and resizes
@@ -518,7 +529,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
         // Moving a maximized window would leave it maximized. `updateFullScreen` continues.
         guard fullScreen.isRestored else { return send(.restore(window.info.id)) }
         send(.move(id: window.info.id, frame: LocalMoveSize.frame(
-            placed.frame, visible: placed.visible, movedFrom: placed.screen, to: window.frame, geometry: geometry
+            placed.frame, visible: placed.visible, filling: window.frame, geometry: geometry
         )))
     }
 
