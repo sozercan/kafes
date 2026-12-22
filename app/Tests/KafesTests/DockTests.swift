@@ -548,6 +548,40 @@ final class DockRouterTests: XCTestCase {
         }
     }
 
+    func testAWindowReturnsFromFullScreenAlthoughTheConnectionEndsOnTheWay() throws {
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
+        for state in [KAFES_SHOW_NORMAL, KAFES_SHOW_MAXIMIZED] {
+            toggles = 0
+            let (window, frame) = try enterFullScreen(from: resizable(state == KAFES_SHOW_NORMAL ? place : maximized, state: state))
+            if state == KAFES_SHOW_MAXIMIZED { local.handle(resizable(place)) }
+            let full = local.geometry.pixelBounds
+            local.handle(resizable(full))
+            window.toggleFullScreen(nil)
+            control.calls.removeAll()
+            finishLeaving(window, frame: frame)
+            let expected: [RemoteInput] = [.move(id: 1, frame: place)] + (state == KAFES_SHOW_NORMAL ? [] : [.maximize(1)])
+            XCTAssertEqual(control.calls, expected)
+            local.handle(resizable(full))
+            XCTAssertEqual(control.calls, expected, "It is on its way")
+
+            // Windows never got that far.
+            local.handle(.interrupted(true))
+            local.handle(resizable(full))
+            control.calls.removeAll()
+            local.handle(.interrupted(false))
+            XCTAssertEqual(control.calls.filter { if case .keyboardLayout = $0 { return false } else { return true } }, expected)
+            XCTAssertEqual(window.frame, frame)
+
+            local.handle(resizable(state == KAFES_SHOW_NORMAL ? place : maximized, state: state))
+            XCTAssertNil(window.home)
+            control.calls.removeAll()
+            local.handle(resizable(full))
+            XCTAssertTrue(control.calls.isEmpty, "Only once")
+            local.closeAll()
+        }
+    }
+
     func testAWindowEntersFullScreenAgainOnceWindowsMovedItBack() throws {
         let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
         let (window, frame) = try enterFullScreen(from: resizable(place))
@@ -618,6 +652,9 @@ final class DockRouterTests: XCTestCase {
             let move = RemoteInput.move(id: 1, frame: place)
             XCTAssertEqual(control.calls, state == KAFES_SHOW_NORMAL ? [move] : [move, .maximize(1)])
             XCTAssertEqual(local.remoteWindows.first?.frame, frame)
+            XCTAssertNotNil(reported, "Windows has yet to move it")
+            local.handle(resizable(place))
+            if state == KAFES_SHOW_MAXIMIZED { local.handle(resizable(maximized, state: state)) }
             XCTAssertNil(reported, "It is there")
             local.closeAll()
             router.handle(.windowDeleted(1))
