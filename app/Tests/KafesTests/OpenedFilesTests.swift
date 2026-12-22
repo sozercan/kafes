@@ -92,12 +92,34 @@ final class OpenedFilesTests: XCTestCase {
         restart()
         saveBack()
         XCTAssertEqual(problems.count, 1, "Tell only once")
+        let fresh = try open(original)
+        XCTAssertNotEqual(fresh, copy)
+        XCTAssertEqual(try read(fresh), "first")
 
         // The program saves again after the next connection.
         try write("second", to: copy)
         XCTAssertEqual(removexattr(copy.path, OpenedFiles.writingMark, 0), 0)
         saveBack()
         XCTAssertEqual(try read(original), "second")
+
+        // Kafes quits during a save.
+        let last = try open(original)
+        try write("thi", to: last)
+        XCTAssertEqual(setxattr(last.path, OpenedFiles.writingMark, nil, 0, 0, 0), 0)
+        files.finish()
+        restart()
+        XCTAssertNotEqual(try open(original), last)
+        XCTAssertEqual(problems.count, 2)
+    }
+
+    func testCopiesExpireWithoutTakingOtherDocumentsAlong() throws {
+        let copy = try open(original)
+        let beside = copy.deletingLastPathComponent().appendingPathComponent("New.txt")
+        try write("saved as", to: beside)
+        restart(now: Date().addingTimeInterval(OpenedFiles.lifetime * 2))
+        files.checkNow()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertEqual(try read(beside), "saved as")
     }
 
     func testAMovedOriginalStillGetsItsChanges() throws {

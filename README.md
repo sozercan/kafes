@@ -452,6 +452,9 @@ connection cuts short leaves the original alone. If the original changed on the 
 Kafes keeps both and saves the Windows version beside it as `<name> (Windows)`. Unused
 copies go away after a week.
 
+**Save As** makes a new file that Kafes does not follow. Save it in a shared Mac folder
+(`\\tsclient\Mac`) or on the PC, not in `\\tsclient\Kafes`.
+
 This needs Windows Apps mode and a PC that allows drive redirection. Turn it off with
 **Open Mac files in Windows apps** in **Kafes → Settings…**.
 

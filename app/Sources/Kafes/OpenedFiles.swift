@@ -118,7 +118,7 @@ final class OpenedFiles {
         // changed since: a new copy then keeps the two versions apart.
         if let index = entries.firstIndex(where: {
             $0.folder == account && $0.location.resolvingSymlinksInPath().path == original.path && Version(original) == $0.originalVersion
-                && Version(url(of: $0)) != nil
+                && Version(url(of: $0)) != nil && !isUnfinished($0)
         }) {
             entries[index].used = Date()
             try save()
@@ -232,12 +232,8 @@ final class OpenedFiles {
             let failure = failed[entry.id].flatMap { $0.version == version ? $0 : nil }
             if !final, let failure, -failure.tried.timeIntervalSinceNow < Self.retryDelay { continue }
             // The core leaves a mark until Windows closes the file. Without a connection it never will.
-            if getxattr(copy.path, Self.writingMark, nil, 0, 0, 0) >= 0 {
-                if remainingChecks != .max, !final, entry.unfinished != version {
-                    entries[index].unfinished = version
-                    try? save()
-                    report(.unfinished(name: entry.original.lastPathComponent, copy: copy))
-                }
+            if Self.isBeingWritten(copy) {
+                if remainingChecks != .max, !final { leaveUnfinished(index, version: version) }
                 continue
             }
             // A program can write a file in several steps.
@@ -253,6 +249,24 @@ final class OpenedFiles {
                 report(.notSaved(name: entry.original.lastPathComponent, copy: copy, reason: error.localizedDescription))
             }
         }
+    }
+
+    private static func isBeingWritten(_ copy: URL) -> Bool {
+        getxattr(copy.path, writingMark, nil, 0, 0, 0) >= 0
+    }
+
+    /// The connection ended during a save. The copy stays for the user, but no program should
+    /// get it instead of the original.
+    private func isUnfinished(_ entry: Entry) -> Bool {
+        let copy = url(of: entry)
+        return entry.unfinished != nil && entry.unfinished == Version(copy) && Self.isBeingWritten(copy)
+    }
+
+    private func leaveUnfinished(_ index: Int, version: Version) {
+        guard entries[index].unfinished != version else { return }
+        entries[index].unfinished = version
+        try? save()
+        report(.unfinished(name: entries[index].original.lastPathComponent, copy: url(of: entries[index])))
     }
 
     private func report(_ problem: Problem) {
@@ -366,9 +380,17 @@ final class OpenedFiles {
         guard let data = try? Data(contentsOf: index) else { return }
         do { entries = try JSONDecoder().decode([Entry].self, from: data) }
         catch { return NSLog("Kafes: could not read the opened files: %@", error.localizedDescription) }
+        // Kafes quit, or lost its connection, while Windows was writing these.
+        for index in entries.indices {
+            let copy = url(of: entries[index])
+            if let version = Version(copy), version != entries[index].copyVersion, Self.isBeingWritten(copy) {
+                leaveUnfinished(index, version: version)
+            }
+        }
     }
 
-    /// Forgets copies nobody used for a while. Changes that never reached the Mac stay.
+    /// Forgets copies nobody used for a while. Changes that never reached the Mac stay, and so
+    /// does anything a Windows app saved beside the copy.
     private func prune(now: Date) {
         let count = entries.count
         entries.removeAll { entry in
@@ -376,7 +398,10 @@ final class OpenedFiles {
             guard version == nil || version == entry.copyVersion, now.timeIntervalSince(entry.used) > Self.lifetime else {
                 return false
             }
-            try? FileManager.default.removeItem(at: url(of: entry).deletingLastPathComponent())
+            let copy = url(of: entry)
+            unlink(copy.path)
+            // Only succeeds once the folder is empty.
+            rmdir(copy.deletingLastPathComponent().path)
             return true
         }
         if entries.count != count { try? save() }

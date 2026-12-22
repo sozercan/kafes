@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use ironrdp::client::rdp::{RdpdrBackendFactory, RdpdrBackendFactoryResult, RdpdrBackendProduct};
@@ -97,6 +98,8 @@ struct Backend {
 #[derive(Debug)]
 struct Writer {
     file: File,
+    /// The device and inode. A program can open the same file more than once.
+    identity: (u64, u64),
     writing: bool,
 }
 
@@ -149,6 +152,7 @@ impl Backend {
                 {
                     let mut writer = Writer {
                         file,
+                        identity: (metadata.dev(), metadata.ino()),
                         writing: false,
                     };
                     // New, or emptied to be written again.
@@ -168,7 +172,12 @@ impl Backend {
             Request::DeviceCloseRequest(close) => {
                 let writer = self.open.remove(&close.device_io_request.file_id);
                 let reply = self.files.handle_drive_io_request(req)?;
-                if let Some(writer) = writer {
+                if let Some(writer) = writer
+                    && !self
+                        .open
+                        .values()
+                        .any(|other| other.writing && other.identity == writer.identity)
+                {
                     writer.finish();
                 }
                 return Ok(reply);
@@ -328,6 +337,15 @@ mod tests {
         };
         let write = || DesiredAccess::GENERIC_WRITE;
         let mut backend = start();
+        let close_file = |backend: &mut dyn RdpdrBackend, id| {
+            backend
+                .handle_drive_io_request(ServerDriveIoRequest::DeviceCloseRequest(
+                    DeviceCloseRequest {
+                        device_io_request: header(FILES_DEVICE, id, MajorFunction::Close),
+                    },
+                ))
+                .unwrap();
+        };
         let save = |backend: &mut dyn RdpdrBackend, disposition, close: bool| {
             let id = open(backend, FILES_DEVICE, "report.txt", write(), disposition).unwrap();
             backend
@@ -341,16 +359,17 @@ mod tests {
                 .unwrap();
             assert!(is_marked(&file));
             if close {
-                backend
-                    .handle_drive_io_request(ServerDriveIoRequest::DeviceCloseRequest(
-                        DeviceCloseRequest {
-                            device_io_request: header(FILES_DEVICE, id, MajorFunction::Close),
-                        },
-                    ))
-                    .unwrap();
+                close_file(backend, id);
             }
+            id
         };
         save(backend.as_mut(), CreateDisposition::FILE_OPEN, true);
+        assert!(!is_marked(&file));
+        // Two handles write to it, and both must be done.
+        let first = save(backend.as_mut(), CreateDisposition::FILE_OPEN, false);
+        save(backend.as_mut(), CreateDisposition::FILE_OPEN, true);
+        assert!(is_marked(&file));
+        close_file(backend.as_mut(), first);
         assert!(!is_marked(&file));
         // Emptied for a save that never comes.
         let overwrite = || CreateDisposition::FILE_OVERWRITE_IF;
