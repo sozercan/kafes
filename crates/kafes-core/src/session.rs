@@ -27,8 +27,8 @@ use ironrdp_egfx::compositor::{WindowScrollSubscription, WindowUpdate};
 use ironrdp_rail::pdu::{
     ActivatePdu, ClientStatusPdu, ClientSystemParameter, ExecutePdu, ExecuteResult,
     GetApplicationIdRequestPdu, LanguageImeInfoPdu, LanguageProfileType, LocalMoveSizePdu,
-    MinMaxInfoPdu, RailGuid, Rectangle, SystemCommand, SystemCommandPdu, SystemParameterRectangle,
-    WindowMovePdu,
+    MinMaxInfoPdu, NotifyEventMessage, NotifyEventPdu, RailGuid, Rectangle, SystemCommand,
+    SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
 };
 use ironrdp_rdpdr_native::printer::PrintTarget;
 use tracing::{debug, info, warn};
@@ -38,7 +38,9 @@ pub use ironrdp_rail::pdu::MoveSizeType;
 use crate::drives::Devices;
 use crate::keymap::{self, CommandKey};
 use crate::trust::{ServerTrust, TrustGuard};
-use crate::windows::{Change, Icon, Margins, Rect, ResizeMargins, Window, WindowModel};
+use crate::windows::{
+    Balloon, Change, Icon, Margins, NotifyIcon, Rect, ResizeMargins, Window, WindowModel,
+};
 
 /// How many times an interrupted session reconnects before giving up.
 ///
@@ -292,6 +294,10 @@ pub trait Sink: Send + 'static {
     fn text_input_area(&mut self, _area: Option<Rect>) {}
     fn application_id(&mut self, window_id: u32, application_id: &str);
     fn launch_result(&mut self, program: &str, failure: Option<String>);
+    /// A notification area icon is new or changed.
+    fn notify_icon(&mut self, _icon: &NotifyIcon) {}
+    fn notify_icon_deleted(&mut self, _window_id: u32, _id: u32) {}
+    fn balloon(&mut self, _balloon: &Balloon) {}
     /// The user started moving or resizing a window, which the Mac now does locally.
     fn move_size_started(&mut self, id: u32, move_size: MoveSize);
     /// The server ended a move or resize, after the button release or because it was
@@ -473,6 +479,15 @@ impl Session {
         self.rail(RailInputEvent::SystemCommand(SystemCommandPdu {
             window_id: id,
             command,
+        }));
+    }
+
+    /// Tells the owner of a notification area icon what the user did with it.
+    pub fn notify_event(&self, window_id: u32, icon_id: u32, message: NotifyEventMessage) {
+        self.rail(RailInputEvent::NotifyEvent(NotifyEventPdu {
+            window_id,
+            notify_icon_id: icon_id,
+            message,
         }));
     }
 
@@ -844,6 +859,11 @@ impl<S: Sink> Router<S> {
                     big,
                     icon,
                 } => self.sink.window_icon(window_id, big, &icon),
+                Change::NotifyIcon(icon) => self.sink.notify_icon(&icon),
+                Change::NotifyIconDeleted { window_id, id } => {
+                    self.sink.notify_icon_deleted(window_id, id);
+                }
+                Change::Balloon(balloon) => self.sink.balloon(&balloon),
             }
         }
     }
@@ -863,7 +883,10 @@ impl<S: Sink> Router<S> {
             self.sink.move_size_ended(id);
         }
         self.stale.extend(self.model.iter().map(|window| window.id));
-        self.model.clear();
+        // Nothing shows a notification area icon whose app cannot be reached.
+        let mut changes = self.model.clear();
+        changes.retain(|change| matches!(change, Change::NotifyIconDeleted { .. }));
+        self.apply_changes(changes);
         self.sources.clear();
         self.desktop.pixels.clear();
         self.sink.active_window(None);

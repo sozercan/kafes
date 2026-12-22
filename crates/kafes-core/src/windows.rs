@@ -11,12 +11,15 @@ use std::sync::{Arc, Mutex};
 
 use ironrdp::pdu::geometry::{ExclusiveRectangle, Rectangle as _};
 use ironrdp::pdu::window::{
-    DesktopOrder, IconInfo, IconSource, MonitoredDesktop, ShowState, WindowIcon, WindowOrder,
-    WindowOrderBody, WindowState, WindowingOrder,
+    DesktopOrder, IconInfo, IconSource, MonitoredDesktop, NotifyIconOrder, ShowState, WindowIcon,
+    WindowOrder, WindowOrderBody, WindowState, WindowingOrder,
 };
 
 /// Upper bound on windows kept for one session, so a server cannot grow the model without limit.
 pub const MAX_WINDOWS: usize = 512;
+
+/// Upper bound on notification area icons kept for one session.
+const MAX_NOTIFY_ICONS: usize = 256;
 
 /// Upper bound on the decoded bytes of icons kept for Cached Icon orders.
 const MAX_CACHED_ICON_BYTES: usize = 32 * 1024 * 1024;
@@ -191,6 +194,32 @@ pub struct Icon {
     pub rgba: Vec<u8>,
 }
 
+/// An icon in the notification area, which apps call their tray icon.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotifyIcon {
+    /// The window that gets its events. It is usually hidden and has no window orders.
+    pub window_id: u32,
+    pub id: u32,
+    /// The `NOTIFYICON_VERSION` the app asked for, which decides the events it expects.
+    pub version: u32,
+    pub tooltip: String,
+    /// `None` until the server sends an icon this can decode.
+    pub icon: Option<Icon>,
+    hidden: bool,
+}
+
+/// A notification from the owner of a notification area icon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Balloon {
+    pub window_id: u32,
+    pub icon_id: u32,
+    /// An empty text takes the last one away.
+    pub text: String,
+    pub title: String,
+    /// `NIIF_*` bits.
+    pub flags: u32,
+}
+
 /// What an applied batch of orders changed, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
@@ -208,6 +237,14 @@ pub enum Change {
         big: bool,
         icon: Icon,
     },
+    /// A notification area icon is new, changed or shown again.
+    NotifyIcon(NotifyIcon),
+    /// It is gone or hidden.
+    NotifyIconDeleted {
+        window_id: u32,
+        id: u32,
+    },
+    Balloon(Balloon),
 }
 
 /// Borders Windows leaves out of window orders but counts in move requests and tracking sizes.
@@ -257,6 +294,8 @@ pub struct WindowModel {
     /// Windows the server cloaked, kept apart from `windows` because a cloak can come
     /// before the window's first order.
     cloaked: BTreeSet<u32>,
+    /// By window and icon ID.
+    notify_icons: BTreeMap<(u32, u32), NotifyIcon>,
     icon_cache: BTreeMap<(u8, u16), Icon>,
     icon_cache_bytes: usize,
 }
@@ -296,7 +335,12 @@ impl WindowModel {
 
     /// A desktop order resets the window list within the same connection.
     fn clear_windows(&mut self) -> Vec<Change> {
-        let changes = self.windows.keys().copied().map(Change::Deleted).collect();
+        let shown = std::mem::take(&mut self.notify_icons)
+            .into_iter()
+            .filter(|(_, icon)| !icon.hidden)
+            .map(|((window_id, id), _)| Change::NotifyIconDeleted { window_id, id });
+        let changes = self.windows.keys().copied().map(Change::Deleted);
+        let changes = changes.chain(shown).collect();
         self.windows.clear();
         self.resize_margins.entries().clear();
         self.cloaked.clear();
@@ -326,8 +370,7 @@ impl WindowModel {
                         }
                     }
                 }
-                // Notification-area icons are not shown yet.
-                WindowingOrder::NotifyIcon(_) => {}
+                WindowingOrder::NotifyIcon(order) => self.apply_notify_icon(order, &mut changes),
             }
         }
         changes
@@ -373,7 +416,66 @@ impl WindowModel {
         if icon.overlay {
             return None;
         }
-        let decoded = match &icon.icon {
+        Some(Change::Icon {
+            window_id,
+            big: icon.big,
+            icon: self.icon(&icon.icon)?,
+        })
+    }
+
+    fn apply_notify_icon(&mut self, order: NotifyIconOrder, changes: &mut Vec<Change>) {
+        let (window_id, id) = (order.window_id, order.notify_icon_id);
+        let known = self.notify_icons.remove(&(window_id, id));
+        let shown = known.as_ref().is_some_and(|icon| !icon.hidden);
+        let deleted = Change::NotifyIconDeleted { window_id, id };
+        let Some(state) = order.state else {
+            changes.extend(shown.then_some(deleted));
+            return;
+        };
+        let before = known.clone();
+        let mut icon = match known {
+            Some(icon) => icon,
+            None if order.is_new && self.notify_icons.len() < MAX_NOTIFY_ICONS => NotifyIcon {
+                window_id,
+                id,
+                ..Default::default()
+            },
+            None => return,
+        };
+        if let Some(version) = state.version {
+            icon.version = version;
+        }
+        if let Some(tooltip) = state.tooltip {
+            icon.tooltip = tooltip;
+        }
+        if let Some(state) = state.state {
+            icon.hidden = state & 1 != 0;
+        }
+        if let Some(source) = &state.icon
+            && let Some(decoded) = self.icon(source)
+        {
+            icon.icon = Some(decoded);
+        }
+        if icon.hidden {
+            changes.extend(shown.then_some(deleted));
+        } else if before.as_ref() != Some(&icon) {
+            changes.push(Change::NotifyIcon(icon.clone()));
+        }
+        self.notify_icons.insert((window_id, id), icon);
+        if let Some(tip) = state.info_tip {
+            changes.push(Change::Balloon(Balloon {
+                window_id,
+                icon_id: id,
+                text: tip.text,
+                title: tip.title,
+                flags: tip.info_flags,
+            }));
+        }
+    }
+
+    /// Decodes an icon, or finds it among the ones the server had this client keep.
+    fn icon(&mut self, source: &IconSource) -> Option<Icon> {
+        match source {
             IconSource::Icon(info) => {
                 let decoded = decode_icon(info)?;
                 if info.cache_entry != IconInfo::NO_CACHE_ENTRY
@@ -381,18 +483,13 @@ impl WindowModel {
                 {
                     self.cache_icon((info.cache_id, info.cache_entry), decoded.clone());
                 }
-                decoded
+                Some(decoded)
             }
             IconSource::Cached(cached) => self
                 .icon_cache
-                .get(&(cached.cache_id, cached.cache_entry))?
-                .clone(),
-        };
-        Some(Change::Icon {
-            window_id,
-            big: icon.big,
-            icon: decoded,
-        })
+                .get(&(cached.cache_id, cached.cache_entry))
+                .cloned(),
+        }
     }
 
     fn cache_icon(&mut self, key: (u8, u16), icon: Icon) {
@@ -490,7 +587,9 @@ fn decode_icon(icon: &IconInfo) -> Option<Icon> {
 
 #[cfg(test)]
 mod tests {
-    use ironrdp::pdu::window::{CachedIconInfo, WindowPoint, WindowSize, WindowStyle};
+    use ironrdp::pdu::window::{
+        CachedIconInfo, NotifyIconInfoTip, NotifyIconState, WindowPoint, WindowSize, WindowStyle,
+    };
 
     use super::*;
 
@@ -652,6 +751,97 @@ mod tests {
         model.clear();
         model.apply(vec![state_order(3, true, placed(0, 0, 10, 10))]);
         assert!(model.apply(vec![icon_order(3, cached)]).is_empty());
+    }
+
+    #[test]
+    fn notify_icons_merge_their_orders_and_leave_with_the_desktop() {
+        let mut model = WindowModel::default();
+        let order = |is_new, state: Option<NotifyIconState>| {
+            vec![WindowingOrder::NotifyIcon(NotifyIconOrder {
+                window_id: 9,
+                notify_icon_id: 1,
+                is_new,
+                state: state.map(Box::new),
+            })]
+        };
+        let tooltip = |text: &str| NotifyIconState {
+            tooltip: Some(text.to_owned()),
+            ..Default::default()
+        };
+        let deleted = Change::NotifyIconDeleted {
+            window_id: 9,
+            id: 1,
+        };
+        assert!(model.apply(order(false, Some(tooltip("lost")))).is_empty());
+        let image = IconInfo {
+            cache_id: 1,
+            cache_entry: 2,
+            bpp: 32,
+            width: 1,
+            height: 1,
+            color_table: Vec::new(),
+            bits_mask: vec![0; 4],
+            bits_color: vec![1, 2, 3, 255],
+        };
+        let new = NotifyIconState {
+            version: Some(4),
+            icon: Some(IconSource::Icon(image)),
+            ..tooltip("Syncing")
+        };
+        let mut icon = NotifyIcon {
+            window_id: 9,
+            id: 1,
+            version: 4,
+            tooltip: "Syncing".to_owned(),
+            icon: Some(Icon {
+                width: 1,
+                height: 1,
+                rgba: vec![3, 2, 1, 255],
+            }),
+            hidden: false,
+        };
+        assert_eq!(
+            model.apply(order(true, Some(new.clone()))),
+            [Change::NotifyIcon(icon.clone())]
+        );
+        // An update leaves out what stays the same.
+        icon.tooltip = "Done".to_owned();
+        assert_eq!(
+            model.apply(order(false, Some(tooltip("Done")))),
+            [Change::NotifyIcon(icon.clone())]
+        );
+        assert!(model.apply(order(false, Some(tooltip("Done")))).is_empty());
+        let tip = NotifyIconState {
+            info_tip: Some(NotifyIconInfoTip {
+                timeout: 5000,
+                info_flags: 1,
+                text: "All files are up to date.".to_owned(),
+                title: "Sync".to_owned(),
+            }),
+            ..Default::default()
+        };
+        assert!(matches!(
+            model.apply(order(false, Some(tip))).as_slice(),
+            [Change::Balloon(Balloon { window_id: 9, icon_id: 1, flags: 1, title, .. })]
+                if title == "Sync"
+        ));
+        let state = |state| NotifyIconState {
+            state: Some(state),
+            ..Default::default()
+        };
+        assert_eq!(
+            model.apply(order(false, Some(state(1)))),
+            vec![deleted.clone()]
+        );
+        assert!(model.apply(order(false, Some(state(1)))).is_empty());
+        assert_eq!(
+            model.apply(order(false, Some(state(0)))),
+            [Change::NotifyIcon(icon.clone())]
+        );
+        assert_eq!(model.apply(order(false, None)), vec![deleted.clone()]);
+        model.apply(order(true, Some(new)));
+        assert_eq!(model.clear(), [deleted]);
+        assert!(model.clear().is_empty());
     }
 
     #[test]
