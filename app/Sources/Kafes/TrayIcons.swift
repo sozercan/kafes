@@ -190,8 +190,7 @@ final class TrayIcons: NSObject {
         if forgetBalloon(id) { notifications?.remove(id) }
         firstTokens[id] = nil
         if let item = icons.removeValue(forKey: id)?.item { NSStatusBar.system.removeStatusItem(item) }
-        // A window can have more icons, and the menu may be of one of those.
-        if clicked == id.window, !icons.keys.contains(where: { $0.window == id.window }) { clicked = nil }
+        // Its menu can still be open, so `clicked` stays.
     }
 
     private static func image(for icon: TrayIcon) -> NSImage? {
