@@ -148,7 +148,9 @@ final class TrayIconsTests: XCTestCase {
         XCTAssertTrue(messages.isEmpty)
         notifications.answer(id, KAFES_NOTIFY_BALLOON_CLICK, earlier: 1)
         notifications.waiting?()
+        notifications.expired = []
         notifications.answer(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
+        XCTAssertEqual(notifications.expired, [id], "Nothing waits for an answered one")
         XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_CLICK, KAFES_NOTIFY_BALLOON_SHOW, KAFES_NOTIFY_BALLOON_TIMEOUT])
     }
 
