@@ -130,9 +130,12 @@ final class OpenedFiles {
         try Self.coordinate(reading: original) { source in
             let id = UUID().uuidString.prefix(8).lowercased()
             let name = Self.windowsName(original.lastPathComponent)
-            let folder = self.root.appendingPathComponent(account).appendingPathComponent(id)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
+            let parent = self.root.appendingPathComponent(account)
+            let folder = parent.appendingPathComponent(id)
+            let access: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: access)
+            // Fails if another copy has the same ID.
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: access)
             do {
                 let copy = folder.appendingPathComponent(name)
                 guard let before = Version(source) else { throw CocoaError(.fileReadUnknown) }
