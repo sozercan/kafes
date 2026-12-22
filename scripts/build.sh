@@ -56,7 +56,9 @@ if processor=$(xcrun --find appintentsmetadataprocessor 2>/dev/null); then
     printf '%s\n' "$root"/app/Sources/Kafes/*.swift > app/.build/intent-sources
     printf '%s\n' "$values" > app/.build/intent-values
     minimum=$(plutil -extract LSMinimumSystemVersion raw app/Info.plist)
-    "$processor" --force --module-name Kafes --bundle-identifier "$bundle" \
+    # Older versions of Xcode insist on the executable.
+    "$processor" --force --compile-time-extraction --binary-file "$app/Contents/MacOS/Kafes" \
+        --module-name Kafes --bundle-identifier "$bundle" \
         --toolchain-dir "${processor%/usr/bin/*}" --sdk-root "$(xcrun --show-sdk-path)" \
         --xcode-version "$(xcodebuild -version | awk '/^Build version/ { print $3 }')" \
         --platform-family macOS --deployment-target "$minimum" \
