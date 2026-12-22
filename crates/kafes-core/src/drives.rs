@@ -205,10 +205,16 @@ impl Backend {
             CreateDisposition::FILE_OVERWRITE,
             CreateDisposition::FILE_OVERWRITE_IF,
         ];
+        // So do these create one.
+        let creates = [
+            CreateDisposition::FILE_CREATE,
+            CreateDisposition::FILE_OPEN_IF,
+        ];
         match &req {
             Request::ServerCreateDriveRequest(create)
                 if create.desired_access.intersects(writable)
-                    || empties.contains(&create.create_disposition) =>
+                    || empties.contains(&create.create_disposition)
+                    || creates.contains(&create.create_disposition) =>
             {
                 let path = create.path.trim_start_matches('\\').replace('\\', "/");
                 let empties = empties.contains(&create.create_disposition);
@@ -586,6 +592,25 @@ mod tests {
         assert!(is_marked(&file));
         close_file(backend.as_mut(), first);
         assert!(!is_marked(&file));
+        // Deleted and created again by a program that only asks to read.
+        for disposition in [
+            CreateDisposition::FILE_CREATE,
+            CreateDisposition::FILE_OPEN_IF,
+        ] {
+            std::fs::remove_file(&file).unwrap();
+            let read = DesiredAccess::GENERIC_READ;
+            let created = open(
+                backend.as_mut(),
+                FILES_DEVICE,
+                "report.txt",
+                read,
+                disposition,
+            )
+            .unwrap();
+            assert!(is_marked(&file));
+            close_file(backend.as_mut(), created);
+            assert!(!is_marked(&file));
+        }
         // Emptied for a save that never comes.
         let overwrite = || CreateDisposition::FILE_OVERWRITE_IF;
         open(
