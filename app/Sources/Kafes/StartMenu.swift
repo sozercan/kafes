@@ -81,7 +81,11 @@ final class StartMenu: NSObject {
     private static func titles(for pcs: [SavedPC]) -> [(String, SavedPC)] {
         let hosts = Dictionary(grouping: pcs) { $0.host.lowercased() }
         return pcs.map { pc in
-            (hosts[pc.host.lowercased()]?.count == 1 ? "Connect to \(pc.host)" : "Connect to \(pc.host) as \(pc.username)", pc)
+            let same = hosts[pc.host.lowercased()] ?? []
+            guard same.count > 1 else { return ("Connect to \(pc.host)", pc) }
+            let isUnique = same.filter { $0.username.lowercased() == pc.username.lowercased() }.count == 1
+            let user = isUnique || pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)"
+            return ("Connect to \(pc.host) as \(user)", pc)
         }
     }
 

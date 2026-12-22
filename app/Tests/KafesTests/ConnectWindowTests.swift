@@ -1789,6 +1789,12 @@ final class ConnectWindowTests: XCTestCase {
         controller.remove(saved)
         XCTAssertEqual(SavedPC.all(in: defaults), [saved])
         XCTAssertTrue(defaults.bool(forKey: key))
+        // The same user name with a password, in a domain.
+        let other = SavedPC(host: "pc", username: "me", domain: "Work")
+        other.save(in: defaults)
+        controller.forgetSignIn = { _, _ in XCTFail("The other account still uses it"); return errSecSuccess }
+        controller.remove(other)
+        XCTAssertEqual(SavedPC.all(in: defaults), [saved])
         controller.forgetSignIn = { _, _ in errSecSuccess }
         controller.remove(saved)
         XCTAssertTrue(SavedPC.all(in: defaults).isEmpty)
