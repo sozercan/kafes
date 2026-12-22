@@ -392,7 +392,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     /// How long a released move waits for the server to end it before the window follows
     /// the server again anyway.
-    static let moveSizeEndTimeout: TimeInterval = 2
+    static var moveSizeEndTimeout: TimeInterval = 2
 
     private func moveSize(_ id: UInt32, _ request: MoveSizeRequest?) {
         guard let window = windows[id], !interrupted, window.fullScreen == nil else { return }
@@ -434,10 +434,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     /// How long a window has to stay in one place after macOS moved it. Tiling animates.
-    static let settleDelay: TimeInterval = 0.15
+    static var settleDelay: TimeInterval = 0.15
 
     /// How long the server may take to put a window where macOS did.
-    static let moveTimeout: TimeInterval = 1
+    static var moveTimeout: TimeInterval = 1
 
     /// macOS tiling, a window manager or an assistive app moved a window.
     private func frameChanged(_ notification: Notification) {

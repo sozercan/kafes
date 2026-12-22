@@ -93,6 +93,9 @@ cargo test --locked -p ironrdp-egfx --lib            # patched graphics composit
 scripts/build.sh && swift test --package-path app   # the app against the mock host
 ```
 
+On a Mac with many cores, `swift test --package-path app --parallel` finishes
+sooner. With few cores it is slower, because each test starts its own process.
+
 With Tailcat enabled, run `scripts/test-tailcat.sh` after building the app.
 For the credential rotation test, unlock the login Keychain. It uses a synthetic
 credential in a separate service.

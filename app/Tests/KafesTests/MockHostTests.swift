@@ -36,7 +36,39 @@ final class MockHostTests: XCTestCase {
         process.environment = environment
         try process.run()
         host = process
+        try waitUntilListening(on: UInt16(port), process: process)
         return "127.0.0.1:\(port)"
+    }
+
+    /// The session tries its first connection only once. The host serves one
+    /// connection at a time and goes on after a client that hangs up at once.
+    private func waitUntilListening(on port: UInt16, process: Process, timeout: TimeInterval = 10) throws {
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            guard process.isRunning else {
+                throw NSError(domain: "MockHostTests", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "The mock host exited with status \(process.terminationStatus)",
+                ])
+            }
+            let probe = socket(AF_INET, SOCK_STREAM, 0)
+            guard probe >= 0 else { break }
+            let connected = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(probe, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+                }
+            }
+            close(probe)
+            if connected { return }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        throw NSError(domain: "MockHostTests", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: "The mock host is not listening on port \(port)",
+        ])
     }
 
     private func wait(for what: String, timeout: TimeInterval = 10, until done: () -> Bool) {
@@ -84,12 +116,13 @@ final class MockHostTests: XCTestCase {
         // The mock uses a different background for output-mapped graphics.
         // A fallback to bitmap updates must not pass the graphics test.
         let background: UInt32 = graphics ? 0x20384C : 0x202428
-        Thread.sleep(forTimeInterval: 1)
-        // Keep the mock windows in the test process.
+        // Keep the mock windows in the test process. The argument domain belongs to this
+        // process alone, so a parallel test never sees the change or saves it.
         let defaults = UserDefaults.standard
-        let dock = defaults.object(forKey: "dockIconPerApp")
-        defaults.set(false, forKey: "dockIconPerApp")
-        defer { defaults.set(dock, forKey: "dockIconPerApp") }
+        let arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defaults.setVolatileDomain(arguments.merging(["dockIconPerApp": false]) { $1 },
+                                   forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
         let app = AppDelegate()
         app.connect(ConnectionSettings(host: address, username: "kafes", password: "kafes", domain: "",
                                        commandAsControl: true, insecure: true))
@@ -180,7 +213,6 @@ final class MockHostTests: XCTestCase {
     func testMissingTailcatHelperStopsBeforeDirectSignIn() throws {
         _ = NSApplication.shared
         let address = try startMockHost(graphics: false)
-        Thread.sleep(forTimeInterval: 1)
         let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/missing-helper"), input: "private-input")
         var failure: String?
         var connected = false
@@ -209,7 +241,6 @@ final class MockHostTests: XCTestCase {
     func testTrayIconAgainstTheMockHost() throws {
         _ = NSApplication.shared
         let address = try startMockHost(graphics: false)
-        Thread.sleep(forTimeInterval: 1)
         let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2)
         var connected = false
         var icon: TrayIcon?
@@ -244,8 +275,6 @@ final class MockHostTests: XCTestCase {
     private func exerciseWindow(graphics: Bool) throws {
         _ = NSApplication.shared
         let address = try startMockHost(graphics: graphics)
-        // The mock host needs a moment to listen; the session retries nothing on its first connection.
-        Thread.sleep(forTimeInterval: 1)
 
         // A 1600 by 1000 pixel desktop on an 800 by 500 point display.
         let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2)

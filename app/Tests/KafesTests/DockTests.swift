@@ -61,9 +61,17 @@ final class DockRouterTests: XCTestCase {
     private var front = "com.example.other"
     private var yielded: [String] = []
     private var toggles = 0
+    private var delays: (settle: TimeInterval, move: TimeInterval, moveSizeEnd: TimeInterval, resize: TimeInterval)!
 
     override func setUp() {
         _ = NSApplication.shared
+        // The same order of events at a fraction of the wall-clock time. Waits below scale with these.
+        delays = (WindowManager.settleDelay, WindowManager.moveTimeout,
+                  WindowManager.moveSizeEndTimeout, WorkspaceWindow.resizeDelay)
+        WindowManager.settleDelay = 0.03
+        WindowManager.moveTimeout = 0.15
+        WindowManager.moveSizeEndTimeout = 0.3
+        WorkspaceWindow.resizeDelay = 0.03
         control = RecordingControl()
         local = WindowManager(control: control, geometry: geometry)
         router = DockRouter(
@@ -79,12 +87,15 @@ final class DockRouterTests: XCTestCase {
             yieldActivation: { [unowned self] in yielded.append($0) }
         )
         router.resolveTimeout = 0.05
+        router.endGrace = 0.05
     }
 
     override func tearDown() {
         router.closeAll()
         managers.forEach { $0.closeAll() }
         managers = []
+        (WindowManager.settleDelay, WindowManager.moveTimeout,
+         WindowManager.moveSizeEndTimeout, WorkspaceWindow.resizeDelay) = delays
     }
 
     private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0, shown: Bool = true) -> WindowEvent {
@@ -104,6 +115,16 @@ final class DockRouterTests: XCTestCase {
 
     private func wait(_ seconds: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    /// Past the grace period in which a Dock app outlives its last window.
+    private func waitPastEndGrace() {
+        wait(router.endGrace + 0.1)
+    }
+
+    /// Past the pause before the desktop follows the window's size.
+    private func waitPastResizeDelay() {
+        wait(WorkspaceWindow.resizeDelay + 0.1)
     }
 
     // A busy main run loop can delay the resize timer. Don't send the next
@@ -949,7 +970,7 @@ final class DockRouterTests: XCTestCase {
         // Drive AppKit's transition notifications without changing the test runner's Space.
         host.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
         host.setContentSize(CGSize(width: 600, height: 300))
-        wait(0.25)
+        waitPastResizeDelay()
         XCTAssertTrue(requests.isEmpty)
         host.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification))
         waitForDesktopResize(host)
@@ -1011,11 +1032,11 @@ final class DockRouterTests: XCTestCase {
         paintResize()
 
         host.windowDidResize(Notification(name: NSWindow.didResizeNotification))
-        wait(0.25)
+        waitPastResizeDelay()
         XCTAssertEqual(requests.count, 2)
         host.setContentSize(CGSize(width: 500, height: 300))
         local.sessionReconnecting()
-        wait(0.25)
+        waitPastResizeDelay()
         XCTAssertEqual(requests.count, 2)
     }
 
@@ -1035,7 +1056,7 @@ final class DockRouterTests: XCTestCase {
         waitForDesktopResize(host)
         XCTAssertEqual(requests, [host.desktopGeometry])
         host.setContentSize(CGSize(width: 730, height: 440))
-        wait(0.25)
+        waitPastResizeDelay()
         XCTAssertEqual(requests.count, 1)
         // Ignore ordinary paints until Windows confirms the resize. This
         // server limits both requested layouts to the original 640 × 480.
@@ -1078,7 +1099,7 @@ final class DockRouterTests: XCTestCase {
         local.sessionReconnecting(resizeFallback: true)
         local.handle(.desktopReset(width: 1600, height: 1000))
         local.handle(frame)
-        wait(0.25)
+        waitPastResizeDelay()
         XCTAssertEqual(requests.count, 5)
     }
 
@@ -1444,11 +1465,11 @@ final class DockRouterTests: XCTestCase {
         // A new window within the grace period keeps the app.
         router.handle(window(2, title: "B - Paint"))
         router.handle(.applicationID(window: 2, id: "paint"))
-        wait(0.4)
+        waitPastEndGrace()
         XCTAssertFalse(paint.ended)
 
         router.handle(.windowDeleted(2))
-        wait(0.4)
+        waitPastEndGrace()
         XCTAssertTrue(paint.ended)
     }
 
@@ -1459,7 +1480,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(window(2, title: "Helper", owner: 1, shown: false))
         router.handle(pixels(2))
         router.handle(.windowDeleted(1))
-        wait(0.4)
+        waitPastEndGrace()
         XCTAssertTrue(paint.ended)
         XCTAssertTrue(router.appBundleIDs.isEmpty)
 
@@ -1479,11 +1500,11 @@ final class DockRouterTests: XCTestCase {
         cloaked.visible = nil // Cloaking leaves the normal show state intact.
         router.handle(.windowUpserted(cloaked))
         router.handle(window(1))
-        wait(0.4)
+        waitPastEndGrace()
         XCTAssertFalse(paint.ended)
 
         router.handle(.windowUpserted(cloaked))
-        wait(0.4)
+        waitPastEndGrace()
         XCTAssertTrue(paint.ended)
     }
 
@@ -1494,7 +1515,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(window(2, owner: 1, shown: false))
         router.handle(pixels(2))
         router.handle(.windowDeleted(1))
-        wait(0.4)
+        waitPastEndGrace()
         XCTAssertTrue(try XCTUnwrap(links.first).ended)
 
         // The new visible window needs the only slot. Reopening the helper
@@ -1571,7 +1592,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(pixels(1))
         info.visible = nil
         router.handle(.windowUpserted(info))
-        wait(0.4)
+        waitPastEndGrace()
         XCTAssertTrue(original.ended)
 
         info.showState = RemoteWindowInfo.showMinimized
@@ -1603,12 +1624,12 @@ final class DockRouterTests: XCTestCase {
         info.showState = RemoteWindowInfo.showMinimized
         router.handle(.windowUpserted(info))
         router.handle(.windowDeleted(1))
-        wait(0.4)
+        waitPastEndGrace()
         XCTAssertFalse(paint.ended)
 
         info.showState = UInt32(KAFES_SHOW_HIDDEN)
         router.handle(.windowUpserted(info))
-        wait(0.4)
+        waitPastEndGrace()
         XCTAssertTrue(paint.ended)
     }
 

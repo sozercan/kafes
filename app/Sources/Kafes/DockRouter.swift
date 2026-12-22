@@ -106,6 +106,8 @@ final class DockRouter {
     }
 
     var resolveTimeout: TimeInterval = 1
+    /// How long a Dock app outlives its last window, so a replacement window can keep it.
+    var endGrace: TimeInterval = 0.2
     var recoveryLimit = 256 << 20
     private let local: WindowManager
     private let requestApplicationID: (UInt32) -> Void
@@ -415,7 +417,7 @@ final class DockRouter {
             app.link.end()
         }
         app.pendingEnd = end
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: end)
+        DispatchQueue.main.asyncAfter(deadline: .now() + endGrace, execute: end)
     }
 
     static func yieldOwnActivation(to bundleID: String) {
