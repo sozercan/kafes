@@ -398,6 +398,7 @@ brings back the four built-in shortcuts and all saved launchers.
 | ⌘Q | Closes the Windows window in front, so its app can ask to save |
 | ⌥⌘Q | Quits Kafes. The Windows apps keep running on the PC. |
 | ⌘M · ⌘H · ⌘` | Minimize, hide and switch windows, as in any Mac app |
+| ⌘, | Kafes Settings while the menu bar says Kafes. A Windows app with its own Dock icon gets Ctrl + , instead. |
 
 Add ⇧ to a movement shortcut to select text. The four rows for editing text need **Send ⌘
 as Ctrl**, and you can turn them off on their own with **Mac text editing shortcuts** in

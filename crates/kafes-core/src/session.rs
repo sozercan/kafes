@@ -1250,6 +1250,7 @@ async fn pump<S: Sink>(
                     .then(|| tokio::time::Instant::now() + SYNCHRONIZE_TIMEOUT);
             }
             RdpOutputEvent::DisplayResizeFallback(reason) => {
+                synchronize_by = None;
                 // IronRDP reconnects at the requested size. Allow a later resize
                 // after one slow reactivation, but don't keep forcing sign-ins
                 // if the channel is unavailable or a second layout times out.
@@ -1583,6 +1584,28 @@ mod tests {
             pump(rx, router, None).await;
             assert_eq!(can_resize.load(Ordering::Relaxed), should_retry);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resize_reconnection_keeps_windows_past_the_last_deadline() {
+        let (mut router, recorder) = router();
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(1, 1, 2, 2))]);
+        router.apply_changes(changes);
+        router.interrupt();
+        recorder.take();
+        let (tx, rx) = output_channel(8);
+        tx.try_send(RdpOutputEvent::AutoReconnected).unwrap();
+        tx.try_send(RdpOutputEvent::DisplayResizeFallback(
+            DisplayResizeFallbackReason::ReactivationTimedOut,
+        ))
+        .unwrap();
+        let pump = tokio::spawn(pump(rx, router, None));
+        tokio::time::sleep(SYNCHRONIZE_TIMEOUT * 2).await;
+        assert!(!recorder.take().contains(&Seen::Deleted(1)));
+        drop(tx);
+        pump.await.unwrap();
     }
 
     #[test]

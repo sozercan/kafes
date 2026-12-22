@@ -27,9 +27,11 @@ final class RemoteWindow: NSWindow {
             }
         }
     }
-    /// Where the server's window belongs on screen. A window that is somewhere else was
-    /// moved on the Mac.
-    var placedFrame: CGRect?
+    /// Where the server's window belongs on screen, and the server's frame for that place. A
+    /// window that is somewhere else was moved on the Mac.
+    var placed: (screen: CGRect, frame: KafesRect, visible: KafesRect)?
+    /// The Mac put it somewhere before Windows listed it again after a reconnection.
+    var movesWhenListed = false
     /// Where Zoom returns a window that fills a display other than the main one.
     var unzoomedFrame: CGRect?
     private weak var target: WindowManager?
@@ -570,6 +572,11 @@ final class RemoteContentView: NSView {
         }
         let keptByTheMac: Set<UInt16> = [0x0C, 0x04, 0x2E, 0x32] // Q, H, M, `
         if keptByTheMac.contains(event.keyCode) {
+            return false
+        }
+        // Settings, which only Kafes itself has. An app with its own Dock icon gets Ctrl+,.
+        if event.charactersIgnoringModifiers == ",", NSApp.delegate is AppDelegate,
+           event.modifierFlags.isDisjoint(with: [.control, .option, .shift]) {
             return false
         }
         keyDown(with: event)

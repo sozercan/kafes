@@ -140,6 +140,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
             window.drag = nil
             // The server closes menus and tooltips when it loses the connection.
             if window.info.isTransient, interrupted { window.orderOut(nil) }
+            if interrupted { window.movesWhenListed = false }
             // A window waits until Windows lists it again: it may have closed.
             if interrupted || listed.contains(window.info.id) { window.remoteView.setInterrupted(interrupted) }
         }
@@ -157,13 +158,16 @@ final class WindowManager: NSObject, NSWindowDelegate {
             guard let visible = window.info.visible, !window.info.isTransient else { continue }
             window.info.frame = window.info.frame.offset(dx: dx, dy: dy)
             window.info.visible = visible.offset(dx: dx, dy: dy)
+            window.placed = window.placed.map {
+                ($0.screen, $0.frame.offset(dx: dx, dy: dy), $0.visible.offset(dx: dx, dy: dy))
+            }
             if window.info.isMaximized {
                 // Windows moves it to the new work area. Asking would restore it.
                 window.drag = nil
                 place(window, frame: window.info.frame, visible: visible.offset(dx: dx, dy: dy))
                 continue
             }
-            if dx != 0 || dy != 0 || window.placedFrame != window.frame {
+            if dx != 0 || dy != 0 || window.placed?.screen != window.frame {
                 // The server is still changing its desktop.
                 requestFrame(of: window, timeout: 3)
             }
@@ -236,6 +240,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
         if let surface { window.remoteView.install(surface) }
         if let visible = info.visible {
             if window.isMiniaturized { window.deminiaturize(nil) }
+            if window.movesWhenListed, !interrupted {
+                window.movesWhenListed = false
+                if !info.isMaximized { requestFrame(of: window, timeout: 3) }
+            }
             // The server moved the window where the Mac asked.
             if case let .awaitingServer(frame?, _) = window.drag, frame == info.frame { window.drag = nil }
             // During a drag the Mac window leads and the server follows.
@@ -378,7 +386,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     /// macOS tiling, a window manager or an assistive app moved a window.
     private func frameChanged(_ notification: Notification) {
-        guard let window = notification.object as? RemoteWindow, let placed = window.placedFrame, window.frame != placed,
+        guard let window = notification.object as? RemoteWindow, let placed = window.placed, window.frame != placed.screen,
               window.info.visible != nil, window.isVisible, !window.isMiniaturized, !window.inLiveResize else { return }
         if case .tracking = window.drag { return }
         let settled = DispatchWorkItem { [weak self, weak window] in
@@ -392,11 +400,16 @@ final class WindowManager: NSObject, NSWindowDelegate {
     /// Asks the server to put a window where the Mac shows it.
     private func requestFrame(of window: RemoteWindow, timeout: TimeInterval = WindowManager.moveTimeout) {
         window.drag = nil
-        guard let visible = window.info.visible, let placed = window.placedFrame,
-              !window.remoteView.isInterrupted else { return }
+        guard window.info.visible != nil, let placed = window.placed else { return }
+        guard !window.remoteView.isInterrupted else {
+            window.movesWhenListed = !interrupted
+            return
+        }
         // Windows would keep the old size of a maximized window for later.
         if window.info.isMaximized { send(.restore(window.info.id)) }
-        let frame = LocalMoveSize.frame(window.info.frame, visible: visible, movedFrom: placed, to: window.frame, geometry: geometry)
+        let frame = LocalMoveSize.frame(
+            placed.frame, visible: placed.visible, movedFrom: placed.screen, to: window.frame, geometry: geometry
+        )
         send(.move(id: window.info.id, frame: frame))
         awaitServer(window, frame: frame, timeout: timeout)
     }
@@ -438,9 +451,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
         // While the user drags a Mac window edge, the Mac window leads and the server follows.
         if !window.inLiveResize {
             // Not a move by the Mac. AppKit may round the frame.
-            window.placedFrame = nil
+            window.placed = nil
             window.setFrame(geometry.screenRect(for: visible), display: true)
-            window.placedFrame = window.frame
+            window.placed = (window.frame, frame, visible)
         }
         window.remoteView.setContentFrame(CGRect(
             x: (CGFloat(frame.x) - CGFloat(visible.x)) / geometry.scale,
