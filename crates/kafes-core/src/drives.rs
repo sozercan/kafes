@@ -229,45 +229,51 @@ impl Backend {
                 {
                     unmark(&file);
                 }
+                let Some(file_id) = opened_id(&reply) else {
+                    return Ok(reply);
+                };
                 // The backend refused any path that leads outside the folder.
-                if let Some(file_id) = opened_id(&reply)
-                    && let Ok(file) = File::open(self.root.join(&path))
-                    && let Ok(metadata) = file.metadata()
-                    && metadata.is_file()
-                {
-                    let mut writer = Writer {
-                        file,
-                        identity: (metadata.dev(), metadata.ino()),
-                        writing: false,
-                    };
-                    let identity = writer.identity;
-                    if is_new || empties {
-                        self.broken.remove(&identity);
-                        if !writer.mark() {
-                            // Without a mark, the app would take the empty file for a save.
-                            if is_new {
-                                let _ = std::fs::remove_file(self.root.join(&path));
-                            }
-                            self.files
-                                .handle_drive_io_request(Request::DeviceCloseRequest(
-                                    DeviceCloseRequest {
-                                        device_io_request: DeviceIoRequest {
-                                            file_id,
-                                            major_function: MajorFunction::Close,
-                                            ..request
-                                        },
-                                    },
-                                ))?;
-                            return Ok(refused);
-                        }
-                    } else if is_marked(&writer.file) {
-                        let mut others = self.open.values();
-                        if !others.any(|other| other.writing && other.identity == identity) {
-                            self.broken.entry(identity).or_default();
-                        }
+                let opened = File::open(self.root.join(&path))
+                    .and_then(|file| file.metadata().map(|metadata| (file, metadata)));
+                let writer = match opened {
+                    Ok((_, metadata)) if !metadata.is_file() => return Ok(reply),
+                    Ok((file, metadata)) => {
+                        let mut writer = Writer {
+                            file,
+                            identity: (metadata.dev(), metadata.ino()),
+                            writing: false,
+                        };
+                        (!(is_new || empties) || writer.mark()).then_some(writer)
                     }
-                    self.open.insert(file_id, writer);
+                    Err(_) => None,
+                };
+                let Some(writer) = writer else {
+                    // Without a mark, the app would take what is there for a save.
+                    if is_new {
+                        let _ = std::fs::remove_file(self.root.join(&path));
+                    }
+                    self.files
+                        .handle_drive_io_request(Request::DeviceCloseRequest(
+                            DeviceCloseRequest {
+                                device_io_request: DeviceIoRequest {
+                                    file_id,
+                                    major_function: MajorFunction::Close,
+                                    ..request
+                                },
+                            },
+                        ))?;
+                    return Ok(refused);
+                };
+                let identity = writer.identity;
+                if is_new || empties {
+                    self.broken.remove(&identity);
+                } else if is_marked(&writer.file) {
+                    let mut others = self.open.values();
+                    if !others.any(|other| other.writing && other.identity == identity) {
+                        self.broken.entry(identity).or_default();
+                    }
                 }
+                self.open.insert(file_id, writer);
                 return Ok(reply);
             }
             // An empty write saves nothing, so it must not make a broken save look complete.
@@ -721,6 +727,28 @@ mod tests {
         assert_ne!(status(&reply), Some(0));
         assert!(!is_marked(&file));
         assert_eq!(std::fs::read(&file).unwrap(), b"saved before");
+        // Nor one Kafes cannot open itself to keep track of.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o200)).unwrap();
+        let mut create = |path: &str, access| {
+            super::tests::open(
+                backend.as_mut(),
+                FILES_DEVICE,
+                path,
+                access,
+                CreateDisposition::FILE_OPEN,
+            )
+        };
+        assert_eq!(
+            create(
+                "report.txt",
+                DesiredAccess::FILE_WRITE_DATA_OR_FILE_ADD_FILE
+            ),
+            None
+        );
+        assert!(
+            create("", DesiredAccess::MAXIMUM_ALLOWED).is_some(),
+            "a folder is no file"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
