@@ -11,8 +11,8 @@ use ironrdp::client::rdp::{RdpdrBackendFactory, RdpdrBackendFactoryResult, Rdpdr
 use ironrdp::pdu::PduResult;
 use ironrdp::rdpdr::backend::RdpdrBackend;
 use ironrdp::rdpdr::pdu::efs::{
-    DesiredAccess, DeviceControlRequest, DeviceIoRequest, FileInformationClass, PrinterIoRequest,
-    ServerDeviceAnnounceResponse, ServerDriveIoRequest,
+    CreateDisposition, DesiredAccess, DeviceControlRequest, DeviceIoRequest, FileInformationClass,
+    PrinterIoRequest, ServerDeviceAnnounceResponse, ServerDriveIoRequest,
 };
 use ironrdp::rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
 use ironrdp::svc::SvcMessage;
@@ -138,9 +138,16 @@ impl Backend {
             | DesiredAccess::GENERIC_WRITE
             | DesiredAccess::GENERIC_ALL
             | DesiredAccess::MAXIMUM_ALLOWED;
+        // These empty a file whatever access they ask for.
+        let empties = [
+            CreateDisposition::FILE_SUPERSEDE,
+            CreateDisposition::FILE_OVERWRITE,
+            CreateDisposition::FILE_OVERWRITE_IF,
+        ];
         match &req {
             Request::ServerCreateDriveRequest(create)
-                if create.desired_access.intersects(writable) =>
+                if create.desired_access.intersects(writable)
+                    || empties.contains(&create.create_disposition) =>
             {
                 let path = create.path.trim_start_matches('\\').replace('\\', "/");
                 let reply = self.files.handle_drive_io_request(req)?;
@@ -270,8 +277,8 @@ fn device(req: &ServerDriveIoRequest) -> u32 {
 mod tests {
     use super::*;
     use ironrdp::rdpdr::pdu::efs::{
-        CreateDisposition, CreateOptions, DeviceCloseRequest, DeviceCreateRequest,
-        DeviceWriteRequest, FileAttributes, MajorFunction, MinorFunction, SharedAccess,
+        CreateOptions, DeviceCloseRequest, DeviceCreateRequest, DeviceWriteRequest, FileAttributes,
+        MajorFunction, MinorFunction, SharedAccess,
     };
 
     fn header(device_id: u32, file_id: u32, major_function: MajorFunction) -> DeviceIoRequest {

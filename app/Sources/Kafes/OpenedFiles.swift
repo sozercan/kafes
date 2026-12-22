@@ -278,7 +278,13 @@ final class OpenedFiles {
 
     /// Returns where the Windows version went if it could not replace the original.
     private func saveBack(_ index: Int, version: Version) throws -> URL? {
-        let copy = url(of: entries[index])
+        let live = url(of: entries[index])
+        // Windows can begin another save while a Mac app keeps this waiting. It leaves its mark
+        // before it writes, so without one the snapshot holds what the program last saved.
+        let copy = root.appendingPathComponent("\(UUID().uuidString).saved")
+        defer { try? FileManager.default.removeItem(at: copy) }
+        if clonefile(live.path, copy.path, UInt32(CLONE_NOFOLLOW)) != 0 { try Self.copyData(from: live, to: copy) }
+        guard Version(live) == version, !Self.isBeingWritten(live) else { return nil }
         let expected = entries[index].originalVersion
         var original = entries[index].location
         var conflict: URL?
