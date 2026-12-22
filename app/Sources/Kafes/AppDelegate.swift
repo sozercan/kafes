@@ -802,6 +802,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             alert.alertStyle = .warning
             alert.messageText = "Couldn’t save the changes from Windows to “\(name)”."
             alert.informativeText = "\(reason) Kafes keeps the Windows version until the next change saves."
+        case let .unfinished(name, copy):
+            shown = copy
+            alert.alertStyle = .warning
+            alert.messageText = "Windows did not finish saving “\(name)”."
+            alert.informativeText = "The connection ended first. The file on this Mac is as it was before, and Kafes keeps what Windows had written."
         }
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: "Show in Finder")

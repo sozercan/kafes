@@ -2321,6 +2321,7 @@ dependencies = [
  "ironrdp-rdpdr-native",
  "ironrdp-rdpecam",
  "ironrdp-tls",
+ "libc",
  "rcgen",
  "security-framework",
  "security-framework-sys",

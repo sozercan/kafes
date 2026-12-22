@@ -444,9 +444,10 @@ for. If you are not connected, the files open once you are. A launcher made by a
 version of Kafes takes files after you start its program once.
 
 Windows gets a copy, not the folder the file is in. It finds the copies you opened on that PC
-in `\\tsclient\Kafes`. About two seconds after a Windows app saves, Kafes writes the change to
-the original, wherever you have moved it since, and macOS keeps the previous version for
-**File → Revert To** where the disk supports it. If the original changed on the Mac as well,
+in `\\tsclient\Kafes`. Once a Windows app has written and closed the file, Kafes
+writes the change to the original, wherever you have moved it since, and macOS keeps the
+previous version for **File → Revert To** where the disk supports it. A save that a lost
+connection cuts short leaves the original alone. If the original changed on the Mac as well,
 Kafes keeps both and saves the Windows version beside it as `<name> (Windows)`. Unused
 copies go away after a week.
 

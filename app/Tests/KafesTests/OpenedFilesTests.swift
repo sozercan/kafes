@@ -73,6 +73,33 @@ final class OpenedFilesTests: XCTestCase {
         XCTAssertEqual(try open(original), copy, "The copy stays in use")
     }
 
+    func testASaveCutShortNeverReachesTheOriginal() throws {
+        let copy = try open(original)
+        try write("sec", to: copy)
+        XCTAssertEqual(setxattr(copy.path, OpenedFiles.writingMark, nil, 0, 0, 0), 0)
+        files.watch(true)
+        saveBack()
+        files.finish()
+        XCTAssertEqual(try read(original), "first")
+        XCTAssertTrue(problems.isEmpty, "Windows can still finish")
+
+        files.watch(false)
+        saveBack()
+        saveBack()
+        XCTAssertEqual(try read(original), "first")
+        XCTAssertEqual(problems.count, 1)
+        guard case .unfinished = problems[0] else { return XCTFail("\(problems)") }
+        restart()
+        saveBack()
+        XCTAssertEqual(problems.count, 1, "Tell only once")
+
+        // The program saves again after the next connection.
+        try write("second", to: copy)
+        XCTAssertEqual(removexattr(copy.path, OpenedFiles.writingMark, 0), 0)
+        saveBack()
+        XCTAssertEqual(try read(original), "second")
+    }
+
     func testAMovedOriginalStillGetsItsChanges() throws {
         let copy = try open(original)
         let moved = folder.appendingPathComponent("Renamed.txt")

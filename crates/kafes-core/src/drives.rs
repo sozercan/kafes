@@ -1,14 +1,17 @@
 //! The drives a session shares. IronRDP's backend serves one folder, so opened Mac files
 //! have a backend of their own beside the folder and printer the user shares.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::fs::File;
+use std::os::fd::AsRawFd as _;
+use std::path::{Path, PathBuf};
 
 use ironrdp::client::rdp::{RdpdrBackendFactory, RdpdrBackendFactoryResult, RdpdrBackendProduct};
 use ironrdp::pdu::PduResult;
 use ironrdp::rdpdr::backend::RdpdrBackend;
 use ironrdp::rdpdr::pdu::efs::{
-    DeviceControlRequest, DeviceIoRequest, PrinterIoRequest, ServerDeviceAnnounceResponse,
-    ServerDriveIoRequest,
+    DesiredAccess, DeviceControlRequest, DeviceIoRequest, FileInformationClass, PrinterIoRequest,
+    ServerDeviceAnnounceResponse, ServerDriveIoRequest,
 };
 use ironrdp::rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
 use ironrdp::svc::SvcMessage;
@@ -18,9 +21,13 @@ use ironrdp_rdpdr_native::backend::NixRdpdrBackendFactory;
 const FOLDER_DEVICE: u32 = 1;
 const FILES_DEVICE: u32 = 2;
 
+/// Marks a file Windows has not finished writing. Only its close request ends a save, so the
+/// mark stays when the connection breaks off, and the app then leaves the original alone.
+const WRITING: &core::ffi::CStr = c"dev.kafes.writing";
+
 pub(crate) struct Devices {
     shared: NixRdpdrBackendFactory,
-    files: Option<NixRdpdrBackendFactory>,
+    files: Option<(PathBuf, NixRdpdrBackendFactory)>,
 }
 
 impl Devices {
@@ -40,9 +47,10 @@ impl Devices {
                 Some(folder) => drive(folder, FOLDER_DEVICE, "Mac")?,
                 None => NixRdpdrBackendFactory::new(String::new()),
             },
-            files: files
-                .map(|files| drive(files, FILES_DEVICE, "Kafes"))
-                .transpose()?,
+            files: match files {
+                Some(files) => Some((files.into(), drive(files, FILES_DEVICE, "Kafes")?)),
+                None => None,
+            },
         })
     }
 
@@ -59,17 +67,20 @@ impl Devices {
 impl RdpdrBackendFactory for Devices {
     fn build_rdpdr_backend(&self) -> RdpdrBackendFactoryResult<RdpdrBackendProduct> {
         let shared = self.shared.build_rdpdr_backend()?;
-        let Some(files) = &self.files else {
+        let Some((root, files)) = &self.files else {
             return Ok(shared);
         };
         let printers = shared.printers().to_vec();
         let (shared, mut drives) = shared.into_parts();
         let (files, files_drive) = files.build_rdpdr_backend()?.into_parts();
         drives.extend(files_drive);
-        Ok(
-            RdpdrBackendProduct::new(Box::new(Backend { shared, files }), drives)
-                .with_printers(printers),
-        )
+        let backend = Backend {
+            shared,
+            files,
+            root: root.clone(),
+            open: HashMap::new(),
+        };
+        Ok(RdpdrBackendProduct::new(Box::new(backend), drives).with_printers(printers))
     }
 }
 
@@ -78,6 +89,110 @@ impl RdpdrBackendFactory for Devices {
 struct Backend {
     shared: Box<dyn RdpdrBackend>,
     files: Box<dyn RdpdrBackend>,
+    root: PathBuf,
+    /// The opened files Windows may write to, by file ID.
+    open: HashMap<u32, Writer>,
+}
+
+#[derive(Debug)]
+struct Writer {
+    file: File,
+    writing: bool,
+}
+
+impl Writer {
+    fn mark(&mut self) {
+        if !self.writing {
+            // SAFETY: the name is NUL-terminated and an empty value needs no pointer.
+            let result = unsafe {
+                libc::fsetxattr(
+                    self.file.as_raw_fd(),
+                    WRITING.as_ptr(),
+                    core::ptr::null(),
+                    0,
+                    0,
+                    0,
+                )
+            };
+            self.writing = result == 0;
+        }
+    }
+
+    /// Windows closed the file, so what it holds is what the program saved.
+    fn finish(self) {
+        if self.writing {
+            // SAFETY: the name is NUL-terminated.
+            unsafe { libc::fremovexattr(self.file.as_raw_fd(), WRITING.as_ptr(), 0) };
+        }
+    }
+}
+
+impl Backend {
+    fn opened_file_request(&mut self, req: ServerDriveIoRequest) -> PduResult<Vec<SvcMessage>> {
+        use ServerDriveIoRequest as Request;
+        let writable = DesiredAccess::FILE_WRITE_DATA_OR_FILE_ADD_FILE
+            | DesiredAccess::FILE_APPEND_DATA_OR_FILE_ADD_SUBDIRECTORY
+            | DesiredAccess::GENERIC_WRITE
+            | DesiredAccess::GENERIC_ALL
+            | DesiredAccess::MAXIMUM_ALLOWED;
+        match &req {
+            Request::ServerCreateDriveRequest(create)
+                if create.desired_access.intersects(writable) =>
+            {
+                let path = create.path.trim_start_matches('\\').replace('\\', "/");
+                let reply = self.files.handle_drive_io_request(req)?;
+                // The backend refused any path that leads outside the folder.
+                if let Some(file_id) = opened_id(&reply)
+                    && let Ok(file) = File::open(self.root.join(path))
+                    && let Ok(metadata) = file.metadata()
+                    && metadata.is_file()
+                {
+                    let mut writer = Writer {
+                        file,
+                        writing: false,
+                    };
+                    // New, or emptied to be written again.
+                    if metadata.len() == 0 {
+                        writer.mark();
+                    }
+                    self.open.insert(file_id, writer);
+                }
+                return Ok(reply);
+            }
+            Request::DeviceWriteRequest(write) => self.mark(write.device_io_request.file_id),
+            Request::ServerDriveSetInformationRequest(set)
+                if matches!(set.set_buffer, FileInformationClass::EndOfFile(_)) =>
+            {
+                self.mark(set.device_io_request.file_id);
+            }
+            Request::DeviceCloseRequest(close) => {
+                let writer = self.open.remove(&close.device_io_request.file_id);
+                let reply = self.files.handle_drive_io_request(req)?;
+                if let Some(writer) = writer {
+                    writer.finish();
+                }
+                return Ok(reply);
+            }
+            _ => {}
+        }
+        self.files.handle_drive_io_request(req)
+    }
+
+    fn mark(&mut self, file_id: u32) {
+        if let Some(writer) = self.open.get_mut(&file_id) {
+            writer.mark();
+        }
+    }
+}
+
+/// The file ID of a successful Device Create Response ([MS-RDPEFS] 2.2.1.5.1).
+///
+/// [MS-RDPEFS]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpefs/99e5fca5-b37a-41e4-bc69-8d7da7860f76
+fn opened_id(reply: &[SvcMessage]) -> Option<u32> {
+    let bytes = reply.first()?.encode_unframed_pdu().ok()?;
+    let field = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    // The shared header, the device ID and the completion ID come before the status.
+    (field(12)? == 0).then(|| field(16))?
 }
 
 impl_as_any!(Backend);
@@ -85,6 +200,7 @@ impl_as_any!(Backend);
 impl RdpdrBackend for Backend {
     fn reset(&mut self) -> PduResult<()> {
         self.shared.reset()?;
+        self.open.clear();
         self.files.reset()
     }
 
@@ -105,7 +221,7 @@ impl RdpdrBackend for Backend {
 
     fn handle_drive_io_request(&mut self, req: ServerDriveIoRequest) -> PduResult<Vec<SvcMessage>> {
         if device(&req) == FILES_DEVICE {
-            self.files.handle_drive_io_request(req)
+            self.opened_file_request(req)
         } else {
             self.shared.handle_drive_io_request(req)
         }
@@ -145,35 +261,118 @@ fn device(req: &ServerDriveIoRequest) -> u32 {
 mod tests {
     use super::*;
     use ironrdp::rdpdr::pdu::efs::{
-        CreateDisposition, CreateOptions, DesiredAccess, DeviceCreateRequest, FileAttributes,
-        MajorFunction, MinorFunction, SharedAccess,
+        CreateDisposition, CreateOptions, DeviceCloseRequest, DeviceCreateRequest,
+        DeviceWriteRequest, FileAttributes, MajorFunction, MinorFunction, SharedAccess,
     };
 
-    /// The status Windows gets for opening `name` on `device`.
-    fn open(backend: &mut dyn RdpdrBackend, device_id: u32, name: &str) -> u32 {
+    fn header(device_id: u32, file_id: u32, major_function: MajorFunction) -> DeviceIoRequest {
+        DeviceIoRequest {
+            device_id,
+            file_id,
+            completion_id: 7,
+            major_function,
+            minor_function: MinorFunction::from(0),
+        }
+    }
+
+    /// The file ID Windows gets for opening `name` on `device`.
+    fn open(
+        backend: &mut dyn RdpdrBackend,
+        device_id: u32,
+        name: &str,
+        desired_access: DesiredAccess,
+        create_disposition: CreateDisposition,
+    ) -> Option<u32> {
         let reply = backend
             .handle_drive_io_request(ServerDriveIoRequest::ServerCreateDriveRequest(
                 DeviceCreateRequest {
-                    device_io_request: DeviceIoRequest {
-                        device_id,
-                        file_id: 0,
-                        completion_id: 7,
-                        major_function: MajorFunction::Create,
-                        minor_function: MinorFunction::from(0),
-                    },
-                    desired_access: DesiredAccess::GENERIC_READ,
+                    device_io_request: header(device_id, 0, MajorFunction::Create),
+                    desired_access,
                     allocation_size: 0,
                     file_attributes: FileAttributes::empty(),
                     shared_access: SharedAccess::empty(),
-                    create_disposition: CreateDisposition::FILE_OPEN,
+                    create_disposition,
                     create_options: CreateOptions::empty(),
                     path: format!("\\{name}"),
                 },
             ))
             .unwrap();
-        // Shared header, device ID and completion ID come before the status.
-        let bytes = reply[0].encode_unframed_pdu().unwrap();
-        u32::from_le_bytes(bytes[12..16].try_into().unwrap())
+        opened_id(&reply)
+    }
+
+    fn is_marked(path: &Path) -> bool {
+        let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: both names are NUL-terminated, and no value is read.
+        let size = unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                WRITING.as_ptr(),
+                core::ptr::null_mut(),
+                0,
+                0,
+                0,
+            )
+        };
+        size >= 0
+    }
+
+    #[test]
+    fn a_file_stays_marked_until_windows_closes_it() {
+        let root = std::env::temp_dir().join(format!("kafes-writing-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("report.txt");
+        std::fs::write(&file, "saved before").unwrap();
+        let start = || {
+            let devices = Devices::new(None, root.to_str()).unwrap();
+            devices.build_rdpdr_backend().unwrap().into_parts().0
+        };
+        let write = || DesiredAccess::GENERIC_WRITE;
+        let mut backend = start();
+        let save = |backend: &mut dyn RdpdrBackend, disposition, close: bool| {
+            let id = open(backend, FILES_DEVICE, "report.txt", write(), disposition).unwrap();
+            backend
+                .handle_drive_io_request(ServerDriveIoRequest::DeviceWriteRequest(
+                    DeviceWriteRequest {
+                        device_io_request: header(FILES_DEVICE, id, MajorFunction::Write),
+                        offset: 0,
+                        write_data: b"half".to_vec(),
+                    },
+                ))
+                .unwrap();
+            assert!(is_marked(&file));
+            if close {
+                backend
+                    .handle_drive_io_request(ServerDriveIoRequest::DeviceCloseRequest(
+                        DeviceCloseRequest {
+                            device_io_request: header(FILES_DEVICE, id, MajorFunction::Close),
+                        },
+                    ))
+                    .unwrap();
+            }
+        };
+        save(backend.as_mut(), CreateDisposition::FILE_OPEN, true);
+        assert!(!is_marked(&file));
+        // Emptied for a save that never comes.
+        let overwrite = || CreateDisposition::FILE_OVERWRITE_IF;
+        open(
+            backend.as_mut(),
+            FILES_DEVICE,
+            "report.txt",
+            write(),
+            overwrite(),
+        )
+        .unwrap();
+        assert!(is_marked(&file));
+        drop(backend);
+        assert!(is_marked(&file));
+        // The next complete save clears what the broken connection left.
+        backend = start();
+        save(backend.as_mut(), overwrite(), true);
+        assert!(!is_marked(&file));
+        save(backend.as_mut(), overwrite(), false);
+        backend.reset().unwrap();
+        assert!(is_marked(&file));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -193,10 +392,19 @@ mod tests {
         assert_eq!(names, ["Mac", "Kafes"]);
         let (mut backend, drives) = product.into_parts();
         let [mac, kafes] = [drives[0].device_id(), drives[1].device_id()];
-        assert_eq!(open(backend.as_mut(), mac, "shared.txt"), 0);
-        assert_eq!(open(backend.as_mut(), kafes, "opened.txt"), 0);
-        assert_ne!(open(backend.as_mut(), mac, "opened.txt"), 0);
-        assert_ne!(open(backend.as_mut(), kafes, "shared.txt"), 0);
+        let mut opens = |drive, name| {
+            let read = DesiredAccess::GENERIC_READ;
+            open(
+                backend.as_mut(),
+                drive,
+                name,
+                read,
+                CreateDisposition::FILE_OPEN,
+            )
+            .is_some()
+        };
+        assert!(opens(mac, "shared.txt") && opens(kafes, "opened.txt"));
+        assert!(!opens(mac, "opened.txt") && !opens(kafes, "shared.txt"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

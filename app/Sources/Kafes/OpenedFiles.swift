@@ -13,6 +13,8 @@ final class OpenedFiles {
         case conflict(name: String, copy: URL)
         /// The changes are only in `copy` for now.
         case notSaved(name: String, copy: URL, reason: String)
+        /// The connection ended while Windows was writing `copy`.
+        case unfinished(name: String, copy: URL)
     }
 
     /// What tells one version of a file from the next, without reading it.
@@ -45,6 +47,8 @@ final class OpenedFiles {
         var originalVersion: Version
         var copyVersion: Version
         var used: Date
+        /// A version that Windows never finished and the user knows about.
+        var unfinished: Version?
 
         var location: URL {
             var stale = false
@@ -70,7 +74,10 @@ final class OpenedFiles {
     init(root: URL? = nil, now: Date = Date()) {
         self.root = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Kafes/Files", isDirectory: true)
-        queue.async { self.load(now: now) }
+        queue.async {
+            self.load()
+            self.prune(now: now)
+        }
     }
 
     // MARK: Sharing
@@ -80,6 +87,7 @@ final class OpenedFiles {
         let url = root.appendingPathComponent(Self.folderName(account), isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        queue.async { self.prune(now: Date()) }
         return url
     }
 
@@ -211,7 +219,16 @@ final class OpenedFiles {
             let entry = entries[index]
             let copy = url(of: entry)
             guard let version = Version(copy), version != entry.copyVersion, reported[entry.id] != version else { continue }
-            // Wait until Windows has stopped writing.
+            // The core leaves a mark until Windows closes the file. Without a connection it never will.
+            if getxattr(copy.path, Self.writingMark, nil, 0, 0, 0) >= 0 {
+                if remainingChecks != .max, !final, entry.unfinished != version {
+                    entries[index].unfinished = version
+                    try? save()
+                    report(.unfinished(name: entry.original.lastPathComponent, copy: copy))
+                }
+                continue
+            }
+            // A program can write a file in several steps.
             guard final || seen.updateValue(version, forKey: entry.id) == version else { continue }
             do {
                 if let conflict = try saveBack(index, version: version) {
@@ -228,26 +245,29 @@ final class OpenedFiles {
         DispatchQueue.main.async { self.onProblem?(problem) }
     }
 
+    /// Set by the core, in drives.rs.
+    static let writingMark = "dev.kafes.writing"
+
     /// Returns where the Windows version went if it could not replace the original.
     private func saveBack(_ index: Int, version: Version) throws -> URL? {
         let copy = url(of: entries[index])
+        let expected = entries[index].originalVersion
         var original = entries[index].location
         var conflict: URL?
-        if let current = Version(original), current != entries[index].originalVersion {
-            original = Self.freeName(beside: original)
-            conflict = original
-        }
         var saved: Version?
         try Self.coordinate(writing: original) { target in
-            if FileManager.default.fileExists(atPath: target.path) {
-                // copyfile would make a read-only file writable.
-                guard access(target.path, W_OK) == 0 else { throw CocoaError(.fileWriteNoPermission) }
-                // Keeps the last version for Revert To, as a lost connection can cut a file short.
-                _ = try? NSFileVersion.addOfItem(at: target, withContentsOf: target)
-            }
-            // Written in place, so the original keeps its tags, permissions and Finder info.
-            try Self.copyData(from: copy, to: target)
+            // Only now is every Mac app done with the original.
+            if let current = Version(target), current != expected { return }
+            try replace(target, with: copy)
             saved = Version(target)
+        }
+        if saved == nil {
+            original = Self.freeName(beside: original)
+            conflict = original
+            try Self.coordinate(writing: original) { target in
+                try replace(target, with: copy)
+                saved = Version(target)
+            }
         }
         guard let saved else { throw CocoaError(.fileWriteUnknown) }
         entries[index].original = original
@@ -258,6 +278,27 @@ final class OpenedFiles {
         seen[entries[index].id] = nil
         try save()
         return conflict
+    }
+
+    /// Writes in place, so the original keeps its tags, permissions and Finder info, and Kafes
+    /// needs no access to its folder. A failure must not cost the contents it had.
+    private func replace(_ target: URL, with copy: URL) throws {
+        guard FileManager.default.fileExists(atPath: target.path) else { return try Self.copyData(from: copy, to: target) }
+        // copyfile would make a read-only file writable.
+        guard access(target.path, W_OK) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+        // For File > Revert To.
+        _ = try? NSFileVersion.addOfItem(at: target, withContentsOf: target)
+        let backup = root.appendingPathComponent("\(UUID().uuidString).previous")
+        try Self.copyData(from: target, to: backup)
+        do {
+            try Self.copyData(from: copy, to: target)
+        } catch {
+            // If this fails as well, the backup stays.
+            try Self.copyData(from: backup, to: target)
+            try? FileManager.default.removeItem(at: backup)
+            throw error
+        }
+        try? FileManager.default.removeItem(at: backup)
     }
 
     private static func freeName(beside url: URL) -> URL {
@@ -306,11 +347,15 @@ final class OpenedFiles {
         try JSONEncoder().encode(entries).write(to: index, options: .atomic)
     }
 
-    /// Forgets copies nobody used for a while. Changes that never reached the Mac stay.
-    private func load(now: Date) {
+    private func load() {
         guard let data = try? Data(contentsOf: index) else { return }
         do { entries = try JSONDecoder().decode([Entry].self, from: data) }
         catch { return NSLog("Kafes: could not read the opened files: %@", error.localizedDescription) }
+    }
+
+    /// Forgets copies nobody used for a while. Changes that never reached the Mac stay.
+    private func prune(now: Date) {
+        let count = entries.count
         entries.removeAll { entry in
             let version = Version(url(of: entry))
             guard version == nil || version == entry.copyVersion, now.timeIntervalSince(entry.used) > Self.lifetime else {
@@ -319,6 +364,6 @@ final class OpenedFiles {
             try? FileManager.default.removeItem(at: url(of: entry).deletingLastPathComponent())
             return true
         }
-        try? save()
+        if entries.count != count { try? save() }
     }
 }

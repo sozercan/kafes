@@ -860,10 +860,17 @@ fn real_windows_starts_notepad_through_tailcat() {
             |_| {
                 std::fs::read_to_string(&file)
                     .is_ok_and(|text| text.contains("Windows, from the Mac"))
+                    && !is_being_written(&file)
             },
         );
     }
     std::fs::remove_dir_all(files).unwrap();
+}
+
+/// Whether Windows has yet to close a file it wrote to.
+fn is_being_written(file: &std::path::Path) -> bool {
+    let names = std::process::Command::new("xattr").arg(file).output();
+    String::from_utf8_lossy(&names.unwrap().stdout).contains("dev.kafes.writing")
 }
 
 /// Whether two pixels differ by more than a lossy codec or font smoothing would.
