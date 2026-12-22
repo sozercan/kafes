@@ -54,35 +54,8 @@ jobs:
         shell: powershell
         run: Invoke-ScriptAnalyzer -Path windows -Recurse -Severity ParseError,Error -EnableExit
 
-  # Neither the Rust suites nor the standalone broker needs a packaged Kafes.app.
-  components:
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - &install-rust
-        name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Check formatting
-        run: cargo fmt --all --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Rust tests
-        run: |
-          cargo test --workspace --locked
-          cargo test --locked -p ironrdp-egfx --lib
-
-      - name: Standalone Entra broker checks
-        run: |
-          swift test --package-path broker
-          scripts/build-entra-broker.sh
-
+  # The only macOS job. GitHub runs few macOS jobs at a time per account, so
+  # one job that builds everything once beats several that queue for a Mac.
   test:
     runs-on: macos-15
     timeout-minutes: 45
@@ -94,7 +67,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - *install-rust
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -120,6 +96,22 @@ jobs:
           path: ${{ runner.temp }}/mac/key
           retention-days: 1
 
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Rust tests
+        run: |
+          cargo test --workspace --locked
+          cargo test --locked -p ironrdp-egfx --lib
+
+      - name: Standalone Entra broker checks
+        run: |
+          swift test --package-path broker
+          scripts/build-entra-broker.sh
+
       - name: Check the direct-only app
         run: |
           KAFES_TAILCAT=0 KAFES_ENTRA_BROKER=0 scripts/build.sh
@@ -143,6 +135,17 @@ jobs:
 
       - name: App tests
         run: swift test --package-path app
+
+      # Replaces the Safari app above, so it comes after the packaged-app check.
+      - name: Check the app with the native Entra broker
+        env:
+          KAFES_TAILCAT_PREBUILT: 'true'
+        run: |
+          KAFES_ENTRA_BROKER=1 KAFES_TAILCAT=1 scripts/build.sh
+          scripts/check-bundle.sh broker
+
+      - name: App tests with the native Entra broker
+        run: KAFES_ENTRA_BROKER=1 swift test --package-path app --scratch-path app/.build/broker
 
       # Last, so a Tailcat relay outage cannot skip the tests above.
       - name: Wait for the Windows host
@@ -268,43 +271,3 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\tailcat.err" -ErrorAction SilentlyContinue | Select-Object -Last 100
           Get-WinEvent -LogName 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational' -MaxEvents 30 -ErrorAction SilentlyContinue |
             Format-Table TimeCreated, Id, Message -Wrap
-
-  broker:
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - *install-rust
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      # The default job always builds and exercises Tailcat. Only reuse it here
-      # when the runner image, Go version, build script and helper sources match.
-      - id: image
-        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: tailcat
-        with:
-          path: |
-            build/tailcat/KafesTailcat
-            build/tailcat/LICENSE
-          key: tailcat-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ env.GO_VERSION }}-${{ hashFiles('scripts/build-tailcat.sh', 'tailcat/**') }}
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.tailcat.outputs.cache-hit != 'true'
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: scripts/build-tailcat.sh
-
-      - name: Build the mock host for app tests
-        run: cargo build --locked -p kafes-mockhost
-
-      - name: Check the app with the native Entra broker
-        env:
-          KAFES_TAILCAT_PREBUILT: ${{ steps.tailcat.outputs.cache-hit }}
-        run: |
-          KAFES_ENTRA_BROKER=1 KAFES_TAILCAT=1 scripts/build.sh
-          scripts/check-bundle.sh broker
-
-      - name: App tests with the native Entra broker
-        run: KAFES_ENTRA_BROKER=1 swift test --package-path app --scratch-path app/.build/broker
