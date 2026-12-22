@@ -176,6 +176,14 @@ final class ProgramLauncherTests: XCTestCase {
         XCTAssertEqual(ProgramLaunchers.target(for: launcher, defaults: preferences)?.files, [])
         let unknown = root.appendingPathComponent("Gone.app/Contents/Info.plist")
         XCTAssertTrue(ProgramLaunchers.batch(for: [unknown], session: settings, defaults: preferences).matching.isEmpty)
+        // Its account is not known either, so its files must not go to whichever PC is connected.
+        for (launchers, programs) in [([unknown], []), ([unknown, launcher], [paint]), ([launcher, launcher], [paint, paint])] {
+            let lost = ProgramLaunchers.batch(for: launchers + [picture], session: settings, defaults: preferences)
+            XCTAssertEqual(lost.matching.map(\.program), programs)
+            XCTAssertTrue(lost.matching.allSatisfy(\.files.isEmpty))
+            XCTAssertEqual(lost.unclaimed, [picture])
+        }
+        XCTAssertTrue(dropped.unclaimed.isEmpty)
         let plist = root.appendingPathComponent("project/Contents/Info.plist")
         XCTAssertEqual(ProgramLaunchers.batch(for: [plist], session: settings, defaults: preferences).matching,
                        [.defaultProgram(for: [plist])])
