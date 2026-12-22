@@ -200,6 +200,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
+    /// The user often connects next. This also follows launch.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        kafes_prepare_connection()
+    }
+
     /// PCs and programs only change while Kafes is in use.
     func applicationDidResignActive(_ notification: Notification) {
         refreshShortcuts()

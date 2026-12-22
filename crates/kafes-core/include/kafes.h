@@ -401,6 +401,12 @@ void kafes_poll_clipboard(KafesSession *session);
 /* Sends log lines at `level` ("error", "warn", "info", "debug", "trace") to stderr. Call once. */
 void kafes_init_logging(const char *level);
 
+/*
+ * Loads the root certificates macOS trusts, in the background and for the next few minutes, so
+ * that a connection doesn't wait for them. Call from any thread, whenever a connection may follow.
+ */
+void kafes_prepare_connection(void);
+
 #ifdef __cplusplus
 }
 #endif
