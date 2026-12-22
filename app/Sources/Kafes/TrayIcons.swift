@@ -189,10 +189,12 @@ final class TrayIcons: NSObject {
     // MARK: Clicks
 
     @objc private func clicked(_ button: NSStatusBarButton) {
-        guard let id = icons.first(where: { $0.value.item?.button === button })?.key, let event = NSApp.currentEvent else { return }
-        let right = event.type == .rightMouseUp || event.modifierFlags.contains(.control)
+        guard let id = icons.first(where: { $0.value.item?.button === button })?.key else { return }
+        // VoiceOver presses the button without a mouse event, and only those count clicks.
+        let event = NSApp.currentEvent.flatMap { [.leftMouseUp, .rightMouseUp].contains($0.type) ? $0 : nil }
+        let right = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
         let frame = button.window?.frame ?? CGRect(origin: NSEvent.mouseLocation, size: .zero)
-        click(id, at: CGPoint(x: frame.midX, y: frame.minY), right: right, double: !right && event.clickCount == 2)
+        click(id, at: CGPoint(x: frame.midX, y: frame.minY), right: right, double: !right && event?.clickCount == 2)
     }
 
     /// `point` is where on the screen a menu should open.
