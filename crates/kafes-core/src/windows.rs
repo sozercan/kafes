@@ -205,7 +205,8 @@ pub struct NotifyIcon {
     pub tooltip: String,
     /// `None` until the server sends an icon this can decode.
     pub icon: Option<Icon>,
-    hidden: bool,
+    /// Its app can still show balloons, and hear about them.
+    pub hidden: bool,
 }
 
 /// A notification from the owner of a notification area icon.
@@ -239,9 +240,8 @@ pub enum Change {
         big: bool,
         icon: Icon,
     },
-    /// A notification area icon is new, changed or shown again.
+    /// A notification area icon is new or changed.
     NotifyIcon(NotifyIcon),
-    /// It is gone or hidden.
     NotifyIconDeleted {
         window_id: u32,
         id: u32,
@@ -337,12 +337,11 @@ impl WindowModel {
 
     /// A desktop order resets the window list within the same connection.
     fn clear_windows(&mut self) -> Vec<Change> {
-        let shown = std::mem::take(&mut self.notify_icons)
-            .into_iter()
-            .filter(|(_, icon)| !icon.hidden)
-            .map(|((window_id, id), _)| Change::NotifyIconDeleted { window_id, id });
+        let icons = std::mem::take(&mut self.notify_icons)
+            .into_keys()
+            .map(|(window_id, id)| Change::NotifyIconDeleted { window_id, id });
         let changes = self.windows.keys().copied().map(Change::Deleted);
-        let changes = changes.chain(shown).collect();
+        let changes = changes.chain(icons).collect();
         self.windows.clear();
         self.resize_margins.entries().clear();
         self.cloaked.clear();
@@ -428,10 +427,8 @@ impl WindowModel {
     fn apply_notify_icon(&mut self, order: NotifyIconOrder, changes: &mut Vec<Change>) {
         let (window_id, id) = (order.window_id, order.notify_icon_id);
         let known = self.notify_icons.remove(&(window_id, id));
-        let shown = known.as_ref().is_some_and(|icon| !icon.hidden);
-        let deleted = Change::NotifyIconDeleted { window_id, id };
         let Some(state) = order.state else {
-            changes.extend(shown.then_some(deleted));
+            changes.extend(known.map(|_| Change::NotifyIconDeleted { window_id, id }));
             return;
         };
         let before = known.clone();
@@ -458,9 +455,7 @@ impl WindowModel {
         {
             icon.icon = Some(decoded);
         }
-        if icon.hidden {
-            changes.extend(shown.then_some(deleted));
-        } else if before.as_ref() != Some(&icon) {
+        if before.as_ref() != Some(&icon) {
             changes.push(Change::NotifyIcon(icon.clone()));
         }
         self.notify_icons.insert((window_id, id), icon);
@@ -832,10 +827,12 @@ mod tests {
             state: Some(state),
             ..Default::default()
         };
+        icon.hidden = true;
         assert_eq!(
             model.apply(order(false, Some(state(1)))),
-            vec![deleted.clone()]
+            [Change::NotifyIcon(icon.clone())]
         );
+        icon.hidden = false;
         assert!(model.apply(order(false, Some(state(1)))).is_empty());
         assert_eq!(
             model.apply(order(false, Some(state(0)))),

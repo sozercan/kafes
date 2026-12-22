@@ -54,6 +54,11 @@ final class TrayIconsTests: XCTestCase {
         XCTAssertTrue(tray.items[id] === item)
         XCTAssertEqual(item.button?.toolTip, "Sync\nUp to date")
         XCTAssertEqual(item.button?.image?.size, CGSize(width: 18, height: 9))
+        // The same bytes in another shape.
+        var tall = icon()
+        (tall.width, tall.height) = (16, 32)
+        tray.handle(.icon(tall))
+        XCTAssertEqual(item.button?.image?.size, CGSize(width: 9, height: 18))
         tray.handle(.removed(id))
         tray.handle(.removed(id))
         XCTAssertTrue(tray.items.isEmpty)
@@ -123,7 +128,15 @@ final class TrayIconsTests: XCTestCase {
         XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_SHOW, KAFES_NOTIFY_BALLOON_TIMEOUT])
         notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
         XCTAssertEqual(messages.count, 2)
-        // The app hides its icon in answer. What it said can still be read.
+        // The app hides its icon in answer. What it said can still be read, and clicked.
+        var hidden = icon()
+        hidden.isHidden = true
+        tray.handle(.icon(hidden))
+        XCTAssertTrue(tray.items.isEmpty)
+        notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_CLICK)
+        XCTAssertEqual(messages.last, KAFES_NOTIFY_BALLOON_CLICK)
+        tray.handle(.icon(icon()))
+        XCTAssertNotNil(tray.items[id]?.button?.image)
         tray.handle(.removed(id))
         XCTAssertTrue(notifications.removed.isEmpty)
 
@@ -132,7 +145,7 @@ final class TrayIconsTests: XCTestCase {
         tray.handle(.removed(id))
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         XCTAssertEqual(notifications.removed, [id])
-        XCTAssertEqual(messages.count, 3)
+        XCTAssertEqual(messages.count, 4)
 
         notifications.waits = true
         notifications.expired = []

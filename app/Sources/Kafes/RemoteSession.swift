@@ -395,7 +395,7 @@ final class RemoteSession: RemoteControl {
             RemoteSession.relay(context).post(.tray(.icon(TrayIcon(
                 id: .init(window: icon.window_id, icon: icon.id), version: icon.version,
                 tooltip: icon.tooltip.map(String.init(cString:)) ?? "",
-                width: Int(icon.width), height: Int(icon.height), rgba: rgba
+                width: Int(icon.width), height: Int(icon.height), rgba: rgba, isHidden: icon.hidden
             ))), bytes: rgba.count)
         }
         callbacks.notify_icon_deleted = { context, window, icon in
