@@ -46,8 +46,9 @@ final class TrayIcons: NSObject {
     private let desktopPoint: (CGPoint) -> (x: UInt16, y: UInt16)
     private let notifications: Notifications?
     private var icons: [TrayIcon.ID: (icon: TrayIcon, item: NSStatusItem)] = [:]
-    /// Balloons whose app has yet to hear what became of them, with their timeouts.
-    private var balloons: [TrayIcon.ID: DispatchWorkItem] = [:]
+    /// Balloons whose app has yet to hear what became of them, with their timeouts and whether
+    /// it heard that they are there.
+    private var balloons: [TrayIcon.ID: (timeout: DispatchWorkItem, shown: Bool)] = [:]
     /// The window whose menu may still be open.
     private var clicked: UInt32?
     private var observer: NSObjectProtocol?
@@ -67,6 +68,7 @@ final class TrayIcons: NSObject {
             // An icon that is gone has nobody left to answer.
             guard let self, self.icons[id] != nil else { return }
             let waiting = self.forgetBalloon(id)
+            // In Notification Center, a click still opens what an expired one was about.
             if message == KAFES_NOTIFY_BALLOON_CLICK { AppDelegate.activateKafes() } else if !waiting { return }
             self.notify(id, message)
         }
@@ -94,15 +96,20 @@ final class TrayIcons: NSObject {
         case let .removed(id): remove(id)
         case let .balloon(balloon):
             let id = balloon.id
+            let wasShown = balloons[id]?.shown == true
             forgetBalloon(id)
-            guard !balloon.text.isEmpty else { notifications?.remove(id); return }
+            guard !balloon.text.isEmpty else {
+                notifications?.remove(id)
+                if wasShown { notify(id, KAFES_NOTIFY_BALLOON_HIDE) }
+                return
+            }
             // The app may hide its icon then. The notification stays in Notification Center.
             let timeout = DispatchWorkItem { [weak self] in
                 self?.balloons[id] = nil
                 self?.notifications?.expire(id)
                 self?.notify(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
             }
-            balloons[id] = timeout
+            balloons[id] = (timeout, false)
             let seconds = min(max(balloon.timeout, Self.balloonTimes.lowerBound), Self.balloonTimes.upperBound)
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: timeout)
             // Windows shows the app's name there when the app has no title for it.
@@ -112,7 +119,9 @@ final class TrayIcons: NSObject {
                 text: balloon.text, isSilent: balloon.isSilent
             )) { [weak self] in
                 // By then, it may have expired or made way for another one.
-                if self?.balloons[id] === timeout { self?.notify(id, KAFES_NOTIFY_BALLOON_SHOW) }
+                guard let self, self.balloons[id]?.timeout === timeout else { return }
+                self.balloons[id]?.shown = true
+                self.notify(id, KAFES_NOTIFY_BALLOON_SHOW)
             }
         }
     }
@@ -123,8 +132,8 @@ final class TrayIcons: NSObject {
     /// Whether its app was still waiting to hear about it.
     @discardableResult
     private func forgetBalloon(_ id: TrayIcon.ID) -> Bool {
-        guard let timeout = balloons.removeValue(forKey: id) else { return false }
-        timeout.cancel()
+        guard let balloon = balloons.removeValue(forKey: id) else { return false }
+        balloon.timeout.cancel()
         return true
     }
 
@@ -180,6 +189,7 @@ final class TrayIcons: NSObject {
     /// `point` is where on the screen a menu should open.
     func click(_ id: TrayIcon.ID, at point: CGPoint, right: Bool, double: Bool = false) {
         guard let icon = icons[id]?.icon else { return }
+        if clicked != id.window { closeMenu() }
         clicked = id.window
         AppDelegate.activateKafes()
         let position = desktopPoint(point)
