@@ -246,7 +246,8 @@ impl Backend {
                 }
                 return Ok(reply);
             }
-            Request::DeviceWriteRequest(write) => {
+            // An empty write saves nothing, so it must not make a broken save look complete.
+            Request::DeviceWriteRequest(write) if !write.write_data.is_empty() => {
                 let file_id = write.device_io_request.file_id;
                 let (start, length) = (write.offset, write.write_data.len());
                 let reply = self.changing_request(file_id, req)?;
@@ -341,6 +342,10 @@ impl Backend {
             && status(&reply).is_some_and(|status| status != 0)
         {
             self.failed.insert(writer.identity);
+            // Also for a program that opened the file before and saves to it later.
+            if !refused {
+                self.broken.insert(writer.identity, 0);
+            }
         }
         Ok(reply)
     }
@@ -524,17 +529,20 @@ mod tests {
                 ))
                 .unwrap();
         };
-        let save = |backend: &mut dyn RdpdrBackend, disposition, close: bool| {
-            let id = open(backend, FILES_DEVICE, "report.txt", write(), disposition).unwrap();
+        let write_file = |backend: &mut dyn RdpdrBackend, id, offset, data: &[u8]| {
             backend
                 .handle_drive_io_request(ServerDriveIoRequest::DeviceWriteRequest(
                     DeviceWriteRequest {
                         device_io_request: header(FILES_DEVICE, id, MajorFunction::Write),
-                        offset: 0,
-                        write_data: b"half".to_vec(),
+                        offset,
+                        write_data: data.to_vec(),
                     },
                 ))
                 .unwrap();
+        };
+        let save = |backend: &mut dyn RdpdrBackend, disposition, close: bool| {
+            let id = open(backend, FILES_DEVICE, "report.txt", write(), disposition).unwrap();
+            write_file(backend, id, 0, b"half");
             assert!(is_marked(&file));
             if close {
                 close_file(backend, id);
@@ -563,7 +571,7 @@ mod tests {
         drop(backend);
         assert!(is_marked(&file));
         backend = start();
-        // A program only looks at it.
+        // A program only looks at it, and writes nothing.
         let looks = open(
             backend.as_mut(),
             FILES_DEVICE,
@@ -572,6 +580,7 @@ mod tests {
             CreateDisposition::FILE_OPEN,
         )
         .unwrap();
+        write_file(backend.as_mut(), looks, 0, b"");
         close_file(backend.as_mut(), looks);
         assert!(is_marked(&file));
         // Writing part of what a broken save left does not make it whole. All of it does.
@@ -596,18 +605,22 @@ mod tests {
             CreateDisposition::FILE_OPEN,
         )
         .unwrap();
-        backend
-            .handle_drive_io_request(ServerDriveIoRequest::DeviceWriteRequest(
-                DeviceWriteRequest {
-                    device_io_request: header(FILES_DEVICE, refused, MajorFunction::Write),
-                    offset: u64::MAX,
-                    write_data: b"lost".to_vec(),
-                },
-            ))
-            .unwrap();
+        let idle = open(
+            backend.as_mut(),
+            FILES_DEVICE,
+            "report.txt",
+            write(),
+            CreateDisposition::FILE_OPEN,
+        )
+        .unwrap();
+        write_file(backend.as_mut(), other, 4, b" of it");
+        write_file(backend.as_mut(), refused, u64::MAX, b"lost");
         close_file(backend.as_mut(), refused);
         close_file(backend.as_mut(), other);
         assert!(is_marked(&file), "part of it is missing");
+        write_file(backend.as_mut(), idle, 0, b"half");
+        close_file(backend.as_mut(), idle);
+        assert!(is_marked(&file), "part of it is still missing");
         save(backend.as_mut(), overwrite(), true);
         assert!(!is_marked(&file));
         save(backend.as_mut(), overwrite(), false);
