@@ -296,9 +296,9 @@ typedef struct {
      * The server may have selected the same resolution as before. A RemoteApp session
      * calls this only when the server's desktop has another size than before. */
     void (*desktop_reset)(void *context, uint32_t width, uint32_t height);
-    /* A notification area icon is new, changed or shown again. */
+    /* A notification area icon is new or changed, which includes hidden or shown again. */
     void (*notify_icon)(void *context, const KafesNotifyIcon *icon);
-    /* The icon is gone or hidden, or the connection to it is lost. */
+    /* The icon is gone, or the connection to it is lost. Not called for one that is only hidden. */
     void (*notify_icon_deleted)(void *context, uint32_t window_id, uint32_t icon_id);
     void (*balloon)(void *context, const KafesBalloon *balloon);
 } KafesCallbacks;
