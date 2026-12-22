@@ -24,6 +24,7 @@ final class TrayIconsTests: XCTestCase {
     private let notifications = FakeNotifications()
     private var inputs: [RemoteInput] = []
     private var messages: [Int] = []
+    private lazy var notified = id
     private var tray: TrayIcons!
 
     override func setUp() {
@@ -32,7 +33,7 @@ final class TrayIconsTests: XCTestCase {
         tray = TrayIcons(
             notifications: notifications, desktopPoint: geometry.desktopPoint,
             send: { [unowned self] in inputs.append($0) },
-            notify: { [unowned self] in XCTAssertEqual($0, id); messages.append($1) }
+            notify: { [unowned self] in XCTAssertEqual($0, notified); messages.append($1) }
         )
     }
 
@@ -89,10 +90,27 @@ final class TrayIconsTests: XCTestCase {
         XCTAssertEqual(messages.last, KAFES_NOTIFY_BALLOON_CLICK)
         tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "")))
         XCTAssertEqual(notifications.removed, [id])
+        XCTAssertEqual(messages.count, 2, "The app knows already")
+
+        tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Never mind")))
+        tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "")))
+        XCTAssertEqual(messages.suffix(2), [KAFES_NOTIFY_BALLOON_SHOW, KAFES_NOTIFY_BALLOON_HIDE])
 
         tray.handle(.removed(id))
         notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
-        XCTAssertEqual(messages.count, 2, "Nobody is left to tell")
+        XCTAssertEqual(messages.count, 4, "Nobody is left to tell")
+    }
+
+    func testAClickOnAnotherIconClosesTheOpenMenu() {
+        let other = TrayIcon.ID(window: 10, icon: 1)
+        tray.handle(.icon(icon()))
+        tray.handle(.icon(TrayIcon(id: other)))
+        tray.click(id, at: .zero, right: true)
+        tray.click(id, at: .zero, right: true)
+        XCTAssertFalse(inputs.contains(.activateWindow(id: 9, active: false)))
+        notified = other
+        tray.click(other, at: .zero, right: true)
+        XCTAssertEqual(inputs.filter { $0 == .activateWindow(id: 9, active: false) }.count, 1)
     }
 
     func testABalloonExpiresOnce() {
