@@ -950,6 +950,10 @@ fn exercise_real_tray(session: &Session, events: &Receiver<Event>, screen: &mut 
         $icon.add_MouseClick({ param($from, $event) $icon.Text = 'Kafes got ' + $event.Button }); \
         $icon.Visible = $true; \
         $icon.ShowBalloonTip(10000, 'Kafes balloon', 'From Windows', 'Info'); \
+        $end = New-Object Windows.Forms.Timer; \
+        $end.Interval = 600000; \
+        $end.add_Tick({ $icon.Dispose(); [Windows.Forms.Application]::Exit() }); \
+        $end.Start(); \
         [Windows.Forms.Application]::Run()";
     assert!(session.launch(&Launch {
         arguments: format!("-NoProfile -WindowStyle Hidden -Command \"{SCRIPT}\""),
@@ -988,7 +992,9 @@ fn exercise_real_tray(session: &Session, events: &Receiver<Event>, screen: &mut 
         session.notify_event(shown.window_id, shown.id, down);
         session.notify_event(shown.window_id, shown.id, up);
         wait_for(events, screen, "the click to arrive", timeout, |s| {
-            icon(s, &format!("Kafes got {button}")).is_some()
+            s.notify_icons
+                .get(&(shown.window_id, shown.id))
+                .is_some_and(|icon| icon.tooltip == format!("Kafes got {button}"))
         });
     }
 }
