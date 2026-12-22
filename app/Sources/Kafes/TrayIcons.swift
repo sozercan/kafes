@@ -87,18 +87,9 @@ final class TrayIcons: NSObject {
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             if let app, !Self.isKafes(app) { self?.closeMenu() }
         }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            // With a key window, the keys belong there: nothing says when the menu has closed.
-            guard let self, self.clicked != nil, NSApp.keyWindow == nil, Self.menuKeys.contains(event.keyCode),
-                  event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return event }
-            self.send(.key(code: event.keyCode, pressed: true))
-            self.send(.key(code: event.keyCode, pressed: false))
-            return nil
-        }
+        // The menu may be in the process of a Dock app while Kafes is in front.
+        keyMonitor = MenuKeys.monitor(while: { [weak self] in self?.clicked != nil }, send: send)
     }
-
-    /// Escape, Return, Enter, Space and the arrows.
-    private static let menuKeys: Set<UInt16> = [0x35, 0x24, 0x4C, 0x31, 0x7B, 0x7C, 0x7D, 0x7E]
 
     var items: [TrayIcon.ID: NSStatusItem] { icons.compactMapValues(\.item) }
 
@@ -241,6 +232,23 @@ final class TrayIcons: NSObject {
         app == .current || app.bundleIdentifier.map { id in
             [DockAppBundle.proxyPrefix, DockAppBundle.launcherPrefix].contains { id.hasPrefix($0) }
         } ?? false
+    }
+}
+
+/// The keys for a Windows menu that has no Mac window beside it to take them, as with a tray icon.
+enum MenuKeys {
+    /// Escape, Return, Enter, Space and the arrows.
+    private static let codes: Set<UInt16> = [0x35, 0x24, 0x4C, 0x31, 0x7B, 0x7C, 0x7D, 0x7E]
+
+    static func monitor(while mayBeOpen: @escaping () -> Bool, send: @escaping (RemoteInput) -> Void) -> Any? {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // With a key window, the keys belong there: nothing says when the menu has closed.
+            guard mayBeOpen(), NSApp.keyWindow == nil, codes.contains(event.keyCode),
+                  event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return event }
+            send(.key(code: event.keyCode, pressed: true))
+            send(.key(code: event.keyCode, pressed: false))
+            return nil
+        }
     }
 }
 
