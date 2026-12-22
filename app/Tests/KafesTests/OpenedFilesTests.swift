@@ -137,6 +137,42 @@ final class OpenedFilesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
     }
 
+    func testAnOriginalThatMovesWhileKafesWaitsForItIsFollowed() throws {
+        /// Another app moves the file while `body` waits for it.
+        func move(_ from: URL, to: URL, during body: @escaping () -> Void) {
+            let waiting = expectation(description: "let through")
+            let coordinator = NSFileCoordinator()
+            var refused: NSError?
+            coordinator.coordinate(writingItemAt: from, options: .forMoving, writingItemAt: to, options: .forReplacing, error: &refused) { old, new in
+                DispatchQueue.global().async { body(); waiting.fulfill() }
+                Thread.sleep(forTimeInterval: 0.3)
+                do { try FileManager.default.moveItem(at: old, to: new) } catch { XCTFail("\(error)") }
+                coordinator.item(at: old, didMoveTo: new)
+            }
+            XCTAssertNil(refused)
+            wait(for: [waiting], timeout: 5)
+        }
+        let (second, third) = (folder.appendingPathComponent("Second.txt"), folder.appendingPathComponent("Third.txt"))
+        var path = ""
+        move(original, to: second) { [files, original] in
+            files!.open([original], account: "pc me") { path = (try? $0.first?.get()) ?? "" }
+            files!.checkNow()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let copy = try files.folder(for: "pc me")
+            .appendingPathComponent(path.dropFirst(#"\\tsclient\Kafes\"#.count).replacingOccurrences(of: "\\", with: "/"))
+        try write("from Windows", to: copy)
+        files.checkNow()
+        move(second, to: third) { [files] in files!.checkNow() }
+        XCTAssertEqual(try read(third), "from Windows")
+        // A later save goes to the same place.
+        try write("and again", to: copy)
+        saveBack()
+        XCTAssertEqual(try read(third), "and again")
+        for gone in [original, second] { XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path)) }
+        XCTAssertTrue(problems.isEmpty, "\(problems)")
+    }
+
     func testALinkInPlaceOfTheOriginalIsNotFollowed() throws {
         let copy = try open(original)
         let other = folder.appendingPathComponent("Other.txt")

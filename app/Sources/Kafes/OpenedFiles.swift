@@ -146,8 +146,9 @@ final class OpenedFiles {
                 chflags(copy.path, 0)
                 Self.matchAccess(of: copy, to: source)
                 guard let version = Version(copy) else { throw CocoaError(.fileReadUnknown) }
-                entry = Entry(folder: account, id: id, name: name, original: original,
-                              bookmark: try? original.bookmarkData(), originalVersion: before,
+                // A Mac app may have moved it by now, which only `source` tells.
+                entry = Entry(folder: account, id: id, name: name, original: source,
+                              bookmark: try? source.bookmarkData(), originalVersion: before,
                               copyVersion: version, used: Date())
             } catch {
                 try? FileManager.default.removeItem(at: folder)
@@ -295,18 +296,20 @@ final class OpenedFiles {
         var conflict: URL?
         var saved: Version?
         try Self.coordinate(writing: original) { target in
-            // Only now is every Mac app done with the original.
+            // Only now is every Mac app done with the original, and it may have moved.
+            original = target
             if Self.exists(target), Version(target) != expected { return }
             try replace(target, with: copy)
             saved = Version(target)
         }
         if saved == nil {
             original = Self.freeName(beside: original)
-            conflict = original
             try Self.coordinate(writing: original) { target in
                 try Self.copyData(from: copy, to: target)
                 saved = Version(target)
+                original = target
             }
+            conflict = original
         }
         guard let saved else { throw CocoaError(.fileWriteUnknown) }
         entries[index].original = original
