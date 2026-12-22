@@ -659,6 +659,25 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(control.calls, [.move(id: 1, frame: place), .maximize(1)])
     }
 
+    func testFullScreenWaitsForThePlaceAWindowIsRestoredTo() throws {
+        let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        // Windows can say so before it tells the new place, or the place is the same one.
+        for restored in [place, maximized] {
+            toggles = 0
+            let (window, frame) = try enterFullScreen(from: resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
+            local.handle(resizable(maximized))
+            XCTAssertEqual(control.calls, [.restore(1)])
+            if restored == place { local.handle(resizable(place)) } else { wait(WindowManager.moveTimeout + 0.2) }
+            XCTAssertEqual(control.calls, [.restore(1), .move(id: 1, frame: local.geometry.pixelBounds)])
+            window.toggleFullScreen(nil)
+            control.calls.removeAll()
+            finishLeaving(window, frame: frame)
+            XCTAssertEqual(control.calls, [.move(id: 1, frame: restored), .maximize(1)])
+            local.closeAll()
+        }
+    }
+
     func testAWindowRestoredWhileItEntersFullScreenFillsTheDisplay() throws {
         let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
         let place = KafesRect(x: 10, y: 10, width: 200, height: 100)

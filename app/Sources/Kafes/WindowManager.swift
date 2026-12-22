@@ -511,7 +511,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     private func beginFullScreen(_ window: RemoteWindow) {
         let maximized = window.info.isMaximized
-        window.fullScreen = .init(wasMaximized: maximized, isRestored: !maximized, borders: borders(of: window))
+        window.fullScreen = .init(wasMaximized: maximized, isRestored: !maximized,
+                                  maximized: maximized ? window.info.frame : nil, borders: borders(of: window))
     }
 
     /// Measured on the desktop the window is on, whose edges can cut it off.
@@ -567,17 +568,30 @@ final class WindowManager: NSObject, NSWindowDelegate {
             return true
         }
         if !fullScreen.isRestored {
-            // Also during the animation, when it was on its way before. `fillScreen` waits for the end.
-            if !info.isMaximized {
-                window.fullScreen?.isRestored = true
-                window.fullScreen?.restored = info.frame
-                window.fullScreen?.borders = borders(of: window)
-                fillScreen(window)
+            if info.isMaximized {
+                window.fullScreen?.maximized = info.frame
+            } else if info.frame != fullScreen.maximized {
+                windowRestored(window)
+            } else {
+                // Its new place can come separately, unless it is the same one.
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.moveTimeout) { [weak self, weak window] in
+                    guard let self, let window, window.fullScreen?.isRestored == false,
+                          window.info.visible != nil, !window.info.isMaximized else { return }
+                    self.windowRestored(window)
+                }
             }
         } else if info.isMaximized {
             leaveFullScreen(window)
         }
         return true
+    }
+
+    /// Also during the animation, when it was on its way before. `fillScreen` waits for the end.
+    private func windowRestored(_ window: RemoteWindow) {
+        window.fullScreen?.isRestored = true
+        window.fullScreen?.restored = window.info.frame
+        window.fullScreen?.borders = borders(of: window)
+        fillScreen(window)
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {

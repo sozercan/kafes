@@ -46,6 +46,8 @@ final class RemoteWindow: NSWindow {
         /// Whether Windows has restored it, so that it can be moved. From then on, maximizing
         /// it in Windows ends full screen.
         var isRestored: Bool
+        /// Where it was while still maximized.
+        var maximized: KafesRect?
         /// Where Windows restored it to.
         var restored: KafesRect?
         /// Its invisible borders. A maximized window has others than it has here.
