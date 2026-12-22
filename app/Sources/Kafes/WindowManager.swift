@@ -566,7 +566,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
             return true
         }
         if !fullScreen.isRestored {
-            if fullScreen.phase == .active, !info.isMaximized {
+            // Also during the animation, when it was on its way before. `fillScreen` waits for the end.
+            if !info.isMaximized {
                 window.fullScreen?.isRestored = true
                 window.fullScreen?.restored = info.frame
                 window.fullScreen?.borders = borders(of: window)
