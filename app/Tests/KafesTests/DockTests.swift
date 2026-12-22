@@ -512,6 +512,7 @@ final class DockRouterTests: XCTestCase {
             // Windows can list a window just before it reports the new connection.
             if listedFirst { local.handle(resizable(full)) }
             XCTAssertEqual(window.frame, frame)
+            XCTAssertEqual(window.remoteView.surfaceFrame, CGRect(origin: .zero, size: frame.size), "All of the last picture")
             local.handle(.interrupted(false))
             local.handle(resizable(full))
             XCTAssertEqual(control.calls.filter { if case .move = $0 { return true } else { return false } },
@@ -519,6 +520,23 @@ final class DockRouterTests: XCTestCase {
             XCTAssertEqual(window.frame, frame)
             local.closeAll()
         }
+    }
+
+    func testAWindowEntersFullScreenAgainOnceWindowsMovedItBack() throws {
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        let (window, frame) = try enterFullScreen(from: resizable(place))
+        local.handle(resizable(local.geometry.pixelBounds))
+        window.toggleFullScreen(nil)
+        finishLeaving(window, frame: frame)
+        XCTAssertEqual(toggles, 2)
+        XCTAssertFalse(local.canToggleFullScreen(window))
+        window.toggleFullScreen(nil)
+        XCTAssertEqual(toggles, 2)
+        XCTAssertEqual(window.placed?.frame, place, "Not the size of the display, which Windows still has")
+        local.handle(resizable(place))
+        window.toggleFullScreen(nil)
+        XCTAssertEqual(toggles, 3)
+        XCTAssertEqual(window.placed?.frame, place)
     }
 
     func testAWindowWhoseDisplayIsGoneStaysWhereWindowsHasIt() throws {
