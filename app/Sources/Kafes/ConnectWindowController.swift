@@ -132,6 +132,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         tailcat: Tailcat = Tailcat(), prompts: SharingPrompts = .init(),
         safariClipboard: @escaping () -> String? = { NSPasteboard.general.string(forType: .string) }
     ) {
+        SavedPC.migrate(defaults)
         self.defaults = defaults
         self.keychain = keychain
         self.tailcat = tailcat

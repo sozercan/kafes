@@ -13,12 +13,13 @@ struct DesktopRequest {
     /// The size Windows last reported.
     var size: KafesRect
     private(set) var wanted: DesktopGeometry
-    /// The size a new connection was already made for. Asking again would only make another.
+    /// The size the connection was made for. Asking again would only make another.
     private var attempted: KafesRect?
 
     init(_ geometry: DesktopGeometry) {
         size = geometry.pixelBounds
         wanted = geometry
+        attempted = geometry.pixelBounds
     }
 
     /// Whether Windows has to be asked for this desktop.
@@ -34,8 +35,16 @@ struct DesktopRequest {
     /// The connection is made again, because Windows did not resize the one it had.
     mutating func reconnectingToResize() { attempted = wanted.pixelBounds }
 
-    /// The desktop to follow, once Windows has it.
-    var granted: DesktopGeometry? { wanted.pixelBounds == size ? wanted : nil }
+    /// The desktop to follow, once Windows has it. When Windows chose another size for a new
+    /// connection, that covers the `main` display and what fits next to it.
+    func granted(main: CGRect) -> DesktopGeometry? {
+        if wanted.pixelBounds == size { return wanted }
+        guard attempted == wanted.pixelBounds else { return nil }
+        let height = CGFloat(size.height) / wanted.scale
+        return DesktopGeometry(screenFrame: CGRect(x: main.minX, y: main.maxY - height,
+                                                   width: CGFloat(size.width) / wanted.scale, height: height),
+                               scale: wanted.scale)
+    }
 }
 
 /// Maps between the session desktop, in pixels from its top-left corner, and the Mac

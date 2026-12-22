@@ -343,6 +343,19 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(window.frame, CGRect(x: 0, y: 0, width: 500, height: 600))
     }
 
+    func testAMaximizedWindowStaysMaximizedWhenTheDisplaysChange() throws {
+        var info = try XCTUnwrap(windowInfo(window(1)))
+        info.showState = UInt32(KAFES_SHOW_MAXIMIZED)
+        local.handle(.windowUpserted(info))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        let frame = window.frame
+        control.calls.removeAll()
+        local.follow(DesktopGeometry(screenFrame: CGRect(x: -1000, y: 0, width: 1800, height: 900), scale: 1))
+        XCTAssertTrue(control.calls.isEmpty)
+        XCTAssertNil(window.drag)
+        XCTAssertEqual(window.frame, frame)
+    }
+
     func testWindowsStayInPlaceWhenTheDisplaysChange() throws {
         router.handle(window(1))
         router.handle(.applicationID(window: 1, id: ""))

@@ -176,26 +176,26 @@ final class WindowSurfaceTests: XCTestCase {
         let right = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1600, height: 500), scale: 2)
         var desktop = DesktopRequest(one)
         XCTAssertFalse(desktop.want(one))
-        XCTAssertEqual(desktop.granted, one)
+        XCTAssertEqual(desktop.granted(main: one.screenFrame), one)
 
         // Windows may never answer, or choose something else.
         XCTAssertTrue(desktop.want(left))
-        XCTAssertNil(desktop.granted)
+        XCTAssertNil(desktop.granted(main: one.screenFrame))
         desktop.size = KafesRect(x: 0, y: 0, width: 1024, height: 768)
-        XCTAssertNil(desktop.granted)
+        XCTAssertNil(desktop.granted(main: one.screenFrame))
         desktop.size = left.pixelBounds
-        XCTAssertEqual(desktop.granted, left)
+        XCTAssertEqual(desktop.granted(main: one.screenFrame), left)
         // The same desktop, with the display on the other side.
         XCTAssertFalse(desktop.want(right))
-        XCTAssertEqual(desktop.granted, right)
+        XCTAssertEqual(desktop.granted(main: one.screenFrame), right)
 
         // The display goes and comes back before Windows answers.
         XCTAssertTrue(desktop.want(one))
         XCTAssertTrue(desktop.want(right))
         desktop.size = one.pixelBounds
-        XCTAssertNil(desktop.granted)
+        XCTAssertNil(desktop.granted(main: one.screenFrame))
         desktop.size = right.pixelBounds
-        XCTAssertEqual(desktop.granted, right)
+        XCTAssertEqual(desktop.granted(main: one.screenFrame), right)
 
         // A new connection starts at its first size again.
         desktop.size = one.pixelBounds
@@ -204,9 +204,20 @@ final class WindowSurfaceTests: XCTestCase {
         // Not again and again when a connection made for the new size gets the old one.
         desktop.reconnectingToResize()
         XCTAssertFalse(desktop.want(right))
-        XCTAssertNil(desktop.granted)
+        XCTAssertEqual(desktop.granted(main: one.screenFrame), one)
         XCTAssertTrue(desktop.want(one))
-        XCTAssertEqual(desktop.granted, one)
+        XCTAssertEqual(desktop.granted(main: one.screenFrame), one)
         XCTAssertTrue(desktop.want(right))
+    }
+
+    func testASmallerFirstDesktopCoversTheMainDisplay() {
+        let main = CGRect(x: 0, y: 0, width: 800, height: 500)
+        let both = DesktopGeometry(screenFrame: CGRect(x: -800, y: -100, width: 1600, height: 600), scale: 2)
+        var desktop = DesktopRequest(both)
+        desktop.size = KafesRect(x: 0, y: 0, width: 2000, height: 1200)
+        let granted = desktop.granted(main: main)
+        XCTAssertEqual(granted, DesktopGeometry(screenFrame: CGRect(x: 0, y: -100, width: 1000, height: 600), scale: 2))
+        XCTAssertEqual(granted?.pixelBounds, desktop.size)
+        XCTAssertFalse(desktop.want(both))
     }
 }

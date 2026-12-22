@@ -157,6 +157,12 @@ final class WindowManager: NSObject, NSWindowDelegate {
             guard let visible = window.info.visible, !window.info.isTransient else { continue }
             window.info.frame = window.info.frame.offset(dx: dx, dy: dy)
             window.info.visible = visible.offset(dx: dx, dy: dy)
+            if window.info.isMaximized {
+                // Windows moves it to the new work area. Asking would restore it.
+                window.drag = nil
+                place(window, frame: window.info.frame, visible: visible.offset(dx: dx, dy: dy))
+                continue
+            }
             if dx != 0 || dy != 0 || window.placedFrame != window.frame {
                 // The server is still changing its desktop.
                 requestFrame(of: window, timeout: 3)

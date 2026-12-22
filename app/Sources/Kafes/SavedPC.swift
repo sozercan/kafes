@@ -24,18 +24,21 @@ struct SavedPC: Hashable {
     private static let key = "savedPCs"
 
     static func all(in defaults: UserDefaults) -> [SavedPC] {
-        let read = { (record: [String: Any]) -> SavedPC? in
+        (defaults.array(forKey: key) as? [[String: Any]] ?? []).compactMap { record in
             guard let host = record["host"] as? String, let username = record["username"] as? String,
                   !host.isEmpty, !username.isEmpty else { return nil }
             return SavedPC(host: host, username: username, domain: record["domain"] as? String ?? "")
         }
-        guard let records = defaults.array(forKey: key) as? [[String: Any]] else {
-            // Kafes used to keep only the last connection.
-            var last: [String: Any] = [:]
-            for field in ["host", "username", "domain"] { last[field] = defaults.string(forKey: field) }
-            return read(last).map { [$0] } ?? []
-        }
-        return records.compactMap(read)
+    }
+
+    /// Kafes used to keep only the last connection. Start the list with it, before the next
+    /// one replaces it.
+    static func migrate(_ defaults: UserDefaults) {
+        guard defaults.object(forKey: key) == nil else { return }
+        var last: [String: String] = [:]
+        for field in ["host", "username", "domain"] { last[field] = defaults.string(forKey: field) }
+        defaults.set([last], forKey: key)
+        set(all(in: defaults), in: defaults)
     }
 
     func save(in defaults: UserDefaults) {

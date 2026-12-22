@@ -1712,18 +1712,27 @@ final class ConnectWindowTests: XCTestCase {
 
     func testTheLastConnectionBecomesTheFirstSavedPC() throws {
         let defaults = try isolatedDefaults()
-        XCTAssertTrue(SavedPC.all(in: defaults).isEmpty)
         defaults.set("pc", forKey: "host")
-        XCTAssertTrue(SavedPC.all(in: defaults).isEmpty)
         defaults.set("me", forKey: "username")
+        ConnectWindowController(defaults: defaults).close()
         let old = SavedPC(host: "PC", username: "me", domain: "")
+        XCTAssertEqual(SavedPC.all(in: defaults), [old])
+        // An attempt to connect to another PC neither replaces nor joins it.
+        defaults.set("another", forKey: "host")
         XCTAssertEqual(SavedPC.all(in: defaults), [old])
         SavedPC(host: "another", username: "me", domain: "Work").save(in: defaults)
         old.save(in: defaults)
         XCTAssertEqual(SavedPC.all(in: defaults).map(\.host), ["another", "PC"])
         SavedPC.all(in: defaults).forEach { $0.remove(from: defaults) }
         // The last connection doesn't come back.
+        SavedPC.migrate(defaults)
         XCTAssertTrue(SavedPC.all(in: defaults).isEmpty)
+
+        let new = try isolatedDefaults()
+        new.set("pc", forKey: "host")
+        SavedPC.migrate(new)
+        new.set("me", forKey: "username")
+        XCTAssertTrue(SavedPC.all(in: new).isEmpty)
     }
 
     func testASavedPCConnectsInOneStepOrAsksForItsPassword() throws {

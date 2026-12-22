@@ -62,7 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
         private func followDesktop() {
             // Windows cannot be told where its windows go while the connection is down.
-            guard !windows.interrupted, let geometry = desktop.granted else { return }
+            guard !windows.interrupted, let main = NSScreen.screens.first,
+                  let geometry = desktop.granted(main: main.frame) else { return }
             if geometry != windows.geometry {
                 if let router { router.follow(geometry) } else { windows.follow(geometry) }
             }
