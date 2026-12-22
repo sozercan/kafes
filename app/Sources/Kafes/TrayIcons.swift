@@ -17,6 +17,8 @@ struct TrayIcon: Equatable {
     var width = 0
     var height = 0
     var rgba = Data()
+    /// Not in the menu bar, but its app can still show balloons and hear about them.
+    var isHidden = false
 }
 
 /// A notification from an app's tray icon.
@@ -45,7 +47,7 @@ final class TrayIcons: NSObject {
     /// The desktop pixel under a screen point.
     private let desktopPoint: (CGPoint) -> (x: UInt16, y: UInt16)
     private let notifications: Notifications?
-    private var icons: [TrayIcon.ID: (icon: TrayIcon, item: NSStatusItem)] = [:]
+    private var icons: [TrayIcon.ID: (icon: TrayIcon, item: NSStatusItem?)] = [:]
     /// Balloons whose app has yet to hear what became of them, with their timeouts and whether
     /// it heard that they are there.
     private var balloons: [TrayIcon.ID: (timeout: DispatchWorkItem, shown: Bool)] = [:]
@@ -88,7 +90,7 @@ final class TrayIcons: NSObject {
         }
     }
 
-    var items: [TrayIcon.ID: NSStatusItem] { icons.mapValues(\.item) }
+    var items: [TrayIcon.ID: NSStatusItem] { icons.compactMapValues(\.item) }
 
     func handle(_ event: TrayEvent) {
         switch event {
@@ -148,23 +150,30 @@ final class TrayIcons: NSObject {
 
     private func show(_ icon: TrayIcon) {
         let previous = icons[icon.id]
+        guard !icon.isHidden else {
+            icons[icon.id] = (icon, nil)
+            if let item = previous?.item { NSStatusBar.system.removeStatusItem(item) }
+            return
+        }
         let item = previous?.item ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         icons[icon.id] = (icon, item)
         guard let button = item.button else { return }
-        if previous == nil {
+        let isNew = previous?.item == nil
+        if isNew {
             button.target = self
             button.action = #selector(clicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
-        if previous.map({ $0.icon.rgba != icon.rgba }) ?? true { button.image = Self.image(for: icon) }
+        if isNew || previous?.icon.width != icon.width || previous?.icon.height != icon.height || previous?.icon.rgba != icon.rgba {
+            button.image = Self.image(for: icon)
+        }
         button.toolTip = icon.tooltip
         button.setAccessibilityLabel(icon.tooltip.isEmpty ? "Windows app" : icon.tooltip)
     }
 
     private func remove(_ id: TrayIcon.ID) {
         if forgetBalloon(id) { notifications?.remove(id) }
-        guard let item = icons.removeValue(forKey: id)?.item else { return }
-        NSStatusBar.system.removeStatusItem(item)
+        if let item = icons.removeValue(forKey: id)?.item { NSStatusBar.system.removeStatusItem(item) }
         if clicked == id.window { clicked = nil }
     }
 
@@ -180,7 +189,7 @@ final class TrayIcons: NSObject {
     // MARK: Clicks
 
     @objc private func clicked(_ button: NSStatusBarButton) {
-        guard let id = icons.first(where: { $0.value.item.button === button })?.key, let event = NSApp.currentEvent else { return }
+        guard let id = icons.first(where: { $0.value.item?.button === button })?.key, let event = NSApp.currentEvent else { return }
         let right = event.type == .rightMouseUp || event.modifierFlags.contains(.control)
         let frame = button.window?.frame ?? CGRect(origin: NSEvent.mouseLocation, size: .zero)
         click(id, at: CGPoint(x: frame.midX, y: frame.minY), right: right, double: !right && event.clickCount == 2)
