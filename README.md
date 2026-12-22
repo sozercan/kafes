@@ -34,6 +34,8 @@ from the Mac menu bar.
   or a window manager puts them.
 - **Open Mac files in Windows apps.** Drop a document on an app's Dock icon or use Open With
   in Finder. What Windows saves goes back to the original.
+- **Tray icons in the menu bar.** Click them as you would in Windows. Their balloons arrive
+  as Mac notifications.
 - **Steady on bad networks.** Windows keep their last picture, dimmed, until the
   connection is back.
 - **Clipboard controls.** Share text, opt into images and files, or turn sharing off.
@@ -112,7 +114,7 @@ clipboard. Choose **Off** to keep both clipboards private. Kafes remembers
 the setting for that PC, including its port.
 
 Choose **Kafes → Settings…** for the options that apply to every PC: Dock icons, displays,
-keyboard shortcuts, audio and video. They all start enabled and apply the next time you
+tray icons, keyboard shortcuts, audio and video. They all start enabled and apply the next time you
 connect. If video looks wrong, turn off **Hardware H.264 decoding** and reconnect.
 
 If the connection drops, such as when your Mac sleeps or changes networks, your Windows
@@ -460,6 +462,19 @@ copies go away after a week.
 
 This needs Windows Apps mode and a PC that allows drive redirection. Turn it off with
 **Open Mac files in Windows apps** in **Kafes → Settings…**.
+
+## Tray icons and notifications
+
+Icons that Windows apps put in the notification area appear in the Mac menu bar while you're
+connected in Windows Apps mode. Click one, double-click it or Control-click it for its menu,
+as you would in Windows.
+
+The balloons those icons show arrive as Mac notifications, after macOS asks once whether to
+allow them. Clicking a notification tells the Windows app. Kafes does not turn other Windows
+notifications into Mac ones.
+
+To hide the icons and their notifications, turn off **Show tray icons in the menu bar** in
+**Kafes → Settings…**.
 
 ## Limitations
 

@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         var settings: ConnectionSettings
         var preferences: [StartMenuShortcuts.Entry]
         var launchers: ProgramLaunchers?
+        let tray: TrayIcons?
         private var desktop: DesktopRequest
         private var workArea: KafesRect?
 
@@ -25,6 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 control: session, geometry: geometry,
                 textShortcuts: settings.commandAsControl && Preference.macTextShortcuts.isOn(),
                 initialKeyboardSource: session.keyboardSource
+            )
+            tray = settings.fullDesktop || !Preference.trayIcons.isOn() ? nil : TrayIcons(
+                desktopPoint: { [unowned windows] in windows.geometry.desktopPoint(for: $0) },
+                send: { [weak windows] in windows?.send($0) }, notify: { [weak session] in session?.notify($0, $1) }
             )
             if settings.fullDesktop {
                 windows.onDesktopResize = { [weak session] in session?.resizeDesktop($0) ?? false }
@@ -383,6 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .retrying(_, retry): retry.cancel()
         case let .connecting(live), let .connected(live), let .reconnecting(live):
             if let router = live.router { router.closeAll() } else { live.windows.closeAll() }
+            live.tray?.close()
             live.session.close()
         }
         files.watch(false)
@@ -475,6 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 connection.desktopResized(width: width, height: height)
             }
             connection.deliver(event)
+        case let .tray(event): connection.tray?.handle(event)
         }
     }
 

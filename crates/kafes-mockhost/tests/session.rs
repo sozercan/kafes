@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
+use ironrdp_rail::pdu::NotifyEventMessage;
 use ironrdp_server::{RdpServerHandle, ServerAutoReconnect};
 use kafes_core::keymap::CommandKey;
 use kafes_core::session::{Cursor, Launch, Mode, MoveSize, Session, SessionState, Settings, Sink};
 use kafes_core::trust::ServerTrust;
-use kafes_core::windows::{Icon, Rect, Window};
+use kafes_core::windows::{Balloon, Icon, NotifyIcon, Rect, Window};
 use kafes_mockhost::layout;
 
 const WS_EX_TOOLWINDOW: u32 = 0x80;
@@ -29,6 +30,9 @@ enum Event {
     Active(Option<u32>),
     ApplicationId(u32, String),
     LaunchResult(String, bool),
+    NotifyIcon(NotifyIcon),
+    NotifyIconDeleted(u32, u32),
+    Balloon(Balloon),
 }
 
 struct ChannelSink(Sender<Event>);
@@ -70,6 +74,15 @@ impl Sink for ChannelSink {
             .0
             .send(Event::LaunchResult(program.to_owned(), failure.is_none()));
     }
+    fn notify_icon(&mut self, icon: &NotifyIcon) {
+        let _ = self.0.send(Event::NotifyIcon(icon.clone()));
+    }
+    fn notify_icon_deleted(&mut self, window_id: u32, id: u32) {
+        let _ = self.0.send(Event::NotifyIconDeleted(window_id, id));
+    }
+    fn balloon(&mut self, balloon: &Balloon) {
+        let _ = self.0.send(Event::Balloon(balloon.clone()));
+    }
     // The mock host moves windows itself.
     fn move_size_started(&mut self, _: u32, _: MoveSize) {}
     fn move_size_ended(&mut self, _: u32) {}
@@ -86,6 +99,8 @@ struct Screen {
     launched: Vec<(String, bool)>,
     active: Option<u32>,
     application_ids: BTreeMap<u32, String>,
+    notify_icons: BTreeMap<(u32, u32), NotifyIcon>,
+    balloons: Vec<Balloon>,
 }
 
 #[derive(Default)]
@@ -163,6 +178,13 @@ impl Screen {
                 self.application_ids.insert(id, application_id);
             }
             Event::LaunchResult(program, ok) => self.launched.push((program, ok)),
+            Event::NotifyIcon(icon) => {
+                self.notify_icons.insert((icon.window_id, icon.id), icon);
+            }
+            Event::NotifyIconDeleted(window_id, id) => {
+                self.notify_icons.remove(&(window_id, id)).unwrap();
+            }
+            Event::Balloon(balloon) => self.balloons.push(balloon),
         }
     }
 
@@ -880,6 +902,114 @@ fn real_windows_starts_notepad_through_tailcat() {
         );
     }
     std::fs::remove_dir_all(files).unwrap();
+    exercise_real_tray(&session, &events, &mut screen);
+}
+
+#[test]
+fn a_tray_icon_reports_its_clicks_and_returns_after_a_reconnection() {
+    let host = start_mock_host(true);
+    let (sender, events) = channel();
+    let session =
+        Session::start(settings(host.port, Some("tray.exe")), ChannelSink(sender)).unwrap();
+    let mut screen = Screen {
+        graphics: true,
+        ..Screen::default()
+    };
+    let tooltip = |screen: &Screen| {
+        screen
+            .notify_icons
+            .values()
+            .next()
+            .map(|i| i.tooltip.clone())
+    };
+    wait_until(
+        &events,
+        &mut screen,
+        "a tray icon and its balloon",
+        |screen| tooltip(screen).as_deref() == Some("tray.exe") && !screen.balloons.is_empty(),
+    );
+    assert!(screen.windows.is_empty());
+    assert_eq!(screen.balloons[0].title, "Mock host");
+    let icon = screen.notify_icons.values().next().unwrap().clone();
+    assert_eq!(icon.version, 4);
+    assert_eq!(icon.icon.unwrap().rgba[..4], [0x26, 0x62, 0xD9, 0xFF]);
+    session.mouse_move(300, 10);
+    session.notify_event(icon.window_id, icon.id, NotifyEventMessage::ContextMenu);
+    let clicked = Some("ContextMenu at 300,10");
+    wait_until(&events, &mut screen, "the click to arrive", |screen| {
+        tooltip(screen).as_deref() == clicked
+    });
+
+    assert!(session.launch(&launch("resume.exe")));
+    wait_until(&events, &mut screen, "a window", |screen| {
+        !screen.windows.is_empty()
+    });
+    host.handle.quit("interrupt transport").unwrap();
+    wait_until(&events, &mut screen, "the icon gone", |screen| {
+        screen.reconnects > 0 && screen.notify_icons.is_empty()
+    });
+    wait_until(&events, &mut screen, "the icon restored", |screen| {
+        screen.connected && tooltip(screen).as_deref() == clicked
+    });
+    assert_eq!(screen.balloons.len(), 1);
+}
+
+/// Shows an icon and a balloon from a program of its own, and clicks the icon.
+fn exercise_real_tray(session: &Session, events: &Receiver<Event>, screen: &mut Screen) {
+    const SCRIPT: &str = "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \
+        $icon = New-Object Windows.Forms.NotifyIcon; \
+        $icon.Icon = [Drawing.SystemIcons]::Information; \
+        $icon.Text = 'Kafes tray'; \
+        $icon.add_MouseClick({ param($from, $event) $icon.Text = 'Kafes got ' + $event.Button }); \
+        $icon.Visible = $true; \
+        $icon.ShowBalloonTip(10000, 'Kafes balloon', 'From Windows', 'Info'); \
+        $end = New-Object Windows.Forms.Timer; \
+        $end.Interval = 600000; \
+        $end.add_Tick({ $icon.Dispose(); [Windows.Forms.Application]::Exit() }); \
+        $end.Start(); \
+        [Windows.Forms.Application]::Run()";
+    assert!(session.launch(&Launch {
+        arguments: format!("-NoProfile -WindowStyle Hidden -Command \"{SCRIPT}\""),
+        ..launch("powershell.exe")
+    }));
+    let icon = |screen: &Screen, tooltip: &str| {
+        let mut icons = screen.notify_icons.values();
+        icons.find(|icon| icon.tooltip == tooltip).cloned()
+    };
+    let timeout = Duration::from_secs(120);
+    wait_for(
+        events,
+        screen,
+        "a tray icon and its balloon",
+        timeout,
+        |s| {
+            icon(s, "Kafes tray").is_some_and(|icon| icon.icon.is_some())
+                && s.balloons
+                    .iter()
+                    .any(|balloon| balloon.title == "Kafes balloon")
+        },
+    );
+    let shown = icon(screen, "Kafes tray").unwrap();
+    for (button, down, up) in [
+        (
+            "Left",
+            NotifyEventMessage::LeftButtonDown,
+            NotifyEventMessage::LeftButtonUp,
+        ),
+        (
+            "Right",
+            NotifyEventMessage::RightButtonDown,
+            NotifyEventMessage::RightButtonUp,
+        ),
+    ] {
+        session.notify_event(shown.window_id, shown.id, down);
+        session.notify_event(shown.window_id, shown.id, up);
+        wait_for(events, screen, "the click to arrive", timeout, |s| {
+            s.notify_icons
+                .get(&(shown.window_id, shown.id))
+                .is_some_and(|icon| icon.tooltip == format!("Kafes got {button}"))
+        });
+    }
 }
 
 /// Whether Windows has yet to close a file it wrote to.

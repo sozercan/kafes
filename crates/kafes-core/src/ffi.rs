@@ -10,7 +10,7 @@ use core::ffi::{CStr, c_char, c_void};
 use std::ffi::CString;
 
 use anyhow::Context as _;
-use ironrdp_rail::pdu::SystemCommand;
+use ironrdp_rail::pdu::{NotifyEventMessage, SystemCommand};
 
 use crate::entra::SignIn;
 use crate::keymap::CommandKey;
@@ -18,7 +18,7 @@ use crate::session::{
     ClipboardMode, Cursor, Launch, Mode, MoveSize, Session, SessionState, Settings, Sharing, Sink,
 };
 use crate::trust::ServerTrust;
-use crate::windows::{Icon, Rect, Window};
+use crate::windows::{Balloon, Icon, NotifyIcon, Rect, Window};
 
 #[repr(C)]
 pub struct KafesConfig {
@@ -90,6 +90,29 @@ pub struct KafesCursor {
 }
 
 #[repr(C)]
+pub struct KafesNotifyIcon {
+    window_id: u32,
+    id: u32,
+    version: u32,
+    tooltip: *const c_char,
+    width: u32,
+    height: u32,
+    rgba: *const u8,
+    rgba_len: usize,
+    hidden: bool,
+}
+
+#[repr(C)]
+pub struct KafesBalloon {
+    window_id: u32,
+    icon_id: u32,
+    title: *const c_char,
+    text: *const c_char,
+    flags: u32,
+    timeout: u32,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct KafesCallbacks {
     context: *mut c_void,
@@ -111,6 +134,9 @@ pub struct KafesCallbacks {
     window_scroll:
         Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, Rect, *const u16, usize)>,
     desktop_reset: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
+    notify_icon: Option<unsafe extern "C" fn(*mut c_void, *const KafesNotifyIcon)>,
+    notify_icon_deleted: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
+    balloon: Option<unsafe extern "C" fn(*mut c_void, *const KafesBalloon)>,
 }
 
 /// # Safety
@@ -332,6 +358,51 @@ impl Sink for KafesCallbacks {
             },
         };
         // SAFETY: `info` and the pixels it points to outlive the call.
+        unsafe { callback(self.context, &raw const info) }
+    }
+
+    fn notify_icon(&mut self, icon: &NotifyIcon) {
+        let Some(callback) = self.notify_icon else {
+            return;
+        };
+        let tooltip = c_text(&icon.tooltip);
+        let image = icon.icon.as_ref();
+        let info = KafesNotifyIcon {
+            window_id: icon.window_id,
+            id: icon.id,
+            version: icon.version,
+            tooltip: tooltip.as_ptr(),
+            width: image.map_or(0, |image| image.width),
+            height: image.map_or(0, |image| image.height),
+            rgba: image.map_or(core::ptr::null(), |image| image.rgba.as_ptr()),
+            rgba_len: image.map_or(0, |image| image.rgba.len()),
+            hidden: icon.hidden,
+        };
+        // SAFETY: `info` and what it points to outlive the call.
+        unsafe { callback(self.context, &raw const info) }
+    }
+
+    fn notify_icon_deleted(&mut self, window_id: u32, id: u32) {
+        if let Some(callback) = self.notify_icon_deleted {
+            // SAFETY: plain values only.
+            unsafe { callback(self.context, window_id, id) }
+        }
+    }
+
+    fn balloon(&mut self, balloon: &Balloon) {
+        let Some(callback) = self.balloon else {
+            return;
+        };
+        let (title, text) = (c_text(&balloon.title), c_text(&balloon.text));
+        let info = KafesBalloon {
+            window_id: balloon.window_id,
+            icon_id: balloon.icon_id,
+            title: title.as_ptr(),
+            text: text.as_ptr(),
+            flags: balloon.flags,
+            timeout: balloon.timeout,
+        };
+        // SAFETY: `info` and the strings it points to outlive the call.
         unsafe { callback(self.context, &raw const info) }
     }
 
@@ -771,6 +842,20 @@ pub extern "C" fn kafes_window_command(
         && let Ok(command) = SystemCommand::try_from(value)
     {
         session.window_command(window_id, command);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kafes_notify_event(
+    session: Option<&mut Session>,
+    window_id: u32,
+    icon_id: u32,
+    message: u32,
+) {
+    if let Some(session) = session
+        && let Ok(message) = NotifyEventMessage::try_from(message)
+    {
+        session.notify_event(window_id, icon_id, message);
     }
 }
 

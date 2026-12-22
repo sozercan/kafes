@@ -146,6 +146,7 @@ enum SessionEvent {
     case certificateRefused(String)
     case launchResult(program: String, failure: String?)
     case display(WindowEvent)
+    case tray(TrayEvent)
 
     init(state: UInt32, message: String) {
         switch Int(state) {
@@ -388,6 +389,27 @@ final class RemoteSession: RemoteControl {
                 id: id, big: big, width: Int(width), height: Int(height), rgba: Data(bytes: rgba, count: length)
             ))
         }
+        callbacks.notify_icon = { context, icon in
+            guard let icon = icon?.pointee else { return }
+            let rgba = icon.rgba.map { Data(bytes: $0, count: icon.rgba_len) } ?? Data()
+            RemoteSession.relay(context).post(.tray(.icon(TrayIcon(
+                id: .init(window: icon.window_id, icon: icon.id), version: icon.version,
+                tooltip: icon.tooltip.map(String.init(cString:)) ?? "",
+                width: Int(icon.width), height: Int(icon.height), rgba: rgba, isHidden: icon.hidden
+            ))), bytes: rgba.count)
+        }
+        callbacks.notify_icon_deleted = { context, window, icon in
+            RemoteSession.relay(context).post(.tray(.removed(.init(window: window, icon: icon))))
+        }
+        callbacks.balloon = { context, balloon in
+            guard let balloon = balloon?.pointee else { return }
+            RemoteSession.relay(context).post(.tray(.balloon(TrayBalloon(
+                id: .init(window: balloon.window_id, icon: balloon.icon_id),
+                title: balloon.title.map(String.init(cString:)) ?? "", text: balloon.text.map(String.init(cString:)) ?? "",
+                isSilent: balloon.flags & 0x10 != 0, // NIIF_NOSOUND
+                timeout: TimeInterval(balloon.timeout) / 1000
+            ))))
+        }
         callbacks.application_id = { context, id, application in
             RemoteSession.relay(context).post(.applicationID(window: id, id: application.map(String.init(cString:)) ?? ""))
         }
@@ -465,6 +487,11 @@ final class RemoteSession: RemoteControl {
 
     func requestApplicationID(_ id: UInt32) {
         kafes_window_request_application_id(handle, id)
+    }
+
+    /// Sends a KAFES_NOTIFY_* message to the app that owns a tray icon.
+    func notify(_ icon: TrayIcon.ID, _ message: Int) {
+        kafes_notify_event(handle, icon.window, icon.icon, UInt32(message))
     }
 
     func resizeDesktop(_ geometry: DesktopGeometry) -> Bool {

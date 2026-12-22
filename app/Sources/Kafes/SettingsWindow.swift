@@ -5,6 +5,7 @@ struct SettingsView: View {
     @AppStorage(Preference.dockIconPerApp.rawValue) private var dockIconPerApp = true
     @AppStorage(Preference.useAllDisplays.rawValue) private var useAllDisplays = true
     @AppStorage(Preference.macFiles.rawValue) private var macFiles = true
+    @AppStorage(Preference.trayIcons.rawValue) private var trayIcons = true
     @AppStorage(Preference.commandAsControl.rawValue) private var commandAsControl = true
     @AppStorage(Preference.macTextShortcuts.rawValue) private var macTextShortcuts = true
     @AppStorage(Preference.audio.rawValue) private var audio = true
@@ -27,6 +28,12 @@ struct SettingsView: View {
                 Toggle(isOn: $macFiles) {
                     Text("Open Mac files in Windows apps")
                     Text("Windows gets a copy of each file you open. Changes it saves go back to the original.")
+                }
+            }
+            Section("Notification Area") {
+                Toggle(isOn: $trayIcons) {
+                    Text("Show tray icons in the menu bar")
+                    Text("Their balloons appear as Mac notifications.")
                 }
             }
             Section("Keyboard") {

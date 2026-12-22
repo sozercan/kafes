@@ -3,7 +3,8 @@
 //! It exists so Kafes can be developed and tested without a Windows machine. Each program
 //! the client starts opens a window that can be dragged by its title bar, closed with its
 //! red box, recolored with a click, and counts key presses. A right click opens a small
-//! owned popup, like a context menu. Nothing here is secure: it accepts any login.
+//! owned popup, like a context menu. `tray.exe` puts an icon in the notification area
+//! instead, whose tooltip names the last event it got. Nothing here is secure: it accepts any login.
 
 mod graphics;
 
@@ -18,8 +19,9 @@ use ironrdp_pdu::gcc::ChannelName;
 use ironrdp_pdu::geometry::{ExclusiveRectangle, Rectangle as _};
 use ironrdp_pdu::rdp::capability_sets::{Rail, RailSupportLevel, WindowList, WindowSupportLevel};
 use ironrdp_pdu::window::{
-    DesktopOrder, MonitoredDesktop, ShowState, WindowOrder, WindowOrderBody, WindowPoint,
-    WindowSize, WindowState, WindowStyle, WindowingOrder,
+    DesktopOrder, IconInfo, IconSource, MonitoredDesktop, NotifyIconInfoTip, NotifyIconOrder,
+    NotifyIconState, ShowState, WindowOrder, WindowOrderBody, WindowPoint, WindowSize, WindowState,
+    WindowStyle, WindowingOrder,
 };
 use ironrdp_pdu::{PduResult, decode_err};
 use ironrdp_rail::pdu::{
@@ -48,6 +50,10 @@ const ACTIVE_TITLE_BAR: u32 = 0x0026_62D9;
 const CLOSE_BOX: u32 = 0x00D9_3025;
 const KEY_SQUARE: u32 = 0x0033_3A45;
 const BODY_COLORS: [u32; 4] = [0x00F4_F1EA, 0x00DC_EBF7, 0x00E3_F4DC, 0x00F7_E3DC];
+
+/// The hidden window that owns the notification area icon.
+const TRAY_WINDOW: u32 = 0xFFFF;
+const TRAY_ICON: u32 = 1;
 
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
@@ -116,6 +122,9 @@ struct Desk {
     windows: Vec<MockWindow>,
     next_id: u32,
     active: Option<u32>,
+    /// The tooltip of the notification area icon, if there is one.
+    tray: Option<String>,
+    pointer: (i32, i32),
     /// The window being dragged and where the pointer grabbed it.
     drag: Option<(u32, i32, i32)>,
     display: Option<mpsc::UnboundedSender<DisplayUpdate>>,
@@ -207,6 +216,39 @@ impl Desk {
                 }),
                 visibility_rects: Some(vec![whole]),
                 ..WindowState::default()
+            })),
+        })
+    }
+
+    /// The notification area icon, without what an update need not repeat.
+    fn tray_order(&self, is_new: bool, balloon: bool) -> WindowingOrder {
+        let icon = is_new.then(|| {
+            IconSource::Icon(IconInfo {
+                cache_entry: IconInfo::NO_CACHE_ENTRY,
+                cache_id: IconInfo::NO_CACHE_ID,
+                bpp: 32,
+                width: 16,
+                height: 16,
+                color_table: Vec::new(),
+                bits_mask: vec![0; 64],
+                bits_color: [0xD9, 0x62, 0x26, 0xFF].repeat(256),
+            })
+        });
+        WindowingOrder::NotifyIcon(NotifyIconOrder {
+            window_id: TRAY_WINDOW,
+            notify_icon_id: TRAY_ICON,
+            is_new,
+            state: Some(Box::new(NotifyIconState {
+                version: is_new.then_some(4),
+                tooltip: self.tray.clone(),
+                info_tip: balloon.then(|| NotifyIconInfoTip {
+                    timeout: 5000,
+                    info_flags: NotifyIconInfoTip::NIIF_INFO,
+                    text: "The mock host is in the notification area.".to_owned(),
+                    title: "Mock host".to_owned(),
+                }),
+                state: None,
+                icon,
             })),
         })
     }
@@ -592,7 +634,10 @@ impl RdpServerInputHandler for Input {
     fn mouse(&mut self, event: MouseEvent) {
         let mut desk = self.0.lock().expect("desk lock");
         match event {
-            MouseEvent::Move { x, y } => desk.pointer_moved(i32::from(x), i32::from(y)),
+            MouseEvent::Move { x, y } => {
+                desk.pointer = (i32::from(x), i32::from(y));
+                desk.pointer_moved(i32::from(x), i32::from(y));
+            }
             MouseEvent::Button {
                 x,
                 y,
@@ -630,6 +675,7 @@ impl ConnectionHandler for Display {
         if !info.auto_reconnect {
             desk.windows.clear();
             desk.active = None;
+            desk.tray = None;
         }
         desk.drag = None;
         desk.announced = false;
@@ -752,6 +798,9 @@ impl SvcProcessor for RailChannel {
                 if !desk.windows.is_empty() {
                     orders.push(desk.stacking_order());
                 }
+                if desk.tray.is_some() {
+                    orders.push(desk.tray_order(true, false));
+                }
                 orders.push(desktop(false));
                 desk.send_orders(orders);
                 desk.announced = true;
@@ -768,7 +817,13 @@ impl SvcProcessor for RailChannel {
                     .next()
                     .unwrap_or(&execute.executable)
                     .to_owned();
-                desk.open(format!("{name} (Kafes mock host)"), None, None);
+                if name == "tray.exe" {
+                    desk.tray = Some(name);
+                    let order = desk.tray_order(true, true);
+                    desk.send_orders(vec![order]);
+                } else {
+                    desk.open(format!("{name} (Kafes mock host)"), None, None);
+                }
                 return Ok(vec![SvcMessage::from(RailPdu::ExecuteResult(
                     ExecuteResultPdu {
                         flags: execute.flags,
@@ -787,6 +842,12 @@ impl SvcProcessor for RailChannel {
                         },
                     ))]);
                 }
+            }
+            RailPdu::NotifyEvent(event) if desk.tray.is_some() => {
+                let (x, y) = desk.pointer;
+                desk.tray = Some(format!("{:?} at {x},{y}", event.message));
+                let order = desk.tray_order(false, false);
+                desk.send_orders(vec![order]);
             }
             RailPdu::Activate(activate) if activate.enabled => desk.activate(activate.window_id),
             RailPdu::WindowMove(moved) => {
@@ -865,6 +926,8 @@ fn build_server(port: u16, graphics: bool) -> anyhow::Result<RdpServer> {
         windows: Vec::new(),
         next_id: 0x1_0000,
         active: None,
+        tray: None,
+        pointer: (0, 0),
         drag: None,
         display: None,
         graphics: wake.clone(),

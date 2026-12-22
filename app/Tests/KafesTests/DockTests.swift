@@ -244,6 +244,32 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(control.calls, [.down(0x7B), .up(0x7B)])
     }
 
+    func testKeysReachAMenuThatIsAllADockAppShows() throws {
+        let monitor = try XCTUnwrap(local.monitorMenuKeys())
+        defer { NSEvent.removeMonitor(monitor) }
+        try XCTSkipIf(NSApp.keyWindow != nil)
+        func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws {
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code
+            )))
+        }
+        // The owner of a tray icon is a hidden window.
+        local.handle(window(1, shown: false))
+        try press(0x35)
+        XCTAssertTrue(control.calls.isEmpty)
+        let frame = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        local.handle(.windowUpserted(RemoteWindowInfo(
+            id: 2, ownerID: 1, style: 0x8000_0000, extendedStyle: 0, showState: 5, title: "", frame: frame, visible: frame
+        )))
+        local.handle(pixels(2))
+        control.calls.removeAll()
+        try press(0x35)
+        try press(0x7D, .function)
+        try press(0x35, .command)
+        XCTAssertEqual(control.calls, [.down(0x35), .up(0x35), .down(0x7D), .up(0x7D)])
+    }
+
     func testTheEditAndWindowMenusReachWindows() throws {
         local.handle(window(1))
         let window = try XCTUnwrap(local.remoteWindows.first)

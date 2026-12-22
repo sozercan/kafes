@@ -201,6 +201,37 @@ typedef struct {
     size_t rgba_len;
 } KafesCursor;
 
+/* An icon in the notification area, which apps call their tray icon. */
+typedef struct {
+    /* The window that gets its events. It usually has no other callbacks. */
+    uint32_t window_id;
+    uint32_t id;
+    /* The NOTIFYICON_VERSION the app asked for: 0, 3 or 4. */
+    uint32_t version;
+    /* UTF-8. */
+    const char *tooltip;
+    uint32_t width;
+    uint32_t height;
+    /* RGBA8888 rows, top-down, not premultiplied; NULL before the first icon. */
+    const uint8_t *rgba;
+    size_t rgba_len;
+    /* Not to be shown, but its app can still send balloons and get events. */
+    bool hidden;
+} KafesNotifyIcon;
+
+/* A notification from the owner of a notification area icon. */
+typedef struct {
+    uint32_t window_id;
+    uint32_t icon_id;
+    /* UTF-8. An empty text takes the last one away. */
+    const char *title;
+    const char *text;
+    /* NIIF_* bits. */
+    uint32_t flags;
+    /* How long to show it, in milliseconds. */
+    uint32_t timeout;
+} KafesBalloon;
+
 typedef struct {
     void *context;
     void (*state)(void *context, uint32_t state, const char *message);
@@ -265,6 +296,11 @@ typedef struct {
      * The server may have selected the same resolution as before. A RemoteApp session
      * calls this only when the server's desktop has another size than before. */
     void (*desktop_reset)(void *context, uint32_t width, uint32_t height);
+    /* A notification area icon is new or changed, which includes hidden or shown again. */
+    void (*notify_icon)(void *context, const KafesNotifyIcon *icon);
+    /* The icon is gone, or the connection to it is lost. Not called for one that is only hidden. */
+    void (*notify_icon_deleted)(void *context, uint32_t window_id, uint32_t icon_id);
+    void (*balloon)(void *context, const KafesBalloon *balloon);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */
@@ -329,6 +365,25 @@ void kafes_release_all(KafesSession *session);
 
 void kafes_window_activate(KafesSession *session, uint32_t window_id, bool active);
 void kafes_window_command(KafesSession *session, uint32_t window_id, uint32_t command);
+/*
+ * Values of the `message` argument of kafes_notify_event. An app reads the pointer position
+ * itself, to open its menu there, so move the pointer first.
+ */
+enum {
+    KAFES_NOTIFY_LEFT_DOWN = 0x201,
+    KAFES_NOTIFY_LEFT_UP = 0x202,
+    KAFES_NOTIFY_LEFT_DOUBLE_CLICK = 0x203,
+    KAFES_NOTIFY_RIGHT_DOWN = 0x204,
+    KAFES_NOTIFY_RIGHT_UP = 0x205,
+    KAFES_NOTIFY_CONTEXT_MENU = 0x07B,
+    KAFES_NOTIFY_SELECT = 0x400,
+    KAFES_NOTIFY_BALLOON_SHOW = 0x402,
+    KAFES_NOTIFY_BALLOON_HIDE = 0x403,
+    KAFES_NOTIFY_BALLOON_TIMEOUT = 0x404,
+    KAFES_NOTIFY_BALLOON_CLICK = 0x405,
+};
+/* Tells the owner of a notification area icon what the user did with it. */
+void kafes_notify_event(KafesSession *session, uint32_t window_id, uint32_t icon_id, uint32_t message);
 /*
  * Asks the server to move and resize a window to `frame` (the whole window, as in
  * KafesWindow.frame). The server answers with the frame it applied.
