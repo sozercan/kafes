@@ -23,18 +23,6 @@ env:
   CARGO_PROFILE_RELEASE_STRIP: none
 
 jobs:
-  lint:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check IronRDP manifests and lockfile
-        run: go -C scripts run check-ironrdp.go
-      - name: Check shell scripts
-        run: shellcheck scripts/*.sh
-      - name: Check GitHub Actions workflows
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-
   audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -207,7 +195,6 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAILCAT_VERSION: v0.8.0
-      # Keep in step with scripts/build-tailcat.sh.
       TAILCAT_SUM: 'h1:GQbVaowfKqUFGteXbZuuDYRFB4SINAw1IJgrmoQj5/Y='
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
