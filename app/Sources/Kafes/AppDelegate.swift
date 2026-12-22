@@ -446,6 +446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .connected: connected(connection)
         case let .reconnecting(detail, resizeFallback):
             phase = .reconnecting(connection)
+            files.connectionLost()
             if settings.fullDesktop {
                 connection.windows.sessionReconnecting(resizeFallback: resizeFallback)
             } else {

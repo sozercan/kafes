@@ -215,6 +215,8 @@ typedef struct {
     /* RGBA8888 rows, top-down, not premultiplied; NULL before the first icon. */
     const uint8_t *rgba;
     size_t rgba_len;
+    /* Not to be shown, but its app can still send balloons and get events. */
+    bool hidden;
 } KafesNotifyIcon;
 
 /* A notification from the owner of a notification area icon. */

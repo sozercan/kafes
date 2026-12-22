@@ -99,6 +99,7 @@ pub struct KafesNotifyIcon {
     height: u32,
     rgba: *const u8,
     rgba_len: usize,
+    hidden: bool,
 }
 
 #[repr(C)]
@@ -375,6 +376,7 @@ impl Sink for KafesCallbacks {
             height: image.map_or(0, |image| image.height),
             rgba: image.map_or(core::ptr::null(), |image| image.rgba.as_ptr()),
             rgba_len: image.map_or(0, |image| image.rgba.len()),
+            hidden: icon.hidden,
         };
         // SAFETY: `info` and what it points to outlive the call.
         unsafe { callback(self.context, &raw const info) }

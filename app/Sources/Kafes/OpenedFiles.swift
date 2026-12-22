@@ -175,17 +175,20 @@ final class OpenedFiles {
         var safe = String(String.UnicodeScalarView(name.precomposedStringWithCanonicalMapping.unicodeScalars.map {
             forbidden.contains($0) ? "_" : $0
         }))
+        // Older programs refuse paths beyond 260 characters.
+        let limit = 200
+        let hasLongSuffix = (safe as NSString).pathExtension.utf16.count >= limit / 2
+        if hasLongSuffix { while safe.utf16.count > limit { safe.removeLast() } }
         let ends = CharacterSet(charactersIn: ". ")
         while let last = safe.unicodeScalars.last, ends.contains(last) { safe.unicodeScalars.removeLast() }
-        var stem = (safe as NSString).deletingPathExtension
+        var stem = hasLongSuffix ? safe : (safe as NSString).deletingPathExtension
         let suffix = safe.dropFirst(stem.count)
         let device = stem.split(separator: ".").first.map { $0.uppercased() } ?? ""
         if ["CON", "PRN", "AUX", "NUL"].contains(device)
             || device.count == 4 && (device.hasPrefix("COM") || device.hasPrefix("LPT")) && device.last!.isNumber {
             stem = "_" + stem
         }
-        // Older programs refuse paths beyond 260 characters.
-        while stem.utf16.count + suffix.utf16.count > 200, !stem.isEmpty { stem.removeLast() }
+        while stem.utf16.count + suffix.utf16.count > limit, !stem.isEmpty { stem.removeLast() }
         return stem.isEmpty && suffix.isEmpty ? "File" : stem + suffix
     }
 
@@ -203,6 +206,11 @@ final class OpenedFiles {
             timer.resume()
             self.timer = timer
         }
+    }
+
+    /// Nothing completes what Windows was writing when it lost the connection.
+    func connectionLost() {
+        queue.async { self.leaveAllUnfinished() }
     }
 
     private func tick() {
@@ -404,7 +412,11 @@ final class OpenedFiles {
         guard let data = try? Data(contentsOf: index) else { return }
         do { entries = try JSONDecoder().decode([Entry].self, from: data) }
         catch { return NSLog("Kafes: could not read the opened files: %@", error.localizedDescription) }
-        // Kafes quit, or lost its connection, while Windows was writing these.
+        // Kafes quit while Windows was writing some.
+        leaveAllUnfinished()
+    }
+
+    private func leaveAllUnfinished() {
         for index in entries.indices {
             let copy = url(of: entries[index])
             if let version = Version(copy), version != entries[index].copyVersion, Self.isBeingWritten(copy) {
