@@ -147,6 +147,10 @@ final class LocalMoveSizeTests: XCTestCase {
         XCTAssertEqual(moved(hanging, shown, to: geometry.screenRect(for: shown).offsetBy(dx: -100, dy: 0)),
                        KafesRect(x: 2024, y: 300, width: 1600, height: 1000))
         XCTAssertEqual(moved(hanging, shown, to: half), KafesRect(x: 0, y: 64, width: 1512, height: 1900))
+        // It keeps its width while only its height changes.
+        var taller = geometry.screenRect(for: shown).offsetBy(dx: -100, dy: 0)
+        taller.size.height += 50
+        XCTAssertEqual(moved(hanging, shown, to: taller), KafesRect(x: 2024, y: 200, width: 1600, height: 1100))
     }
 
     func testOnlyPointerMovesAndResizesAreTracked() {
