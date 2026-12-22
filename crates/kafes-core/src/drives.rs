@@ -168,7 +168,8 @@ impl Backend {
                     || empties.contains(&create.create_disposition) =>
             {
                 let path = create.path.trim_start_matches('\\').replace('\\', "/");
-                let marked = if empties.contains(&create.create_disposition) {
+                let empties = empties.contains(&create.create_disposition);
+                let marked = if empties {
                     match self.mark_existing(&path) {
                         Ok(marked) => marked,
                         Err(_) => return Ok(refusal(&req)),
@@ -193,9 +194,12 @@ impl Backend {
                         identity: (metadata.dev(), metadata.ino()),
                         writing: false,
                     };
-                    // New, or emptied to be written again.
-                    if metadata.len() == 0 {
+                    if empties {
                         writer.mark();
+                    } else if metadata.len() == 0 {
+                        // New. An empty file that has a mark is what a broken save left, and
+                        // opening it does not complete it.
+                        writer.writing = mark(&writer.file, libc::XATTR_CREATE).is_ok();
                     }
                     self.open.insert(file_id, writer);
                 }
@@ -502,8 +506,19 @@ mod tests {
         assert!(is_marked(&file));
         drop(backend);
         assert!(is_marked(&file));
-        // The next complete save clears what the broken connection left.
         backend = start();
+        // A program only looks at it.
+        let looks = open(
+            backend.as_mut(),
+            FILES_DEVICE,
+            "report.txt",
+            write(),
+            CreateDisposition::FILE_OPEN,
+        )
+        .unwrap();
+        close_file(backend.as_mut(), looks);
+        assert!(is_marked(&file));
+        // The next complete save clears what the broken connection left.
         save(backend.as_mut(), overwrite(), true);
         assert!(!is_marked(&file));
         let other = save(backend.as_mut(), CreateDisposition::FILE_OPEN, false);
