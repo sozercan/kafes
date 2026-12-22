@@ -1795,9 +1795,12 @@ final class ConnectWindowTests: XCTestCase {
         controller.forgetSignIn = { _, _ in XCTFail("The other account still uses it"); return errSecSuccess }
         controller.remove(other)
         XCTAssertEqual(SavedPC.all(in: defaults), [saved])
-        controller.forgetSignIn = { _, _ in errSecSuccess }
+        other.save(in: defaults)
+        var forgotten = 0
+        controller.forgetSignIn = { _, _ in forgotten += 1; return errSecSuccess }
         controller.remove(saved)
-        XCTAssertTrue(SavedPC.all(in: defaults).isEmpty)
+        XCTAssertEqual(SavedPC.all(in: defaults), [other])
+        XCTAssertEqual(forgotten, 1, "The password account never used it")
         XCTAssertFalse(defaults.bool(forKey: key))
     }
 
