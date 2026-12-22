@@ -176,6 +176,9 @@ final class ProgramLauncherTests: XCTestCase {
         XCTAssertEqual(ProgramLaunchers.target(for: launcher, defaults: preferences)?.files, [])
         let unknown = root.appendingPathComponent("Gone.app/Contents/Info.plist")
         XCTAssertTrue(ProgramLaunchers.batch(for: [unknown], session: settings, defaults: preferences).matching.isEmpty)
+        let plist = root.appendingPathComponent("project/Contents/Info.plist")
+        XCTAssertEqual(ProgramLaunchers.batch(for: [plist], session: settings, defaults: preferences).matching,
+                       [.defaultProgram(for: [plist])])
     }
 
     func testLaunchersTakeTheFilesTheirProgramOpens() throws {

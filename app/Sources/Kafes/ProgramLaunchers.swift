@@ -198,8 +198,9 @@ struct ProgramLaunchers {
     private static func bundle(of document: URL) -> URL? {
         guard document.isFileURL, document.lastPathComponent == "Info.plist" else { return nil }
         let contents = document.deletingLastPathComponent()
-        guard contents.lastPathComponent == "Contents" else { return nil }
-        return contents.deletingLastPathComponent()
+        let bundle = contents.deletingLastPathComponent()
+        guard contents.lastPathComponent == "Contents", bundle.pathExtension == "app" else { return nil }
+        return bundle
     }
 
     private static let keyPrefix = "launcher."

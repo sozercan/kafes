@@ -61,13 +61,17 @@ final class OpenedFiles {
     /// How long an unused copy stays. A disconnected Windows app can still have it open.
     static let lifetime: TimeInterval = 7 * 24 * 60 * 60
 
+    /// How often to try again what could not be saved.
+    static let retryDelay: TimeInterval = 30
+
     var onProblem: ((Problem) -> Void)?
     private let root: URL
     private let queue = DispatchQueue(label: "dev.kafes.opened-files", qos: .userInitiated)
     // Only on the queue.
     private var entries: [Entry] = []
     private var seen: [String: Version] = [:]
-    private var reported: [String: Version] = [:]
+    /// Versions that could not be saved, and when that was last tried.
+    private var failed: [String: (version: Version, tried: Date)] = [:]
     private var timer: DispatchSourceTimer?
     private var remainingChecks = 0
 
@@ -118,6 +122,7 @@ final class OpenedFiles {
         }) {
             entries[index].used = Date()
             try save()
+            Self.matchAccess(of: url(of: entries[index]), to: original)
             return Self.path(of: entries[index])
         }
         var entry: Entry?
@@ -133,9 +138,9 @@ final class OpenedFiles {
                 if clonefile(source.path, copy.path, UInt32(CLONE_NOFOLLOW)) != 0 {
                     try Self.copyData(from: source, to: copy)
                 }
-                // A locked or read-only original stays read-only in Windows, but its copy can go.
+                // A copy of a locked original must not be locked itself, so it can go later.
                 chflags(copy.path, 0)
-                chmod(copy.path, access(source.path, W_OK) == 0 ? 0o600 : 0o400)
+                Self.matchAccess(of: copy, to: source)
                 guard let version = Version(copy) else { throw CocoaError(.fileReadUnknown) }
                 entry = Entry(folder: account, id: id, name: name, original: original,
                               bookmark: try? original.bookmarkData(), originalVersion: before,
@@ -149,6 +154,11 @@ final class OpenedFiles {
         entries.append(entry)
         try save()
         return Self.path(of: entry)
+    }
+
+    /// What cannot be saved on the Mac is read-only in Windows as well.
+    private static func matchAccess(of copy: URL, to original: URL) {
+        chmod(copy.path, access(original.path, W_OK) == 0 ? 0o600 : 0o400)
     }
 
     private static func path(of entry: Entry) -> String { #"\\tsclient\Kafes\\#(entry.id)\\#(entry.name)"# }
@@ -218,7 +228,9 @@ final class OpenedFiles {
         for index in entries.indices {
             let entry = entries[index]
             let copy = url(of: entry)
-            guard let version = Version(copy), version != entry.copyVersion, reported[entry.id] != version else { continue }
+            guard let version = Version(copy), version != entry.copyVersion else { continue }
+            let failure = failed[entry.id].flatMap { $0.version == version ? $0 : nil }
+            if !final, let failure, -failure.tried.timeIntervalSinceNow < Self.retryDelay { continue }
             // The core leaves a mark until Windows closes the file. Without a connection it never will.
             if getxattr(copy.path, Self.writingMark, nil, 0, 0, 0) >= 0 {
                 if remainingChecks != .max, !final, entry.unfinished != version {
@@ -235,7 +247,9 @@ final class OpenedFiles {
                     report(.conflict(name: entry.original.lastPathComponent, copy: conflict))
                 }
             } catch {
-                reported[entry.id] = version
+                failed[entry.id] = (version, Date())
+                // Once is enough. The next tries may still work.
+                guard failure == nil else { continue }
                 report(.notSaved(name: entry.original.lastPathComponent, copy: copy, reason: error.localizedDescription))
             }
         }
@@ -276,6 +290,7 @@ final class OpenedFiles {
         entries[index].copyVersion = version
         entries[index].used = Date()
         seen[entries[index].id] = nil
+        failed[entries[index].id] = nil
         try save()
         return conflict
     }

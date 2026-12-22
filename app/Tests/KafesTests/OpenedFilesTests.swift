@@ -139,14 +139,17 @@ final class OpenedFilesTests: XCTestCase {
         guard case .notSaved = problems[0] else { return XCTFail("\(problems)") }
 
         chmod(original.path, 0o600)
+        files.finish()
+        XCTAssertEqual(try read(original), "second", "The same version gets another try")
+        try write("third", to: copy)
         restart(now: Date().addingTimeInterval(OpenedFiles.lifetime * 2))
         files.finish()
-        XCTAssertEqual(try read(original), "second")
+        XCTAssertEqual(try read(original), "third")
         XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
         restart(now: Date().addingTimeInterval(OpenedFiles.lifetime * 2))
         files.checkNow()
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path))
-        XCTAssertEqual(try read(original), "second")
+        XCTAssertEqual(try read(original), "third")
     }
 
     func testAccountsShareNothingAndFoldersStayOnTheMac() throws {
@@ -157,6 +160,9 @@ final class OpenedFilesTests: XCTestCase {
         XCTAssertThrowsError(try open(folder))
         chmod(original.path, 0o400)
         XCTAssertNotEqual(access(try open(original, account: "third").path, W_OK), 0)
+        XCTAssertNotEqual(access(try open(original).path, W_OK), 0, "The copy it already had")
+        chmod(original.path, 0o600)
+        XCTAssertEqual(access(try open(original).path, W_OK), 0)
         // Windows never reaches the list of originals.
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: files.folder(for: "pc me").path).contains("index.json"))
     }

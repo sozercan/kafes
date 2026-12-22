@@ -35,6 +35,7 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
         }
         channel.start()
         channel.send(.hello(key: key))
+        if isLauncher, !files.isEmpty { openKafes(quitAfterOpening: false) }
     }
 
     /// Files dropped on this app's Dock icon, or opened with it from Finder.
