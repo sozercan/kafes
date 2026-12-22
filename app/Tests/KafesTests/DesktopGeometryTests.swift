@@ -66,6 +66,10 @@ final class DesktopGeometryTests: XCTestCase {
         let wide = (frame: CGRect(x: 1512, y: 0, width: 5120, height: 1440), scale: CGFloat(1))
         XCTAssertEqual(DesktopGeometry.covering([laptop, wide, left])?.screenFrame, both.screenFrame)
         XCTAssertEqual(DesktopGeometry.covering([wide, laptop])?.scale, 1)
+        // A sharp session shows what fits of a main display that is too wide for it.
+        let cropped = try XCTUnwrap(DesktopGeometry.covering([wide], scale: 2))
+        XCTAssertEqual(cropped.screenFrame, CGRect(x: 1512, y: 0, width: 4096, height: 1440))
+        XCTAssertEqual(cropped.desktopRect(for: wide.frame), cropped.pixelBounds)
     }
 
     func testWorkAreaIsClippedToTheDisplay() {

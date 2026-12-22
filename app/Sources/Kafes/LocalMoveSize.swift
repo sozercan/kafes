@@ -138,17 +138,22 @@ struct LocalMoveSize {
         let by = (left: pixels(new.minX - old.minX), top: pixels(old.maxY - new.maxY),
                   right: pixels(new.maxX - old.maxX), bottom: pixels(old.minY - new.minY))
         var (left, top, right, bottom) = sides(frame)
-        if by.left == by.right, by.top == by.bottom {
-            // A part hanging off the desktop moves along.
-            return rect(left: left + by.left, top: top + by.top, right: right + by.right, bottom: bottom + by.bottom)
-        }
-        // A resized side ends where the Mac window does, plus its invisible border.
+        // A resized side ends where the Mac window does, plus its invisible border. Along an axis
+        // that only moved, a part hanging off the desktop moves along.
         let shown = sides(visible)
         let insets = insets(of: frame, visible: visible, desktop: geometry.pixelBounds)
-        if by.left != 0 { left = shown.left + by.left - insets.left }
-        if by.top != 0 { top = shown.top + by.top - insets.top }
-        if by.right != 0 { right = shown.right + by.right + insets.right }
-        if by.bottom != 0 { bottom = shown.bottom + by.bottom + insets.bottom }
+        if by.left == by.right {
+            (left, right) = (left + by.left, right + by.right)
+        } else {
+            if by.left != 0 { left = shown.left + by.left - insets.left }
+            if by.right != 0 { right = shown.right + by.right + insets.right }
+        }
+        if by.top == by.bottom {
+            (top, bottom) = (top + by.top, bottom + by.bottom)
+        } else {
+            if by.top != 0 { top = shown.top + by.top - insets.top }
+            if by.bottom != 0 { bottom = shown.bottom + by.bottom + insets.bottom }
+        }
         return rect(left: left, top: top, right: right, bottom: bottom)
     }
 
