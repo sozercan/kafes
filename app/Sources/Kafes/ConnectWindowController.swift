@@ -125,7 +125,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private var addressHost: String?
     private var choseEntra = false
     private var launchers: [ProgramLaunchers.Target] = []
-    var pendingLauncher: ProgramLaunchers.Target? { launchers.first }
+    var pendingLauncher: ProgramLaunchers.Target? { launchers.first { !$0.isForAnyPC } }
 
     init(
         defaults: UserDefaults = .standard, keychain: Keychain.Operations = .init(),
@@ -389,7 +389,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         guard connectButton.isEnabled else { return }
         fillAccount(pc ?? SavedPC(host: "", username: "", domain: ""))
         if let launcher = pendingLauncher, launcher.host != host || launcher.username != username || launcher.domain != domain {
-            launchers = []
+            launchers.removeAll { !$0.isForAnyPC }
         }
         show(status: "")
         if pc == nil { window?.makeFirstResponder(hostField) }
@@ -770,8 +770,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     /// A separate open event can arrive while the user is typing or while
     /// Windows is signing in. Only the first request may populate the form.
     func prepareLaunchers(_ targets: [ProgramLaunchers.Target], connecting: Bool = false) {
-        guard let target = targets.first else { return }
-        if launchers.isEmpty, !connecting {
+        guard !targets.isEmpty else { return }
+        if pendingLauncher == nil, !connecting, let target = targets.first(where: { !$0.isForAnyPC }) {
             fillAccount(SavedPC(host: target.host, username: target.username, domain: target.domain))
         }
         launchers.append(contentsOf: targets)
@@ -836,7 +836,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             updateRoute()
         }
         if connectButton.isEnabled, pendingLauncher != nil {
-            launchers = []
+            launchers.removeAll { !$0.isForAnyPC }
             show(status: "")
         }
         updateSavedPCs()
@@ -1012,10 +1012,15 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         }
         launcherLabel.isHidden = launchers.isEmpty
         if !launchers.isEmpty {
-            let names = launchers.map { StartMenuShortcuts.Entry(program: $0.program).name }
-            let prefix = names.count == 1 ? "Open " : "Open \(names.count) apps · "
+            let names = launchers.flatMap { launcher in
+                launcher.files.isEmpty ? [StartMenuShortcuts.Entry(program: launcher.program).name]
+                    : launcher.files.map(\.lastPathComponent)
+            }
+            let prefix = names.count == 1 ? "Open " : "Open \(names.count) items · "
             launcherLabel.stringValue = prefix + names.joined(separator: ", ")
-            launcherLabel.toolTip = launchers.map(\.program).joined(separator: "\n")
+            launcherLabel.toolTip = launchers.map { launcher in
+                launcher.files.isEmpty ? launcher.program : launcher.files.map(\.path).joined(separator: "\n")
+            }.joined(separator: "\n")
         }
         var message = status
         if let warning = forgetWarning, warning.account == entraAccount, !status.contains(warning.message) {

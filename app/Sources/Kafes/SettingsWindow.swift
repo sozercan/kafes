@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage(Preference.dockIconPerApp.rawValue) private var dockIconPerApp = true
     @AppStorage(Preference.useAllDisplays.rawValue) private var useAllDisplays = true
+    @AppStorage(Preference.macFiles.rawValue) private var macFiles = true
     @AppStorage(Preference.commandAsControl.rawValue) private var commandAsControl = true
     @AppStorage(Preference.macTextShortcuts.rawValue) private var macTextShortcuts = true
     @AppStorage(Preference.audio.rawValue) private var audio = true
@@ -23,6 +24,10 @@ struct SettingsView: View {
             Section("Windows Apps") {
                 Toggle("Show each app in the Dock", isOn: $dockIconPerApp)
                 Toggle("Use all displays", isOn: $useAllDisplays)
+                Toggle(isOn: $macFiles) {
+                    Text("Open Mac files in Windows apps")
+                    Text("Windows gets a copy of each file you open. Changes it saves go back to the original.")
+                }
             }
             Section("Keyboard") {
                 Toggle("Send ⌘ as Ctrl", isOn: $commandAsControl)

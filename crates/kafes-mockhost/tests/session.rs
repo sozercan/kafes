@@ -1,7 +1,7 @@
 //! End to end: the Kafes session core against the mock host, over a real TCP and TLS connection.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use ironrdp_server::{RdpServerHandle, ServerAutoReconnect};
@@ -201,12 +201,15 @@ fn wait_for(
 ) {
     let deadline = Instant::now() + timeout;
     while !done(screen) {
+        // What `done` looks at can also change without an event, such as a file.
         let remaining = deadline.saturating_duration_since(Instant::now());
-        match events.recv_timeout(remaining) {
+        match events.recv_timeout(remaining.min(Duration::from_millis(250))) {
             Ok(event) => screen.apply(event),
+            Err(RecvTimeoutError::Timeout) if !remaining.is_zero() => {}
             Err(_) => panic!(
-                "timed out waiting until {what}; connected: {}, windows: {:?}, launched: {:?}",
+                "timed out waiting until {what}; connected: {}, active: {:?}, windows: {:?}, launched: {:?}",
                 screen.connected,
+                screen.active,
                 screen
                     .windows
                     .values()
@@ -770,6 +773,9 @@ fn real_windows_starts_notepad_through_tailcat() {
         helper,
         input: format!("{}\n{identity}\n", var("KAFES_TEST_TAILCAT_ADDRESS")),
     });
+    let files = std::env::temp_dir().join(format!("kafes-files-{}", std::process::id()));
+    std::fs::create_dir_all(files.join("one")).unwrap();
+    config.sharing.files = Some(files.to_str().unwrap().to_owned());
 
     let (sender, events) = channel();
     let session = Session::start(config, ChannelSink(sender)).unwrap();
@@ -819,6 +825,67 @@ fn real_windows_starts_notepad_through_tailcat() {
             })
         },
     );
+
+    // Mac files reach a named program and the Windows default for their type, and back.
+    for (program, name) in [
+        ("notepad.exe", "Kafes named.txt"),
+        ("explorer.exe", "Kafes default.txt"),
+    ] {
+        let file = files.join("one").join(name);
+        std::fs::write(&file, "from the Mac").unwrap();
+        assert!(session.launch(&Launch {
+            arguments: format!("\"\\\\tsclient\\Kafes\\one\\{name}\""),
+            ..launch(program)
+        }));
+        let stem = name.trim_end_matches(".txt");
+        let opened = |screen: &Screen| {
+            let mut windows = screen.windows.values();
+            windows
+                .find(|(window, _)| window.title.contains(stem))
+                .map(|(window, _)| window.id)
+        };
+        let timeout = Duration::from_secs(120);
+        wait_for(
+            &events,
+            &mut screen,
+            &format!("{name} in a window"),
+            timeout,
+            |screen| opened(screen).is_some(),
+        );
+        // Windows may leave a new program behind the window in use. A click brings it forward.
+        let id = opened(&screen).unwrap();
+        session.activate_window(id, true);
+        wait_for(
+            &events,
+            &mut screen,
+            &format!("{name} in an active window"),
+            timeout,
+            |screen| screen.active == Some(id),
+        );
+        session.text("Windows, ");
+        // Control and S by their Mac key codes.
+        for (code, pressed) in [(0x3B, true), (0x01, true), (0x01, false), (0x3B, false)] {
+            session.key(code, pressed);
+        }
+        wait_for(
+            &events,
+            &mut screen,
+            &format!("{name} saved to the Mac"),
+            Duration::from_secs(60),
+            |_| {
+                std::fs::read_to_string(&file)
+                    .is_ok_and(|text| text.contains("Windows, from the Mac"))
+                    && !is_being_written(&file)
+            },
+        );
+    }
+    std::fs::remove_dir_all(files).unwrap();
+}
+
+/// Whether Windows has yet to close a file it wrote to.
+fn is_being_written(file: &std::path::Path) -> bool {
+    let names = std::process::Command::new("xattr").arg(file).output();
+    String::from_utf8_lossy(&names.unwrap().stdout).contains("dev.kafes.writing")
 }
 
 /// Whether two pixels differ by more than a lossy codec or font smoothing would.

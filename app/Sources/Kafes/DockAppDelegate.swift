@@ -6,8 +6,12 @@ import AppKit
 final class DockAppDelegate: NSObject, NSApplicationDelegate {
     private var channel: DockChannel<DockCommand>?
     private var windows: WindowManager?
+    /// Files that opened this launcher. They arrive before it finishes launching.
+    private var files: [URL] = []
+    private var launched = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        launched = true
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Windows App"
         NSApp.mainMenu = AppDelegate.makeMainMenu(dockApp: name)
         // Only a proxy launched by the hub has a pending socket handshake. A user
@@ -31,6 +35,13 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
         }
         channel.start()
         channel.send(.hello(key: key))
+        if isLauncher, !files.isEmpty { openKafes(quitAfterOpening: false) }
+    }
+
+    /// Files dropped on this app's Dock icon, or opened with it from Finder.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        files += urls.filter(\.isFileURL)
+        if launched, isLauncher, !files.isEmpty { openKafes(quitAfterOpening: false) }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -119,7 +130,8 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
         configuration.createsNewApplicationInstance = !main.running
         if isLauncher {
             let document = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
-            workspace.open([document], withApplicationAt: main.url, configuration: configuration, completionHandler: finish)
+            workspace.open([document] + files, withApplicationAt: main.url, configuration: configuration, completionHandler: finish)
+            files = []
         } else {
             workspace.openApplication(at: main.url, configuration: configuration, completionHandler: finish)
         }

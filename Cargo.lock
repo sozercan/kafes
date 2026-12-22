@@ -1496,7 +1496,9 @@ dependencies = [
  "ironrdp-input",
  "ironrdp-mstsgu",
  "ironrdp-pdu",
+ "ironrdp-rdpdr",
  "ironrdp-session",
+ "ironrdp-svc",
 ]
 
 [[package]]
@@ -2319,6 +2321,7 @@ dependencies = [
  "ironrdp-rdpdr-native",
  "ironrdp-rdpecam",
  "ironrdp-tls",
+ "libc",
  "rcgen",
  "security-framework",
  "security-framework-sys",

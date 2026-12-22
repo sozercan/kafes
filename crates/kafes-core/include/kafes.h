@@ -89,6 +89,9 @@ typedef struct {
     bool camera;
     /* Absolute path to one read/write directory, or NULL/empty to disable. */
     const char *shared_folder;
+    /* Absolute path to the Mac files opened in Windows apps, shared read/write as
+     * \\tsclient\Kafes, or NULL/empty to disable. */
+    const char *opened_files;
     /* Forward print jobs to the default Mac printer. */
     bool printer;
     /* Optional process-lifetime function. Called on a worker thread, possibly

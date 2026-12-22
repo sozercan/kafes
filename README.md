@@ -32,6 +32,8 @@ from the Mac menu bar.
   ⌘← or ⌥⌫ edit text the way they do in Mac apps.
 - **All your displays.** Windows apps can sit on any of them, and stay where macOS tiling
   or a window manager puts them.
+- **Open Mac files in Windows apps.** Drop a document on an app's Dock icon or use Open With
+  in Finder. What Windows saves goes back to the original.
 - **Steady on bad networks.** Windows keep their last picture, dimmed, until the
   connection is back.
 - **Clipboard controls.** Share text, opt into images and files, or turn sharing off.
@@ -437,13 +439,36 @@ choose **New Window**.
 To keep every window in Kafes instead, turn off **Show each app in the Dock** in
 **Kafes → Settings…**.
 
+### Open Mac files
+
+Drop files on the Dock icon of an app that has a launcher, or on **Kafes** itself to open
+them with the program Windows uses for them. Launchers for Notepad, Paint, Word, Excel,
+PowerPoint and Acrobat are also under **Open With** in Finder for the files they are known
+for. If you are not connected, the files open once you are. A launcher made by an earlier
+version of Kafes takes files after you start its program once.
+
+Windows gets a copy, not the folder the file is in. It finds the copies you opened on that PC
+in `\\tsclient\Kafes`. Once a Windows app has written and closed the file, Kafes
+writes the change to the original, wherever you have moved it since, and macOS keeps the
+previous version for **File → Revert To** where the disk supports it. A save that a lost
+connection cuts short leaves the original alone. If the original changed on the Mac as well,
+Kafes keeps both and saves the Windows version beside it as `<name> (Windows)`. Unused
+copies go away after a week.
+
+**Save As** makes a new file that Kafes does not follow. Save it in a shared Mac folder
+(`\\tsclient\Mac`) or on the PC, not in `\\tsclient\Kafes`.
+
+This needs Windows Apps mode and a PC that allows drive redirection. Turn it off with
+**Open Mac files in Windows apps** in **Kafes → Settings…**.
+
 ## Limitations
 
 - **Displays are one big screen to Windows.** Double-clicking a title bar maximizes a window
   to the main display, wherever it was; use **Window → Zoom** to fill another one. All
   displays share one scale, and ones that would make the desktop larger than 8192 pixels
   either way are left out. The full desktop follows its Mac window.
-- **No generic USB passthrough or file drag and drop.** Use a shared folder or the clipboard for files.
+- **No generic USB passthrough or dropping files into a window.** Drop them on a
+  [Dock icon](#open-mac-files), or use a shared folder or the clipboard.
 - **Server support varies.** Windows policies can disable clipboard transfer, audio or device sharing.
   Some Windows app IDs cannot be matched to a pinned launcher.
 - **Permission prompts after rebuilding.** With the default ad hoc signature, macOS may

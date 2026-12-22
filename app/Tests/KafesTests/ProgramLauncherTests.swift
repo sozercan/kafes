@@ -131,7 +131,7 @@ final class ProgramLauncherTests: XCTestCase {
         var other = settings
         other.domain = "Other"
         let documents = try [
-            root.appendingPathComponent("unknown"),
+            root.appendingPathComponent("Unknown.app/Contents/Info.plist"),
             document("one.exe", settings),
             document("two.exe", other),
             document("three.exe", settings),
@@ -150,6 +150,58 @@ final class ProgramLauncherTests: XCTestCase {
         XCTAssertEqual(connected.other.map(\.program), ["one.exe", "three.exe"])
         other.insecure = true
         XCTAssertTrue(ProgramLaunchers.batch(for: documents, session: other, defaults: preferences).matching.isEmpty)
+    }
+
+    func testFilesBelongToTheLauncherTheyCameWithOrTheWindowsDefault() throws {
+        launchers.requested(paint)
+        try launchers.completed(paint, ok: true, settings: settings)
+        let launcher = try XCTUnwrap(launchers.bundle(for: paint)).document
+        let picture = root.appendingPathComponent("Photo.png")
+        let dropped = ProgramLaunchers.batch(for: [launcher, picture], session: settings, defaults: preferences)
+        XCTAssertEqual(dropped.matching.map(\.program), [paint])
+        XCTAssertEqual(dropped.matching.first?.files, [picture])
+        XCTAssertTrue(dropped.other.isEmpty)
+
+        // Kafes' own Dock icon names no program. Any PC may open the file.
+        for session in [nil, settings] {
+            let opened = ProgramLaunchers.batch(for: [picture], session: session, defaults: preferences)
+            XCTAssertEqual(opened.matching, [.defaultProgram(for: [picture])])
+        }
+        // A pending launcher still decides the account.
+        let other = ProgramLaunchers.Target(host: "elsewhere", username: "me", domain: "", program: "a.exe")
+        let waiting = ProgramLaunchers.batch(for: [picture], session: nil, pending: other, defaults: preferences)
+        XCTAssertEqual(waiting.matching.count, 1)
+
+        // The saved record never keeps a file, and an unknown Dock app is not a document.
+        XCTAssertEqual(ProgramLaunchers.target(for: launcher, defaults: preferences)?.files, [])
+        let unknown = root.appendingPathComponent("Gone.app/Contents/Info.plist")
+        XCTAssertTrue(ProgramLaunchers.batch(for: [unknown], session: settings, defaults: preferences).matching.isEmpty)
+        // Its account is not known either, so its files must not go to whichever PC is connected.
+        for (launchers, programs) in [([unknown], []), ([unknown, launcher], [paint]), ([launcher, launcher], [paint, paint])] {
+            let lost = ProgramLaunchers.batch(for: launchers + [picture], session: settings, defaults: preferences)
+            XCTAssertEqual(lost.matching.map(\.program), programs)
+            XCTAssertTrue(lost.matching.allSatisfy(\.files.isEmpty))
+            XCTAssertEqual(lost.unclaimed, [picture])
+        }
+        XCTAssertTrue(dropped.unclaimed.isEmpty)
+        let plist = root.appendingPathComponent("project/Contents/Info.plist")
+        XCTAssertEqual(ProgramLaunchers.batch(for: [plist], session: settings, defaults: preferences).matching,
+                       [.defaultProgram(for: [plist])])
+    }
+
+    func testLaunchersTakeTheFilesTheirProgramOpens() throws {
+        func types(_ program: String) throws -> [String]? {
+            launchers.requested(program)
+            try launchers.completed(program, ok: true, settings: settings)
+            let info = NSDictionary(contentsOf: try XCTUnwrap(launchers.bundle(for: program)).document)
+            let documents = info?["CFBundleDocumentTypes"] as? [[String: Any]]
+            XCTAssertNotEqual(documents?.first?["LSHandlerRank"] as? String, "Owner")
+            return documents?.first?["LSItemContentTypes"] as? [String]
+        }
+        XCTAssertEqual(try types("notepad.exe"), ["public.text", "public.data"])
+        XCTAssertEqual(try types(#"C:\Program Files\Microsoft Office\EXCEL.EXE"#)?.last, "public.data")
+        XCTAssertEqual(try types("||editor"), ["public.data"])
+        XCTAssertNil(try types("calc.exe"))
     }
 
     func testWindowsApplicationIDsUseOnlyConfirmedBuiltInLaunchers() throws {

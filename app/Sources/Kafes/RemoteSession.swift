@@ -58,6 +58,8 @@ struct ConnectionSettings {
     var audio = true
     var video = true
     var sharing = DeviceSharing()
+    /// Where the Mac files opened on this PC are, or `nil` if it gets none.
+    var openedFiles: URL?
     var tunnel: Tailcat.Tunnel?
     /// Public enrollment data only. Sign-in credentials never become connection preferences.
     var entraSetup: String? { tunnel?.entraSetup }
@@ -291,7 +293,8 @@ final class RemoteSession: RemoteControl {
         // Swift keeps each converted string alive for this call. Rust copies the config before returning.
         func create(host: UnsafePointer<CChar>, username: UnsafePointer<CChar>, password: UnsafePointer<CChar>,
                     domain: UnsafePointer<CChar>, sha256: UnsafePointer<CChar>?, folder: UnsafePointer<CChar>?,
-                    helper: UnsafePointer<CChar>?, input: UnsafePointer<CChar>?) -> OpaquePointer? {
+                    files: UnsafePointer<CChar>?, helper: UnsafePointer<CChar>?,
+                    input: UnsafePointer<CChar>?) -> OpaquePointer? {
             var config = KafesConfig(
                 host: host, username: username, password: password, domain: domain,
                 desktop_width: size.width, desktop_height: size.height,
@@ -300,6 +303,7 @@ final class RemoteSession: RemoteControl {
                 clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
                 audio: settings.audio && !settings.insecure, video: settings.video,
                 microphone: sharing.microphone, camera: sharing.camera, shared_folder: folder,
+                opened_files: files,
                 printer: sharing.printer, print_failed: {
                     DispatchQueue.main.async { AppDelegate.reportPrintFailure() }
                 },
@@ -312,7 +316,7 @@ final class RemoteSession: RemoteControl {
         guard let created = create(
             host: settings.host, username: settings.username, password: settings.password, domain: settings.domain,
             sha256: settings.serverTrust.sha256, folder: sharing.folder?.path,
-            helper: settings.tunnel?.helper.path, input: settings.tunnel?.input
+            files: settings.insecure ? nil : settings.openedFiles?.path, helper: settings.tunnel?.helper.path, input: settings.tunnel?.input
         ) else {
             relay.handler = nil
             throw SessionError(message: String(cString: errorBuffer))
