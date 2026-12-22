@@ -124,12 +124,12 @@ final class TrayIconsTests: XCTestCase {
         XCTAssertEqual(inputs.filter { $0 == .activateWindow(id: 9, active: false) }.count, 1)
     }
 
-    func testAMenuStaysOpenWhileItsWindowHasAnIcon() {
+    func testAMenuCanStillBeClosedWithoutItsIcon() {
         let second = TrayIcon.ID(window: 9, icon: 2)
         let other = TrayIcon.ID(window: 10, icon: 1)
         for id in [id, second, other] { tray.handle(.icon(TrayIcon(id: id))) }
         tray.click(id, at: .zero, right: true)
-        tray.handle(.removed(second))
+        for id in [id, second] { tray.handle(.removed(id)) }
         notified = other
         tray.click(other, at: .zero, right: true)
         XCTAssertTrue(inputs.contains(.activateWindow(id: 9, active: false)))
