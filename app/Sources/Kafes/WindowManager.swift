@@ -625,13 +625,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     func windowDidExitFullScreen(_ notification: Notification) {
         guard let window = notification.object as? RemoteWindow, windows[window.info.id] === window,
-              let fullScreen = window.fullScreen else { return }
-        // Without `restored`, Windows still knows where the window belongs.
-        if fullScreen.wasMaximized {
-            window.afterFullScreen = .maximized(restored: fullScreen.restored)
-        } else {
-            window.afterFullScreen = window.info.isMaximized ? .maximized(restored: window.placed?.frame) : .normal
-        }
+              let after = window.returnFromFullScreen else { return }
+        window.afterFullScreen = after
         window.fullScreen = nil
         window.drag = nil
         // Until Windows has resized it, its picture still has the size of the display.
