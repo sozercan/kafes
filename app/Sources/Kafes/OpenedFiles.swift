@@ -115,10 +115,11 @@ final class OpenedFiles {
         }
         let account = Self.folderName(account)
         // Windows may have the copy open already. It stays in use unless the original has
-        // changed since: a new copy then keeps the two versions apart.
+        // changed since: a new copy then keeps the two versions apart. So it does for a copy
+        // Windows is still writing, or never finished.
         if let index = entries.firstIndex(where: {
             $0.folder == account && $0.location.resolvingSymlinksInPath().path == original.path && Version(original) == $0.originalVersion
-                && Version(url(of: $0)) != nil && !isUnfinished($0)
+                && Version(url(of: $0)) != nil && !Self.isBeingWritten(url(of: $0))
         }) {
             entries[index].used = Date()
             try save()
@@ -255,13 +256,6 @@ final class OpenedFiles {
         getxattr(copy.path, writingMark, nil, 0, 0, 0) >= 0
     }
 
-    /// The connection ended during a save. The copy stays for the user, but no program should
-    /// get it instead of the original.
-    private func isUnfinished(_ entry: Entry) -> Bool {
-        let copy = url(of: entry)
-        return entry.unfinished != nil && entry.unfinished == Version(copy) && Self.isBeingWritten(copy)
-    }
-
     private func leaveUnfinished(_ index: Int, version: Version) {
         guard entries[index].unfinished != version else { return }
         entries[index].unfinished = version
@@ -299,7 +293,7 @@ final class OpenedFiles {
             original = Self.freeName(beside: original)
             conflict = original
             try Self.coordinate(writing: original) { target in
-                try replace(target, with: copy)
+                try Self.copyData(from: copy, to: target)
                 saved = Version(target)
             }
         }
@@ -342,7 +336,7 @@ final class OpenedFiles {
         for number in 1... {
             let name = number == 1 ? "\(stem) (Windows)" : "\(stem) (Windows \(number))"
             let candidate = folder.appendingPathComponent(name).appendingPathExtension(url.pathExtension)
-            if !FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            if !exists(candidate) { return candidate }
         }
         return url
     }
@@ -369,8 +363,10 @@ final class OpenedFiles {
         _ = try check(ftruncate(output, info.st_size))
     }
 
+    /// Fails if there is anything at `target`: another program may have saved it just now.
     private static func copyData(from source: URL, to target: URL) throws {
-        guard copyfile(source.path, target.path, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_NOFOLLOW_SRC)) == 0 else {
+        let flags = COPYFILE_DATA | COPYFILE_NOFOLLOW_SRC | COPYFILE_EXCL
+        guard copyfile(source.path, target.path, nil, copyfile_flags_t(flags)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }

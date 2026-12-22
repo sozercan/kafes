@@ -54,7 +54,7 @@ final class TrayIcons: NSObject {
     private var keyMonitor: Any?
 
     init(
-        notifications: Notifications? = Notifications.system,
+        notifications: Notifications? = Notifications.system(),
         desktopPoint: @escaping (CGPoint) -> (x: UInt16, y: UInt16),
         send: @escaping (RemoteInput) -> Void, notify: @escaping Notify
     ) {
@@ -99,6 +99,7 @@ final class TrayIcons: NSObject {
             // The app may hide its icon then. The notification stays in Notification Center.
             let timeout = DispatchWorkItem { [weak self] in
                 self?.balloons[id] = nil
+                self?.notifications?.expire(id)
                 self?.notify(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
             }
             balloons[id] = timeout
@@ -109,7 +110,10 @@ final class TrayIcons: NSObject {
             notifications?.show(TrayBalloon(
                 id: id, title: balloon.title.isEmpty ? name ?? "" : balloon.title,
                 text: balloon.text, isSilent: balloon.isSilent
-            )) { [weak self] in self?.notify(id, KAFES_NOTIFY_BALLOON_SHOW) }
+            )) { [weak self] in
+                // By then, it may have expired or made way for another one.
+                if self?.balloons[id] === timeout { self?.notify(id, KAFES_NOTIFY_BALLOON_SHOW) }
+            }
         }
     }
 
@@ -180,11 +184,13 @@ final class TrayIcons: NSObject {
         AppDelegate.activateKafes()
         let position = desktopPoint(point)
         send(.mouseMove(x: position.x, y: position.y))
-        let messages = right
+        // Windows sends no selection for a second click.
+        var messages = right
             ? [KAFES_NOTIFY_RIGHT_DOWN, KAFES_NOTIFY_RIGHT_UP, KAFES_NOTIFY_CONTEXT_MENU]
             : [double ? KAFES_NOTIFY_LEFT_DOUBLE_CLICK : KAFES_NOTIFY_LEFT_DOWN, KAFES_NOTIFY_LEFT_UP, KAFES_NOTIFY_SELECT]
-        // Older apps only know mouse messages, and Windows sends no selection for a second click.
-        for message in icon.version >= 3 && !double ? messages : Array(messages.dropLast()) { notify(id, message) }
+        // Older apps only know mouse messages. In version 3, a context menu message came from the keyboard only.
+        if double || icon.version < (right ? 4 : 3) { messages.removeLast() }
+        messages.forEach { notify(id, $0) }
     }
 
     private func closeMenu() {
@@ -208,20 +214,25 @@ class Notifications: NSObject {
 
     func show(_ balloon: TrayBalloon, shown: @escaping () -> Void) {}
     func remove(_ id: TrayIcon.ID) {}
+    /// Too late to show it. One that is there already stays in Notification Center.
+    func expire(_ id: TrayIcon.ID) {}
 
+    /// New for each connection, whose apps are the only ones to hear about its notifications.
     /// `nil` outside an app bundle, such as in tests, where macOS has no notifications.
-    static let system: Notifications? = Bundle.main.bundleURL.pathExtension == "app" ? SystemNotifications() : nil
+    static func system() -> Notifications? {
+        Bundle.main.bundleURL.pathExtension == "app" ? SystemNotifications() : nil
+    }
 }
 
 private final class SystemNotifications: Notifications, UNUserNotificationCenterDelegate {
     private static let category = "tray"
     private static let window = "window"
     private static let icon = "icon"
-    private static let run = "run"
+    private static let connection = "connection"
 
     private let center = UNUserNotificationCenter.current()
-    /// Tells this run's notifications from any left by an earlier one.
-    private let run = UUID().uuidString
+    /// Tells these notifications from any left by an earlier connection, which can have the same IDs.
+    private let connection = UUID().uuidString
     /// The balloons Windows still shows, by identifier. The user can take a while to allow them.
     private var wanted: [String: UUID] = [:]
 
@@ -233,7 +244,7 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
         )])
     }
 
-    private func identifier(_ id: TrayIcon.ID) -> String { "\(run)-\(id.window)-\(id.icon)" }
+    private func identifier(_ id: TrayIcon.ID) -> String { "\(connection)-\(id.window)-\(id.icon)" }
 
     override func show(_ balloon: TrayBalloon, shown: @escaping () -> Void) {
         let identifier = identifier(balloon.id)
@@ -245,7 +256,7 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
         content.sound = balloon.isSilent ? nil : .default
         content.categoryIdentifier = Self.category
         content.threadIdentifier = identifier
-        content.userInfo = [Self.run: run, Self.window: balloon.id.window, Self.icon: balloon.id.icon]
+        content.userInfo = [Self.connection: connection, Self.window: balloon.id.window, Self.icon: balloon.id.icon]
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         // macOS asks the user only the first time.
         center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
@@ -264,6 +275,8 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
         center.removeDeliveredNotifications(withIdentifiers: [identifier(id)])
     }
 
+    override func expire(_ id: TrayIcon.ID) { wanted[identifier(id)] = nil }
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
@@ -278,7 +291,7 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
         let info = response.notification.request.content.userInfo
         let clicked = response.actionIdentifier == UNNotificationDefaultActionIdentifier
         DispatchQueue.main.async {
-            if info[Self.run] as? String == self.run, let window = info[Self.window] as? UInt32, let icon = info[Self.icon] as? UInt32 {
+            if info[Self.connection] as? String == self.connection, let window = info[Self.window] as? UInt32, let icon = info[Self.icon] as? UInt32 {
                 self.onAnswer?(.init(window: window, icon: icon), clicked ? KAFES_NOTIFY_BALLOON_CLICK : KAFES_NOTIFY_BALLOON_TIMEOUT)
             }
             completionHandler()
