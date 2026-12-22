@@ -130,11 +130,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     private func setInterrupted(_ interrupted: Bool) {
+        // Each attempt to reconnect starts over.
+        if interrupted { listed = [] }
         guard interrupted != self.interrupted else { return }
-        if interrupted {
-            releaseKeys()
-            listed = []
-        }
+        if interrupted { releaseKeys() }
         self.interrupted = interrupted
         for window in windows.values {
             window.drag = nil

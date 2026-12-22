@@ -84,6 +84,7 @@ final class DockRouter {
         var pendingEnd: DispatchWorkItem?
         private enum Icon { case small, large }
         private var icon: Icon?
+        private(set) var isInterrupted = false
 
         init(appID: String, link: DockAppLink) {
             self.appID = appID
@@ -96,6 +97,7 @@ final class DockRouter {
                 guard icon == nil || (big && icon == .small) else { return }
                 icon = big ? .large : .small
             }
+            if case let .interrupted(state) = event { isInterrupted = state }
             link.send(.display(event))
         }
     }
@@ -289,7 +291,7 @@ final class DockRouter {
         updateLifetime(app)
         // State can arrive before the proxy exists. Replay once for the entire group. The
         // windows come after an interruption, as they would have.
-        if interrupted { window.app?.send(.interrupted(true)) }
+        if interrupted, !app.isInterrupted { app.send(.interrupted(true)) }
         group.forEach { $0.replay() }
         if let cursor { window.app?.send(.cursor(cursor)) }
         if let inputArea { window.app?.send(.textInputArea(inputArea)) }
