@@ -16,6 +16,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     let textShortcuts: Bool
     /// Whether the connection is down. The windows keep their last picture meanwhile.
     private(set) var interrupted = false
+    /// Windows that the server listed again before it reported the new connection.
+    private var listed: Set<UInt32> = []
 
     private var windows: [UInt32: RemoteWindow] = [:]
     /// The window the server last reported, or was last asked to make, active.
@@ -129,14 +131,17 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     private func setInterrupted(_ interrupted: Bool) {
         guard interrupted != self.interrupted else { return }
-        if interrupted { releaseKeys() }
+        if interrupted {
+            releaseKeys()
+            listed = []
+        }
         self.interrupted = interrupted
         for window in windows.values {
             window.drag = nil
             // The server closes menus and tooltips when it loses the connection.
             if window.info.isTransient, interrupted { window.orderOut(nil) }
-            // Afterwards, a window waits until Windows lists it again: it may have closed.
-            if interrupted { window.remoteView.setInterrupted(true) }
+            // A window waits until Windows lists it again: it may have closed.
+            if interrupted || listed.contains(window.info.id) { window.remoteView.setInterrupted(interrupted) }
         }
     }
 
@@ -213,6 +218,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
             window.delegate = self
             windows[info.id] = window
         }
+        if interrupted { listed.insert(info.id) }
         window.remoteView.setInterrupted(interrupted)
         if window.title != info.title {
             window.title = info.title

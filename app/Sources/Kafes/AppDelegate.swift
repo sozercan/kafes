@@ -55,6 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             followDesktop()
         }
 
+        func reconnecting(resizeFallback: Bool) {
+            if resizeFallback { desktop.reconnectingToResize() }
+            deliver(.interrupted(true))
+        }
+
         private func followDesktop() {
             // Windows cannot be told where its windows go while the connection is down.
             guard !windows.interrupted, let geometry = desktop.granted else { return }
@@ -423,7 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if settings.fullDesktop {
                 connection.windows.sessionReconnecting(resizeFallback: resizeFallback)
             } else {
-                connection.deliver(.interrupted(true))
+                connection.reconnecting(resizeFallback: resizeFallback)
             }
             NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", settings.host, detail)
         case let .ended(detail):
@@ -623,7 +628,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         appItems.append(item("Quit \(name)", #selector(NSApplication.terminate(_:)), "q",
                              dockApp == nil ? [.command, .option] : .command))
         main.addItem(submenu(name, appItems))
-        // In a Windows app, ⌘W is Ctrl+W instead, which closes one tab or document.
+        // AppKit offers ⌘ keys to the key window's views before the menus, and a Windows window
+        // takes ⌘W and the Edit keys in performKeyEquivalent. There, ⌘W closes one tab.
         let close = item("Close", #selector(NSWindow.performClose(_:)), "w")
         main.addItem(submenu("File", dockApp != nil ? [close] : [
             item("Connect to Windows…", #selector(showConnection(_:)), "n"),

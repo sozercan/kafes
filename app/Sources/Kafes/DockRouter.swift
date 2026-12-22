@@ -270,9 +270,10 @@ final class DockRouter {
         }
         guard retainSurfaces(for: app) else { return }
         updateLifetime(app)
-        group.forEach { $0.replay() }
-        // State can arrive before the proxy exists. Replay once for the entire group.
+        // State can arrive before the proxy exists. Replay once for the entire group. The
+        // windows come after an interruption, as they would have.
         if interrupted { window.app?.send(.interrupted(true)) }
+        group.forEach { $0.replay() }
         if let cursor { window.app?.send(.cursor(cursor)) }
         if let inputArea { window.app?.send(.textInputArea(inputArea)) }
         if !stacking.isEmpty { window.app?.send(.zOrder(stacking)) }

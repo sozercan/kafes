@@ -200,5 +200,13 @@ final class WindowSurfaceTests: XCTestCase {
         // A new connection starts at its first size again.
         desktop.size = one.pixelBounds
         XCTAssertTrue(desktop.want(right))
+
+        // Not again and again when a connection made for the new size gets the old one.
+        desktop.reconnectingToResize()
+        XCTAssertFalse(desktop.want(right))
+        XCTAssertNil(desktop.granted)
+        XCTAssertTrue(desktop.want(one))
+        XCTAssertEqual(desktop.granted, one)
+        XCTAssertTrue(desktop.want(right))
     }
 }

@@ -13,6 +13,8 @@ struct DesktopRequest {
     /// The size Windows last reported.
     var size: KafesRect
     private(set) var wanted: DesktopGeometry
+    /// The size a new connection was already made for. Asking again would only make another.
+    private var attempted: KafesRect?
 
     init(_ geometry: DesktopGeometry) {
         size = geometry.pixelBounds
@@ -22,10 +24,15 @@ struct DesktopRequest {
     /// Whether Windows has to be asked for this desktop.
     mutating func want(_ geometry: DesktopGeometry) -> Bool {
         // An answer to an earlier request can still come.
-        let ask = geometry.pixelBounds != size || geometry.pixelBounds != wanted.pixelBounds
+        let bounds = geometry.pixelBounds
+        let changed = bounds != wanted.pixelBounds
         wanted = geometry
-        return ask
+        if changed { attempted = nil }
+        return changed || (bounds != size && bounds != attempted)
     }
+
+    /// The connection is made again, because Windows did not resize the one it had.
+    mutating func reconnectingToResize() { attempted = wanted.pixelBounds }
 
     /// The desktop to follow, once Windows has it.
     var granted: DesktopGeometry? { wanted.pixelBounds == size ? wanted : nil }

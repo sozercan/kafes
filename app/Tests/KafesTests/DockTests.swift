@@ -289,7 +289,9 @@ final class DockRouterTests: XCTestCase {
         // An app that starts now shows the same.
         router.handle(self.window(3, title: "Late"))
         router.handle(.applicationID(window: 3, id: "late.exe"))
-        XCTAssertTrue(links[1].received.contains(.display(.interrupted(true))))
+        let late = links[1].received
+        XCTAssertLessThan(try XCTUnwrap(late.firstIndex(of: .display(.interrupted(true)))),
+                          try XCTUnwrap(late.firstIndex(of: .display(self.window(3, title: "Late")))))
 
         router.handle(.interrupted(false))
         window.remoteView.paste(nil)
@@ -298,6 +300,17 @@ final class DockRouterTests: XCTestCase {
         router.handle(self.window(1))
         XCTAssertEqual(window.remoteView.subviews.count, views)
         XCTAssertEqual(control.calls, [.down(0x37)], "⌘ is still held")
+
+        // Windows can list a window just before it reports the new connection.
+        router.handle(.interrupted(true))
+        router.handle(self.window(1))
+        control.calls.removeAll()
+        window.remoteView.paste(nil)
+        XCTAssertTrue(control.calls.isEmpty)
+        router.handle(.interrupted(false))
+        XCTAssertEqual(window.remoteView.subviews.count, views)
+        window.remoteView.paste(nil)
+        XCTAssertFalse(control.calls.isEmpty)
     }
 
     func testMovesByMacOSReachWindowsOnce() throws {
