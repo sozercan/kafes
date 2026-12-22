@@ -44,19 +44,20 @@ use crate::windows::{
 
 /// How many times an interrupted session reconnects before giving up.
 ///
-/// A refused sign-in counts as well, so stay below the ten failures after which Windows 11
-/// locks an account by default.
-const MAX_RECONNECT_ATTEMPTS: u32 = 8;
+/// A refused sign-in counts as well, and Windows 11 locks an account after ten by default. So
+/// rather wait longer than try more often.
+const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 
 /// How long to wait before a reconnection, on top of the second IronRDP waits itself. The
-/// waits grow so that a Mac has over a minute to wake up or to join another network.
+/// waits grow so that a Mac has about a minute to wake up or to join another network. IronRDP
+/// gives up after 30 seconds without a decision.
 fn reconnect_delay(attempt: u32) -> Duration {
     Duration::from_secs(match attempt {
         0 | 1 => 0,
-        2 => 1,
-        3 => 3,
-        4 => 7,
-        _ => 14,
+        2 => 3,
+        3 => 10,
+        4 => 20,
+        _ => 25,
     })
 }
 
