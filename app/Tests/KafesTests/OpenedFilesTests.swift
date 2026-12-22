@@ -132,6 +132,18 @@ final class OpenedFilesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
     }
 
+    func testALinkInPlaceOfTheOriginalIsNotFollowed() throws {
+        let copy = try open(original)
+        let other = folder.appendingPathComponent("Other.txt")
+        try write("other", to: other)
+        try FileManager.default.removeItem(at: original)
+        try FileManager.default.createSymbolicLink(at: original, withDestinationURL: other)
+        try write("2", to: copy)
+        saveBack()
+        XCTAssertEqual(try read(other), "other")
+        XCTAssertEqual(try read(folder.appendingPathComponent("Report (Windows).txt")), "2")
+    }
+
     func testChangesOnBothSidesKeepBothVersions() throws {
         let copy = try open(original)
         try write("from the Mac", to: original)

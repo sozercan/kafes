@@ -101,6 +101,8 @@ struct Writer {
     /// The device and inode. A program can open the same file more than once.
     identity: (u64, u64),
     writing: bool,
+    /// The Mac could not store part of what the program wrote.
+    failed: bool,
 }
 
 impl Writer {
@@ -123,7 +125,7 @@ impl Writer {
 
     /// Windows closed the file, so what it holds is what the program saved.
     fn finish(self) {
-        if self.writing {
+        if self.writing && !self.failed {
             // SAFETY: the name is NUL-terminated.
             unsafe { libc::fremovexattr(self.file.as_raw_fd(), WRITING.as_ptr(), 0) };
         }
@@ -161,6 +163,7 @@ impl Backend {
                         file,
                         identity: (metadata.dev(), metadata.ino()),
                         writing: false,
+                        failed: false,
                     };
                     // New, or emptied to be written again.
                     if metadata.len() == 0 {
@@ -170,11 +173,15 @@ impl Backend {
                 }
                 return Ok(reply);
             }
-            Request::DeviceWriteRequest(write) => self.mark(write.device_io_request.file_id),
+            Request::DeviceWriteRequest(write) => {
+                let file_id = write.device_io_request.file_id;
+                return self.changing_request(file_id, req);
+            }
             Request::ServerDriveSetInformationRequest(set)
                 if matches!(set.set_buffer, FileInformationClass::EndOfFile(_)) =>
             {
-                self.mark(set.device_io_request.file_id);
+                let file_id = set.device_io_request.file_id;
+                return self.changing_request(file_id, req);
             }
             Request::DeviceCloseRequest(close) => {
                 let writer = self.open.remove(&close.device_io_request.file_id);
@@ -194,10 +201,21 @@ impl Backend {
         self.files.handle_drive_io_request(req)
     }
 
-    fn mark(&mut self, file_id: u32) {
+    fn changing_request(
+        &mut self,
+        file_id: u32,
+        req: ServerDriveIoRequest,
+    ) -> PduResult<Vec<SvcMessage>> {
         if let Some(writer) = self.open.get_mut(&file_id) {
             writer.mark();
         }
+        let reply = self.files.handle_drive_io_request(req)?;
+        if let Some(writer) = self.open.get_mut(&file_id)
+            && status(&reply).is_some_and(|status| status != 0)
+        {
+            writer.failed = true;
+        }
+        Ok(reply)
     }
 }
 
@@ -205,10 +223,18 @@ impl Backend {
 ///
 /// [MS-RDPEFS]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpefs/99e5fca5-b37a-41e4-bc69-8d7da7860f76
 fn opened_id(reply: &[SvcMessage]) -> Option<u32> {
+    (status(reply)? == 0).then(|| field(reply, 16))?
+}
+
+/// The status of a Device I/O Response. The shared header, the device ID and the completion ID
+/// come before it.
+fn status(reply: &[SvcMessage]) -> Option<u32> {
+    field(reply, 12)
+}
+
+fn field(reply: &[SvcMessage], at: usize) -> Option<u32> {
     let bytes = reply.first()?.encode_unframed_pdu().ok()?;
-    let field = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
-    // The shared header, the device ID and the completion ID come before the status.
-    (field(12)? == 0).then(|| field(16))?
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
 impl_as_any!(Backend);
@@ -395,6 +421,26 @@ mod tests {
         backend = start();
         save(backend.as_mut(), overwrite(), true);
         assert!(!is_marked(&file));
+        // The Mac cannot store a write, here because no file reaches that far.
+        let refused = open(
+            backend.as_mut(),
+            FILES_DEVICE,
+            "report.txt",
+            write(),
+            CreateDisposition::FILE_OPEN,
+        )
+        .unwrap();
+        backend
+            .handle_drive_io_request(ServerDriveIoRequest::DeviceWriteRequest(
+                DeviceWriteRequest {
+                    device_io_request: header(FILES_DEVICE, refused, MajorFunction::Write),
+                    offset: u64::MAX,
+                    write_data: b"lost".to_vec(),
+                },
+            ))
+            .unwrap();
+        close_file(backend.as_mut(), refused);
+        assert!(is_marked(&file));
         save(backend.as_mut(), overwrite(), false);
         backend.reset().unwrap();
         assert!(is_marked(&file));

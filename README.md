@@ -438,6 +438,9 @@ itself.
 To open another window of an app that has a launcher, Control-click its Dock icon and
 choose **New Window**.
 
+To keep every window in Kafes instead, turn off **Show each app in the Dock** in
+**Kafes → Settings…**.
+
 ### Open Mac files
 
 Drop files on the Dock icon of an app that has a launcher, or on **Kafes** itself to open
@@ -459,9 +462,6 @@ copies go away after a week.
 
 This needs Windows Apps mode and a PC that allows drive redirection. Turn it off with
 **Open Mac files in Windows apps** in **Kafes → Settings…**.
-
-To keep every window in Kafes instead, turn off **Show each app in the Dock** in
-**Kafes → Settings…**.
 
 ## Tray icons and notifications
 
