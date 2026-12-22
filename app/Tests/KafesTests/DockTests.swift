@@ -353,7 +353,8 @@ final class DockRouterTests: XCTestCase {
 
     /// Puts window 1 into full screen without taking over the screen of whoever runs the tests.
     private func enterFullScreen(
-        from info: WindowEvent, onHomeChanged: ((UInt32, RemoteWindow.Home?) -> Void)? = nil
+        from info: WindowEvent, onHomeChanged: ((UInt32, RemoteWindow.Home?) -> Void)? = nil,
+        whileEntering: () -> Void = {}
     ) throws -> (window: RemoteWindow, frame: CGRect) {
         // A desktop as large as the display the window is on.
         let screen = try XCTUnwrap(NSScreen.screens.first)
@@ -369,6 +370,7 @@ final class DockRouterTests: XCTestCase {
         window.toggleFullScreen(nil)
         XCTAssertEqual(toggles, 1)
         XCTAssertFalse(local.canToggleFullScreen(window), "The animation is still running")
+        whileEntering()
         window.setFrame(screen.frame, display: false)
         local.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: window))
         return (window, frame)
@@ -607,6 +609,20 @@ final class DockRouterTests: XCTestCase {
         let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
         local.handle(resizable(place))
         XCTAssertEqual(control.calls.last, .move(id: 1, frame: local.geometry.pixelBounds))
+        window.toggleFullScreen(nil)
+        control.calls.removeAll()
+        finishLeaving(window, frame: frame)
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: place), .maximize(1)])
+    }
+
+    func testAWindowRestoredWhileItEntersFullScreenFillsTheDisplay() throws {
+        let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        let (window, frame) = try enterFullScreen(from: resizable(maximized, state: KAFES_SHOW_MAXIMIZED), whileEntering: {
+            local.handle(resizable(place))
+            XCTAssertTrue(control.calls.isEmpty, "The display is not the window's yet")
+        })
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: local.geometry.pixelBounds)])
         window.toggleFullScreen(nil)
         control.calls.removeAll()
         finishLeaving(window, frame: frame)
