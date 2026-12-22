@@ -124,6 +124,8 @@ struct Context {
     slot: Arc<Semaphore>,
     failed: Notify,
     requested: Notify,
+    #[cfg(test)]
+    native_requests: AtomicU64,
     sent: AtomicU64,
     /// Pictures encoded for a request that the session queue then had no room for.
     dropped: AtomicU64,
@@ -230,6 +232,8 @@ impl CameraBackend for Camera {
             slot: self.slot.clone(),
             failed: Notify::new(),
             requested: Notify::new(),
+            #[cfg(test)]
+            native_requests: AtomicU64::new(0),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
@@ -294,7 +298,11 @@ mod tests {
         context
     }
 
-    pub(super) unsafe fn kafes_camera_request(_: *mut c_void) {}
+    pub(super) unsafe fn kafes_camera_request(handle: *mut c_void) {
+        // SAFETY: The mock start returns the retained context as its handle until stop.
+        let context = unsafe { &*handle.cast::<Context>() };
+        context.native_requests.fetch_add(1, Ordering::Relaxed);
+    }
 
     pub(super) unsafe fn kafes_camera_stop(handle: *mut c_void) {
         // SAFETY: The test handle owns the reference passed to start.
@@ -339,8 +347,10 @@ mod tests {
         assert!(!ready());
         let request =
             encode_vec(&DeviceMessage::new(version, DevicePdu::SampleRequest(0))).unwrap();
-        for _ in 0..2 {
+        assert_eq!(context.native_requests.load(Ordering::Relaxed), 0);
+        for count in 1..=2 {
             assert!(channel.process(2, &request).unwrap().is_empty());
+            assert_eq!(context.native_requests.load(Ordering::Relaxed), count);
         }
         assert!(ready());
         sender.try_send(RdpInputEvent::Close).unwrap();
