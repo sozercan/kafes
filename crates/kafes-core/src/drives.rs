@@ -84,6 +84,7 @@ impl RdpdrBackendFactory for Devices {
             root: root.clone(),
             open: HashMap::new(),
             failed: HashSet::new(),
+            broken: HashMap::new(),
         };
         Ok(RdpdrBackendProduct::new(Box::new(backend), drives).with_printers(printers))
     }
@@ -99,6 +100,9 @@ struct Backend {
     open: HashMap<u32, Writer>,
     /// Files the Mac could not store part of, until every program is done with them.
     failed: HashSet<(u64, u64)>,
+    /// Files an earlier save left incomplete, and how much of each, from its start, has been
+    /// written since. Only writing all of it makes one whole again.
+    broken: HashMap<(u64, u64), u64>,
 }
 
 #[derive(Debug)]
@@ -141,6 +145,21 @@ fn mark(file: &File, options: core::ffi::c_int) -> std::io::Result<()> {
     } else {
         Err(std::io::Error::last_os_error())
     }
+}
+
+fn is_marked(file: &File) -> bool {
+    // SAFETY: the name is NUL-terminated, and no value is read.
+    let size = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            WRITING.as_ptr(),
+            core::ptr::null_mut(),
+            0,
+            0,
+            0,
+        )
+    };
+    size >= 0
 }
 
 fn unmark(file: &File) {
@@ -194,12 +213,18 @@ impl Backend {
                         identity: (metadata.dev(), metadata.ino()),
                         writing: false,
                     };
+                    let identity = writer.identity;
                     if empties {
+                        self.broken.remove(&identity);
                         writer.mark();
+                    } else if is_marked(&writer.file) {
+                        let mut others = self.open.values();
+                        if !others.any(|other| other.writing && other.identity == identity) {
+                            self.broken.entry(identity).or_default();
+                        }
                     } else if metadata.len() == 0 {
-                        // New. An empty file that has a mark is what a broken save left, and
-                        // opening it does not complete it.
-                        writer.writing = mark(&writer.file, libc::XATTR_CREATE).is_ok();
+                        // New.
+                        writer.mark();
                     }
                     self.open.insert(file_id, writer);
                 }
@@ -207,7 +232,16 @@ impl Backend {
             }
             Request::DeviceWriteRequest(write) => {
                 let file_id = write.device_io_request.file_id;
-                return self.changing_request(file_id, req);
+                let (start, length) = (write.offset, write.write_data.len());
+                let reply = self.changing_request(file_id, req)?;
+                if let Some(writer) = self.open.get(&file_id)
+                    && let Some(written) = self.broken.get_mut(&writer.identity)
+                    && start <= *written
+                    && status(&reply) == Some(0)
+                {
+                    *written = (*written).max(start.saturating_add(length as u64));
+                }
+                return Ok(reply);
             }
             Request::ServerDriveSetInformationRequest(set)
                 if matches!(set.set_buffer, FileInformationClass::EndOfFile(_)) =>
@@ -224,6 +258,7 @@ impl Backend {
                         .values()
                         .any(|other| other.writing && other.identity == writer.identity)
                     && !self.failed.remove(&writer.identity)
+                    && self.is_whole(&writer)
                 {
                     writer.finish();
                 }
@@ -232,6 +267,22 @@ impl Backend {
             _ => {}
         }
         self.files.handle_drive_io_request(req)
+    }
+
+    /// Whether nothing of an earlier, broken save is left in a file.
+    fn is_whole(&mut self, writer: &Writer) -> bool {
+        let Some(written) = self.broken.get(&writer.identity) else {
+            return true;
+        };
+        let whole = writer.writing
+            && writer
+                .file
+                .metadata()
+                .is_ok_and(|metadata| metadata.len() <= *written);
+        if whole {
+            self.broken.remove(&writer.identity);
+        }
+        whole
     }
 
     /// Marks a file that opening it is about to empty. Returns it if it had no mark.
@@ -332,6 +383,7 @@ impl RdpdrBackend for Backend {
         self.shared.reset()?;
         self.open.clear();
         self.failed.clear();
+        self.broken.clear();
         self.files.reset()
     }
 
@@ -432,19 +484,7 @@ mod tests {
     }
 
     fn is_marked(path: &Path) -> bool {
-        let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
-        // SAFETY: both names are NUL-terminated, and no value is read.
-        let size = unsafe {
-            libc::getxattr(
-                path.as_ptr(),
-                WRITING.as_ptr(),
-                core::ptr::null_mut(),
-                0,
-                0,
-                0,
-            )
-        };
-        size >= 0
+        super::is_marked(&File::open(path).unwrap())
     }
 
     #[test]
@@ -518,6 +558,15 @@ mod tests {
         .unwrap();
         close_file(backend.as_mut(), looks);
         assert!(is_marked(&file));
+        // Writing part of what a broken save left does not make it whole. All of it does.
+        std::fs::write(&file, "half of it").unwrap();
+        save(backend.as_mut(), CreateDisposition::FILE_OPEN, true);
+        assert!(is_marked(&file));
+        std::fs::write(&file, "torn").unwrap();
+        save(backend.as_mut(), CreateDisposition::FILE_OPEN, true);
+        assert!(!is_marked(&file));
+        save(backend.as_mut(), overwrite(), false);
+        backend = start();
         // The next complete save clears what the broken connection left.
         save(backend.as_mut(), overwrite(), true);
         assert!(!is_marked(&file));
