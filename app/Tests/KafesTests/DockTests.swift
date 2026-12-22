@@ -496,6 +496,29 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(window.frame, frame)
     }
 
+    func testAWindowThatLeftFullScreenWhileDisconnectedReturns() throws {
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        for listedFirst in [false, true] {
+            toggles = 0
+            let (window, frame) = try enterFullScreen(from: resizable(place))
+            let full = local.geometry.pixelBounds
+            local.handle(resizable(full))
+            local.handle(.interrupted(true))
+            window.toggleFullScreen(nil)
+            finishLeaving(window, frame: frame)
+            control.calls.removeAll()
+            // Windows can list a window just before it reports the new connection.
+            if listedFirst { local.handle(resizable(full)) }
+            XCTAssertEqual(window.frame, frame)
+            local.handle(.interrupted(false))
+            local.handle(resizable(full))
+            XCTAssertEqual(control.calls.filter { if case .move = $0 { return true } else { return false } },
+                           [.move(id: 1, frame: place)])
+            XCTAssertEqual(window.frame, frame)
+            local.closeAll()
+        }
+    }
+
     func testAWindowWhoseDisplayIsGoneStaysWhereWindowsHasIt() throws {
         let (window, frame) = try enterFullScreen(from: resizable(KafesRect(x: 10, y: 10, width: 200, height: 100)))
         local.handle(resizable(local.geometry.pixelBounds, visible: false))
