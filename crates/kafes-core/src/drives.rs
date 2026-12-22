@@ -124,9 +124,10 @@ impl Written {
         self.0.insert(at, part);
     }
 
+    /// An empty part at the start covers a file that was emptied on purpose.
     fn covers(&self, length: u64) -> bool {
         let first = self.0.first();
-        length == 0 || first.is_some_and(|part| part.start == 0 && part.end >= length)
+        first.is_some_and(|part| part.start == 0 && part.end >= length)
     }
 }
 
@@ -300,7 +301,21 @@ impl Backend {
                 if matches!(set.set_buffer, FileInformationClass::EndOfFile(_)) =>
             {
                 let file_id = set.device_io_request.file_id;
-                return self.changing_request(file_id, req);
+                let length = |backend: &Self| {
+                    let metadata = backend.open.get(&file_id)?.file.metadata();
+                    metadata.ok().map(|metadata| metadata.len())
+                };
+                let before = length(self);
+                let reply = self.changing_request(file_id, req)?;
+                // What a broken save left empty says nothing when it is emptied again.
+                if before != Some(0)
+                    && length(self) == Some(0)
+                    && let Some(writer) = self.open.get(&file_id)
+                    && let Some(written) = self.broken.get_mut(&writer.identity)
+                {
+                    written.add(0..0);
+                }
+                return Ok(reply);
             }
             Request::DeviceCloseRequest(close) => {
                 let writer = self.open.remove(&close.device_io_request.file_id);
@@ -515,8 +530,8 @@ fn device(req: &ServerDriveIoRequest) -> u32 {
 mod tests {
     use super::*;
     use ironrdp::rdpdr::pdu::efs::{
-        CreateOptions, DeviceCreateRequest, DeviceWriteRequest, FileAttributes, MinorFunction,
-        SharedAccess,
+        CreateOptions, DeviceCreateRequest, DeviceWriteRequest, FileAttributes,
+        FileEndOfFileInformation, MinorFunction, ServerDriveSetInformationRequest, SharedAccess,
     };
 
     fn header(device_id: u32, file_id: u32, major_function: MajorFunction) -> DeviceIoRequest {
@@ -652,6 +667,31 @@ mod tests {
         write_file(backend.as_mut(), looks, 0, b"");
         close_file(backend.as_mut(), looks);
         assert!(is_marked(&file));
+        // Emptying it says something only if there is something in it.
+        for (left, whole) in [("", false), ("half", true)] {
+            std::fs::write(&file, left).unwrap();
+            let id = open(
+                backend.as_mut(),
+                FILES_DEVICE,
+                "report.txt",
+                write(),
+                CreateDisposition::FILE_OPEN,
+            )
+            .unwrap();
+            let request = ServerDriveSetInformationRequest {
+                device_io_request: header(FILES_DEVICE, id, MajorFunction::SetInformation),
+                set_buffer: FileInformationClass::EndOfFile(FileEndOfFileInformation {
+                    end_of_file: 0,
+                }),
+            };
+            let request = ServerDriveIoRequest::ServerDriveSetInformationRequest(request);
+            let reply = backend.handle_drive_io_request(request).unwrap();
+            assert_eq!(status(&reply), Some(0));
+            close_file(backend.as_mut(), id);
+            assert_eq!(is_marked(&file), !whole);
+        }
+        save(backend.as_mut(), overwrite(), false);
+        backend = start();
         // Writing part of what a broken save left does not make it whole. All of it does.
         std::fs::write(&file, "half of it").unwrap();
         save(backend.as_mut(), CreateDisposition::FILE_OPEN, true);
@@ -732,8 +772,9 @@ mod tests {
     #[test]
     fn written_parts_cover_a_file_only_without_gaps() {
         let mut written = Written::default();
-        assert!(written.covers(0) && !written.covers(1));
+        assert!(!written.covers(0));
         for (part, covered) in [
+            (0..0, 0),
             (4..6, 0),
             (0..2, 2),
             (1..3, 3),
