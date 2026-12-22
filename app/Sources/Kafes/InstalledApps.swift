@@ -40,7 +40,7 @@ struct InstalledApp: Codable, Equatable {
                     && text.rangeOfCharacter(from: .controlCharacters) == nil
             }
             // Start also lists links to websites.
-            return isText && !app.id.contains("://") && !app.id.contains("\"") && seen.insert(app.id.lowercased()).inserted
+            return isText && !app.id.contains("://") && seen.insert(app.id.lowercased()).inserted
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }
@@ -62,7 +62,8 @@ struct RunningApps {
         case let .windowUpserted(info):
             if windows[info.id] != nil {
                 windows[info.id]?.info = info
-            } else if info.ownerID == 0, !info.isTransient, info.keepsDockAppOpen {
+            } else if !info.isTransient, info.keepsDockAppOpen {
+                // Even one with an owner: some programs hide their main window.
                 windows[info.id] = (info, "")
                 requestApplicationID(info.id)
             }

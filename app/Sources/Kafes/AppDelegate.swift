@@ -894,9 +894,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             // holds up every launch until then. File Explorer can start those. Neither way makes a
             // launcher for the Dock and Spotlight: those start programs by name or path.
             if InstalledApp.isPackaged(id) { return live.session.launch(program: target.program) }
-            // Its command line needs quotes around commas and spaces.
+            // Its command line needs quotes around commas and spaces. No ID can end them early.
+            let quoted = "\"" + target.program.replacingOccurrences(of: "\"", with: "") + "\""
             let explorer = ProgramLaunchers.Target(host: target.host, username: target.username, domain: target.domain,
-                                                   program: "explorer.exe", arguments: "\"\(target.program)\"")
+                                                   program: "explorer.exe", arguments: quoted)
             return start(explorer, arguments: explorer.arguments, in: live)
         }
         guard live.session.launch(program: target.program, arguments: arguments) else { return false }
