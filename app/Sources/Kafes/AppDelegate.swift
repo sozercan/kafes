@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         var preferences: [StartMenuShortcuts.Entry]
         var launchers: ProgramLaunchers?
         let installed: InstalledApps
+        private var running = RunningApps()
         let tray: TrayIcons?
         private var desktop: DesktopRequest
         private var workArea: KafesRect?
@@ -65,12 +66,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let program = InstalledApp.program(forAppID: appID)
             let app = installed.apps.first { $0.program.lowercased() == program.lowercased() }
             // An app can make up an ID for its windows that Windows does not know how to start.
-            if app == nil, InstalledApp.id(ofProgram: program) != nil, !installed.apps.isEmpty { return nil }
+            // A packaged app cannot, and may be newer than the list.
+            if app == nil, let id = InstalledApp.id(ofProgram: program), !InstalledApp.isPackaged(id),
+               !installed.apps.isEmpty { return nil }
             return .init(program: program, name: app?.name ?? name)
         }
 
         var openApps: [StartMenuShortcuts.Choice] {
-            router?.openApps.compactMap { choice(appID: $0.appID, name: $0.name) } ?? []
+            (router?.openApps.map { ($0.appID, $0.name) } ?? running.apps).compactMap { choice(appID: $0.0, name: $0.1) }
         }
 
         func keep(_ keep: Bool, appID: String, name: String) {
@@ -96,7 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
 
         func deliver(_ event: WindowEvent) {
-            if let router { router.handle(event) } else { windows.handle(event) }
+            if let router { return router.handle(event) }
+            windows.handle(event)
+            if !settings.fullDesktop { running.handle(event, requestApplicationID: session.requestApplicationID) }
         }
 
         /// Asks for a desktop that fits the displays. The windows keep to the one they have
@@ -883,13 +888,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func start(_ target: ProgramLaunchers.Target, arguments: String, in live: Connection) -> Bool {
         if let id = InstalledApp.id(ofProgram: target.program) {
-            // Only packaged apps, such as "MSTeams_8wekyb3d8bbwe!MSTeams", start by ID in RemoteApp.
+            // Only packaged apps start by ID in RemoteApp.
             // For others, such as "{1AC14E77-…}\charmap.exe", Windows gives up after 10 seconds and
             // holds up every launch until then. File Explorer can start those. Neither way makes a
             // launcher for the Dock and Spotlight: those start programs by name or path.
-            if id.contains("!") { return live.session.launch(program: target.program) }
+            if InstalledApp.isPackaged(id) { return live.session.launch(program: target.program) }
+            // Its command line needs quotes around commas and spaces.
             let explorer = ProgramLaunchers.Target(host: target.host, username: target.username, domain: target.domain,
-                                                   program: "explorer.exe", arguments: target.program)
+                                                   program: "explorer.exe", arguments: "\"\(target.program)\"")
             return start(explorer, arguments: explorer.arguments, in: live)
         }
         guard live.session.launch(program: target.program, arguments: arguments) else { return false }

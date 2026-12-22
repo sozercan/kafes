@@ -1,3 +1,4 @@
+import CKafes
 import XCTest
 
 @testable import Kafes
@@ -96,11 +97,66 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertTrue(InstalledApps(for: other, defaults: defaults).apps.isEmpty)
     }
 
+    func testRefusesAListThatIsTooLargeOrALink() throws {
+        let list = Data(#"[{"Name":"Teams","AppID":"MSTeams!App"}]"#.utf8)
+        let elsewhere = folder.appendingPathComponent("elsewhere.json")
+        try list.write(to: elsewhere)
+        for link in [false, true] {
+            let installed = InstalledApps(for: settings, defaults: defaults)
+            var argument = ""
+            installed.refresh { argument = $1; return true }
+            let start = try XCTUnwrap(argument.range(of: #"\\tsclient\Kafes\"#)).upperBound
+            let file = folder.appendingPathComponent(String(argument[start...].prefix { $0 != "'" }))
+            if link {
+                try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere)
+            } else {
+                try (list + Data(repeating: 0x20, count: 1 << 20)).write(to: file)
+            }
+            RunLoop.main.run(until: Date() + 1.2)
+            XCTAssertTrue(installed.apps.isEmpty)
+            XCTAssertNil(try? FileManager.default.attributesOfItem(atPath: file.path), "it is no use any more")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: elsewhere.path))
+    }
+
     func testNeedsTheSharedFolder() {
         settings.openedFiles = nil
         InstalledApps(for: settings, defaults: defaults).refresh { _, _ in XCTFail("nowhere to write"); return true }
         settings.openedFiles = folder
         settings.insecure = true
         InstalledApps(for: settings, defaults: defaults).refresh { _, _ in XCTFail("a mock host"); return true }
+    }
+
+    func testKnowsTheOpenAppsWithoutDockIcons() {
+        var running = RunningApps()
+        var requested: [UInt32] = []
+        let handle = { (event: WindowEvent) in running.handle(event) { requested.append($0) } }
+        let frame = KafesRect(x: 0, y: 0, width: 100, height: 100)
+        let window = { (id: UInt32, owner: UInt32, title: String, visible: KafesRect?) in
+            WindowEvent.windowUpserted(RemoteWindowInfo(
+                id: id, ownerID: owner, style: 0x10CF_0000, extendedStyle: 0, showState: 1,
+                title: title, frame: frame, visible: visible
+            ))
+        }
+        let tool = #"D:\Tools\tool.exe"#
+        handle(window(1, 0, "", nil))
+        handle(window(1, 0, "Portable Tool", frame))
+        handle(window(1, 0, "Portable Tool", frame))
+        handle(window(2, 1, "Options", frame))
+        handle(window(3, 0, "Portable Tool", frame))
+        XCTAssertEqual(requested, [1, 3])
+        XCTAssertTrue(running.apps.isEmpty)
+        handle(.applicationID(window: 1, id: tool))
+        handle(.applicationID(window: 3, id: tool.uppercased()))
+        XCTAssertEqual(running.apps.map(\.appID), [tool])
+        XCTAssertEqual(running.apps.map(\.name), ["Tool"])
+
+        handle(.interrupted(true))
+        XCTAssertTrue(running.apps.isEmpty)
+        handle(window(1, 0, "Portable Tool", frame))
+        handle(.applicationID(window: 1, id: tool))
+        XCTAssertEqual(running.apps.count, 1)
+        handle(.windowDeleted(1))
+        XCTAssertTrue(running.apps.isEmpty)
     }
 }

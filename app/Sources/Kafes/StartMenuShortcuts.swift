@@ -111,8 +111,18 @@ struct StartMenuShortcuts {
 
     /// Repeats what changed from `old` to `new`, for apps kept or removed in the Dock meanwhile.
     mutating func applyChanges(from old: Self, to new: Self) {
-        for entry in new.visible where !old.shows(entry.program) { add(entry.program, title: entry.title) }
         for entry in old.visible where !new.shows(entry.program) { remove(entry.program) }
+        let keys = { (entries: [Entry]) in Set(entries.map { $0.program.lowercased() }) }
+        let (mine, before, launchers) = (keys(entries), keys(old.entries), keys(new.standard))
+        for var entry in new.entries where !mine.contains(entry.program.lowercased()) {
+            if before.contains(entry.program.lowercased()) {
+                // It was removed here for good, but has a launcher by now that would bring it back.
+                guard launchers.contains(entry.program.lowercased()) else { continue }
+                entry.hidden = true
+            }
+            entries.append(entry)
+        }
+        for entry in new.visible where !old.shows(entry.program) { add(entry.program, title: entry.title) }
     }
 
     /// A program the user can add.

@@ -21,6 +21,9 @@ struct InstalledApp: Codable, Equatable {
         return isPath ? id : folder + id
     }
 
+    /// Whether RemoteApp can start the app by its ID, such as "MSTeams_8wekyb3d8bbwe!MSTeams".
+    static func isPackaged(_ id: String) -> Bool { id.contains("!") }
+
     static func id(ofProgram program: String) -> String? {
         guard program.count > folder.count, program.lowercased().hasPrefix(folder.lowercased()) else { return nil }
         return String(program.dropFirst(folder.count))
@@ -37,8 +40,39 @@ struct InstalledApp: Codable, Equatable {
                     && text.rangeOfCharacter(from: .controlCharacters) == nil
             }
             // Start also lists links to websites.
-            return isText && !app.id.contains("://") && seen.insert(app.id.lowercased()).inserted
+            return isText && !app.id.contains("://") && !app.id.contains("\"") && seen.insert(app.id.lowercased()).inserted
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}
+
+/// The apps with open windows, for when no Dock icons keep track of them.
+struct RunningApps {
+    private var windows: [UInt32: (title: String, appID: String)] = [:]
+
+    var apps: [(appID: String, name: String)] {
+        var seen = Set<String>()
+        return windows.sorted { $0.key < $1.key }.map(\.value)
+            .filter { !$0.appID.isEmpty && seen.insert($0.appID.lowercased()).inserted }
+            .map { ($0.appID, DockAppBundle.displayName(title: $0.title, appID: $0.appID)) }
+            .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+    }
+
+    mutating func handle(_ event: WindowEvent, requestApplicationID: (UInt32) -> Void) {
+        switch event {
+        case let .windowUpserted(info):
+            if windows[info.id] != nil {
+                windows[info.id]?.title = info.title
+            } else if info.ownerID == 0, !info.isTransient, info.visible != nil || info.isMinimized {
+                windows[info.id] = (info.title, "")
+                requestApplicationID(info.id)
+            }
+        case let .applicationID(id, appID):
+            windows[id]?.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+        case let .windowDeleted(id): windows[id] = nil
+        // Windows lists what is still open once the connection is back.
+        case .interrupted(true): windows.removeAll()
+        default: break
+        }
     }
 }
 
@@ -127,13 +161,18 @@ final class InstalledApps: ObservableObject {
 
     /// Whether Windows is done with the file.
     private func read(_ file: URL) -> Bool {
+        guard !OpenedFiles.isBeingWritten(file) else { return false }
+        // The PC can replace or grow the file at any time, so check and limit what is really read.
+        let descriptor = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return errno != ENOENT }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         var info = stat()
-        guard lstat(file.path, &info) == 0, !OpenedFiles.isBeingWritten(file) else { return false }
-        guard info.st_mode & S_IFMT == S_IFREG, info.st_size <= Self.sizeLimit else { return true }
-        // PowerShell creates the file before it writes.
-        guard info.st_size > 0 else { return false }
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return true }
         do {
-            let list = try InstalledApp.list(from: Data(contentsOf: file))
+            // PowerShell creates the file before it writes.
+            guard let data = try handle.read(upToCount: Self.sizeLimit + 1), !data.isEmpty else { return false }
+            guard data.count <= Self.sizeLimit else { return true }
+            let list = try InstalledApp.list(from: data)
             guard !list.isEmpty, list != apps else { return true }
             apps = list
             defaults.set(try PropertyListEncoder().encode(list), forKey: Self.key(for: settings))

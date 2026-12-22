@@ -291,6 +291,37 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(edited.visible.map(\.name), ["File Explorer", "Notepad", "Teams"])
     }
 
+    func testSavingTheEditorKeepsANewLauncherRemovedInTheDockMeanwhile() {
+        let saved = ["writer.exe": Bundle.main.bundleURL, "editor.exe": Bundle.main.bundleURL]
+        let old = StartMenuShortcuts(saved: [:])
+        var dock = StartMenuShortcuts(saved: saved), edited = old
+        dock.remove("writer.exe")
+        edited.remove("calc.exe")
+        edited.applyChanges(from: old, to: dock)
+        let reopened = StartMenuShortcuts(saved: saved, preferences: edited.preferences)
+        XCTAssertEqual(reopened.visible.map(\.name), ["File Explorer", "Notepad", "Paint", "Editor"])
+        XCTAssertFalse(reopened.entries.contains(where: \.addedManually), "a launcher goes when its file does")
+    }
+
+    func testRemovedAppsStayAwayWhenTheyGetALauncherMeanwhile() {
+        let saved = ["writer.exe": Bundle.main.bundleURL]
+        var old = StartMenuShortcuts(saved: [:])
+        old.add("writer.exe")
+        old.add("editor.exe")
+        let live = StartMenuShortcuts(saved: saved, preferences: old.preferences)
+        var inEditor = old
+        inEditor.remove("writer.exe")
+        inEditor.remove("editor.exe")
+        inEditor.applyChanges(from: old, to: live)
+        var dock = live, inDock = old
+        dock.remove("writer.exe")
+        inDock.applyChanges(from: old, to: dock)
+        XCTAssertFalse(StartMenuShortcuts(saved: saved, preferences: inEditor.preferences).shows("writer.exe"))
+        XCTAssertFalse(StartMenuShortcuts(saved: saved, preferences: inDock.preferences).shows("writer.exe"))
+        XCTAssertFalse(inEditor.entries.contains { $0.program == "editor.exe" }, "nothing would bring it back")
+        XCTAssertTrue(inDock.shows("editor.exe"))
+    }
+
     func testMovingAppsSkipsTheRemovedOnes() {
         var shortcuts = StartMenuShortcuts(saved: [:])
         shortcuts.remove("calc.exe")
