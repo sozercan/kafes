@@ -50,7 +50,7 @@ final class TrayIcons: NSObject {
     private var icons: [TrayIcon.ID: (icon: TrayIcon, item: NSStatusItem?)] = [:]
     /// Balloons whose app has yet to hear what became of them, with their timeouts and whether
     /// it heard that they are there.
-    private var balloons: [TrayIcon.ID: (timeout: DispatchWorkItem, shown: Bool)] = [:]
+    private var balloons: [TrayIcon.ID: (token: UUID, timeout: DispatchWorkItem, shown: Bool)] = [:]
     /// The window whose menu may still be open.
     private var clicked: UInt32?
     private var observer: NSObjectProtocol?
@@ -66,10 +66,11 @@ final class TrayIcons: NSObject {
         self.send = send
         self.notify = notify
         super.init()
-        notifications?.onAnswer = { [weak self] id, message in
+        notifications?.onAnswer = { [weak self] id, token, message in
             // An icon that is gone has nobody left to answer.
             guard let self, self.icons[id] != nil else { return }
-            let waiting = self.forgetBalloon(id)
+            // The answer can be to an earlier balloon than the one there now.
+            let waiting = self.balloons[id]?.token == token && self.forgetBalloon(id)
             // In Notification Center, a click still opens what an expired one was about.
             if message == KAFES_NOTIFY_BALLOON_CLICK { AppDelegate.activateKafes() } else if !waiting { return }
             self.notify(id, message)
@@ -116,7 +117,8 @@ final class TrayIcons: NSObject {
                 self?.notifications?.expire(id)
                 self?.notify(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
             }
-            balloons[id] = (timeout, false)
+            let token = UUID()
+            balloons[id] = (token, timeout, false)
             let seconds = min(max(balloon.timeout, Self.balloonTimes.lowerBound), Self.balloonTimes.upperBound)
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: timeout)
             // Windows shows the app's name there when the app has no title for it.
@@ -124,9 +126,9 @@ final class TrayIcons: NSObject {
             notifications?.show(TrayBalloon(
                 id: id, title: balloon.title.isEmpty ? name ?? "" : balloon.title,
                 text: balloon.text, isSilent: balloon.isSilent
-            )) { [weak self] in
+            ), token: token) { [weak self] in
                 // By then, it may have expired or made way for another one.
-                guard let self, self.balloons[id]?.timeout === timeout else { return }
+                guard let self, self.balloons[id]?.token == token else { return }
                 self.balloons[id]?.shown = true
                 self.notify(id, KAFES_NOTIFY_BALLOON_SHOW)
             }
@@ -179,7 +181,8 @@ final class TrayIcons: NSObject {
     private func remove(_ id: TrayIcon.ID) {
         if forgetBalloon(id) { notifications?.remove(id) }
         if let item = icons.removeValue(forKey: id)?.item { NSStatusBar.system.removeStatusItem(item) }
-        if clicked == id.window { clicked = nil }
+        // A window can have more icons, and the menu may be of one of those.
+        if clicked == id.window, !icons.keys.contains(where: { $0.window == id.window }) { clicked = nil }
     }
 
     private static func image(for icon: TrayIcon) -> NSImage? {
@@ -235,10 +238,10 @@ final class TrayIcons: NSObject {
 
 /// Balloons as Mac notifications.
 class Notifications: NSObject {
-    /// The user clicked or dismissed one: the message its icon's owner expects.
-    var onAnswer: ((TrayIcon.ID, Int) -> Void)?
+    /// The user clicked or dismissed the one with this token: the message its icon's owner expects.
+    var onAnswer: ((TrayIcon.ID, UUID, Int) -> Void)?
 
-    func show(_ balloon: TrayBalloon, shown: @escaping () -> Void) {}
+    func show(_ balloon: TrayBalloon, token: UUID, shown: @escaping () -> Void) {}
     func remove(_ id: TrayIcon.ID) {}
     /// Too late to show it. One that is there already stays in Notification Center.
     func expire(_ id: TrayIcon.ID) {}
@@ -255,6 +258,7 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
     private static let window = "window"
     private static let icon = "icon"
     private static let connection = "connection"
+    private static let token = "token"
 
     private let center = UNUserNotificationCenter.current()
     /// Tells these notifications from any left by an earlier connection, which can have the same IDs.
@@ -272,9 +276,8 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
 
     private func identifier(_ id: TrayIcon.ID) -> String { "\(connection)-\(id.window)-\(id.icon)" }
 
-    override func show(_ balloon: TrayBalloon, shown: @escaping () -> Void) {
+    override func show(_ balloon: TrayBalloon, token: UUID, shown: @escaping () -> Void) {
         let identifier = identifier(balloon.id)
-        let token = UUID()
         wanted[identifier] = token
         let content = UNMutableNotificationContent()
         content.title = balloon.title
@@ -282,7 +285,8 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
         content.sound = balloon.isSilent ? nil : .default
         content.categoryIdentifier = Self.category
         content.threadIdentifier = identifier
-        content.userInfo = [Self.connection: connection, Self.window: balloon.id.window, Self.icon: balloon.id.icon]
+        content.userInfo = [Self.connection: connection, Self.token: token.uuidString,
+                            Self.window: balloon.id.window, Self.icon: balloon.id.icon]
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         // macOS asks the user only the first time.
         center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
@@ -317,8 +321,9 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
         let info = response.notification.request.content.userInfo
         let clicked = response.actionIdentifier == UNNotificationDefaultActionIdentifier
         DispatchQueue.main.async {
-            if info[Self.connection] as? String == self.connection, let window = info[Self.window] as? UInt32, let icon = info[Self.icon] as? UInt32 {
-                self.onAnswer?(.init(window: window, icon: icon), clicked ? KAFES_NOTIFY_BALLOON_CLICK : KAFES_NOTIFY_BALLOON_TIMEOUT)
+            if info[Self.connection] as? String == self.connection, let token = (info[Self.token] as? String).flatMap(UUID.init),
+               let window = info[Self.window] as? UInt32, let icon = info[Self.icon] as? UInt32 {
+                self.onAnswer?(.init(window: window, icon: icon), token, clicked ? KAFES_NOTIFY_BALLOON_CLICK : KAFES_NOTIFY_BALLOON_TIMEOUT)
             }
             completionHandler()
         }

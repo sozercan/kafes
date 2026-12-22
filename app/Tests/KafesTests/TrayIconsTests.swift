@@ -7,17 +7,23 @@ import XCTest
 final class TrayIconsTests: XCTestCase {
     private final class FakeNotifications: Notifications {
         var shown: [TrayBalloon] = []
+        var tokens: [UUID] = []
         var removed: [TrayIcon.ID] = []
         var expired: [TrayIcon.ID] = []
         /// The user has yet to allow notifications.
         var waiting: (() -> Void)?
         var waits = false
-        override func show(_ balloon: TrayBalloon, shown: @escaping () -> Void) {
+        override func show(_ balloon: TrayBalloon, token: UUID, shown: @escaping () -> Void) {
             self.shown.append(balloon)
+            tokens.append(token)
             if waits { waiting = shown } else { shown() }
         }
         override func remove(_ id: TrayIcon.ID) { removed.append(id) }
         override func expire(_ id: TrayIcon.ID) { expired.append(id) }
+        /// The user answers the last one, or an earlier one.
+        func answer(_ id: TrayIcon.ID, _ message: Int, earlier: Int = 0) {
+            onAnswer?(id, tokens[tokens.count - 1 - earlier], message)
+        }
     }
 
     private let id = TrayIcon.ID(window: 9, icon: 1)
@@ -91,7 +97,7 @@ final class TrayIconsTests: XCTestCase {
         tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Done")))
         XCTAssertEqual(notifications.shown, [TrayBalloon(id: id, title: "Sync", text: "Done")])
         XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_SHOW])
-        notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_CLICK)
+        notifications.answer(id, KAFES_NOTIFY_BALLOON_CLICK)
         XCTAssertEqual(messages.last, KAFES_NOTIFY_BALLOON_CLICK)
         tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "")))
         XCTAssertEqual(notifications.removed, [id])
@@ -102,7 +108,7 @@ final class TrayIconsTests: XCTestCase {
         XCTAssertEqual(messages.suffix(2), [KAFES_NOTIFY_BALLOON_SHOW, KAFES_NOTIFY_BALLOON_HIDE])
 
         tray.handle(.removed(id))
-        notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
+        notifications.answer(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
         XCTAssertEqual(messages.count, 4, "Nobody is left to tell")
     }
 
@@ -118,6 +124,31 @@ final class TrayIconsTests: XCTestCase {
         XCTAssertEqual(inputs.filter { $0 == .activateWindow(id: 9, active: false) }.count, 1)
     }
 
+    func testAMenuStaysOpenWhileItsWindowHasAnIcon() {
+        let second = TrayIcon.ID(window: 9, icon: 2)
+        let other = TrayIcon.ID(window: 10, icon: 1)
+        for id in [id, second, other] { tray.handle(.icon(TrayIcon(id: id))) }
+        tray.click(id, at: .zero, right: true)
+        tray.handle(.removed(second))
+        notified = other
+        tray.click(other, at: .zero, right: true)
+        XCTAssertTrue(inputs.contains(.activateWindow(id: 9, active: false)))
+    }
+
+    func testAnAnswerToAnEarlierBalloonLeavesTheNewOne() {
+        tray.handle(.icon(icon()))
+        tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "First")))
+        notifications.waits = true
+        tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Second")))
+        messages = []
+        notifications.answer(id, KAFES_NOTIFY_BALLOON_TIMEOUT, earlier: 1)
+        XCTAssertTrue(messages.isEmpty)
+        notifications.answer(id, KAFES_NOTIFY_BALLOON_CLICK, earlier: 1)
+        notifications.waiting?()
+        notifications.answer(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
+        XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_CLICK, KAFES_NOTIFY_BALLOON_SHOW, KAFES_NOTIFY_BALLOON_TIMEOUT])
+    }
+
     func testABalloonExpiresOnce() {
         let times = TrayIcons.balloonTimes
         TrayIcons.balloonTimes = 0...0.05
@@ -126,14 +157,14 @@ final class TrayIconsTests: XCTestCase {
         tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Done", timeout: 5)))
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_SHOW, KAFES_NOTIFY_BALLOON_TIMEOUT])
-        notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
+        notifications.answer(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
         XCTAssertEqual(messages.count, 2)
         // The app hides its icon in answer. What it said can still be read, and clicked.
         var hidden = icon()
         hidden.isHidden = true
         tray.handle(.icon(hidden))
         XCTAssertTrue(tray.items.isEmpty)
-        notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_CLICK)
+        notifications.answer(id, KAFES_NOTIFY_BALLOON_CLICK)
         XCTAssertEqual(messages.last, KAFES_NOTIFY_BALLOON_CLICK)
         tray.handle(.icon(icon()))
         XCTAssertNotNil(tray.items[id]?.button?.image)
