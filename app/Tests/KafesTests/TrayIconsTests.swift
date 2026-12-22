@@ -8,11 +8,16 @@ final class TrayIconsTests: XCTestCase {
     private final class FakeNotifications: Notifications {
         var shown: [TrayBalloon] = []
         var removed: [TrayIcon.ID] = []
+        var expired: [TrayIcon.ID] = []
+        /// The user has yet to allow notifications.
+        var waiting: (() -> Void)?
+        var waits = false
         override func show(_ balloon: TrayBalloon, shown: @escaping () -> Void) {
             self.shown.append(balloon)
-            shown()
+            if waits { waiting = shown } else { shown() }
         }
         override func remove(_ id: TrayIcon.ID) { removed.append(id) }
+        override func expire(_ id: TrayIcon.ID) { expired.append(id) }
     }
 
     private let id = TrayIcon.ID(window: 9, icon: 1)
@@ -60,7 +65,9 @@ final class TrayIconsTests: XCTestCase {
         for (version, right, double, expected) in [
             (4, false, false, [KAFES_NOTIFY_LEFT_DOWN, KAFES_NOTIFY_LEFT_UP, KAFES_NOTIFY_SELECT]),
             (4, false, true, [KAFES_NOTIFY_LEFT_DOUBLE_CLICK, KAFES_NOTIFY_LEFT_UP]),
-            (3, true, false, [KAFES_NOTIFY_RIGHT_DOWN, KAFES_NOTIFY_RIGHT_UP, KAFES_NOTIFY_CONTEXT_MENU]),
+            (4, true, false, [KAFES_NOTIFY_RIGHT_DOWN, KAFES_NOTIFY_RIGHT_UP, KAFES_NOTIFY_CONTEXT_MENU]),
+            (3, true, false, [KAFES_NOTIFY_RIGHT_DOWN, KAFES_NOTIFY_RIGHT_UP]),
+            (3, false, false, [KAFES_NOTIFY_LEFT_DOWN, KAFES_NOTIFY_LEFT_UP, KAFES_NOTIFY_SELECT]),
             (0, true, false, [KAFES_NOTIFY_RIGHT_DOWN, KAFES_NOTIFY_RIGHT_UP]),
             (0, false, false, [KAFES_NOTIFY_LEFT_DOWN, KAFES_NOTIFY_LEFT_UP]),
         ] {
@@ -108,5 +115,15 @@ final class TrayIconsTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         XCTAssertEqual(notifications.removed, [id])
         XCTAssertEqual(messages.count, 3)
+
+        notifications.waits = true
+        notifications.expired = []
+        messages = []
+        tray.handle(.icon(icon()))
+        tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Late")))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        notifications.waiting?()
+        XCTAssertEqual(notifications.expired, [id])
+        XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_TIMEOUT], "It was never shown")
     }
 }
