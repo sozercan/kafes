@@ -237,4 +237,109 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(start.menu.items.filter { $0.title == "Notepad" }.count, 1)
         XCTAssertEqual(selected, (paths + [#"C:\Program Files\Writer.exe"#, "notepad.exe"]).map { .launch($0) })
     }
+
+    func testInstalledAppsOpenFromASubmenuUntilTheSessionEnds() throws {
+        _ = NSApplication.shared
+        let start = StartMenu()
+        var selected: [StartMenu.Command] = []
+        start.onSelect = { selected.append($0) }
+        let installed = [InstalledApp(name: "Notepad", id: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+                         InstalledApp(name: "Teams", id: "MSTeams_8wekyb3d8bbwe!MSTeams")]
+        start.update(.apps("WorkPC", installed: installed))
+        XCTAssertNil(start.menu.item(withTitle: "All Apps…"))
+        let all = try XCTUnwrap(start.menu.item(withTitle: "All Apps")?.submenu)
+        XCTAssertEqual(all.items.map(\.title), ["Notepad", "Teams", "", "Open in File Explorer…"])
+        for title in ["Notepad", "Teams", "Open in File Explorer…"] {
+            all.performActionForItem(at: all.indexOfItem(withTitle: title))
+        }
+        let expected: [StartMenu.Command] = [
+            .launch("notepad.exe"), .launch(#"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#),
+            .launch("explorer.exe", arguments: "shell:AppsFolder"),
+        ]
+        XCTAssertEqual(selected, expected)
+        // The submenu could still be open when the session ends.
+        start.invalidate()
+        all.performActionForItem(at: 0)
+        XCTAssertEqual(selected, expected)
+    }
+
+    func testRemovedAppsStayAwayAndCanBeAddedAgain() throws {
+        let bundle = Bundle.main.bundleURL
+        let saved = ["writer.exe": bundle]
+        let path = #"D:\Tools\Editor.exe"#
+        var shortcuts = StartMenuShortcuts(saved: saved)
+        shortcuts.add(path)
+        shortcuts.remove(path.uppercased())
+        XCTAssertFalse(shortcuts.entries.contains { $0.program == path }, "nothing would bring it back")
+        shortcuts.remove("writer.exe")
+        shortcuts.remove("calc.exe")
+
+        var reopened = StartMenuShortcuts(saved: saved, preferences: shortcuts.preferences)
+        XCTAssertEqual(reopened.visible.map(\.name), ["File Explorer", "Notepad", "Paint"])
+        XCTAssertEqual(reopened.choices(open: [], installed: []).map(\.title), ["Removed"])
+        reopened.add("CALC.EXE")
+        XCTAssertEqual(reopened.visible.map(\.name), ["File Explorer", "Notepad", "Paint", "Calculator"])
+    }
+
+    func testSavingTheEditorKeepsWhatChangedInTheDockMeanwhile() {
+        let old = StartMenuShortcuts(saved: [:])
+        var dock = old, edited = old
+        dock.add("teams", title: "Teams")
+        dock.remove("calc.exe")
+        edited.remove("mspaint.exe")
+        edited.applyChanges(from: old, to: dock)
+        XCTAssertEqual(edited.visible.map(\.name), ["File Explorer", "Notepad", "Teams"])
+    }
+
+    func testMovingAppsSkipsTheRemovedOnes() {
+        var shortcuts = StartMenuShortcuts(saved: [:])
+        shortcuts.remove("calc.exe")
+        shortcuts.move(fromOffsets: [2], toOffset: 1)
+        XCTAssertEqual(shortcuts.visible.map(\.name), ["File Explorer", "Paint", "Notepad"])
+        shortcuts.move(fromOffsets: [0], toOffset: 3)
+        XCTAssertEqual(shortcuts.visible.map(\.name), ["Paint", "Notepad", "File Explorer"])
+        XCTAssertFalse(shortcuts.shows("calc.exe"))
+    }
+
+    func testAppsAddedByNameKeepItAndDoNotShowTheirID() throws {
+        let teams = InstalledApp(name: "Microsoft Teams", id: "MSTeams_8wekyb3d8bbwe!MSTeams")
+        var shortcuts = StartMenuShortcuts(saved: [:])
+        shortcuts.add(teams.program, title: teams.name)
+        let saved = try PropertyListEncoder().encode(shortcuts.preferences)
+        let reopened = StartMenuShortcuts(saved: [:], preferences: try PropertyListDecoder().decode([StartMenuShortcuts.Entry].self, from: saved))
+        let entry = try XCTUnwrap(reopened.visible.last)
+        XCTAssertEqual(entry.name, "Microsoft Teams")
+        XCTAssertNil(entry.path)
+        XCTAssertTrue(reopened.shows(teams.program.lowercased()))
+    }
+
+    func testListsSavedByEarlierVersionsStillLoad() throws {
+        struct Old: Encodable { var program: String, hidden: Bool, addedManually: Bool }
+        let old = [Old(program: "calc.exe", hidden: true, addedManually: false),
+                   Old(program: #"D:\Editor.exe"#, hidden: false, addedManually: true)]
+        let entries = try PropertyListDecoder().decode([StartMenuShortcuts.Entry].self, from: PropertyListEncoder().encode(old))
+        XCTAssertEqual(StartMenuShortcuts(saved: [:], preferences: entries).visible.map(\.name),
+                       ["Editor", "File Explorer", "Notepad", "Paint"])
+    }
+
+    func testPickerFindsAppsByNameAndListsEachOnce() {
+        let teams = StartMenuShortcuts.Choice(program: "teams", name: "Microsoft Teams")
+        let edge = StartMenuShortcuts.Choice(program: "edge", name: "Microsoft Edge")
+        let calculator = StartMenuShortcuts.Choice(program: "calc.exe", name: "Calculator")
+        var shortcuts = StartMenuShortcuts(saved: [:])
+        shortcuts.remove("calc.exe")
+        shortcuts.remove("mspaint.exe")
+        func names(_ search: String = "") -> [String] {
+            shortcuts.choices(open: [teams], installed: [calculator, edge, teams], search: search)
+                .flatMap { [$0.title] + $0.choices.map(\.name) }
+        }
+        XCTAssertEqual(names(), ["Open Now", "Microsoft Teams", "Installed", "Calculator", "Microsoft Edge", "Removed", "Paint"])
+        XCTAssertEqual(names(" edge "), ["Installed", "Microsoft Edge"])
+        XCTAssertEqual(names("teams"), ["Open Now", "Microsoft Teams"])
+        XCTAssertEqual(names("nothing"), [])
+        // A running app can go by another name than the installed one.
+        let writer = StartMenuShortcuts.Choice(program: "W.EXE", name: "Writer")
+        let office = StartMenuShortcuts.Choice(program: "w.exe", name: "Acme Office")
+        XCTAssertEqual(shortcuts.choices(open: [writer], installed: [office], search: "acme").map(\.choices), [[office]])
+    }
 }

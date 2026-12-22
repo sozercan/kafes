@@ -11,6 +11,8 @@ final class DockAppHost: DockAppLink {
     var onYielded: ((String) -> Void)?
     /// Called when the app reports where a window belongs after full screen.
     var onHomeChanged: ((UInt32, RemoteWindow.Home?) -> Void)?
+    /// Called when the user keeps the app in the Start menu or removes it.
+    var onKeep: ((Bool) -> Void)?
     /// How long the app has to connect after it is launched.
     static let connectTimeout: TimeInterval = 10
 
@@ -78,6 +80,7 @@ final class DockAppHost: DockAppLink {
             case let .input(input): control?.send(input)
             case let .yielded(bundleID): onYielded?(bundleID)
             case let .home(id, home): onHomeChanged?(id, home)
+            case let .keepInStartMenu(keep): onKeep?(keep)
             case .hello: break
             }
         }

@@ -3,14 +3,22 @@ import SwiftUI
 /// Keep edits local until Save, even if the Windows session ends during editing.
 struct StartMenuEditor: View {
     @State var shortcuts: StartMenuShortcuts
+    /// What the user can add without knowing its path. The list can arrive during editing.
+    let open: [StartMenuShortcuts.Choice]
+    @ObservedObject var installed: InstalledApps
     let save: (StartMenuShortcuts) -> Void
-    @State private var input = ""
-    @State private var reveal: String?
+    @State private var selection: String?
+    @State private var adding = false
 
-    static func edit(_ shortcuts: StartMenuShortcuts, account: String) -> StartMenuShortcuts? {
+    private static let rowHeight: CGFloat = 40
+
+    static func edit(
+        _ shortcuts: StartMenuShortcuts, account: String,
+        open: [StartMenuShortcuts.Choice], installed: InstalledApps
+    ) -> StartMenuShortcuts? {
         var result: StartMenuShortcuts?
         StartMenuPanel(title: "Customize Start Menu", context: account, width: 432) {
-            Self(shortcuts: shortcuts) {
+            Self(shortcuts: shortcuts, open: open, installed: installed) {
                 result = $0
                 NSApp.stopModal()
             }
@@ -18,93 +26,161 @@ struct StartMenuEditor: View {
         return result
     }
 
-    private var empty: Bool { input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
     var body: some View {
-        VStack(spacing: 12) {
-            ScrollViewReader { scroll in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach($shortcuts.entries, id: \.program) { $entry in
-                            row($entry).id(entry.program)
-                        }
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            list
+            Button("Add App…") { adding = true }
+                .controlSize(.large)
+                .popover(isPresented: $adding, arrowEdge: .bottom) {
+                    StartMenuPicker(shortcuts: $shortcuts, selection: $selection, open: open,
+                                    installed: installed.apps.map(\.choice))
                 }
-                .frame(height: CGFloat(min(6, shortcuts.entries.count)) * 46)
-                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
-                }
-                .onChange(of: reveal) { program in
-                    guard let program else { return }
-                    scroll.scrollTo(program)
-                    reveal = nil
-                }
-            }
-            HStack(spacing: 12) {
-                ProgramField(input: $input, submit: add)
-                Button("Add", action: add).controlSize(.large).disabled(empty)
-            }
         }
         HStack {
             Button("Restore Defaults") {
                 shortcuts.entries = shortcuts.standard
-                input = ""
-                reveal = shortcuts.standard.first?.program
+                selection = nil
             }.buttonStyle(.borderless)
             Spacer()
             Button("Cancel") { NSApp.stopModal() }.keyboardShortcut(.cancelAction)
-            Button {
-                if empty || shortcuts.add(input) != nil { save(shortcuts) } else { NSSound.beep() }
-            } label: {
+            Button { save(shortcuts) } label: {
                 Text("Save").frame(minWidth: 58)
             }.keyboardShortcut(.defaultAction)
         }.controlSize(.large)
     }
 
-    private func row(_ binding: Binding<StartMenuShortcuts.Entry>) -> some View {
-        let entry = binding.wrappedValue
-        return HStack(spacing: 12) {
-            Image(nsImage: shortcuts.image(for: entry)).frame(width: 20)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(entry.name).foregroundStyle(entry.shown ? .primary : .secondary)
-                if entry.program.contains("\\") || entry.program.contains("/") {
-                    Text(entry.program).font(.caption).foregroundStyle(.secondary)
+    private var list: some View {
+        let visible = shortcuts.visible
+        return ScrollViewReader { scroll in
+            List(selection: $selection) {
+                ForEach(visible, id: \.program) { entry in
+                    row(entry, first: entry == visible.first, last: entry == visible.last)
                 }
-            }.lineLimit(1).truncationMode(.middle).help(entry.program)
-            Spacer(minLength: 0)
-            HStack(spacing: 2) {
-                ForEach([-1, 1], id: \.self) { step in
-                    let up = step < 0
-                    let label = "Move \(entry.name) \(up ? "up" : "down")"
-                    Button {
-                        guard let i = shortcuts.entries.firstIndex(of: entry),
-                              shortcuts.entries.indices.contains(i + step) else { return }
-                        reveal = entry.program
-                        shortcuts.entries.swapAt(i, i + step)
-                    } label: {
-                        Image(systemName: up ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 11, weight: .medium)).frame(width: 24, height: 26)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless).help(label).accessibilityLabel(label)
-                    .disabled(entry == (up ? shortcuts.entries.first : shortcuts.entries.last))
-                }
+                .onMove { shortcuts.move(fromOffsets: $0, toOffset: $1) }
             }
-            Toggle("Show \(entry.name)", isOn: binding.shown)
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, Self.rowHeight)
+            .onDeleteCommand { selection.map(remove) }
+            .onChange(of: selection) { program in
+                if let program { scroll.scrollTo(program) }
+            }
         }
-        .frame(height: 46)
-        .overlay(alignment: .bottom) {
-            if entry != shortcuts.entries.last { Divider() }
+        .frame(height: CGFloat(min(6, max(2, visible.count))) * Self.rowHeight + 8)
+        .overlay {
+            if visible.isEmpty { Text("No apps").foregroundStyle(.secondary) }
         }
-        .padding(.horizontal, 14)
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
+        }
     }
 
-    private func add() {
-        guard let index = shortcuts.add(input) else { return NSSound.beep() }
-        input = ""
-        reveal = shortcuts.entries[index].program
+    private func row(_ entry: StartMenuShortcuts.Entry, first: Bool, last: Bool) -> some View {
+        HStack(spacing: 12) {
+            // A hint only: the whole row can be dragged.
+            Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).accessibilityHidden(true)
+            Image(nsImage: shortcuts.image(for: entry)).frame(width: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.name)
+                if let path = entry.path { Text(path).font(.caption).foregroundStyle(.secondary) }
+            }.lineLimit(1).truncationMode(.middle).help(entry.path ?? entry.name)
+            Spacer(minLength: 0)
+            Button { remove(entry.program) } label: {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .medium)).frame(width: 24, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("Remove from the Start menu").accessibilityLabel("Remove \(entry.name)")
+        }
+        .frame(height: Self.rowHeight - 8)
+        .contextMenu {
+            Button("Move Up") { move(entry, by: -1) }.disabled(first)
+            Button("Move Down") { move(entry, by: 1) }.disabled(last)
+            Divider()
+            Button("Remove") { remove(entry.program) }
+        }
+        // VoiceOver cannot drag.
+        .accessibilityAction(named: "Move Up") { move(entry, by: -1) }
+        .accessibilityAction(named: "Move Down") { move(entry, by: 1) }
+    }
+
+    private func move(_ entry: StartMenuShortcuts.Entry, by step: Int) {
+        let visible = shortcuts.visible
+        guard let index = visible.firstIndex(of: entry), visible.indices.contains(index + step) else { return }
+        shortcuts.move(fromOffsets: [index], toOffset: step < 0 ? index - 1 : index + 2)
+    }
+
+    private func remove(_ program: String) {
+        shortcuts.remove(program)
+        if selection == program { selection = nil }
+    }
+}
+
+/// Finds an app by name. A path or program name still works for those Windows does not list.
+struct StartMenuPicker: View {
+    @Binding var shortcuts: StartMenuShortcuts
+    @Binding var selection: String?
+    let open: [StartMenuShortcuts.Choice]
+    let installed: [StartMenuShortcuts.Choice]
+    @State private var search = ""
+    @FocusState private var searching: Bool
+
+    private var typed: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        let groups = shortcuts.choices(open: open, installed: installed, search: search)
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Search, or enter a program or path", text: $search)
+                .textFieldStyle(.roundedBorder).controlSize(.large)
+                .focused($searching).onAppear { searching = true }
+                .onSubmit { if groups.isEmpty { addTyped() } }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(groups, id: \.title) { group in
+                        Text(group.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
+                        ForEach(group.choices, id: \.program, content: row)
+                    }
+                    if !typed.isEmpty {
+                        HStack {
+                            Text("“\(typed)” as a program or path").lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            Button("Add", action: addTyped)
+                        }.frame(minHeight: 28).padding(.top, 6)
+                    } else if installed.isEmpty {
+                        Text("Kafes lists the apps on this PC shortly after you open the first one. Until then, choose All Apps… in the Start menu.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 8)
+                    }
+                }.padding(.trailing, 10)
+            }
+        }
+        .padding(14)
+        .frame(width: 320, height: 340)
+    }
+
+    private func row(_ choice: StartMenuShortcuts.Choice) -> some View {
+        HStack(spacing: 10) {
+            Image(nsImage: shortcuts.image(for: .init(program: choice.program))).frame(width: 20)
+            Text(choice.name).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 8)
+            if shortcuts.shows(choice.program) {
+                Text("Added").foregroundStyle(.secondary)
+            } else {
+                Button("Add") { add(choice.program, title: choice.name) }.accessibilityLabel("Add \(choice.name)")
+            }
+        }.frame(minHeight: 28)
+    }
+
+    private func addTyped() {
+        if add(typed, title: nil) { search = "" } else { NSSound.beep() }
+    }
+
+    @discardableResult
+    private func add(_ program: String, title: String?) -> Bool {
+        guard let index = shortcuts.add(program, title: title) else { return false }
+        selection = shortcuts.entries[index].program
+        return true
     }
 }

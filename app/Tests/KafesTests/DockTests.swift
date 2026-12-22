@@ -1140,6 +1140,34 @@ final class DockRouterTests: XCTestCase {
         XCTAssertFalse(local.remoteWindows.contains { $0.info.id == 4 })
     }
 
+    func testWindowThatOnlyFlashesUpGetsNoDockApp() throws {
+        router.mayFlash = { $0 == "console" }
+        router.flashTimeout = 0.1
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "console"))
+        XCTAssertTrue(links.isEmpty)
+        router.handle(window(1, shown: false))
+        RunLoop.main.run(until: Date() + 0.3)
+        XCTAssertTrue(links.isEmpty)
+        XCTAssertFalse(local.remoteWindows.contains { $0.info.id == 1 })
+
+        router.handle(window(2))
+        router.handle(.applicationID(window: 2, id: "console"))
+        RunLoop.main.run(until: Date() + 0.3)
+        XCTAssertEqual(links.first?.windowIDs.contains(2), true, "one that stays is the user's")
+        XCTAssertEqual(router.openApps.map(\.appID), ["console"])
+    }
+
+    func testDockMenuOffersWhatTheAppCanDo() {
+        let app = DockAppDelegate()
+        func titles(_ opens: Bool, _ kept: Bool?) -> [String]? {
+            DockAppDelegate.dockMenu(target: app, opensNewWindows: opens, kept: kept)?.items.map(\.title)
+        }
+        XCTAssertNil(titles(false, nil))
+        XCTAssertEqual(titles(false, false), ["Keep in Start Menu"])
+        XCTAssertEqual(titles(true, true), ["New Window", "Remove from Start Menu"])
+    }
+
     func testLateAppIDReplaysFocusAndLatestPaintWithOwnedDialog() throws {
         front = "dev.kafes.Kafes"
         router.handle(window(1))

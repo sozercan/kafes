@@ -45,7 +45,7 @@ struct ShortcutApp: AppEntity {
     var id: String { "\(pc.account.lowercased())\n\(entry.program.lowercased())" }
 
     /// Programs in different folders can have the same name.
-    var detail: String { entry.builtIn == nil ? "\(pc.account) · \(entry.program)" : pc.account }
+    var detail: String { entry.path.map { "\(pc.account) · \($0)" } ?? pc.account }
 
     var displayRepresentation: DisplayRepresentation {
         DisplayRepresentation(
