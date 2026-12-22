@@ -420,9 +420,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         // Keep the PC while its sign-in is still there, to try again.
         // A later password sign-in clears `entraLogin`, but not the Microsoft sign-in.
         let entraAccount = Self.entraAccount(host: pc.host, username: pc.username)
-        // It has no domain, so another saved account can use the same one.
+        // It has no domain, so it can belong to another saved account.
         let isShared = SavedPC.all(in: defaults).contains {
             $0 != pc && Self.entraAccount(host: $0.host, username: $0.username) == entraAccount
+                && defaults.bool(forKey: "entraLogin." + $0.account.lowercased())
         }
         let mayHaveSignIn = !isShared && (defaults.bool(forKey: entraKey)
             || ["entraForget.", "entraProfile."].contains { defaults.object(forKey: $0 + entraAccount) != nil })
