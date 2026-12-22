@@ -616,7 +616,8 @@ final class RemoteContentView: NSView {
             return false
         }
         if window is WorkspaceWindow, window?.firstResponder !== self { return false }
-        if event.keyCode == 0x03, event.modifierFlags.contains(.control) { return false } // ⌃⌘F
+        // ⌃⌘F, wherever the layout has F.
+        if event.modifierFlags.contains(.control), event.keyCode == KeyboardLayout.keyCode(for: "f") ?? 0x03 { return false }
         let keptByTheMac: Set<UInt16> = [0x0C, 0x04, 0x2E, 0x32] // Q, H, M, `
         if keptByTheMac.contains(event.keyCode) {
             return false

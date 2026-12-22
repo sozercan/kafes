@@ -478,7 +478,22 @@ final class WindowManager: NSObject, NSWindowDelegate {
         // Finish what is under way, so that the window returns to where it should be.
         moveSizeEnded(window)
         window.fullScreen = .init(wasMaximized: window.info.isMaximized, isRestored: !window.info.isMaximized)
+        animate(window)
+    }
+
+    /// How long macOS may take to begin. It does so at once, or not at all without telling.
+    static var fullScreenTimeout: TimeInterval = 3
+
+    private func animate(_ window: RemoteWindow) {
         animateFullScreen(window)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.fullScreenTimeout) { [weak self, weak window] in
+            guard let self, let window else { return }
+            switch (window.fullScreen?.phase, window.styleMask.contains(.fullScreen)) {
+            case (.entering, false): self.windowDidFailToEnterFullScreen(window)
+            case (.leaving, true): self.windowDidFailToExitFullScreen(window)
+            default: break
+            }
+        }
     }
 
     private func leaveFullScreen(_ window: RemoteWindow) {
@@ -488,7 +503,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
             return
         }
         window.fullScreen?.phase = .leaving
-        animateFullScreen(window)
+        animate(window)
     }
 
     /// Asks Windows for the size of the display.

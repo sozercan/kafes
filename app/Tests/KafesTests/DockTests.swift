@@ -373,6 +373,26 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(window.remoteView.surfaceFrame, window.remoteView.bounds)
     }
 
+    func testAWindowMacOSKeepsOutOfFullScreenGoesOnAsBefore() throws {
+        let timeout = WindowManager.fullScreenTimeout
+        WindowManager.fullScreenTimeout = 0.05
+        defer { WindowManager.fullScreenTimeout = timeout }
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        local = WindowManager(control: control, geometry: DesktopGeometry(screenFrame: screen.frame, scale: 1))
+        local.animateFullScreen = { _ in }
+        local.handle(resizable(KafesRect(x: 10, y: 10, width: 200, height: 100)))
+        local.handle(pixels(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        window.toggleFullScreen(nil)
+        XCTAssertNotNil(window.fullScreen)
+        let moved = KafesRect(x: 30, y: 20, width: 200, height: 100)
+        local.handle(resizable(moved))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertNil(window.fullScreen)
+        XCTAssertEqual(window.frame, local.geometry.screenRect(for: moved))
+        XCTAssertTrue(local.canToggleFullScreen(window))
+    }
+
     func testAMaximizedWindowIsMaximizedAgainAfterFullScreen() throws {
         let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
         let (window, frame) = try enterFullScreen(from: resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
