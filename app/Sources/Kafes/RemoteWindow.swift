@@ -5,7 +5,9 @@ import IOSurface
 
 /// One remote window: a borderless Mac window showing the window's pixels.
 final class RemoteWindow: NSWindow {
-    var info: RemoteWindowInfo
+    var info: RemoteWindowInfo {
+        didSet { if info.ownerID != oldValue.ownerID { collectionBehavior = Self.behavior(for: info) } }
+    }
     let remoteView: RemoteContentView
     /// Whether any pixels arrived yet; the window stays off screen until then.
     var hasPixels: Bool { remoteView.surface != nil }
@@ -34,7 +36,72 @@ final class RemoteWindow: NSWindow {
     var movesWhenListed = false
     /// Where Zoom returns a window that fills a display other than the main one.
     var unzoomedFrame: CGRect?
+    /// A window in a Space of its own. Windows knows nothing of it: there, the window just has
+    /// the size of the display. `placed` keeps the place it returns to.
+    struct FullScreen {
+        enum Phase { case entering, active, leaving }
+        var phase = Phase.entering
+        /// Whether it was maximized and becomes so again.
+        let wasMaximized: Bool
+        /// Whether Windows has restored it, so that it can be moved. From then on, maximizing
+        /// it in Windows ends full screen.
+        var isRestored: Bool
+        /// Where it was while still maximized.
+        var maximized: KafesRect?
+        /// Where Windows restored it to.
+        var restored: KafesRect?
+        /// Its invisible borders. A maximized window has others than it has here.
+        var borders: LocalMoveSize.Insets
+        /// Something happened that full screen cannot show, before it could end.
+        var mustLeave = false
+    }
+    var fullScreen: FullScreen? {
+        // What the window does not cover is not the desktop behind it.
+        didSet {
+            backgroundColor = fullScreen == nil ? .clear : .black
+            target?.homeChanged(self)
+        }
+    }
+    /// How Windows gets a window back from full screen, once it can.
+    enum AfterFullScreen: Codable, Equatable {
+        case normal
+        /// Maximized, and in this place when the user restores it.
+        case maximized(restored: KafesRect?)
+
+        func offset(dx: Int32, dy: Int32) -> Self {
+            guard case let .maximized(restored) = self else { return self }
+            return .maximized(restored: restored?.offset(dx: dx, dy: dy))
+        }
+    }
+    var afterFullScreen: AfterFullScreen? {
+        didSet { target?.homeChanged(self) }
+    }
+    /// How it goes on if full screen ends now. Without `restored`, Windows still knows where the
+    /// window belongs. One maximized in the meantime left full screen for that and stays so.
+    var returnFromFullScreen: AfterFullScreen? {
+        guard let fullScreen else { return nil }
+        if fullScreen.wasMaximized { return .maximized(restored: fullScreen.restored) }
+        return info.isMaximized ? .maximized(restored: placed?.frame) : .normal
+    }
+    /// Where a window that is or was in full screen belongs, on the desktop of `geometry`.
+    /// Kafes keeps it too: the process with the window ends while an app only has hidden ones.
+    struct Home: Codable, Equatable {
+        let geometry: DesktopGeometry
+        let frame: KafesRect
+        let visible: KafesRect
+        let after: AfterFullScreen
+    }
+    var home: Home? {
+        guard let target, let placed else { return nil }
+        return (afterFullScreen ?? returnFromFullScreen).map { Home(geometry: target.geometry, frame: placed.frame, visible: placed.visible, after: $0) }
+    }
     private weak var target: WindowManager?
+
+    private static func behavior(for info: RemoteWindowInfo) -> CollectionBehavior {
+        if info.isTransient { return [.transient, .ignoresCycle, .fullScreenAuxiliary] }
+        // A dialog joins its owner's Space.
+        return [.managed, info.ownerID == 0 ? .fullScreenPrimary : .fullScreenAuxiliary]
+    }
 
     init(info: RemoteWindowInfo, target: WindowManager) {
         self.info = info
@@ -50,7 +117,7 @@ final class RemoteWindow: NSWindow {
         acceptsMouseMovedEvents = true
         isRestorable = false
         tabbingMode = .disallowed
-        collectionBehavior = info.isTransient ? [.transient, .ignoresCycle] : [.managed]
+        collectionBehavior = Self.behavior(for: info)
         level = info.isTransient ? .popUpMenu : .normal
         contentView = remoteView
         initialFirstResponder = remoteView
@@ -93,11 +160,23 @@ final class RemoteWindow: NSWindow {
         target?.zoom(self)
     }
 
+    override func toggleFullScreen(_ sender: Any?) {
+        target?.toggleFullScreen(self)
+    }
+
+    /// Past `toggleFullScreen`, which decides whether it may.
+    func animateFullScreen() {
+        super.toggleFullScreen(nil)
+    }
+
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(toggleFullScreen(_:)):
+            menuItem.title = fullScreen == nil ? "Enter Full Screen" : "Exit Full Screen"
+            return target?.canToggleFullScreen(self) ?? false
         case #selector(performClose(_:)): return true
         case #selector(performMiniaturize(_:)): return !remoteView.isInterrupted && info.canMinimize
-        case #selector(performZoom(_:)): return !remoteView.isInterrupted && info.canMaximize
+        case #selector(performZoom(_:)): return !remoteView.isInterrupted && info.canMaximize && fullScreen == nil
         default: return super.validateMenuItem(menuItem)
         }
     }
@@ -347,6 +426,8 @@ final class RemoteContentView: NSView {
     private var eventBeingInterpreted: NSEvent?
     private var horizontalScroll = ScrollDelta()
     private var verticalScroll = ScrollDelta()
+    /// Buttons pressed where the window shows nothing.
+    private var ignoredButtons = Set<RemoteInput.Button>()
 
     init(target: WindowManager) {
         self.target = target
@@ -417,6 +498,9 @@ final class RemoteContentView: NSView {
         surfaceView.surface = bitmap
     }
 
+    /// Where the whole Windows window is, in the coordinates of this view.
+    var surfaceFrame: CGRect { surfaceView.frame }
+
     /// A scaled graphics surface can have more pixels than the window. Fit it to the
     /// whole window so clipping at a desktop edge only changes which part is shown.
     func setContentFrame(_ frame: CGRect) {
@@ -448,8 +532,18 @@ final class RemoteContentView: NSView {
         (window as? WorkspaceWindow)?.awaitingResize == true || isInterrupted
     }
 
+    /// Around a window that does not fill its Space, Windows has others that are not shown.
+    private func isOnContent(_ event: NSEvent) -> Bool {
+        remoteWindow?.fullScreen == nil || surfaceFrame.contains(convert(event.locationInWindow, from: nil))
+    }
+
     private func button(_ button: RemoteInput.Button, pressed: Bool, event: NSEvent) {
         surfaceView.cancelScroll()
+        if pressed, !isOnContent(event) {
+            ignoredButtons.insert(button)
+            return
+        }
+        if ignoredButtons.remove(button) != nil, !pressed { return }
         // Always finish a drag that started before the resize.
         guard let target, !pressed || !inputPaused else { return }
         if pressed {
@@ -500,20 +594,25 @@ final class RemoteContentView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         target?.cursor.set()
-        pointerMoved(event)
+        if isOnContent(event) { pointerMoved(event) }
     }
 
     override func mouseDragged(with event: NSEvent) {
         if let remoteWindow, target?.dragFrame(in: remoteWindow) != nil { return }
-        pointerMoved(event)
+        dragged(.left, event)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        pointerMoved(event)
+        dragged(.right, event)
     }
 
     override func otherMouseDragged(with event: NSEvent) {
-        pointerMoved(event)
+        if let other = Self.otherButtons[event.buttonNumber] { dragged(other, event) }
+    }
+
+    /// A drag that began on the window goes on past its edge.
+    private func dragged(_ button: RemoteInput.Button, _ event: NSEvent) {
+        if !ignoredButtons.contains(button) { pointerMoved(event) }
     }
 
     override func cursorUpdate(with event: NSEvent) {
@@ -530,6 +629,7 @@ final class RemoteContentView: NSView {
                 return
             }
         }
+        guard isOnContent(event) else { return }
         // A wheel mouse has no gesture phases. The pointer could have moved
         // to a different pane while we were waiting for the new desktop.
         if event.phase == .began || window is WorkspaceWindow { pointerMoved(event) }
@@ -566,10 +666,9 @@ final class RemoteContentView: NSView {
         guard event.type == .keyDown, event.modifierFlags.contains(.command), window?.isKeyWindow == true else {
             return false
         }
-        if window is WorkspaceWindow {
-            guard window?.firstResponder === self else { return false }
-            if event.keyCode == 0x03, event.modifierFlags.contains(.control) { return false } // ⌃⌘F
-        }
+        if window is WorkspaceWindow, window?.firstResponder !== self { return false }
+        // ⌃⌘F, wherever the layout has F.
+        if event.modifierFlags.contains(.control), event.keyCode == KeyboardLayout.keyCode(for: "f") ?? 0x03 { return false }
         let keptByTheMac: Set<UInt16> = [0x0C, 0x04, 0x2E, 0x32] // Q, H, M, `
         if keptByTheMac.contains(event.keyCode) {
             return false

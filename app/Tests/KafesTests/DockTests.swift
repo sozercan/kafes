@@ -50,12 +50,17 @@ private final class FakeLink: DockAppLink {
 final class DockRouterTests: XCTestCase {
     private let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 600), scale: 1)
     private var control: RecordingControl!
-    private var local: WindowManager!
+    private var local: WindowManager! {
+        didSet { managers.append(local) }
+    }
+    /// Tests replace `local`, and must not leave its windows on the screen.
+    private var managers: [WindowManager] = []
     private var router: DockRouter!
     private var requested: [UInt32] = []
     private var links: [FakeLink] = []
     private var front = "com.example.other"
     private var yielded: [String] = []
+    private var toggles = 0
 
     override func setUp() {
         _ = NSApplication.shared
@@ -78,6 +83,8 @@ final class DockRouterTests: XCTestCase {
 
     override func tearDown() {
         router.closeAll()
+        managers.forEach { $0.closeAll() }
+        managers = []
     }
 
     private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0, shown: Bool = true) -> WindowEvent {
@@ -359,6 +366,460 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(window.remoteView.subviews.count, views)
         window.remoteView.paste(nil)
         XCTAssertFalse(control.calls.isEmpty)
+    }
+
+    /// A window that can be resized and maximized, at `frame`.
+    private func resizable(_ frame: KafesRect, state: Int = KAFES_SHOW_NORMAL, visible: Bool = true,
+                           style: UInt32 = 0x10CF_0000) -> WindowEvent {
+        .windowUpserted(RemoteWindowInfo(
+            id: 1, ownerID: 0, style: style, extendedStyle: 0, showState: UInt32(state), title: "",
+            frame: frame, visible: visible ? frame : nil
+        ))
+    }
+
+    /// Puts window 1 into full screen without taking over the screen of whoever runs the tests.
+    private func enterFullScreen(
+        from info: WindowEvent, onHomeChanged: ((UInt32, RemoteWindow.Home?) -> Void)? = nil,
+        whileEntering: () -> Void = {}
+    ) throws -> (window: RemoteWindow, frame: CGRect) {
+        // A desktop as large as the display the window is on.
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        local = WindowManager(control: control, geometry: DesktopGeometry(screenFrame: screen.frame, scale: 1))
+        local.animateFullScreen = { [unowned self] _ in toggles += 1 }
+        local.onHomeChanged = onHomeChanged
+        local.handle(info)
+        local.handle(pixels(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        let frame = window.frame
+        XCTAssertTrue(local.canToggleFullScreen(window))
+        control.calls.removeAll()
+        window.toggleFullScreen(nil)
+        XCTAssertEqual(toggles, 1)
+        XCTAssertFalse(local.canToggleFullScreen(window), "The animation is still running")
+        whileEntering()
+        window.setFrame(screen.frame, display: false)
+        local.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: window))
+        return (window, frame)
+    }
+
+    private func finishLeaving(_ window: RemoteWindow, frame: CGRect) {
+        window.setFrame(frame, display: false)
+        local.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
+    }
+
+    func testFullScreenFillsTheDisplayAndReturns() throws {
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        let (window, frame) = try enterFullScreen(from: resizable(place))
+        let full = local.geometry.pixelBounds
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: full)])
+        local.handle(resizable(full))
+        XCTAssertEqual(window.frame, local.geometry.screenFrame)
+        XCTAssertEqual(window.remoteView.surfaceFrame, window.remoteView.bounds)
+        // An app that refuses the size shows where Windows has it.
+        local.handle(resizable(KafesRect(x: 50, y: 20, width: 300, height: 200)))
+        XCTAssertEqual(window.frame, local.geometry.screenFrame)
+        XCTAssertEqual(window.remoteView.surfaceFrame, CGRect(x: 50, y: 20, width: 300, height: 200))
+
+        control.calls.removeAll()
+        window.toggleFullScreen(nil)
+        XCTAssertEqual(toggles, 2)
+        finishLeaving(window, frame: frame)
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: place)])
+        local.handle(resizable(full))
+        XCTAssertEqual(window.frame, frame, "Windows has not answered yet")
+        local.handle(resizable(place))
+        XCTAssertNil(window.drag)
+        XCTAssertEqual(window.frame, frame)
+        XCTAssertEqual(window.remoteView.surfaceFrame, window.remoteView.bounds)
+    }
+
+    func testFullScreenShowsAllOfAWindowThatHungOffTheDesktop() throws {
+        let place = KafesRect(x: -100, y: 100, width: 500, height: 300)
+        // The desktop cuts off its left side, and the others have an invisible border.
+        let shown = KafesRect(x: 0, y: 100, width: 393, height: 293)
+        var info = RemoteWindowInfo(id: 1, ownerID: 0, style: 0x10CF_0000, extendedStyle: 0,
+                                    showState: UInt32(KAFES_SHOW_NORMAL), title: "", frame: place, visible: shown)
+        let (window, frame) = try enterFullScreen(from: .windowUpserted(info))
+        let full = local.geometry.pixelBounds
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: KafesRect(x: 0, y: 0, width: full.width + 7, height: full.height + 7))])
+
+        // A dialog is in the same Space, unlike other windows.
+        local.handle(self.window(2, owner: 1))
+        local.handle(self.window(3, owner: 2))
+        local.handle(self.window(4))
+        let inSpace = local.remoteWindows.filter { local.fullScreenOwner(of: $0) === window }.map(\.info.id)
+        XCTAssertEqual(Set(inSpace), [1, 2, 3])
+        [2, 3, 4].forEach { local.handle(pixels($0)) }
+        for dialogs: [UInt32] in [[3, 2], [2, 3]] {
+            local.handle(.zOrder(dialogs + [1, 4]))
+            let order = NSApp.orderedWindows.compactMap { ($0 as? RemoteWindow)?.info.id }.filter(dialogs.contains)
+            XCTAssertEqual(order, dialogs)
+        }
+
+        // The desktop grows to the left, so what it cut off there looks like a border.
+        control.calls.removeAll()
+        var larger = local.geometry.screenFrame
+        larger.origin.x -= 50
+        larger.size.width += 50
+        local.follow(DesktopGeometry(screenFrame: larger, scale: 1))
+        XCTAssertTrue(control.calls.contains(.move(id: 1, frame: KafesRect(x: 50, y: 0, width: full.width + 7, height: full.height + 7))))
+
+        info.frame = full
+        info.visible = full
+        local.handle(.windowUpserted(info))
+        window.toggleFullScreen(nil)
+        control.calls.removeAll()
+        finishLeaving(window, frame: frame)
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: place.offset(dx: 50, dy: 0))])
+    }
+
+    func testOnlyTheWindowTakesThePointerInFullScreen() throws {
+        let (window, _) = try enterFullScreen(from: resizable(KafesRect(x: 10, y: 10, width: 200, height: 100)))
+        local.handle(resizable(KafesRect(x: 50, y: 20, width: 300, height: 200)))
+        let view = window.remoteView
+        func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: view.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+        }
+        let buttons = { [unowned self] in
+            control.calls.compactMap { if case let .mouseButton(_, _, _, pressed) = $0 { return pressed } else { return nil } }
+        }
+        control.calls.removeAll()
+        view.mouseMoved(with: try mouse(.mouseMoved, 40, 100))
+        view.mouseDown(with: try mouse(.leftMouseDown, 40, 100))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, 100, 100))
+        view.mouseUp(with: try mouse(.leftMouseUp, 100, 100))
+        XCTAssertTrue(control.calls.isEmpty, "Windows has something else there")
+
+        view.mouseMoved(with: try mouse(.mouseMoved, 100, 100))
+        XCTAssertEqual(control.calls.count, 1)
+        view.mouseDown(with: try mouse(.leftMouseDown, 100, 100))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, 40, 100))
+        XCTAssertEqual(control.calls.count, 3, "A drag goes on past the edge")
+        view.mouseUp(with: try mouse(.leftMouseUp, 40, 100))
+        XCTAssertEqual(buttons(), [true, false])
+    }
+
+    func testAWindowReturnsFromFullScreenOnAnotherDesktop() throws {
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
+        let (window, frame) = try enterFullScreen(from: resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
+        local.handle(resizable(place))
+        // A display appears to the left, in full screen and while the app is hidden.
+        let growDesktop = { [unowned self] in
+            var larger = local.geometry.screenFrame
+            larger.origin.x -= 50
+            larger.size.width += 50
+            local.follow(DesktopGeometry(screenFrame: larger, scale: 1))
+        }
+        growDesktop()
+        local.handle(resizable(local.geometry.pixelBounds, visible: false))
+        finishLeaving(window, frame: frame)
+        growDesktop()
+        control.calls.removeAll()
+        local.handle(resizable(local.geometry.pixelBounds))
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: place.offset(dx: 100, dy: 0)), .maximize(1)])
+        XCTAssertEqual(window.frame, frame)
+    }
+
+    func testAWindowThatLeftFullScreenWhileDisconnectedReturns() throws {
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        for listedFirst in [false, true] {
+            toggles = 0
+            let (window, frame) = try enterFullScreen(from: resizable(place))
+            let full = local.geometry.pixelBounds
+            local.handle(resizable(full))
+            local.handle(.interrupted(true))
+            window.toggleFullScreen(nil)
+            finishLeaving(window, frame: frame)
+            control.calls.removeAll()
+            // Windows can list a window just before it reports the new connection.
+            if listedFirst { local.handle(resizable(full)) }
+            XCTAssertEqual(window.frame, frame)
+            XCTAssertEqual(window.remoteView.surfaceFrame, CGRect(origin: .zero, size: frame.size), "All of the last picture")
+            local.handle(.interrupted(false))
+            local.handle(resizable(full))
+            XCTAssertEqual(control.calls.filter { if case .move = $0 { return true } else { return false } },
+                           [.move(id: 1, frame: place)])
+            XCTAssertEqual(window.frame, frame)
+            local.closeAll()
+        }
+    }
+
+    func testAWindowReturnsFromFullScreenAlthoughTheConnectionEndsOnTheWay() throws {
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
+        for state in [KAFES_SHOW_NORMAL, KAFES_SHOW_MAXIMIZED] {
+            toggles = 0
+            let (window, frame) = try enterFullScreen(from: resizable(state == KAFES_SHOW_NORMAL ? place : maximized, state: state))
+            if state == KAFES_SHOW_MAXIMIZED { local.handle(resizable(place)) }
+            let full = local.geometry.pixelBounds
+            local.handle(resizable(full))
+            window.toggleFullScreen(nil)
+            control.calls.removeAll()
+            finishLeaving(window, frame: frame)
+            let expected: [RemoteInput] = [.move(id: 1, frame: place)] + (state == KAFES_SHOW_NORMAL ? [] : [.maximize(1)])
+            XCTAssertEqual(control.calls, expected)
+            local.handle(resizable(full))
+            XCTAssertEqual(control.calls, expected, "It is on its way")
+
+            // Windows never got that far.
+            local.handle(.interrupted(true))
+            local.handle(resizable(full))
+            control.calls.removeAll()
+            local.handle(.interrupted(false))
+            XCTAssertEqual(control.calls.filter { if case .keyboardLayout = $0 { return false } else { return true } }, expected)
+            XCTAssertEqual(window.frame, frame)
+
+            local.handle(resizable(state == KAFES_SHOW_NORMAL ? place : maximized, state: state))
+            XCTAssertNil(window.home)
+            control.calls.removeAll()
+            local.handle(resizable(full))
+            XCTAssertTrue(control.calls.isEmpty, "Only once")
+            local.closeAll()
+        }
+    }
+
+    func testAWindowEntersFullScreenAgainOnceWindowsMovedItBack() throws {
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        let (window, frame) = try enterFullScreen(from: resizable(place))
+        local.handle(resizable(local.geometry.pixelBounds))
+        window.toggleFullScreen(nil)
+        finishLeaving(window, frame: frame)
+        XCTAssertEqual(toggles, 2)
+        XCTAssertFalse(local.canToggleFullScreen(window))
+        window.toggleFullScreen(nil)
+        XCTAssertEqual(toggles, 2)
+        XCTAssertEqual(window.placed?.frame, place, "Not the size of the display, which Windows still has")
+        local.handle(resizable(place))
+        window.toggleFullScreen(nil)
+        XCTAssertEqual(toggles, 3)
+        XCTAssertEqual(window.placed?.frame, place)
+    }
+
+    func testAWindowWhoseDisplayIsGoneStaysWhereWindowsHasIt() throws {
+        let (window, frame) = try enterFullScreen(from: resizable(KafesRect(x: 10, y: 10, width: 200, height: 100)))
+        local.handle(resizable(local.geometry.pixelBounds, visible: false))
+        finishLeaving(window, frame: frame)
+        local.follow(DesktopGeometry(screenFrame: CGRect(x: frame.maxX + 50, y: 0, width: 800, height: 600), scale: 1))
+        control.calls.removeAll()
+        let there = KafesRect(x: 0, y: 0, width: 700, height: 500)
+        local.handle(resizable(there))
+        XCTAssertTrue(control.calls.isEmpty)
+        XCTAssertEqual(window.frame, local.geometry.screenRect(for: there))
+    }
+
+    func testAnAppReturnsFromFullScreenAfterItsDockAppEnded() throws {
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
+        for state in [KAFES_SHOW_NORMAL, KAFES_SHOW_MAXIMIZED] {
+            // What the Dock app does.
+            toggles = 0
+            router.handle(resizable(place))
+            router.handle(.applicationID(window: 1, id: "app.exe"))
+            let first = try XCTUnwrap(links.last)
+            var reported: RemoteWindow.Home?
+            let (_, frame) = try enterFullScreen(from: resizable(state == KAFES_SHOW_NORMAL ? place : maximized, state: state)) {
+                reported = $1
+                self.router.homeChanged($0, $1)
+            }
+            let full = local.geometry.pixelBounds
+            if state == KAFES_SHOW_MAXIMIZED { local.handle(resizable(place)) }
+            for home in [try XCTUnwrap(reported), nil] {
+                let message = DockRequest.home(id: 1, home)
+                XCTAssertEqual(try JSONDecoder().decode(DockRequest.self, from: JSONEncoder().encode(message)), message)
+            }
+
+            router.handle(resizable(full, visible: false))
+            let deadline = Date().addingTimeInterval(5)
+            while !first.ended, Date() < deadline { wait(0.05) }
+            XCTAssertTrue(first.ended)
+            // The next one.
+            router.handle(resizable(full))
+            let second = try XCTUnwrap(links.last)
+            XCTAssertFalse(second === first)
+            let geometry = local.geometry
+            local.closeAll()
+            local = WindowManager(control: control, geometry: geometry)
+            local.onHomeChanged = { reported = $1 }
+            control.calls.removeAll()
+            for command in second.received {
+                if let event = command.update { local.handle(event) }
+                if case let .home(id, home) = command { local.returnHome(id, home) }
+            }
+            let move = RemoteInput.move(id: 1, frame: place)
+            XCTAssertEqual(control.calls, state == KAFES_SHOW_NORMAL ? [move] : [move, .maximize(1)])
+            XCTAssertEqual(local.remoteWindows.first?.frame, frame)
+            XCTAssertNotNil(reported, "Windows has yet to move it")
+            local.handle(resizable(place))
+            if state == KAFES_SHOW_MAXIMIZED { local.handle(resizable(maximized, state: state)) }
+            XCTAssertNil(reported, "It is there")
+            local.closeAll()
+            router.handle(.windowDeleted(1))
+        }
+    }
+
+    func testAWindowMacOSKeepsOutOfFullScreenGoesOnAsBefore() throws {
+        let timeout = WindowManager.fullScreenTimeout
+        WindowManager.fullScreenTimeout = 0.05
+        defer { WindowManager.fullScreenTimeout = timeout }
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        local = WindowManager(control: control, geometry: DesktopGeometry(screenFrame: screen.frame, scale: 1))
+        local.animateFullScreen = { _ in }
+        local.handle(resizable(KafesRect(x: 10, y: 10, width: 200, height: 100)))
+        local.handle(pixels(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        window.toggleFullScreen(nil)
+        XCTAssertNotNil(window.fullScreen)
+        let moved = KafesRect(x: 30, y: 20, width: 200, height: 100)
+        local.handle(resizable(moved))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertNil(window.fullScreen)
+        XCTAssertEqual(window.frame, local.geometry.screenRect(for: moved))
+        XCTAssertTrue(local.canToggleFullScreen(window))
+    }
+
+    func testAMaximizedWindowIsMaximizedAgainAfterFullScreen() throws {
+        let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
+        let (window, frame) = try enterFullScreen(from: resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
+        XCTAssertEqual(control.calls, [.restore(1)])
+        local.handle(resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
+        XCTAssertEqual(toggles, 1, "Windows has not restored it yet")
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        local.handle(resizable(place))
+        XCTAssertEqual(control.calls.last, .move(id: 1, frame: local.geometry.pixelBounds))
+        window.toggleFullScreen(nil)
+        control.calls.removeAll()
+        finishLeaving(window, frame: frame)
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: place), .maximize(1)])
+    }
+
+    func testFullScreenWaitsForThePlaceAWindowIsRestoredTo() throws {
+        let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        // Windows can say so before it tells the new place, or the place is the same one.
+        for restored in [place, maximized] {
+            toggles = 0
+            let (window, frame) = try enterFullScreen(from: resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
+            local.handle(resizable(maximized))
+            XCTAssertEqual(control.calls, [.restore(1)])
+            if restored == place { local.handle(resizable(place)) } else { wait(WindowManager.moveTimeout + 0.2) }
+            XCTAssertEqual(control.calls, [.restore(1), .move(id: 1, frame: local.geometry.pixelBounds)])
+            window.toggleFullScreen(nil)
+            control.calls.removeAll()
+            finishLeaving(window, frame: frame)
+            XCTAssertEqual(control.calls, [.move(id: 1, frame: restored), .maximize(1)])
+            local.closeAll()
+        }
+    }
+
+    func testAWindowRestoredWhileItEntersFullScreenFillsTheDisplay() throws {
+        let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        let (window, frame) = try enterFullScreen(from: resizable(maximized, state: KAFES_SHOW_MAXIMIZED), whileEntering: {
+            local.handle(resizable(place))
+            XCTAssertTrue(control.calls.isEmpty, "The display is not the window's yet")
+        })
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: local.geometry.pixelBounds)])
+        window.toggleFullScreen(nil)
+        control.calls.removeAll()
+        finishLeaving(window, frame: frame)
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: place), .maximize(1)])
+    }
+
+    func testAMaximizedWindowFillsTheDisplayWithTheBordersItHasWhenRestored() throws {
+        let screen = try XCTUnwrap(NSScreen.screens.first).frame
+        // Maximized, its borders are off the desktop.
+        let bounds = DesktopGeometry(screenFrame: screen, scale: 1).pixelBounds
+        var info = RemoteWindowInfo(
+            id: 1, ownerID: 0, style: 0x10CF_0000, extendedStyle: 0, showState: UInt32(KAFES_SHOW_MAXIMIZED), title: "",
+            frame: KafesRect(x: -8, y: -8, width: bounds.width + 16, height: bounds.height + 16), visible: bounds
+        )
+        _ = try enterFullScreen(from: .windowUpserted(info))
+        info.showState = UInt32(KAFES_SHOW_NORMAL)
+        info.frame = KafesRect(x: 100, y: 100, width: 314, height: 207)
+        info.visible = KafesRect(x: 107, y: 100, width: 300, height: 200)
+        local.handle(.windowUpserted(info))
+        XCTAssertEqual(control.calls.last, .move(
+            id: 1, frame: KafesRect(x: -7, y: 0, width: bounds.width + 14, height: bounds.height + 7)
+        ))
+    }
+
+    func testMaximizingOrMinimizingInWindowsEndsFullScreen() throws {
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
+        var reported: RemoteWindow.Home?
+        let (window, frame) = try enterFullScreen(from: resizable(place)) { reported = $1 }
+        XCTAssertEqual(reported?.after, .normal)
+        local.handle(resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
+        local.handle(resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
+        XCTAssertEqual(toggles, 2)
+        XCTAssertEqual(reported?.after, .maximized(restored: place), "Its Dock app may end during the animation")
+        control.calls.removeAll()
+        finishLeaving(window, frame: frame)
+        XCTAssertEqual(control.calls, [.restore(1), .move(id: 1, frame: place), .maximize(1)],
+                       "Windows would otherwise restore it to the size of the display")
+        XCTAssertEqual(window.frame, local.geometry.screenRect(for: maximized))
+        local.handle(resizable(place))
+        XCTAssertEqual(window.frame, local.geometry.screenRect(for: maximized), "Only on the way")
+
+        toggles = 0
+        local.closeAll()
+        let (hidden, before) = try enterFullScreen(from: resizable(place))
+        local.handle(resizable(local.geometry.pixelBounds, visible: false))
+        XCTAssertEqual(toggles, 2)
+        XCTAssertTrue(hidden.isVisible, "It leaves its Space first")
+        finishLeaving(hidden, frame: before)
+        XCTAssertFalse(hidden.isVisible)
+        control.calls.removeAll()
+        local.handle(resizable(local.geometry.pixelBounds))
+        XCTAssertEqual(control.calls.last, .move(id: 1, frame: place))
+        XCTAssertEqual(hidden.frame, before)
+
+        toggles = 0
+        local.closeAll()
+        let (again, large) = try enterFullScreen(from: resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
+        local.handle(resizable(place))
+        local.handle(resizable(local.geometry.pixelBounds, visible: false))
+        finishLeaving(again, frame: large)
+        // The connection drops before the user opens it again.
+        local.handle(.interrupted(true))
+        local.handle(.interrupted(false))
+        control.calls.removeAll()
+        local.handle(resizable(local.geometry.pixelBounds))
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: place), .maximize(1)])
+        XCTAssertEqual(again.frame, large)
+    }
+
+    func testOnlyResizableWindowsOnTheDesktopGetFullScreen() throws {
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        local.handle(window(1))
+        local.handle(pixels(1))
+        let fixed = try XCTUnwrap(local.remoteWindows.first)
+        local.animateFullScreen = { _ in XCTFail("The window cannot be resized") }
+        fixed.toggleFullScreen(nil)
+        XCTAssertFalse(local.canToggleFullScreen(fixed))
+        XCTAssertTrue(fixed.collectionBehavior.contains(.fullScreenPrimary))
+        local = WindowManager(control: control, geometry: DesktopGeometry(screenFrame: screen.frame, scale: 1))
+        let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
+        // With only a maximize button, then only a frame to resize it by.
+        for (style, expected) in [(UInt32(0x10C9_0000), false), (0x10CC_0000, true)] {
+            local.handle(resizable(place, style: style))
+            local.handle(pixels(1))
+            XCTAssertEqual(local.canToggleFullScreen(try XCTUnwrap(local.remoteWindows.first)), expected)
+        }
+        local.handle(window(2, owner: 1))
+        let dialog = try XCTUnwrap(local.remoteWindows.first { $0.info.id == 2 })
+        XCTAssertTrue(dialog.collectionBehavior.contains(.fullScreenAuxiliary))
+
+        // The desktop leaves out part of this display.
+        let smaller = screen.frame.insetBy(dx: 0, dy: 50)
+        local = WindowManager(control: control, geometry: DesktopGeometry(screenFrame: smaller, scale: 1))
+        local.handle(resizable(KafesRect(x: 10, y: 10, width: 200, height: 100)))
+        local.handle(pixels(1))
+        XCTAssertFalse(local.canToggleFullScreen(try XCTUnwrap(local.remoteWindows.first)))
     }
 
     func testMovesByMacOSReachWindowsOnce() throws {

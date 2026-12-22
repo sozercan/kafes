@@ -40,6 +40,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private var desktop: (window: WorkspaceWindow, view: RemoteContentView)?
     var workspace: WorkspaceWindow? { desktop?.window }
     var onDesktopResize: ((DesktopGeometry) -> Bool)?
+    /// Tests must not take over the screen.
+    var animateFullScreen: (RemoteWindow) -> Void = { $0.animateFullScreen() }
+    /// In a Dock app, tells Kafes where a window belongs after full screen, or that it is there.
+    var onHomeChanged: ((UInt32, RemoteWindow.Home?) -> Void)?
 
     init(control: RemoteControl, geometry: DesktopGeometry, appName: String = "Kafes", textShortcuts: Bool = true,
          initialKeyboardSource: String = KeyboardLayout.currentSourceID) {
@@ -141,9 +145,13 @@ final class WindowManager: NSObject, NSWindowDelegate {
             window.drag = nil
             // The server closes menus and tooltips when it loses the connection.
             if window.info.isTransient, interrupted { window.orderOut(nil) }
-            if interrupted { window.movesWhenListed = false }
+            // One in full screen fills it again: the display may be another one by then.
+            if interrupted { window.movesWhenListed = window.fullScreen != nil }
             // A window waits until Windows lists it again: it may have closed.
-            if interrupted || listed.contains(window.info.id) { setInterrupted(interrupted, window) }
+            if interrupted || listed.contains(window.info.id) {
+                setInterrupted(interrupted, window)
+                if !interrupted { moveAsListed(window) }
+            }
         }
     }
 
@@ -159,14 +167,23 @@ final class WindowManager: NSObject, NSWindowDelegate {
         let old = self.geometry
         self.geometry = geometry
         guard workspace == nil else { return }
-        let dx = Int32(clamping: Int64(((old.screenFrame.minX - geometry.screenFrame.minX) * geometry.scale).rounded()))
-        let dy = Int32(clamping: Int64(((geometry.screenFrame.maxY - old.screenFrame.maxY) * geometry.scale).rounded()))
-        for window in windows.values {
-            guard let visible = window.info.visible, !window.info.isTransient else { continue }
-            window.info.frame = window.info.frame.offset(dx: dx, dy: dy)
-            window.info.visible = visible.offset(dx: dx, dy: dy)
+        let (dx, dy) = geometry.offset(from: old)
+        for window in windows.values where !window.info.isTransient {
+            // Also of a hidden one, which returns there. `home` needs `placed` to come first.
             window.placed = window.placed.map {
                 ($0.screen, $0.frame.offset(dx: dx, dy: dy), $0.visible.offset(dx: dx, dy: dy))
+            }
+            if let restored = window.fullScreen?.restored {
+                window.fullScreen?.restored = restored.offset(dx: dx, dy: dy)
+            }
+            if let after = window.afterFullScreen { window.afterFullScreen = after.offset(dx: dx, dy: dy) }
+            guard let visible = window.info.visible else { continue }
+            window.info.frame = window.info.frame.offset(dx: dx, dy: dy)
+            window.info.visible = visible.offset(dx: dx, dy: dy)
+            if window.fullScreen != nil {
+                place(window, frame: window.info.frame, visible: visible)
+                requestFrame(of: window)
+                continue
             }
             if window.info.isMaximized {
                 // Windows moves it to the new work area. Asking would restore it.
@@ -245,22 +262,39 @@ final class WindowManager: NSObject, NSWindowDelegate {
         }
 
         if let surface { window.remoteView.install(surface) }
+        let fullScreen = updateFullScreen(window)
+        if fullScreen, info.visible == nil { return }
         if let visible = info.visible {
             if window.isMiniaturized { window.deminiaturize(nil) }
-            if window.movesWhenListed, !interrupted {
-                window.movesWhenListed = false
-                if !info.isMaximized { requestFrame(of: window, timeout: 3) }
-            }
+            if !interrupted { moveAsListed(window) }
             // The server moved the window where the Mac asked.
-            if case let .awaitingServer(frame?, _) = window.drag, frame == info.frame { window.drag = nil }
-            // During a drag the Mac window leads and the server follows.
-            if window.drag == nil { place(window, frame: info.frame, visible: visible) }
+            if case let .awaitingServer(frame?, _) = window.drag, frame == info.frame {
+                window.drag = nil
+                window.afterFullScreen = nil
+            }
+            // During a drag the Mac window leads and the server follows. So it does until a window
+            // from full screen can be sent back to its place.
+            let returnsLater = interrupted && window.fullScreen == nil && window.afterFullScreen != nil
+            if window.drag == nil, !returnsLater { place(window, frame: info.frame, visible: visible) }
             if window.hasPixels, !window.isVisible { show(window) }
         } else if info.isMinimized {
             minimize(window, lastPlacement: lastPlacement)
         } else {
             window.orderOut(nil)
         }
+    }
+
+    /// Moves a window to where the Mac put it while Windows could not be told.
+    private func moveAsListed(_ window: RemoteWindow) {
+        guard window.info.visible != nil else { return }
+        if window.fullScreen == nil, let after = window.afterFullScreen {
+            // Unless it is on its way.
+            if window.drag == nil { comeBack(window, after) }
+            return
+        }
+        guard window.movesWhenListed else { return }
+        window.movesWhenListed = false
+        if window.fullScreen != nil || !window.info.isMaximized { requestFrame(of: window, timeout: 3) }
     }
 
     private func minimize(_ window: RemoteWindow, lastPlacement: (frame: KafesRect, visible: KafesRect)?) {
@@ -332,12 +366,26 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     /// Restacks the Mac windows to match the server, which decides where a click lands.
     private func zOrderChanged(_ ids: [UInt32]) {
-        let wanted = ids.compactMap { windows[$0] }.filter { $0.isVisible && !$0.info.isTransient }
-        let current = NSApp.orderedWindows.compactMap { $0 as? RemoteWindow }.filter { wanted.contains($0) }
-        guard wanted.count > 1, wanted != current else { return }
-        for (above, below) in zip(wanted, wanted.dropFirst()) {
-            below.order(.below, relativeTo: above.windowNumber)
+        let shown = ids.compactMap { windows[$0] }.filter { $0.isVisible && !$0.info.isTransient && $0.fullScreen == nil }
+        // Ordering a window next to one in another Space would mix the two.
+        for wanted in Dictionary(grouping: shown, by: { fullScreenOwner(of: $0)?.info.id }).values where wanted.count > 1 {
+            let current = NSApp.orderedWindows.compactMap { $0 as? RemoteWindow }.filter { wanted.contains($0) }
+            guard wanted != current else { continue }
+            for (above, below) in zip(wanted, wanted.dropFirst()) {
+                below.order(.below, relativeTo: above.windowNumber)
+            }
         }
+    }
+
+    /// The window in full screen that has this one, such as a dialog, in its Space.
+    func fullScreenOwner(of window: RemoteWindow) -> RemoteWindow? {
+        var seen: Set<UInt32> = []
+        var next: RemoteWindow? = window
+        while let window = next, seen.insert(window.info.id).inserted {
+            if window.fullScreen != nil { return window }
+            next = windows[window.info.ownerID]
+        }
+        return nil
     }
 
     // MARK: Moves and resizes
@@ -347,7 +395,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     static let moveSizeEndTimeout: TimeInterval = 2
 
     private func moveSize(_ id: UInt32, _ request: MoveSizeRequest?) {
-        guard let window = windows[id], !interrupted else { return }
+        guard let window = windows[id], !interrupted, window.fullScreen == nil else { return }
         guard let request else { return moveSizeEnded(window) }
         // When the button came up before the server's message arrived, the release went
         // to the server, which then ends the move itself.
@@ -396,6 +444,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
         guard let window = notification.object as? RemoteWindow, let placed = window.placed, window.frame != placed.screen,
               window.info.visible != nil, window.isVisible, !window.isMiniaturized, !window.inLiveResize else { return }
         if case .tracking = window.drag { return }
+        // While it animates. In full screen, only its display can change.
+        if let fullScreen = window.fullScreen, fullScreen.phase != .active { return }
         let settled = DispatchWorkItem { [weak self, weak window] in
             guard let self, let window, !window.inLiveResize else { return }
             self.requestFrame(of: window)
@@ -409,9 +459,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
         window.drag = nil
         guard window.info.visible != nil, let placed = window.placed else { return }
         guard !window.remoteView.isInterrupted else {
-            window.movesWhenListed = !interrupted
+            window.movesWhenListed = !interrupted || window.fullScreen != nil
             return
         }
+        if window.fullScreen != nil { return fillScreen(window) }
         // Windows would keep the old size of a maximized window for later.
         if window.info.isMaximized { send(.restore(window.info.id)) }
         let frame = LocalMoveSize.frame(
@@ -426,6 +477,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     /// Windows maximizes to the main display. On another one, fill it from here instead.
     func zoom(_ window: RemoteWindow) {
+        guard window.fullScreen == nil else { return }
         let main = NSScreen.screens.first
         guard let screen = window.screen, let main, screen.frame != main.frame,
               geometry.screenFrame.contains(screen.frame) else {
@@ -444,10 +496,195 @@ final class WindowManager: NSObject, NSWindowDelegate {
         }
     }
 
+    // MARK: Full screen
+
+    /// Windows has to have the display as part of its desktop, and be able to resize the window.
+    func canToggleFullScreen(_ window: RemoteWindow) -> Bool {
+        if let fullScreen = window.fullScreen { return fullScreen.phase == .active }
+        // A window on the move has yet to get the place it returns to.
+        guard let screen = window.screen, window.info.visible != nil, window.placed != nil, window.drag == nil else {
+            return false
+        }
+        return !window.remoteView.isInterrupted && window.info.canResize && window.info.ownerID == 0
+            && geometry.screenFrame.contains(screen.frame)
+    }
+
+    func toggleFullScreen(_ window: RemoteWindow) {
+        guard canToggleFullScreen(window) else { return }
+        if window.fullScreen != nil { return leaveFullScreen(window) }
+        beginFullScreen(window)
+        animate(window)
+    }
+
+    private func beginFullScreen(_ window: RemoteWindow) {
+        let maximized = window.info.isMaximized
+        window.fullScreen = .init(wasMaximized: maximized, isRestored: !maximized,
+                                  maximized: maximized ? window.info.frame : nil, borders: borders(of: window))
+    }
+
+    /// Measured on the desktop the window is on, whose edges can cut it off.
+    private func borders(of window: RemoteWindow) -> LocalMoveSize.Insets {
+        let info = window.info
+        return LocalMoveSize.insets(of: info.frame, visible: info.visible ?? info.frame, desktop: geometry.pixelBounds)
+    }
+
+    /// How long macOS may take to begin. It does so at once, or not at all without telling.
+    static var fullScreenTimeout: TimeInterval = 3
+
+    private func animate(_ window: RemoteWindow) {
+        animateFullScreen(window)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.fullScreenTimeout) { [weak self, weak window] in
+            guard let self, let window else { return }
+            switch (window.fullScreen?.phase, window.styleMask.contains(.fullScreen)) {
+            case (.entering, false): self.windowDidFailToEnterFullScreen(window)
+            case (.leaving, true): self.windowDidFailToExitFullScreen(window)
+            default: break
+            }
+        }
+    }
+
+    private func leaveFullScreen(_ window: RemoteWindow) {
+        // AppKit ignores a request during the animation.
+        guard window.fullScreen?.phase == .active else {
+            window.fullScreen?.mustLeave = true
+            return
+        }
+        window.fullScreen?.phase = .leaving
+        animate(window)
+    }
+
+    /// Asks Windows for the size of the display.
+    private func fillScreen(_ window: RemoteWindow) {
+        guard let fullScreen = window.fullScreen, fullScreen.phase == .active else { return }
+        // macOS can move the Space to a display Windows does not have.
+        guard geometry.screenFrame.insetBy(dx: -1, dy: -1).contains(window.frame) else { return leaveFullScreen(window) }
+        // Moving a maximized window would leave it maximized. `updateFullScreen` continues.
+        guard fullScreen.isRestored else { return send(.restore(window.info.id)) }
+        send(.move(id: window.info.id, frame: LocalMoveSize.frame(
+            filling: window.frame, borders: fullScreen.borders, geometry: geometry
+        )))
+    }
+
+    /// Windows described a window in full screen. Returns whether it is still shown as such.
+    private func updateFullScreen(_ window: RemoteWindow) -> Bool {
+        guard let fullScreen = window.fullScreen else { return false }
+        let info = window.info
+        guard info.visible != nil else {
+            // Hidden or minimized. `windowDidExitFullScreen` goes on from there.
+            leaveFullScreen(window)
+            return true
+        }
+        if !fullScreen.isRestored {
+            if info.isMaximized {
+                window.fullScreen?.maximized = info.frame
+            } else if info.frame != fullScreen.maximized {
+                windowRestored(window)
+            } else {
+                // Its new place can come separately, unless it is the same one.
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.moveTimeout) { [weak self, weak window] in
+                    guard let self, let window, window.fullScreen?.isRestored == false,
+                          window.info.visible != nil, !window.info.isMaximized else { return }
+                    self.windowRestored(window)
+                }
+            }
+        } else if info.isMaximized {
+            leaveFullScreen(window)
+        }
+        return true
+    }
+
+    /// Also during the animation, when it was on its way before. `fillScreen` waits for the end.
+    private func windowRestored(_ window: RemoteWindow) {
+        window.fullScreen?.isRestored = true
+        window.fullScreen?.restored = window.info.frame
+        window.fullScreen?.borders = borders(of: window)
+        fillScreen(window)
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        guard let window = notification.object as? RemoteWindow, windows[window.info.id] === window else { return }
+        // Without a request from here, such as by an assistive app.
+        if window.fullScreen == nil {
+            beginFullScreen(window)
+        }
+        window.fullScreen?.phase = .active
+        if window.fullScreen?.mustLeave == true { return leaveFullScreen(window) }
+        if let visible = window.info.visible { place(window, frame: window.info.frame, visible: visible) }
+        requestFrame(of: window)
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        guard let window = window as? RemoteWindow, windows[window.info.id] === window else { return }
+        window.fullScreen = nil
+        windowUpserted(window.info)
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        (window as? RemoteWindow)?.fullScreen?.phase = .active
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        guard let window = notification.object as? RemoteWindow, windows[window.info.id] === window,
+              let after = window.returnFromFullScreen else { return }
+        window.afterFullScreen = after
+        window.fullScreen = nil
+        window.drag = nil
+        // Until Windows has resized it, its picture still has the size of the display.
+        if let placed = window.placed { fitPicture(of: window, frame: placed.frame, visible: placed.visible) }
+        guard !window.remoteView.isInterrupted else { return }
+        // Shows it as Windows has it, or hides it until Windows shows it again.
+        if window.info.visible == nil || window.info.isMaximized { return windowUpserted(window.info) }
+        moveAsListed(window)
+    }
+
+    func homeChanged(_ window: RemoteWindow) {
+        onHomeChanged?(window.info.id, window.home)
+    }
+
+    /// Takes over a window that was in full screen in another process.
+    func returnHome(_ id: UInt32, _ home: RemoteWindow.Home) {
+        guard let window = windows[id] else { return }
+        let (dx, dy) = geometry.offset(from: home.geometry)
+        let visible = home.visible.offset(dx: dx, dy: dy)
+        window.placed = nil
+        window.setFrame(geometry.screenRect(for: visible), display: true)
+        let frame = home.frame.offset(dx: dx, dy: dy)
+        window.placed = (window.frame, frame, visible)
+        fitPicture(of: window, frame: frame, visible: visible)
+        window.afterFullScreen = home.after.offset(dx: dx, dy: dy)
+        if !window.remoteView.isInterrupted { moveAsListed(window) }
+    }
+
+    /// `afterFullScreen` stays until Windows has moved the window or had the time to: if the
+    /// connection ends before, this starts over with the next one.
+    private func comeBack(_ window: RemoteWindow, _ after: RemoteWindow.AfterFullScreen) {
+        window.movesWhenListed = false
+        let id = window.info.id
+        guard geometry.screenFrame.intersects(window.frame) else {
+            // Its display is gone, so it stays where Windows has it.
+            window.afterFullScreen = nil
+            if let visible = window.info.visible { place(window, frame: window.info.frame, visible: visible) }
+            if after != .normal, !window.info.isMaximized { send(.maximize(id)) }
+            return
+        }
+        guard case let .maximized(restored) = after else { return requestFrame(of: window) }
+        // Already where it ends up, so it stays while Windows restores and maximizes it.
+        let isThere = window.info.isMaximized
+        if isThere, let visible = window.info.visible { place(window, frame: window.info.frame, visible: visible) }
+        if let restored {
+            // Windows would keep the size of the display as the one to restore.
+            if isThere { send(.restore(id)) }
+            send(.move(id: id, frame: restored))
+        }
+        send(.maximize(id))
+        awaitServer(window, frame: isThere ? nil : window.placed?.frame, timeout: Self.moveTimeout)
+    }
+
     /// The window follows the server again: its frame now, or once the server moves it.
     private func moveSizeEnded(_ window: RemoteWindow) {
         guard window.drag != nil else { return }
         window.drag = nil
+        window.afterFullScreen = nil
         if let visible = window.info.visible {
             place(window, frame: window.info.frame, visible: visible)
         }
@@ -455,6 +692,14 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     /// Shows the `visible` part of a window whose whole frame is `frame`, in desktop pixels.
     private func place(_ window: RemoteWindow, frame: KafesRect, visible: KafesRect) {
+        guard window.fullScreen == nil else {
+            // The Mac window stays, and shows whatever Windows has at its place.
+            let content = geometry.screenRect(for: frame)
+            return window.remoteView.setContentFrame(CGRect(
+                x: content.minX - window.frame.minX, y: window.frame.maxY - content.maxY,
+                width: content.width, height: content.height
+            ))
+        }
         // While the user drags a Mac window edge, the Mac window leads and the server follows.
         if !window.inLiveResize {
             // Not a move by the Mac. AppKit may round the frame.
@@ -462,6 +707,11 @@ final class WindowManager: NSObject, NSWindowDelegate {
             window.setFrame(geometry.screenRect(for: visible), display: true)
             window.placed = (window.frame, frame, visible)
         }
+        fitPicture(of: window, frame: frame, visible: visible)
+    }
+
+    /// Lays out the picture of the whole window so that its `visible` part fills the Mac window.
+    private func fitPicture(of window: RemoteWindow, frame: KafesRect, visible: KafesRect) {
         window.remoteView.setContentFrame(CGRect(
             x: (CGFloat(frame.x) - CGFloat(visible.x)) / geometry.scale,
             y: (CGFloat(frame.y) - CGFloat(visible.y)) / geometry.scale,
