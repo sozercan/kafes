@@ -205,8 +205,5 @@ async fn retained_scrolls_preserve_pixels_and_order_across_remap_and_reconnect()
     drop(tx);
     pump(rx, router, Some(TrustGuard::new(ServerTrust::FirstUse))).await;
     assert_eq!(decision.await.unwrap(), AutoReconnectDecision::Continue);
-    assert_eq!(
-        recorder.take(),
-        [Seen::Deleted(7), Seen::Upserted(7, Some(bounds))]
-    );
+    assert_eq!(recorder.take(), [Seen::Upserted(7, Some(bounds))]);
 }

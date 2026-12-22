@@ -201,6 +201,8 @@ pub enum Change {
     Active(Option<u32>),
     /// The server's window order, topmost first.
     ZOrder(Vec<u32>),
+    /// The server described every window it has, after a connection or a reconnection.
+    Synchronized,
     Icon {
         window_id: u32,
         big: bool,
@@ -318,6 +320,9 @@ impl WindowModel {
                         }
                         if let Some(z_order) = desktop.z_order {
                             changes.push(Change::ZOrder(z_order));
+                        }
+                        if desktop.arc_completed {
+                            changes.push(Change::Synchronized);
                         }
                     }
                 }

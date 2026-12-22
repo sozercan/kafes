@@ -125,8 +125,9 @@ impl Screen {
         match event {
             Event::State(SessionState::Connected, _) => self.connected = true,
             Event::State(SessionState::Reconnecting, _) => {
-                assert!(self.windows.is_empty(), "stale windows during reconnect");
-                assert!(self.canvases.is_empty(), "stale surfaces during reconnect");
+                assert!(!self.windows.is_empty(), "windows stay during reconnect");
+                // Only pixels painted after the reconnection count from here on.
+                self.canvases.clear();
                 assert_eq!(self.active, None);
                 self.connected = false;
                 self.reconnects += 1;
@@ -651,6 +652,46 @@ fn graphics_surfaces_preserve_alpha_and_partial_updates_across_a_reset() {
         screen.pixel(second, 10, 10),
         Some(0xFF00_0000 | layout::ACTIVE_TITLE_BAR)
     );
+}
+
+#[test]
+fn windows_stay_when_the_desktop_grows() {
+    for graphics in [false, true] {
+        let host = start_mock_host(graphics);
+        let (sender, events) = channel();
+        let session = Session::start(
+            settings(host.port, Some("displays.exe")),
+            ChannelSink(sender),
+        )
+        .unwrap();
+        let mut screen = Screen {
+            graphics,
+            ..Screen::default()
+        };
+        wait_until(&events, &mut screen, "the first window", |screen| {
+            screen.active.is_some()
+        });
+        let id = screen.active.unwrap();
+        let frame = Rect {
+            x: 1500,
+            y: 100,
+            width: 640,
+            height: 400,
+        };
+        session.move_window(id, frame);
+        wait_until(&events, &mut screen, "a window half outside", |screen| {
+            screen.windows[&id].1.is_some_and(|part| part.width == 100)
+        });
+
+        screen.canvases.clear();
+        assert!(session.resize_desktop(3000, 1200, 100));
+        wait_until(&events, &mut screen, "the whole window", |screen| {
+            screen.windows[&id].1 == Some(frame) && screen.pixel(id, 620, 200).is_some()
+        });
+        assert_eq!(screen.windows[&id].0.frame, frame);
+        assert!(screen.connected);
+        assert_eq!(screen.reconnects, 0);
+    }
 }
 
 #[test]
