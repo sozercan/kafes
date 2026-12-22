@@ -268,7 +268,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
             if window.isMiniaturized { window.deminiaturize(nil) }
             if !interrupted { moveAsListed(window) }
             // The server moved the window where the Mac asked.
-            if case let .awaitingServer(frame?, _) = window.drag, frame == info.frame { window.drag = nil }
+            if case let .awaitingServer(frame?, _) = window.drag, frame == info.frame {
+                window.drag = nil
+                window.afterFullScreen = nil
+            }
             // During a drag the Mac window leads and the server follows. So it does until a window
             // from full screen can be sent back to its place.
             let returnsLater = interrupted && window.fullScreen == nil && window.afterFullScreen != nil
@@ -284,7 +287,11 @@ final class WindowManager: NSObject, NSWindowDelegate {
     /// Moves a window to where the Mac put it while Windows could not be told.
     private func moveAsListed(_ window: RemoteWindow) {
         guard window.info.visible != nil else { return }
-        if window.fullScreen == nil, let after = window.afterFullScreen { return comeBack(window, after) }
+        if window.fullScreen == nil, let after = window.afterFullScreen {
+            // Unless it is on its way.
+            if window.drag == nil { comeBack(window, after) }
+            return
+        }
         guard window.movesWhenListed else { return }
         window.movesWhenListed = false
         if window.fullScreen != nil || !window.info.isMaximized { requestFrame(of: window, timeout: 3) }
@@ -626,6 +633,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
             window.afterFullScreen = window.info.isMaximized ? .maximized(restored: window.placed?.frame) : .normal
         }
         window.fullScreen = nil
+        window.drag = nil
         // Until Windows has resized it, its picture still has the size of the display.
         if let placed = window.placed { fitPicture(of: window, frame: placed.frame, visible: placed.visible) }
         guard !window.remoteView.isInterrupted else { return }
@@ -652,12 +660,14 @@ final class WindowManager: NSObject, NSWindowDelegate {
         if !window.remoteView.isInterrupted { moveAsListed(window) }
     }
 
+    /// `afterFullScreen` stays until Windows has moved the window or had the time to: if the
+    /// connection ends before, this starts over with the next one.
     private func comeBack(_ window: RemoteWindow, _ after: RemoteWindow.AfterFullScreen) {
-        window.afterFullScreen = nil
         window.movesWhenListed = false
         let id = window.info.id
         guard geometry.screenFrame.intersects(window.frame) else {
             // Its display is gone, so it stays where Windows has it.
+            window.afterFullScreen = nil
             if let visible = window.info.visible { place(window, frame: window.info.frame, visible: visible) }
             if after != .normal, !window.info.isMaximized { send(.maximize(id)) }
             return
@@ -679,6 +689,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private func moveSizeEnded(_ window: RemoteWindow) {
         guard window.drag != nil else { return }
         window.drag = nil
+        window.afterFullScreen = nil
         if let visible = window.info.visible {
             place(window, frame: window.info.frame, visible: visible)
         }
