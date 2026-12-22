@@ -84,6 +84,10 @@ final class OpenedFilesTests: XCTestCase {
         XCTAssertTrue(problems.isEmpty, "Windows can still finish")
         XCTAssertNotEqual(try open(original), copy, "It may be damaged")
 
+        // Kafes reconnects by itself, so it goes on watching.
+        files.connectionLost()
+        saveBack()
+        XCTAssertEqual(problems.count, 1)
         files.watch(false)
         saveBack()
         saveBack()
@@ -213,6 +217,7 @@ final class OpenedFilesTests: XCTestCase {
             ("Report.txt", "Report.txt"), ("a:b\"c.txt", "a_b_c.txt"), ("Draft. .", "Draft"), ("nul.txt", "_nul.txt"),
             ("COM1", "_COM1"), ("...", "File"), (".env", ".env"), ("u\u{308}.txt", "\u{fc}.txt"),
             (long + ".docx", String(repeating: "ä", count: 195) + ".docx"),
+            ("a." + long, "a." + String(repeating: "ä", count: 198)),
         ] {
             XCTAssertEqual(OpenedFiles.windowsName(name), expected)
         }
