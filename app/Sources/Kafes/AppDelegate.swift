@@ -325,7 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let windowedArea = geometry.desktopRect(for: settings.fullDesktop ? geometry.screenFrame : screen.visibleFrame)
         var settings = settings
         settings.openedFiles = nil
-        if Preference.macFiles.isOn(), !settings.insecure {
+        if Preference.macFiles.isOn(), !settings.insecure, !settings.fullDesktop {
             do { settings.openedFiles = try files.folder(for: settings.accountKey) }
             catch { NSLog("Kafes: could not share opened files: %@", error.localizedDescription) }
         }

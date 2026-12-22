@@ -291,7 +291,7 @@ final class OpenedFiles {
         var saved: Version?
         try Self.coordinate(writing: original) { target in
             // Only now is every Mac app done with the original.
-            if let current = Version(target), current != expected { return }
+            if Self.exists(target), Version(target) != expected { return }
             try replace(target, with: copy)
             saved = Version(target)
         }
@@ -318,7 +318,7 @@ final class OpenedFiles {
     /// Writes in place, so the original keeps its tags, permissions and Finder info, and Kafes
     /// needs no access to its folder. A failure must not cost the contents it had.
     private func replace(_ target: URL, with copy: URL) throws {
-        guard FileManager.default.fileExists(atPath: target.path) else { return try Self.copyData(from: copy, to: target) }
+        guard Self.exists(target) else { return try Self.copyData(from: copy, to: target) }
         // copyfile would make a read-only file writable.
         guard access(target.path, W_OK) == 0 else { throw CocoaError(.fileWriteNoPermission) }
         // For File > Revert To.
@@ -326,10 +326,10 @@ final class OpenedFiles {
         let backup = root.appendingPathComponent("\(UUID().uuidString).previous")
         try Self.copyData(from: target, to: backup)
         do {
-            try Self.copyData(from: copy, to: target)
+            try Self.rewrite(target, from: copy)
         } catch {
             // If this fails as well, the backup stays.
-            try Self.copyData(from: backup, to: target)
+            try Self.rewrite(target, from: backup)
             try? FileManager.default.removeItem(at: backup)
             throw error
         }
@@ -345,6 +345,28 @@ final class OpenedFiles {
             if !FileManager.default.fileExists(atPath: candidate.path) { return candidate }
         }
         return url
+    }
+
+    /// Whether there is anything at `url`, even a link that leads nowhere.
+    private static func exists(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
+    /// Unlike `copyfile`, never removes `target` when it fails, and follows no link there.
+    private static func rewrite(_ target: URL, from source: URL) throws {
+        func check(_ result: Int32) throws -> Int32 {
+            guard result >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            return result
+        }
+        let input = try check(Darwin.open(source.path, O_RDONLY | O_NOFOLLOW))
+        defer { Darwin.close(input) }
+        let output = try check(Darwin.open(target.path, O_WRONLY | O_NOFOLLOW))
+        defer { Darwin.close(output) }
+        _ = try check(fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA)))
+        var info = stat()
+        _ = try check(fstat(input, &info))
+        _ = try check(ftruncate(output, info.st_size))
     }
 
     private static func copyData(from source: URL, to target: URL) throws {
