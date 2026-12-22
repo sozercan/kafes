@@ -559,6 +559,13 @@ final class WindowManager: NSObject, NSWindowDelegate {
         }
     }
 
+    /// For the process of a Dock app. It can be in front with just the menu of a tray icon.
+    func monitorMenuKeys() -> Any? {
+        MenuKeys.monitor(while: { [weak self] in
+            self?.windows.values.contains { $0.info.isTransient && $0.isVisible } == true
+        }, send: { [weak self] in self?.send($0) })
+    }
+
     private func releaseKeys() {
         send(.releaseAll)
         desktop?.view.keysWereReleased()

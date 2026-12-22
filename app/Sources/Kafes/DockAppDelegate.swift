@@ -6,6 +6,7 @@ import AppKit
 final class DockAppDelegate: NSObject, NSApplicationDelegate {
     private var channel: DockChannel<DockCommand>?
     private var windows: WindowManager?
+    private var keyMonitor: Any?
     /// Files that opened this launcher. They arrive before it finishes launching.
     private var files: [URL] = []
     private var launched = false
@@ -88,6 +89,7 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
         case let .setup(name, geometry, textShortcuts):
             guard let channel else { return }
             windows = WindowManager(control: channel, geometry: geometry, appName: name, textShortcuts: textShortcuts)
+            keyMonitor = windows?.monitorMenuKeys()
         case let .geometry(geometry):
             windows?.follow(geometry)
         case let .display(.windowIcon(_, _, width, height, rgba)):
