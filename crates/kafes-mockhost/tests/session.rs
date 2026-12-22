@@ -207,8 +207,9 @@ fn wait_for(
             Ok(event) => screen.apply(event),
             Err(RecvTimeoutError::Timeout) if !remaining.is_zero() => {}
             Err(_) => panic!(
-                "timed out waiting until {what}; connected: {}, windows: {:?}, launched: {:?}",
+                "timed out waiting until {what}; connected: {}, active: {:?}, windows: {:?}, launched: {:?}",
                 screen.connected,
+                screen.active,
                 screen
                     .windows
                     .values()
@@ -837,17 +838,29 @@ fn real_windows_starts_notepad_through_tailcat() {
             ..launch(program)
         }));
         let stem = name.trim_end_matches(".txt");
+        let opened = |screen: &Screen| {
+            let mut windows = screen.windows.values();
+            windows
+                .find(|(window, _)| window.title.contains(stem))
+                .map(|(window, _)| window.id)
+        };
+        let timeout = Duration::from_secs(120);
+        wait_for(
+            &events,
+            &mut screen,
+            &format!("{name} in a window"),
+            timeout,
+            |screen| opened(screen).is_some(),
+        );
+        // Windows may leave a new program behind the window in use. A click brings it forward.
+        let id = opened(&screen).unwrap();
+        session.activate_window(id, true);
         wait_for(
             &events,
             &mut screen,
             &format!("{name} in an active window"),
-            Duration::from_secs(120),
-            |screen| {
-                screen
-                    .active
-                    .and_then(|id| screen.windows.get(&id))
-                    .is_some_and(|(window, _)| window.title.contains(stem))
-            },
+            timeout,
+            |screen| screen.active == Some(id),
         );
         session.text("Windows, ");
         // Control and S by their Mac key codes.
