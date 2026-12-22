@@ -494,7 +494,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
     /// Windows has to have the display as part of its desktop, and be able to resize the window.
     func canToggleFullScreen(_ window: RemoteWindow) -> Bool {
         if let fullScreen = window.fullScreen { return fullScreen.phase == .active }
-        guard let screen = window.screen, window.info.visible != nil, window.placed != nil else { return false }
+        // A window on the move has yet to get the place it returns to.
+        guard let screen = window.screen, window.info.visible != nil, window.placed != nil, window.drag == nil else {
+            return false
+        }
         return !window.remoteView.isInterrupted && window.info.canResize && window.info.ownerID == 0
             && geometry.screenFrame.contains(screen.frame)
     }
@@ -502,8 +505,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
     func toggleFullScreen(_ window: RemoteWindow) {
         guard canToggleFullScreen(window) else { return }
         if window.fullScreen != nil { return leaveFullScreen(window) }
-        // Finish what is under way, so that the window returns to where it should be.
-        moveSizeEnded(window)
         beginFullScreen(window)
         animate(window)
     }
@@ -611,6 +612,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
             window.afterFullScreen = window.info.isMaximized ? .maximized(restored: window.placed?.frame) : .normal
         }
         window.fullScreen = nil
+        // Until Windows has resized it, its picture still has the size of the display.
+        if let placed = window.placed { fitPicture(of: window, frame: placed.frame, visible: placed.visible) }
         guard !window.remoteView.isInterrupted else { return }
         // Shows it as Windows has it, or hides it until Windows shows it again.
         if window.info.visible == nil || window.info.isMaximized { return windowUpserted(window.info) }
@@ -628,7 +631,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
         let visible = home.visible.offset(dx: dx, dy: dy)
         window.placed = nil
         window.setFrame(geometry.screenRect(for: visible), display: true)
-        window.placed = (window.frame, home.frame.offset(dx: dx, dy: dy), visible)
+        let frame = home.frame.offset(dx: dx, dy: dy)
+        window.placed = (window.frame, frame, visible)
+        fitPicture(of: window, frame: frame, visible: visible)
         window.afterFullScreen = home.after.offset(dx: dx, dy: dy)
         if !window.remoteView.isInterrupted { moveAsListed(window) }
     }
@@ -682,6 +687,11 @@ final class WindowManager: NSObject, NSWindowDelegate {
             window.setFrame(geometry.screenRect(for: visible), display: true)
             window.placed = (window.frame, frame, visible)
         }
+        fitPicture(of: window, frame: frame, visible: visible)
+    }
+
+    /// Lays out the picture of the whole window so that its `visible` part fills the Mac window.
+    private func fitPicture(of window: RemoteWindow, frame: KafesRect, visible: KafesRect) {
         window.remoteView.setContentFrame(CGRect(
             x: (CGFloat(frame.x) - CGFloat(visible.x)) / geometry.scale,
             y: (CGFloat(frame.y) - CGFloat(visible.y)) / geometry.scale,
