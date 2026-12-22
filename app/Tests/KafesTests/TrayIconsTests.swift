@@ -7,13 +7,13 @@ import XCTest
 final class TrayIconsTests: XCTestCase {
     private final class FakeNotifications: Notifications {
         var shown: [TrayBalloon] = []
-        var tokens: [UUID] = []
+        var tokens: [Int] = []
         var removed: [TrayIcon.ID] = []
         var expired: [TrayIcon.ID] = []
         /// The user has yet to allow notifications.
         var waiting: (() -> Void)?
         var waits = false
-        override func show(_ balloon: TrayBalloon, token: UUID, shown: @escaping () -> Void) {
+        override func show(_ balloon: TrayBalloon, token: Int, shown: @escaping () -> Void) {
             self.shown.append(balloon)
             tokens.append(token)
             if waits { waiting = shown } else { shown() }
@@ -140,6 +140,9 @@ final class TrayIconsTests: XCTestCase {
         tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "First")))
         notifications.waits = true
         tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Second")))
+        XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_SHOW, KAFES_NOTIFY_BALLOON_HIDE], "The second one takes its place")
+        tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Third")))
+        XCTAssertEqual(messages.count, 2, "The app never heard that the second one was there")
         messages = []
         notifications.answer(id, KAFES_NOTIFY_BALLOON_TIMEOUT, earlier: 1)
         XCTAssertTrue(messages.isEmpty)
