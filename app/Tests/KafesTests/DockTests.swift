@@ -653,6 +653,21 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(link.received.filter { if case .windowPixels = $0.update { return true }; return false }.count, 1)
     }
 
+    func testAWindowIsIdentifiedAgainAfterAReconnection() throws {
+        router.handle(window(1))
+        requested = []
+        router.handle(.interrupted(true))
+        wait(0.1)
+        XCTAssertTrue(local.remoteWindows.isEmpty, "No answer could come")
+        router.handle(.interrupted(false))
+        XCTAssertTrue(requested.isEmpty)
+        router.handle(window(1))
+        XCTAssertEqual(requested, [1])
+        router.handle(.applicationID(window: 1, id: "paint"))
+        XCTAssertEqual(links.first?.windowIDs, [1])
+        XCTAssertTrue(local.remoteWindows.isEmpty)
+    }
+
     func testOldTimeoutCannotClaimAReusedWindowID() throws {
         router.resolveTimeout = 0.01
         router.handle(window(1))

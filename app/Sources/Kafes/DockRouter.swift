@@ -42,6 +42,8 @@ final class DockRouter {
     private final class Window {
         var route: Route = .pending
         var info: RemoteWindowInfo
+        /// Gives up on an application ID that never comes.
+        var resolving: DispatchWorkItem?
         var icons: [Bool: WindowEvent] = [:]
         var surface: WindowSurface?
         // A minimized window can report an offscreen sentinel instead of its restore frame.
@@ -147,6 +149,13 @@ final class DockRouter {
         case .desktopReset: break // The displays changed; `follow` has the new geometry.
         case let .interrupted(state):
             interrupted = state
+            if state {
+                // No answer comes any more. Ask again once Windows lists the window.
+                for window in windows.values where window.pending {
+                    window.resolving?.cancel()
+                    window.resolving = nil
+                }
+            }
             broadcast(event)
         case let .activeWindow(id):
             activeID = id
@@ -188,6 +197,7 @@ final class DockRouter {
         window.info = info
         if let visible = info.visible { window.lastPlacement = (info.frame, visible) }
         if windows[id] != nil {
+            if window.pending, window.resolving == nil { identify(window) }
             if case let .parked(appID) = window.route, info.keepsDockAppOpen {
                 attach(window, to: destination(appID, title: info.title))
             } else {
@@ -202,13 +212,20 @@ final class DockRouter {
         switch owner(of: window) {
         case let .attached(destination): return attach(window, to: destination)
         case let .parked(appID): return resolve(window, appID: appID)
-        case .pending: break
-        case nil: requestApplicationID(id)
+        case .pending, nil: identify(window)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + resolveTimeout) { [weak self, weak window] in
+    }
+
+    /// Asks which app owns a window, for as long as its owner cannot tell either.
+    private func identify(_ window: Window) {
+        let id = window.info.id
+        if owner(of: window) == nil { requestApplicationID(id) }
+        let timeout = DispatchWorkItem { [weak self, weak window] in
             guard let self, let window, window.pending, self.windows[id] === window else { return }
             self.resolve(window, appID: "")
         }
+        window.resolving = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + resolveTimeout, execute: timeout)
     }
 
     private func delete(_ id: UInt32) {

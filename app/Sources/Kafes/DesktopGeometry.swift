@@ -69,7 +69,11 @@ struct DesktopGeometry: Codable, Equatable {
         let all = displays.reduce(main.frame) { $0.union($1.frame) }
         let sharpest = displays.map(\.scale).max() ?? main.scale
         let scale = scale ?? (fits(all, sharpest) ? sharpest : main.scale)
-        let frame = displays.dropFirst().reduce(main.frame) {
+        // Even the main display can be too large. Windows then gets what fits from its top left.
+        let limit = CGFloat(maxPixels) / scale
+        let size = CGSize(width: min(main.frame.width, limit), height: min(main.frame.height, limit))
+        let fitting = CGRect(x: main.frame.minX, y: main.frame.maxY - size.height, width: size.width, height: size.height)
+        let frame = displays.dropFirst().reduce(fitting) {
             let larger = $0.union($1.frame)
             return fits(larger, scale) ? larger : $0
         }
