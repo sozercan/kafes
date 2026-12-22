@@ -672,7 +672,11 @@ final class DockRouterTests: XCTestCase {
     func testWindowWithoutAnApplicationIsShownByKafes() {
         router.handle(window(7, title: "Mystery"))
         XCTAssertTrue(local.remoteWindows.isEmpty)
-        wait(0.2)
+        // The main loop can be busy past the timeout with the fallback still queued.
+        let deadline = Date().addingTimeInterval(5)
+        while local.remoteWindows.isEmpty && Date() < deadline {
+            wait(0.01)
+        }
         XCTAssertEqual(local.remoteWindows.map(\.info.id), [7])
         XCTAssertTrue(links.isEmpty)
         // An answer after the timeout changes nothing.

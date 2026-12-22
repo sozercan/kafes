@@ -6,6 +6,24 @@ import XCTest
 @testable import Kafes
 
 final class ScrollMotionTests: XCTestCase {
+    func testScatteredUpdatesStaySmallUntilTheDisplayBufferIsReused() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 640, height: 360))
+        var buffer = SurfaceView.Buffer(storage: try XCTUnwrap(surface.makeDisplayBuffer()), dirty: [])
+        var changes: [CGRect] = []
+        // A spare buffer can collect changes from two consecutive presentations.
+        for row in 0..<6 {
+            for column in 0..<4 {
+                let rect = CGRect(x: column * 160, y: row * 60, width: 16, height: 16)
+                changes.append(rect)
+                buffer.invalidate(rect)
+            }
+        }
+        XCTAssertEqual(buffer.dirty.reduce(0) { $0 + $1.width * $1.height }, CGFloat(changes.count * 16 * 16))
+        for rect in changes {
+            XCTAssertTrue(buffer.dirty.contains { $0.contains(rect) })
+        }
+    }
+
     private let viewport = CGRect(x: 3, y: 8, width: 64, height: 100)
     private let full = CGRect(x: 0, y: 0, width: 72, height: 116)
 

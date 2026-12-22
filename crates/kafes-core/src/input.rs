@@ -2,11 +2,10 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use ironrdp::client::rdp::{RdpInputEvent, RdpInputSender};
 use ironrdp::input::{Database, Operation, WheelRotations};
-use tokio::sync::{Notify, mpsc::error::TrySendError};
+use tokio::sync::{Notify, mpsc::Permit, mpsc::error::TrySendError};
 
 const LIMIT: usize = 4096;
 
@@ -78,7 +77,7 @@ impl InputQueue {
             return false;
         }
         state.pending.push_back(item);
-        match self.flush(&mut state) {
+        match self.flush(&mut state, None) {
             Err(TrySendError::Closed(_)) => false,
             Err(TrySendError::Full(_)) => {
                 self.retry.notify_one();
@@ -89,9 +88,16 @@ impl InputQueue {
     }
 
     // Only advance Database once there is a guaranteed place for the resulting events.
-    fn flush(&self, state: &mut State) -> Result<(), TrySendError<()>> {
+    fn flush(
+        &self,
+        state: &mut State,
+        mut reserved: Option<Permit<'_, RdpInputEvent>>,
+    ) -> Result<(), TrySendError<()>> {
         while !state.pending.is_empty() {
-            let permit = self.sender.try_reserve()?;
+            let permit = match reserved.take() {
+                Some(permit) => permit,
+                None => self.sender.try_reserve()?,
+            };
             let events = match state.pending.pop_front().unwrap() {
                 Input::Event(event) => {
                     permit.send(event);
@@ -125,13 +131,16 @@ impl InputQueue {
         Ok(())
     }
 
-    /// Runs on the session runtime. The sender only supports a nonblocking reserve.
+    /// Wait for a free slot off the AppKit thread. Recheck the queue under the
+    /// lock because a newer push may already have flushed the pending input.
     pub(crate) async fn run(self: Arc<Self>) {
         loop {
             self.retry.notified().await;
             loop {
-                tokio::time::sleep(Duration::from_millis(4)).await;
-                match self.flush(&mut self.state.lock().expect("input lock")) {
+                let Ok(permit) = self.sender.reserve().await else {
+                    return;
+                };
+                match self.flush(&mut self.state.lock().expect("input lock"), Some(permit)) {
                     Ok(()) => break,
                     Err(TrySendError::Full(_)) => continue,
                     Err(TrySendError::Closed(_)) => return,
@@ -177,6 +186,28 @@ mod tests {
     use ironrdp::input::{MousePosition, Scancode};
     use ironrdp::pdu::input::fast_path::FastPathInputEvent;
     use ironrdp::pdu::input::mouse::PointerFlags;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn queued_input_resumes_as_soon_as_the_transport_frees_a_slot() {
+        use std::task::{Context, Waker};
+
+        let (tx, mut rx) = RdpInputSender::channel(1);
+        let input = Arc::new(InputQueue::new(tx));
+        let mut worker = std::pin::pin!(input.clone().run());
+        let mut cx = Context::from_waker(Waker::noop());
+        input.wheel(true, 120);
+        input.wheel(true, -120);
+        assert!(worker.as_mut().poll(&mut cx).is_pending());
+        rx.try_recv().unwrap();
+        assert!(worker.as_mut().poll(&mut cx).is_pending());
+        let RdpInputEvent::FastPath(events) = rx.try_recv().expect("ready without a timer") else {
+            panic!("expected wheel input");
+        };
+        assert!(
+            matches!(&events[0], FastPathInputEvent::MouseEvent(mouse) if mouse.number_of_wheel_rotation_units == -120)
+        );
+    }
 
     #[tokio::test]
     async fn wheel_sample_arrives_in_one_batch_without_spilling_into_a_reversal() {
@@ -249,7 +280,7 @@ mod tests {
             }
             assert_eq!(total, expected);
             assert!(!matches!(
-                input.flush(&mut state),
+                input.flush(&mut state, None),
                 Err(TrySendError::Closed(_))
             ));
         }
