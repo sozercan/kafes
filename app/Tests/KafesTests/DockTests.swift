@@ -50,7 +50,11 @@ private final class FakeLink: DockAppLink {
 final class DockRouterTests: XCTestCase {
     private let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 600), scale: 1)
     private var control: RecordingControl!
-    private var local: WindowManager!
+    private var local: WindowManager! {
+        didSet { managers.append(local) }
+    }
+    /// Tests replace `local`, and must not leave its windows on the screen.
+    private var managers: [WindowManager] = []
     private var router: DockRouter!
     private var requested: [UInt32] = []
     private var links: [FakeLink] = []
@@ -79,6 +83,8 @@ final class DockRouterTests: XCTestCase {
 
     override func tearDown() {
         router.closeAll()
+        managers.forEach { $0.closeAll() }
+        managers = []
     }
 
     private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0, shown: Bool = true) -> WindowEvent {
