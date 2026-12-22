@@ -21,14 +21,24 @@ struct ProgramLaunchers {
         // Only an in-memory retry (e.g. Start > All Apps) can supply arguments.
         // Saved launchers still represent a program alone.
         var arguments = ""
+        /// Mac files to open with the program, also only in memory.
+        var files: [URL] = []
         private enum CodingKeys: String, CodingKey { case host, username, domain, program }
+
+        /// Opens Mac files with the program Windows uses for them, on whichever PC is connected.
+        static func defaultProgram(for files: [URL]) -> Target {
+            Target(host: "", username: "", domain: "", program: "explorer.exe", files: files)
+        }
+
+        var isForAnyPC: Bool { host.isEmpty }
 
         var builtInAppID: String? {
             programsByAppID.first { $0.value == program.lowercased() }?.key
         }
 
         func matches(_ session: ConnectionSettings) -> Bool {
-            !session.insecure && matches(host: session.host, username: session.username, domain: session.domain)
+            isForAnyPC || !session.insecure
+                && matches(host: session.host, username: session.username, domain: session.domain)
         }
 
         func matches(host: String, username: String, domain: String) -> Bool {
@@ -73,6 +83,7 @@ struct ProgramLaunchers {
             appID: [target.domain, target.username, requested].joined(separator: "\0"),
             name: DockAppBundle.displayName(title: "", appID: requested),
             launcher: true,
+            program: requested,
             root: root,
             executable: executable
         )
@@ -86,7 +97,7 @@ struct ProgramLaunchers {
         bundles[id] = bundle
         if let proxy = DockAppBundle.existingProxy(host: target.host, appID: id, root: proxyRoot),
            Self.target(for: proxy.document, defaults: defaults, proxyRoot: proxyRoot) == target {
-            try proxy.refreshPin(executable: executable)
+            try proxy.refreshPin(executable: executable, program: requested)
             bundles[id] = proxy
         }
     }
@@ -137,9 +148,9 @@ struct ProgramLaunchers {
     /// Older pins run an executable that opens Kafes without identifying the app.
     /// Refresh those in place without creating proxies for unpinned launchers.
     func refreshDockPins() {
-        for (proxy, _) in Self.savedProxies(defaults, root: proxyRoot) {
+        for (proxy, target) in Self.savedProxies(defaults, root: proxyRoot) {
             do {
-                try proxy.refreshPin(executable: executable)
+                try proxy.refreshPin(executable: executable, program: target.program)
             } catch {
                 NSLog("Kafes: could not refresh %@: %@", proxy.url.path, error.localizedDescription)
             }
@@ -148,17 +159,22 @@ struct ProgramLaunchers {
 
     /// Kafes can open one Windows session at a time. Without an active session,
     /// the first recognized launcher across open events determines the account.
+    /// Files belong to the one launcher they came with.
     static func batch(
         for documents: [URL], session: ConnectionSettings?, pending: Target? = nil,
         defaults: UserDefaults = .standard
     ) -> (matching: [Target], other: [Target]) {
-        let targets = documents.compactMap { target(for: $0, defaults: defaults) }
-        guard let first = pending ?? targets.first else { return ([], []) }
+        var targets = documents.compactMap { target(for: $0, defaults: defaults) }
+        let files = documents.filter { $0.isFileURL && bundle(of: $0) == nil }
+        if !files.isEmpty {
+            if targets.count == 1 { targets[0].files = files } else { targets.append(.defaultProgram(for: files)) }
+        }
+        guard let first = pending ?? targets.first(where: { !$0.isForAnyPC }) ?? targets.first else { return ([], []) }
         var matching: [Target] = []
         var other: [Target] = []
         for target in targets {
             let matches = session.map { target.matches($0) }
-                ?? target.matches(host: first.host, username: first.username, domain: first.domain)
+                ?? (target.isForAnyPC || target.matches(host: first.host, username: first.username, domain: first.domain))
             if matches { matching.append(target) } else { other.append(target) }
         }
         return (matching, other)
@@ -169,10 +185,7 @@ struct ProgramLaunchers {
     static func target(
         for document: URL, defaults: UserDefaults = .standard, proxyRoot: URL? = nil
     ) -> Target? {
-        guard document.isFileURL, document.lastPathComponent == "Info.plist" else { return nil }
-        let contents = document.deletingLastPathComponent()
-        guard contents.lastPathComponent == "Contents" else { return nil }
-        let bundle = contents.deletingLastPathComponent()
+        guard let bundle = bundle(of: document) else { return nil }
         let record = key(for: bundle)
         if let data = defaults.data(forKey: record) {
             return try? PropertyListDecoder().decode(Target.self, from: data)
@@ -180,6 +193,13 @@ struct ProgramLaunchers {
         // A legacy proxy is scoped to a PC, not a user. Never guess between accounts.
         let matches = savedProxies(defaults, root: proxyRoot).filter { key(for: $0.0.url) == record }
         return matches.count == 1 ? matches[0].1 : nil
+    }
+
+    private static func bundle(of document: URL) -> URL? {
+        guard document.isFileURL, document.lastPathComponent == "Info.plist" else { return nil }
+        let contents = document.deletingLastPathComponent()
+        guard contents.lastPathComponent == "Contents" else { return nil }
+        return contents.deletingLastPathComponent()
     }
 
     private static let keyPrefix = "launcher."

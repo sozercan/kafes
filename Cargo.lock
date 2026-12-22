@@ -1496,7 +1496,9 @@ dependencies = [
  "ironrdp-input",
  "ironrdp-mstsgu",
  "ironrdp-pdu",
+ "ironrdp-rdpdr",
  "ironrdp-session",
+ "ironrdp-svc",
 ]
 
 [[package]]

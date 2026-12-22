@@ -131,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Replay pending requests once if Windows signs out before showing a window.
     private var retryLaunchers: [ProgramLaunchers.Target]?
     private var displayUpdate: DispatchWorkItem?
+    private let files = OpenedFiles()
     private lazy var settingsWindow = SettingsView.makeWindow()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -142,6 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         startMenu.onSelect = { [weak self] command in self?.perform(command) }
         connectWindow.onConnect = { [weak self] settings in self?.connect(settings) }
         connectWindow.showWindow(nil)
+        files.onProblem = { [weak self] in self?.report($0) }
+        // Changes may be left from a session that Kafes did not see end.
+        files.watch(false)
 
         // Development aid: connect to the mock host, which takes any login without authentication.
         if let mockHost = environment["KAFES_MOCK_HOST"], !mockHost.isEmpty {
@@ -169,8 +173,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func application(_ application: NSApplication, open urls: [URL]) {
         let batch = ProgramLaunchers.batch(for: urls, session: settings, pending: connectWindow.pendingLauncher)
         if settings?.fullDesktop == true, !batch.matching.isEmpty {
-            alert("Program launchers require Windows Apps.",
-                  "Choose Switch to Windows Apps in the Kafes menu bar, then open the launcher again.")
+            let files = batch.matching.contains { !$0.files.isEmpty }
+            alert(files ? "Opening Mac files requires Windows Apps." : "Program launchers require Windows Apps.",
+                  "Choose Switch to Windows Apps in the Kafes menu bar, then open the \(files ? "file" : "launcher") again.")
         } else if let apps {
             launch(batch.matching, in: apps)
         } else if !batch.matching.isEmpty {
@@ -213,6 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func applicationWillTerminate(_ notification: Notification) {
         if case let .signingIn(_, attempt) = phase { attempt.cancel() }
         connection?.session.close()
+        files.finish()
         hub?.removeSocketFile()
     }
 
@@ -317,6 +323,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let geometry = settings.fullDesktop
             ? switchingWindow?.desktopGeometry ?? display : Self.displayGeometry() ?? display
         let windowedArea = geometry.desktopRect(for: settings.fullDesktop ? geometry.screenFrame : screen.visibleFrame)
+        var settings = settings
+        settings.openedFiles = nil
+        if Preference.macFiles.isOn(), !settings.insecure {
+            do { settings.openedFiles = try files.folder(for: settings.accountKey) }
+            catch { NSLog("Kafes: could not share opened files: %@", error.localizedDescription) }
+        }
         do {
             let session = try RemoteSession(
                 settings: settings,
@@ -368,6 +380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if let router = live.router { router.closeAll() } else { live.windows.closeAll() }
             live.session.close()
         }
+        files.watch(false)
         if window == nil { authorization = nil }
         if switchingWindow !== window { switchingWindow?.disconnect() }
         switchingWindow = window
@@ -390,6 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let settings = live.settings
         let firstConnection = isConnecting
         phase = .connected(live)
+        if settings.openedFiles != nil { files.watch(true) }
         if firstConnection {
             do { try rememberEnrollment(settings) }
             catch { return sessionStopped(status: error.localizedDescription) }
@@ -734,14 +748,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // The transport can close before AppKit receives the sign-out event.
         // Retain the whole batch even if the core can no longer queue it.
         retryLaunchers?.append(contentsOf: targets)
-        var failed = false
-        for target in targets {
-            if live.session.launch(program: target.program, arguments: target.arguments) {
-                live.launchers?.requested(target.program, arguments: target.arguments)
-            } else {
-                failed = true
+        let failed = targets.filter { target in
+            guard target.files.isEmpty else {
+                open(target, in: live)
+                return false
             }
+            return !start(target, arguments: target.arguments, in: live)
         }
-        if failed { alert("Could not send the program request.", "Check that the session is connected and try again.") }
+        if !failed.isEmpty { requestFailed() }
+    }
+
+    private func start(_ target: ProgramLaunchers.Target, arguments: String, in live: Connection) -> Bool {
+        guard live.session.launch(program: target.program, arguments: arguments) else { return false }
+        // The files a launcher opens do not make it another program.
+        live.launchers?.requested(target.program, arguments: target.isForAnyPC ? arguments : target.arguments)
+        return true
+    }
+
+    private func requestFailed() {
+        alert("Could not send the program request.", "Check that the session is connected and try again.")
+    }
+
+    /// Starts the program once for each file, as Windows programs take one.
+    private func open(_ target: ProgramLaunchers.Target, in live: Connection) {
+        guard live.settings.openedFiles != nil else {
+            return alert("Kafes does not share Mac files with this PC.",
+                         "Turn on Settings → Open Mac files in Windows apps, then connect again.")
+        }
+        files.open(target.files, account: live.settings.accountKey) { [weak self, weak live] paths in
+            guard let self, let live, self.connection === live else { return }
+            var sent = true
+            for (file, path) in zip(target.files, paths) {
+                switch path {
+                case let .success(path): sent = self.start(target, arguments: "\"\(path)\"", in: live) && sent
+                case let .failure(error):
+                    self.alert("Couldn’t open “\(file.lastPathComponent)” in Windows.", error.localizedDescription)
+                }
+            }
+            if !sent { self.requestFailed() }
+        }
+    }
+
+    private func report(_ problem: OpenedFiles.Problem) {
+        let alert = NSAlert()
+        let shown: URL
+        switch problem {
+        case let .conflict(name, copy):
+            shown = copy
+            alert.messageText = "“\(name)” also changed on this Mac."
+            alert.informativeText = "Kafes saved the Windows version beside it as “\(copy.lastPathComponent)”. Further changes go there."
+        case let .notSaved(name, copy, reason):
+            shown = copy
+            alert.alertStyle = .warning
+            alert.messageText = "Couldn’t save the changes from Windows to “\(name)”."
+            alert.informativeText = "\(reason) Kafes keeps the Windows version until the next change saves."
+        }
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Show in Finder")
+        Self.activateKafes()
+        if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([shown]) }
     }
 }

@@ -30,11 +30,12 @@ use ironrdp_rail::pdu::{
     MinMaxInfoPdu, RailGuid, Rectangle, SystemCommand, SystemCommandPdu, SystemParameterRectangle,
     WindowMovePdu,
 };
-use ironrdp_rdpdr_native::{backend::NixRdpdrBackendFactory, printer::PrintTarget};
+use ironrdp_rdpdr_native::printer::PrintTarget;
 use tracing::{debug, info, warn};
 
 pub use ironrdp_rail::pdu::MoveSizeType;
 
+use crate::drives::Devices;
 use crate::keymap::{self, CommandKey};
 use crate::trust::{ServerTrust, TrustGuard};
 use crate::windows::{Change, Icon, Margins, Rect, ResizeMargins, Window, WindowModel};
@@ -113,26 +114,19 @@ pub struct Sharing {
     pub microphone: bool,
     pub camera: bool,
     pub folder: Option<String>,
+    /// Holds the Mac files opened in Windows apps, which reach them as `\\tsclient\Kafes`.
+    pub files: Option<String>,
     pub printer: bool,
     /// Print jobs may finish after the RDP session and its sink have gone away.
     pub print_failed: Option<extern "C" fn()>,
 }
 
 impl Sharing {
-    fn backend(&self) -> anyhow::Result<Option<NixRdpdrBackendFactory>> {
-        if self.folder.is_none() && !self.printer {
+    fn backend(&self) -> anyhow::Result<Option<Devices>> {
+        if self.folder.is_none() && self.files.is_none() && !self.printer {
             return Ok(None);
         }
-        // No drive is announced for a printer-only connection.
-        let mut factory = NixRdpdrBackendFactory::new(self.folder.clone().unwrap_or_default());
-        if let Some(folder) = &self.folder {
-            let path = std::path::Path::new(folder);
-            anyhow::ensure!(
-                path.is_absolute() && path.is_dir(),
-                "the shared folder is unavailable"
-            );
-            factory = factory.with_drive(1, "Mac".to_owned());
-        }
+        let mut devices = Devices::new(self.folder.as_deref(), self.files.as_deref())?;
         if self.printer {
             let report = self.print_failed;
             let target = PrintTarget::DefaultPdfPrinter(Arc::new(move || {
@@ -140,9 +134,9 @@ impl Sharing {
                     report();
                 }
             }));
-            factory = factory.with_printer("Mac Printer".to_owned(), target);
+            devices = devices.with_printer("Mac Printer", target);
         }
-        Ok(Some(factory))
+        Ok(Some(devices))
     }
 }
 
@@ -660,7 +654,7 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         .with_audio_latency(Duration::from_millis(60))
         .with_audio_capture(sharing.microphone)
         // Keep the Remote Audio handshake even for recording without playback.
-        .with_rdpdr(playback || sharing.microphone || sharing.printer || sharing.folder.is_some())
+        .with_rdpdr(playback || sharing.microphone || sharing.backend()?.is_some())
         .with_ports(false)
         .with_printers(sharing.printer)
         .with_keyboard_layout(settings.keyboard_layout)
@@ -1391,11 +1385,15 @@ mod tests {
         settings.clipboard = ClipboardMode::Off;
         let config = build_config(&settings, &trust).unwrap();
         assert!(!config.channels().sound);
-        assert!(!config.channels().audio_capture);
+        assert!(!config.channels().audio_capture && !config.channels().rdpdr.enabled);
         assert!(matches!(
             config.channels().clipboard,
             ClipboardType::Disable
         ));
+        // Opened files need the channel even when nothing else uses it.
+        settings.sharing.files = Some(std::env::temp_dir().to_str().unwrap().to_owned());
+        let files = build_config(&settings, &trust).unwrap();
+        assert!(files.channels().rdpdr.enabled);
     }
 
     #[test]

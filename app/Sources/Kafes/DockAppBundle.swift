@@ -58,6 +58,7 @@ struct DockAppBundle {
         appID: String,
         name: String,
         launcher: Bool = false,
+        program: String? = nil,
         root: URL? = nil,
         executable: String? = DockAppBundle.proxyExecutable,
         origin: URL? = Bundle.main.bundleURL
@@ -75,8 +76,8 @@ struct DockAppBundle {
             bundleID: (launcher ? launcherPrefix : "dev.kafes.app.") + id,
             name: url.deletingPathExtension().lastPathComponent
         )
-        let launchable = ProgramLaunchers.programsByAppID[appID.lowercased()] != nil
-        try bundle.write(executable: executable, origin: origin, launchable: launchable)
+        let builtIn = ProgramLaunchers.programsByAppID[appID.lowercased()]
+        try bundle.write(executable: executable, origin: origin, launchable: builtIn != nil, program: program ?? builtIn)
         return bundle
     }
 
@@ -165,11 +166,37 @@ struct DockAppBundle {
         return cleaned.isEmpty ? "Windows App" : String(cleaned.prefix(64))
     }
 
-    func refreshPin(executable: String?) throws {
-        try write(executable: executable, origin: Bundle.main.bundleURL, launchable: true)
+    func refreshPin(executable: String?, program: String) throws {
+        try write(executable: executable, origin: Bundle.main.bundleURL, launchable: true, program: program)
     }
 
-    private func write(executable source: String?, origin: URL?, launchable: Bool) throws {
+    /// The files a program takes from Finder and the Dock. The types it is known for also list
+    /// it under Open With. `public.data` only accepts drops, and macOS never makes it a default.
+    static func contentTypes(for program: String) -> [String] {
+        let name = program.split(whereSeparator: { "\\/|".contains($0) }).last.map { $0.lowercased() } ?? ""
+        let stem = name.hasSuffix(".exe") ? String(name.dropLast(4)) : name
+        switch stem {
+        case "explorer", "calc", "cmd", "powershell", "pwsh", "wt", "taskmgr", "control", "regedit", "mstsc":
+            return []
+        case "notepad":
+            return ["public.text", "public.data"]
+        case "mspaint":
+            return ["public.image", "public.data"]
+        case "winword":
+            return ["org.openxmlformats.wordprocessingml.document", "com.microsoft.word.doc", "public.rtf", "public.data"]
+        case "excel":
+            return ["org.openxmlformats.spreadsheetml.sheet", "com.microsoft.excel.xls",
+                    "public.comma-separated-values-text", "public.data"]
+        case "powerpnt":
+            return ["org.openxmlformats.presentationml.presentation", "com.microsoft.powerpoint.ppt", "public.data"]
+        case "acrobat", "acrord32":
+            return ["com.adobe.pdf", "public.data"]
+        default:
+            return ["public.data"]
+        }
+    }
+
+    private func write(executable source: String?, origin: URL?, launchable: Bool, program: String?) throws {
         let fileManager = FileManager.default
         let contents = url.appendingPathComponent("Contents", isDirectory: true)
         let macOS = contents.appendingPathComponent("MacOS", isDirectory: true)
@@ -190,6 +217,15 @@ struct DockAppBundle {
             Self.markerKey: true,
         ]
         if launchable { info[Self.launchableKey] = true }
+        let types = program.map(Self.contentTypes) ?? []
+        if !types.isEmpty {
+            info["CFBundleDocumentTypes"] = [[
+                "CFBundleTypeName": "File",
+                "CFBundleTypeRole": "Editor",
+                "LSHandlerRank": "Alternate",
+                "LSItemContentTypes": types,
+            ] as [String: Any]]
+        }
         if let origin, let bundle = Bundle(url: origin), let id = bundle.bundleIdentifier,
            bundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String == "Kafes" {
             info[Self.originPathKey] = origin.path
@@ -199,6 +235,8 @@ struct DockAppBundle {
         let plistURL = document
         if (try? Data(contentsOf: plistURL)) != plist {
             try plist.write(to: plistURL, options: .atomic)
+            // macOS otherwise keeps the file types it already knows.
+            if info[Self.originPathKey] != nil { LSRegisterURL(url as CFURL, true) }
         }
 
         // A copy of the Dock executable, which APFS clones without using more space. A hard link

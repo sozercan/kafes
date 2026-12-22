@@ -3,6 +3,7 @@
 
 mod camera;
 mod clipboard;
+mod drives;
 pub mod entra;
 mod ffi;
 mod input;

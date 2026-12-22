@@ -1,0 +1,147 @@
+import Foundation
+import XCTest
+
+@testable import Kafes
+
+final class OpenedFilesTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private var root: URL { folder.appendingPathComponent("Shared") }
+    private var original: URL { folder.appendingPathComponent("Report.txt") }
+    private var files: OpenedFiles!
+    private var problems: [OpenedFiles.Problem] = []
+
+    override func setUpWithError() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try write("first", to: original)
+        restart()
+    }
+
+    override func tearDownWithError() throws {
+        files = nil
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    private func restart(now: Date = Date()) {
+        files = OpenedFiles(root: root, now: now)
+        files.onProblem = { [unowned self] in problems.append($0) }
+    }
+
+    private func write(_ text: String, to url: URL) throws { try Data(text.utf8).write(to: url) }
+    private func read(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
+
+    /// The copy Windows works on.
+    private func open(_ url: URL, account: String = "pc me") throws -> URL {
+        var result: Result<String, Error>?
+        let done = expectation(description: "copied")
+        files.open([url], account: account) { result = $0.first; done.fulfill() }
+        wait(for: [done], timeout: 5)
+        let path = try XCTUnwrap(result).get()
+        let prefix = #"\\tsclient\Kafes\"#
+        XCTAssertTrue(path.hasPrefix(prefix))
+        return try files.folder(for: account)
+            .appendingPathComponent(path.dropFirst(prefix.count).replacingOccurrences(of: "\\", with: "/"))
+    }
+
+    private func saveBack() {
+        files.checkNow()
+        files.checkNow()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+
+    func testChangesFromWindowsReachTheOriginalInPlace() throws {
+        let tag = Data("keep".utf8)
+        XCTAssertEqual(tag.withUnsafeBytes { setxattr(original.path, "dev.kafes.test", $0.baseAddress, $0.count, 0, 0) }, 0)
+        let inode = try XCTUnwrap(OpenedFiles.Version(original)).inode
+        let copy = try open(original)
+        XCTAssertEqual(try read(copy), "first")
+
+        try write("second", to: copy)
+        files.checkNow()
+        XCTAssertEqual(try read(original), "first", "Windows may still be writing")
+        files.checkNow()
+        XCTAssertEqual(try read(original), "second")
+        XCTAssertEqual(OpenedFiles.Version(original)?.inode, inode)
+        XCTAssertGreaterThan(getxattr(original.path, "dev.kafes.test", nil, 0, 0, 0), 0)
+
+        // Office writes a new file and puts it in place of the old one.
+        try FileManager.default.removeItem(at: copy)
+        saveBack()
+        try write("third", to: copy)
+        saveBack()
+        XCTAssertEqual(try read(original), "third")
+        XCTAssertTrue(problems.isEmpty)
+        XCTAssertEqual(try open(original), copy, "The copy stays in use")
+    }
+
+    func testAMovedOriginalStillGetsItsChanges() throws {
+        let copy = try open(original)
+        let moved = folder.appendingPathComponent("Renamed.txt")
+        try FileManager.default.moveItem(at: original, to: moved)
+        try write("second", to: copy)
+        saveBack()
+        XCTAssertEqual(try read(moved), "second")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+    }
+
+    func testChangesOnBothSidesKeepBothVersions() throws {
+        let copy = try open(original)
+        try write("from the Mac", to: original)
+        XCTAssertNotEqual(try open(original), copy, "Windows may have the older version open")
+        try write("from Windows", to: copy)
+        saveBack()
+        let beside = folder.appendingPathComponent("Report (Windows).txt")
+        XCTAssertEqual(try read(original), "from the Mac")
+        XCTAssertEqual(try read(beside), "from Windows")
+        guard case let .conflict(name, shown) = try XCTUnwrap(problems.first) else { return XCTFail("\(problems)") }
+        XCTAssertEqual(name, "Report.txt")
+        XCTAssertEqual(shown.lastPathComponent, beside.lastPathComponent)
+
+        try write("again from Windows", to: copy)
+        saveBack()
+        XCTAssertEqual(try read(beside), "again from Windows")
+        XCTAssertEqual(problems.count, 1)
+    }
+
+    func testUnsavedChangesSurviveUntilTheyReachTheMac() throws {
+        let copy = try open(original)
+        chmod(original.path, 0o400)
+        try write("second", to: copy)
+        saveBack()
+        saveBack()
+        XCTAssertEqual(problems.count, 1)
+        guard case .notSaved = problems[0] else { return XCTFail("\(problems)") }
+
+        chmod(original.path, 0o600)
+        restart(now: Date().addingTimeInterval(OpenedFiles.lifetime * 2))
+        files.finish()
+        XCTAssertEqual(try read(original), "second")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+        restart(now: Date().addingTimeInterval(OpenedFiles.lifetime * 2))
+        files.checkNow()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path))
+        XCTAssertEqual(try read(original), "second")
+    }
+
+    func testAccountsShareNothingAndFoldersStayOnTheMac() throws {
+        let copy = try open(original)
+        let other = try open(original, account: "pc someone-else")
+        XCTAssertNotEqual(copy.deletingLastPathComponent().deletingLastPathComponent(),
+                          other.deletingLastPathComponent().deletingLastPathComponent())
+        XCTAssertThrowsError(try open(folder))
+        chmod(original.path, 0o400)
+        XCTAssertNotEqual(access(try open(original, account: "third").path, W_OK), 0)
+        // Windows never reaches the list of originals.
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: files.folder(for: "pc me").path).contains("index.json"))
+    }
+
+    func testNamesFitWindows() {
+        let long = String(repeating: "ä", count: 250)
+        for (name, expected) in [
+            ("Report.txt", "Report.txt"), ("a:b\"c.txt", "a_b_c.txt"), ("Draft. .", "Draft"), ("nul.txt", "_nul.txt"),
+            ("COM1", "_COM1"), ("...", "File"), (".env", ".env"), ("u\u{308}.txt", "\u{fc}.txt"),
+            (long + ".docx", String(repeating: "ä", count: 195) + ".docx"),
+        ] {
+            XCTAssertEqual(OpenedFiles.windowsName(name), expected)
+        }
+    }
+}

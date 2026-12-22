@@ -770,6 +770,9 @@ fn real_windows_starts_notepad_through_tailcat() {
         helper,
         input: format!("{}\n{identity}\n", var("KAFES_TEST_TAILCAT_ADDRESS")),
     });
+    let files = std::env::temp_dir().join(format!("kafes-files-{}", std::process::id()));
+    std::fs::create_dir_all(files.join("one")).unwrap();
+    config.sharing.files = Some(files.to_str().unwrap().to_owned());
 
     let (sender, events) = channel();
     let session = Session::start(config, ChannelSink(sender)).unwrap();
@@ -819,6 +822,48 @@ fn real_windows_starts_notepad_through_tailcat() {
             })
         },
     );
+
+    // Mac files reach a named program and the Windows default for their type, and back.
+    for (program, name) in [
+        ("notepad.exe", "Kafes named.txt"),
+        ("explorer.exe", "Kafes default.txt"),
+    ] {
+        let file = files.join("one").join(name);
+        std::fs::write(&file, "from the Mac").unwrap();
+        assert!(session.launch(&Launch {
+            arguments: format!("\"\\\\tsclient\\Kafes\\one\\{name}\""),
+            ..launch(program)
+        }));
+        let stem = name.trim_end_matches(".txt");
+        wait_for(
+            &events,
+            &mut screen,
+            &format!("{name} in an active window"),
+            Duration::from_secs(120),
+            |screen| {
+                screen
+                    .active
+                    .and_then(|id| screen.windows.get(&id))
+                    .is_some_and(|(window, _)| window.title.contains(stem))
+            },
+        );
+        session.text("Windows, ");
+        // Control and S by their Mac key codes.
+        for (code, pressed) in [(0x3B, true), (0x01, true), (0x01, false), (0x3B, false)] {
+            session.key(code, pressed);
+        }
+        wait_for(
+            &events,
+            &mut screen,
+            &format!("{name} saved to the Mac"),
+            Duration::from_secs(60),
+            |_| {
+                std::fs::read_to_string(&file)
+                    .is_ok_and(|text| text.contains("Windows, from the Mac"))
+            },
+        );
+    }
+    std::fs::remove_dir_all(files).unwrap();
 }
 
 /// Whether two pixels differ by more than a lossy codec or font smoothing would.

@@ -1,0 +1,324 @@
+import CryptoKit
+import Foundation
+
+/// Mac files opened in Windows apps. Windows works on a copy in a folder it can reach as
+/// `\\tsclient\Kafes`, so it never sees the rest of the original's folder, and each change
+/// it saves goes back to the original.
+///
+/// Every account has its own folder. The index lies outside them: Windows can write to its
+/// folder, but must never choose which Mac file Kafes writes to.
+final class OpenedFiles {
+    enum Problem {
+        /// The original changed on the Mac as well, so the Windows version is in `copy`.
+        case conflict(name: String, copy: URL)
+        /// The changes are only in `copy` for now.
+        case notSaved(name: String, copy: URL, reason: String)
+    }
+
+    /// What tells one version of a file from the next, without reading it.
+    struct Version: Codable, Equatable {
+        let inode: UInt64
+        let size: Int64
+        let seconds: Int
+        let nanoseconds: Int
+
+        /// `nil` unless `url` is a regular file.
+        init?(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+            inode = info.st_ino
+            size = info.st_size
+            seconds = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+        }
+    }
+
+    private struct Entry: Codable {
+        let folder: String
+        let id: String
+        /// The original's name, as far as Windows can hold it.
+        let name: String
+        var original: URL
+        /// Follows an original that was moved or renamed.
+        var bookmark: Data?
+        /// The versions that hold the same contents.
+        var originalVersion: Version
+        var copyVersion: Version
+        var used: Date
+
+        var location: URL {
+            var stale = false
+            return bookmark.flatMap {
+                try? URL(resolvingBookmarkData: $0, options: [.withoutUI, .withoutMounting], bookmarkDataIsStale: &stale)
+            } ?? original
+        }
+    }
+
+    /// How long an unused copy stays. A disconnected Windows app can still have it open.
+    static let lifetime: TimeInterval = 7 * 24 * 60 * 60
+
+    var onProblem: ((Problem) -> Void)?
+    private let root: URL
+    private let queue = DispatchQueue(label: "dev.kafes.opened-files", qos: .userInitiated)
+    // Only on the queue.
+    private var entries: [Entry] = []
+    private var seen: [String: Version] = [:]
+    private var reported: [String: Version] = [:]
+    private var timer: DispatchSourceTimer?
+    private var remainingChecks = 0
+
+    init(root: URL? = nil, now: Date = Date()) {
+        self.root = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Kafes/Files", isDirectory: true)
+        queue.async { self.load(now: now) }
+    }
+
+    // MARK: Sharing
+
+    /// The folder Windows sees for this account.
+    func folder(for account: String) throws -> URL {
+        let url = root.appendingPathComponent(Self.folderName(account), isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        return url
+    }
+
+    private static func folderName(_ account: String) -> String {
+        SHA256.hash(data: Data(account.lowercased().utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Copies `files` for `account` and gives the path of each on Windows, on the main thread.
+    func open(_ files: [URL], account: String, completion: @escaping ([Result<String, Error>]) -> Void) {
+        queue.async {
+            let paths = files.map { file in Result { try self.copy(file, account: account) } }
+            DispatchQueue.main.async { completion(paths) }
+        }
+    }
+
+    private func copy(_ file: URL, account: String) throws -> String {
+        let original = file.resolvingSymlinksInPath()
+        var directory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: original.path, isDirectory: &directory), directory.boolValue {
+            throw SessionError(message: "Kafes can open files in Windows apps, but not folders.")
+        }
+        let account = Self.folderName(account)
+        // Windows may have the copy open already. It stays in use unless the original has
+        // changed since: a new copy then keeps the two versions apart.
+        if let index = entries.firstIndex(where: {
+            $0.folder == account && $0.location.resolvingSymlinksInPath().path == original.path && Version(original) == $0.originalVersion
+                && Version(url(of: $0)) != nil
+        }) {
+            entries[index].used = Date()
+            try save()
+            return Self.path(of: entries[index])
+        }
+        var entry: Entry?
+        try Self.coordinate(reading: original) { source in
+            let id = UUID().uuidString.prefix(8).lowercased()
+            let name = Self.windowsName(original.lastPathComponent)
+            let folder = self.root.appendingPathComponent(account).appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            do {
+                let copy = folder.appendingPathComponent(name)
+                guard let before = Version(source) else { throw CocoaError(.fileReadUnknown) }
+                if clonefile(source.path, copy.path, UInt32(CLONE_NOFOLLOW)) != 0 {
+                    try Self.copyData(from: source, to: copy)
+                }
+                // A locked or read-only original stays read-only in Windows, but its copy can go.
+                chflags(copy.path, 0)
+                chmod(copy.path, access(source.path, W_OK) == 0 ? 0o600 : 0o400)
+                guard let version = Version(copy) else { throw CocoaError(.fileReadUnknown) }
+                entry = Entry(folder: account, id: id, name: name, original: original,
+                              bookmark: try? original.bookmarkData(), originalVersion: before,
+                              copyVersion: version, used: Date())
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                throw error
+            }
+        }
+        guard let entry else { throw CocoaError(.fileReadUnknown) }
+        entries.append(entry)
+        try save()
+        return Self.path(of: entry)
+    }
+
+    private static func path(of entry: Entry) -> String { #"\\tsclient\Kafes\\#(entry.id)\\#(entry.name)"# }
+
+    private func url(of entry: Entry) -> URL {
+        root.appendingPathComponent(entry.folder).appendingPathComponent(entry.id).appendingPathComponent(entry.name)
+    }
+
+    /// Replaces what a Windows file name cannot hold. The result never contains a quote, so it
+    /// is safe within a quoted argument.
+    static func windowsName(_ name: String) -> String {
+        let forbidden = CharacterSet(charactersIn: "<>:\"/\\|?*").union(.controlCharacters)
+        var safe = String(String.UnicodeScalarView(name.precomposedStringWithCanonicalMapping.unicodeScalars.map {
+            forbidden.contains($0) ? "_" : $0
+        }))
+        let ends = CharacterSet(charactersIn: ". ")
+        while let last = safe.unicodeScalars.last, ends.contains(last) { safe.unicodeScalars.removeLast() }
+        var stem = (safe as NSString).deletingPathExtension
+        let suffix = safe.dropFirst(stem.count)
+        let device = stem.split(separator: ".").first.map { $0.uppercased() } ?? ""
+        if ["CON", "PRN", "AUX", "NUL"].contains(device)
+            || device.count == 4 && (device.hasPrefix("COM") || device.hasPrefix("LPT")) && device.last!.isNumber {
+            stem = "_" + stem
+        }
+        // Older programs refuse paths beyond 260 characters.
+        while stem.utf16.count + suffix.utf16.count > 200, !stem.isEmpty { stem.removeLast() }
+        return stem.isEmpty && suffix.isEmpty ? "File" : stem + suffix
+    }
+
+    // MARK: Saving back
+
+    /// Looks for changes every second while Windows is connected, and shortly afterwards.
+    func watch(_ connected: Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.remainingChecks = connected ? .max : 3
+            guard self.timer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200))
+            timer.setEventHandler { [weak self] in self?.tick() }
+            timer.resume()
+            self.timer = timer
+        }
+    }
+
+    private func tick() {
+        check(final: false)
+        guard remainingChecks != .max else { return }
+        remainingChecks -= 1
+        if remainingChecks <= 0 {
+            timer?.cancel()
+            timer = nil
+        }
+    }
+
+    /// Saves everything before Kafes quits.
+    func finish() {
+        queue.sync { check(final: true) }
+    }
+
+    /// Runs one check now. For tests.
+    func checkNow(final: Bool = false) {
+        queue.sync { check(final: final) }
+    }
+
+    private func check(final: Bool) {
+        for index in entries.indices {
+            let entry = entries[index]
+            let copy = url(of: entry)
+            guard let version = Version(copy), version != entry.copyVersion, reported[entry.id] != version else { continue }
+            // Wait until Windows has stopped writing.
+            guard final || seen.updateValue(version, forKey: entry.id) == version else { continue }
+            do {
+                if let conflict = try saveBack(index, version: version) {
+                    report(.conflict(name: entry.original.lastPathComponent, copy: conflict))
+                }
+            } catch {
+                reported[entry.id] = version
+                report(.notSaved(name: entry.original.lastPathComponent, copy: copy, reason: error.localizedDescription))
+            }
+        }
+    }
+
+    private func report(_ problem: Problem) {
+        DispatchQueue.main.async { self.onProblem?(problem) }
+    }
+
+    /// Returns where the Windows version went if it could not replace the original.
+    private func saveBack(_ index: Int, version: Version) throws -> URL? {
+        let copy = url(of: entries[index])
+        var original = entries[index].location
+        var conflict: URL?
+        if let current = Version(original), current != entries[index].originalVersion {
+            original = Self.freeName(beside: original)
+            conflict = original
+        }
+        var saved: Version?
+        try Self.coordinate(writing: original) { target in
+            if FileManager.default.fileExists(atPath: target.path) {
+                // copyfile would make a read-only file writable.
+                guard access(target.path, W_OK) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+                // Keeps the last version for Revert To, as a lost connection can cut a file short.
+                _ = try? NSFileVersion.addOfItem(at: target, withContentsOf: target)
+            }
+            // Written in place, so the original keeps its tags, permissions and Finder info.
+            try Self.copyData(from: copy, to: target)
+            saved = Version(target)
+        }
+        guard let saved else { throw CocoaError(.fileWriteUnknown) }
+        entries[index].original = original
+        entries[index].bookmark = try? original.bookmarkData()
+        entries[index].originalVersion = saved
+        entries[index].copyVersion = version
+        entries[index].used = Date()
+        seen[entries[index].id] = nil
+        try save()
+        return conflict
+    }
+
+    private static func freeName(beside url: URL) -> URL {
+        let stem = url.deletingPathExtension().lastPathComponent
+        let folder = url.deletingLastPathComponent()
+        for number in 1... {
+            let name = number == 1 ? "\(stem) (Windows)" : "\(stem) (Windows \(number))"
+            let candidate = folder.appendingPathComponent(name).appendingPathExtension(url.pathExtension)
+            if !FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+        }
+        return url
+    }
+
+    private static func copyData(from source: URL, to target: URL) throws {
+        guard copyfile(source.path, target.path, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_NOFOLLOW_SRC)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    /// Lets iCloud Drive download the file first, and Mac apps that have it open take part.
+    private static func coordinate(reading url: URL, _ body: (URL) throws -> Void) throws {
+        var refused: NSError?
+        var result = Result<Void, Error> { throw CocoaError(.fileReadUnknown) }
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &refused) { url in
+            result = Result { try body(url) }
+        }
+        if let refused { throw refused }
+        try result.get()
+    }
+
+    private static func coordinate(writing url: URL, _ body: (URL) throws -> Void) throws {
+        var refused: NSError?
+        var result = Result<Void, Error> { throw CocoaError(.fileWriteUnknown) }
+        NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &refused) { url in
+            result = Result { try body(url) }
+        }
+        if let refused { throw refused }
+        try result.get()
+    }
+
+    // MARK: Index
+
+    private var index: URL { root.appendingPathComponent("index.json") }
+
+    private func save() throws {
+        try JSONEncoder().encode(entries).write(to: index, options: .atomic)
+    }
+
+    /// Forgets copies nobody used for a while. Changes that never reached the Mac stay.
+    private func load(now: Date) {
+        guard let data = try? Data(contentsOf: index) else { return }
+        do { entries = try JSONDecoder().decode([Entry].self, from: data) }
+        catch { return NSLog("Kafes: could not read the opened files: %@", error.localizedDescription) }
+        entries.removeAll { entry in
+            let version = Version(url(of: entry))
+            guard version == nil || version == entry.copyVersion, now.timeIntervalSince(entry.used) > Self.lifetime else {
+                return false
+            }
+            try? FileManager.default.removeItem(at: url(of: entry).deletingLastPathComponent())
+            return true
+        }
+        try? save()
+    }
+}
