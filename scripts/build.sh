@@ -31,7 +31,14 @@ esac
 if [ "$mode" = true ] || { [ -z "$mode" ] && [ "$browser" != safari ] && [ "$browser" != safari-native ] && [ "$browser" != safari-session ] && [ "$redirect" = "msauth.$bundle://auth" ]; }; then
     broker=1
 fi
-KAFES_ENTRA_BROKER=0 swift build --package-path app -c release
+# Shortcuts reads the actions from a file that Xcode derives from these constants.
+values="$root/app/.build/Kafes.swiftconstvalues"
+mkdir -p app/.build
+printf '%s' '["AppIntent","AppEntity","EntityQuery","AppShortcutsProvider"]' > app/.build/intent-protocols.json
+KAFES_ENTRA_BROKER=0 swift build --package-path app -c release \
+    -Xswiftc -emit-const-values-path -Xswiftc "$values" \
+    -Xswiftc -Xfrontend -Xswiftc -const-gather-protocols-file \
+    -Xswiftc -Xfrontend -Xswiftc "$root/app/.build/intent-protocols.json"
 plain=$(KAFES_ENTRA_BROKER=0 swift build --package-path app -c release --show-bin-path)
 bin="$plain"
 if [ "$broker" = 1 ]; then
@@ -45,6 +52,23 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Kafes" "$app/Contents/MacOS/Kafes"
 cp app/Info.plist "$app/Contents/Info.plist"
 cp app/Resources/Kafes.icns "$app/Contents/Resources/"
+if processor=$(xcrun --find appintentsmetadataprocessor 2>/dev/null); then
+    printf '%s\n' "$root"/app/Sources/Kafes/*.swift > app/.build/intent-sources
+    printf '%s\n' "$values" > app/.build/intent-values
+    minimum=$(plutil -extract LSMinimumSystemVersion raw app/Info.plist)
+    # Older versions of Xcode insist on the executable.
+    "$processor" --force --compile-time-extraction --binary-file "$app/Contents/MacOS/Kafes" \
+        --module-name Kafes --bundle-identifier "$bundle" \
+        --toolchain-dir "${processor%/usr/bin/*}" --sdk-root "$(xcrun --show-sdk-path)" \
+        --xcode-version "$(xcodebuild -version | awk '/^Build version/ { print $3 }')" \
+        --platform-family macOS --deployment-target "$minimum" \
+        --target-triple "$(uname -m)-apple-macosx$minimum" \
+        --source-file-list app/.build/intent-sources \
+        --swift-const-vals-list app/.build/intent-values \
+        --output "$app/Contents/Resources"
+else
+    echo "Building without Shortcuts actions, which need Xcode."
+fi
 # Dock apps run a copy of this executable. Signed on its own it stays valid in their
 # bundles; the main executable's signature covers the Info.plist of Kafes.app.
 mkdir -p "$app/Contents/Helpers"

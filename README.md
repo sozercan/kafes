@@ -37,6 +37,8 @@ from the Mac menu bar.
   in Finder. What Windows saves goes back to the original.
 - **Tray icons in the menu bar.** Click them as you would in Windows. Their balloons arrive
   as Mac notifications.
+- **Shortcuts and Spotlight.** Connect to a PC or open a Windows app from either, or from
+  a shortcut of your own.
 - **Steady on bad networks.** Windows keep their last picture, dimmed, until the
   connection is back.
 - **Clipboard controls.** Share text, opt into images and files, or turn sharing off.
@@ -483,6 +485,18 @@ notifications into Mac ones.
 
 To hide the icons and their notifications, turn off **Show tray icons in the menu bar** in
 **Kafes → Settings…**.
+
+## Shortcuts
+
+Kafes adds two actions to the Shortcuts app and to Spotlight:
+
+- **Connect to PC** connects to a PC you connected to before.
+- **Open Windows App** opens an app from the Start menu of such a PC, and connects to it
+  first if needed. To offer another program, add it to the [Start menu](#start-menu).
+
+Kafes asks for the password or the Microsoft sign-in as usual when it has none saved. While
+it is connected to a different PC or account, the actions ask you to disconnect first. They
+only offer the PCs and programs you already use in Kafes.
 
 ## Limitations
 
