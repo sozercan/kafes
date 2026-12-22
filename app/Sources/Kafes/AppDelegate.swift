@@ -274,15 +274,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard let settings else {
             Self.activateKafes()
             connectWindow.showWindow(nil)
-            return connectWindow.connect(to: pc, launching: target)
+            guard connectWindow.connect(to: pc, launching: target) else {
+                throw SessionError(message: "Answer what Kafes is asking first, then try again.")
+            }
+            return
         }
-        guard !settings.insecure, SavedPC(host: settings.host, username: settings.username, domain: settings.domain) == pc else {
-            throw SessionError(message: "Kafes is connected to \(settings.host) as \(settings.username). Disconnect from it first.")
-        }
+        try settings.checkShortcut(to: pc, opensApp: target != nil)
         guard let target else { return }
-        guard !settings.fullDesktop else {
-            throw SessionError(message: "Kafes shows the desktop of \(settings.host). Switch to Windows Apps first.")
-        }
         if let apps { launch([target], in: apps) } else { connectWindow.prepareLaunchers([target], connecting: true) }
     }
 

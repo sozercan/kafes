@@ -40,6 +40,27 @@ final class ShortcutActionsTests: XCTestCase {
         XCTAssertEqual(apps.filter { !$0.entry.shown }.map(\.id), [#"corp\me@work"# + "\nnotepad.exe"])
     }
 
+    func testOnlyTheSameSessionCanBeUsed() {
+        var session = ConnectionSettings(
+            host: "PC", username: "me", password: "", domain: "corp", commandAsControl: true, insecure: false
+        )
+        let pc = SavedPC(host: "pc", username: "Me", domain: "CORP")
+        XCTAssertNoThrow(try session.checkShortcut(to: pc, opensApp: true))
+        for other in [
+            SavedPC(host: "other", username: "me", domain: "corp"), SavedPC(host: "pc", username: "you", domain: "corp"),
+            SavedPC(host: "pc", username: "me", domain: ""),
+        ] {
+            XCTAssertThrowsError(try session.checkShortcut(to: other, opensApp: false))
+            XCTAssertThrowsError(try session.checkShortcut(to: other, opensApp: true))
+        }
+        session.fullDesktop = true
+        XCTAssertNoThrow(try session.checkShortcut(to: pc, opensApp: false))
+        XCTAssertThrowsError(try session.checkShortcut(to: pc, opensApp: true))
+        session.fullDesktop = false
+        session.insecure = true
+        XCTAssertThrowsError(try session.checkShortcut(to: pc, opensApp: true), "The mock host is no saved PC")
+    }
+
     func testAnAppWaitsForThePasswordOfItsPC() throws {
         let pc = SavedPC(host: "pc", username: "me", domain: "")
         pc.save(in: defaults)
@@ -52,7 +73,11 @@ final class ShortcutActionsTests: XCTestCase {
         let earlier = ProgramLaunchers.Target(host: "other", username: "you", domain: "", program: "calc.exe")
         controller.prepareLaunchers([earlier])
         let target = ProgramLaunchers.Target(host: "pc", username: "me", domain: "", program: "notepad.exe")
-        controller.connect(to: pc, launching: target)
+        controller.show(status: "Asking for the microphone…", busy: true)
+        XCTAssertFalse(controller.connect(to: pc, launching: target), "The shortcut has to say that it did nothing")
+        XCTAssertEqual(controller.pendingLauncher, earlier)
+        controller.show(status: "")
+        XCTAssertTrue(controller.connect(to: pc, launching: target))
         XCTAssertEqual(attempts, 0)
         XCTAssertEqual(controller.pendingLauncher, target)
         XCTAssertEqual(controller.takeLaunchers(for: ConnectionSettings(

@@ -118,6 +118,18 @@ struct KafesShortcuts: AppShortcutsProvider {
     }
 }
 
+extension ConnectionSettings {
+    /// Whether a shortcut can use this connection. It never ends one to make another.
+    func checkShortcut(to pc: SavedPC, opensApp: Bool) throws {
+        guard !insecure, SavedPC(host: host, username: username, domain: domain) == pc else {
+            throw SessionError(message: "Kafes is connected to \(host) as \(username). Disconnect from it first.")
+        }
+        if opensApp, fullDesktop {
+            throw SessionError(message: "Kafes shows the desktop of \(host). Switch to Windows Apps first.")
+        }
+    }
+}
+
 /// What a shortcut shows when it cannot go on.
 extension SessionError: CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource { "\(message)" }

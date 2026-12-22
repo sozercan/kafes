@@ -395,8 +395,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         if pc == nil { window?.makeFirstResponder(hostField) }
     }
 
-    func connect(to pc: SavedPC, launching target: ProgramLaunchers.Target? = nil) {
-        guard connectButton.isEnabled else { return }
+    /// Returns `false` while the form is busy, such as with a question about the microphone.
+    @discardableResult
+    func connect(to pc: SavedPC, launching target: ProgramLaunchers.Target? = nil) -> Bool {
+        guard connectButton.isEnabled else { return false }
         select(pc)
         if let target {
             launchers.append(target)
@@ -405,9 +407,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         guard usingEntra || !passwordField.stringValue.isEmpty else {
             show(status: "Enter the password for \(pc.username).")
             window?.makeFirstResponder(passwordField)
-            return
+            return true
         }
         connectClicked()
+        return true
     }
 
     func remove(_ pc: SavedPC) {
