@@ -57,6 +57,15 @@ struct StartMenuShortcuts {
         }
     }
 
+    /// What the Start menu has while this PC is connected.
+    init(for pc: SavedPC, defaults: UserDefaults = .standard) {
+        let session = ConnectionSettings(
+            host: pc.host, username: pc.username, password: "", domain: pc.domain, commandAsControl: false, insecure: false
+        )
+        self.init(saved: ProgramLaunchers.savedPrograms(for: session, defaults: defaults),
+                  preferences: Self.load(for: session, defaults: defaults))
+    }
+
     var preferences: [Entry] { entries == standard ? [] : entries }
 
     var visible: [Entry] { entries.filter { !$0.hidden } }

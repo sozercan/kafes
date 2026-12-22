@@ -27,6 +27,13 @@ codesign --display --entitlements - --xml "$app" | plutil -convert xml1 -o - - |
 test "$(plutil -extract LSMinimumSystemVersion raw "$contents/Info.plist")" = "$minimum"
 check_target "$main" "$minimum"
 
+# Shortcuts and Spotlight find the actions here.
+intents=$contents/Resources/Metadata.appintents/extract.actionsdata
+for action in ConnectToPC OpenWindowsApp; do
+    test "$(plutil -extract "actions.$action.openAppWhenRun" raw "$intents")" = true
+done
+test "$(plutil -extract autoShortcuts raw "$intents")" = 2
+
 if [[ $1 == direct ]]; then
     test ! -e "$tailcat"
 else

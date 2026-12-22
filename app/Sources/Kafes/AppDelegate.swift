@@ -151,6 +151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         files.onProblem = { [weak self] in self?.report($0) }
         // Changes may be left from a session that Kafes did not see end.
         files.watch(false)
+        hasLaunched = true
+        refreshShortcuts()
 
         // Development aid: connect to the mock host, which takes any login without authentication.
         if let mockHost = environment["KAFES_MOCK_HOST"], !mockHost.isEmpty {
@@ -191,6 +193,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             alert("Some programs require another Windows session.",
                   "Open these separately after disconnecting.\n" + programs.joined(separator: "\n"))
         }
+    }
+
+    /// PCs and programs only change while Kafes is in use.
+    func applicationDidResignActive(_ notification: Notification) {
+        refreshShortcuts()
+    }
+
+    private func refreshShortcuts() {
+        // Without a bundle, such as in tests, macOS has no shortcuts to refresh.
+        if Bundle.main.bundleURL.pathExtension == "app" { KafesShortcuts.updateAppShortcutParameters() }
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
@@ -239,6 +251,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         alert.messageText = "Couldn’t send a Windows print job to the Mac printer."
         alert.informativeText = "Check your default printer in System Settings → Printers & Scanners. Windows needs the Microsoft Print to PDF driver for Mac Printer."
         alert.runModal()
+    }
+
+    // MARK: Shortcuts
+
+    private var hasLaunched = false
+
+    /// macOS can run an action of an app it just started before that has finished launching.
+    @MainActor static func launched() async throws -> AppDelegate {
+        for _ in 0..<100 {
+            if let app = NSApp.delegate as? AppDelegate, app.hasLaunched { return app }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw SessionError(message: "Kafes is still starting. Try again.")
+    }
+
+    /// Goes on in the connection window if Kafes needs a password or a sign-in.
+    @MainActor func connect(to pc: SavedPC, launching program: String?) throws {
+        let target = program.map {
+            ProgramLaunchers.Target(host: pc.host, username: pc.username, domain: pc.domain, program: $0)
+        }
+        guard let settings else {
+            Self.activateKafes()
+            connectWindow.showWindow(nil)
+            return connectWindow.connect(to: pc, launching: target)
+        }
+        guard !settings.insecure, SavedPC(host: settings.host, username: settings.username, domain: settings.domain) == pc else {
+            throw SessionError(message: "Kafes is connected to \(settings.host) as \(settings.username). Disconnect from it first.")
+        }
+        guard let target else { return }
+        guard !settings.fullDesktop else {
+            throw SessionError(message: "Kafes shows the desktop of \(settings.host). Switch to Windows Apps first.")
+        }
+        if let apps { launch([target], in: apps) } else { connectWindow.prepareLaunchers([target], connecting: true) }
     }
 
     // MARK: Session

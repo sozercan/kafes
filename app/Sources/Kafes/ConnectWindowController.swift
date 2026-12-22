@@ -395,9 +395,13 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         if pc == nil { window?.makeFirstResponder(hostField) }
     }
 
-    func connect(to pc: SavedPC) {
+    func connect(to pc: SavedPC, launching target: ProgramLaunchers.Target? = nil) {
         guard connectButton.isEnabled else { return }
         select(pc)
+        if let target {
+            launchers.append(target)
+            show(status: "")
+        }
         guard usingEntra || !passwordField.stringValue.isEmpty else {
             show(status: "Enter the password for \(pc.username).")
             window?.makeFirstResponder(passwordField)
