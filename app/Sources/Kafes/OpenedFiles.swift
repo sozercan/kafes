@@ -342,11 +342,16 @@ final class OpenedFiles {
     }
 
     private static func freeName(beside url: URL) -> URL {
-        let stem = url.deletingPathExtension().lastPathComponent
         let folder = url.deletingLastPathComponent()
         for number in 1... {
-            let name = number == 1 ? "\(stem) (Windows)" : "\(stem) (Windows \(number))"
-            let candidate = folder.appendingPathComponent(name).appendingPathExtension(url.pathExtension)
+            let tag = number == 1 ? " (Windows)" : " (Windows \(number))"
+            var stem = url.deletingPathExtension().lastPathComponent
+            var suffix = url.pathExtension.isEmpty ? "" : "." + url.pathExtension
+            // The original's name can be as long as macOS allows. It counts accents separately.
+            while (stem + tag + suffix).decomposedStringWithCanonicalMapping.utf8.count > Int(NAME_MAX) {
+                if stem.unicodeScalars.count > 1 { stem.unicodeScalars.removeLast() } else { suffix.unicodeScalars.removeLast() }
+            }
+            let candidate = folder.appendingPathComponent(stem + tag + suffix)
             if !exists(candidate) { return candidate }
         }
         return url

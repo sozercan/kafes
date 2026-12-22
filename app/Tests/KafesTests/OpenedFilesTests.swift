@@ -154,6 +154,29 @@ final class OpenedFilesTests: XCTestCase {
         XCTAssertEqual(try read(folder.appendingPathComponent("Report (Windows 2).txt")), "2")
     }
 
+    func testTheLongestNamesLeaveRoomForAWindowsVersion() throws {
+        // 255 bytes each. The last ones are mostly extension, and accents.
+        for name in [String(repeating: "a", count: 251) + ".txt", "b." + String(repeating: "c", count: 253),
+                     String(repeating: "e\u{301}", count: 85)] {
+            let original = folder.appendingPathComponent(name)
+            try write("first", to: original)
+            let copy = try open(original)
+            var conflict: URL?
+            for round in ["1", "2"] {
+                problems = []
+                let target = round == "1" ? original : try XCTUnwrap(conflict)
+                try write("from the Mac \(round)", to: target)
+                try write("from Windows \(round)", to: copy)
+                saveBack()
+                guard case let .conflict(_, shown) = try XCTUnwrap(problems.first) else { return XCTFail("\(problems)") }
+                XCTAssertEqual(try read(shown), "from Windows \(round)")
+                XCTAssertEqual(shown.deletingLastPathComponent().lastPathComponent, folder.lastPathComponent)
+                XCTAssertTrue(shown.lastPathComponent.contains(" (Windows"))
+                conflict = shown
+            }
+        }
+    }
+
     func testChangesOnBothSidesKeepBothVersions() throws {
         let copy = try open(original)
         try write("from the Mac", to: original)
