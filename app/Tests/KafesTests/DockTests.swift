@@ -750,10 +750,13 @@ final class DockRouterTests: XCTestCase {
     func testMaximizingOrMinimizingInWindowsEndsFullScreen() throws {
         let place = KafesRect(x: 10, y: 10, width: 200, height: 100)
         let maximized = KafesRect(x: 0, y: 30, width: 700, height: 500)
-        let (window, frame) = try enterFullScreen(from: resizable(place))
+        var reported: RemoteWindow.Home?
+        let (window, frame) = try enterFullScreen(from: resizable(place)) { reported = $1 }
+        XCTAssertEqual(reported?.after, .normal)
         local.handle(resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
         local.handle(resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
         XCTAssertEqual(toggles, 2)
+        XCTAssertEqual(reported?.after, .maximized(restored: place), "Its Dock app may end during the animation")
         control.calls.removeAll()
         finishLeaving(window, frame: frame)
         XCTAssertEqual(control.calls, [.restore(1), .move(id: 1, frame: place), .maximize(1)],

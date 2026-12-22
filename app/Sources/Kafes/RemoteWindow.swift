@@ -76,6 +76,13 @@ final class RemoteWindow: NSWindow {
     var afterFullScreen: AfterFullScreen? {
         didSet { target?.homeChanged(self) }
     }
+    /// How it goes on if full screen ends now. Without `restored`, Windows still knows where the
+    /// window belongs. One maximized in the meantime left full screen for that and stays so.
+    var returnFromFullScreen: AfterFullScreen? {
+        guard let fullScreen else { return nil }
+        if fullScreen.wasMaximized { return .maximized(restored: fullScreen.restored) }
+        return info.isMaximized ? .maximized(restored: placed?.frame) : .normal
+    }
     /// Where a window that is or was in full screen belongs, on the desktop of `geometry`.
     /// Kafes keeps it too: the process with the window ends while an app only has hidden ones.
     struct Home: Codable, Equatable {
@@ -86,8 +93,7 @@ final class RemoteWindow: NSWindow {
     }
     var home: Home? {
         guard let target, let placed else { return nil }
-        let after = afterFullScreen ?? fullScreen.map { $0.wasMaximized ? .maximized(restored: $0.restored) : .normal }
-        return after.map { Home(geometry: target.geometry, frame: placed.frame, visible: placed.visible, after: $0) }
+        return (afterFullScreen ?? returnFromFullScreen).map { Home(geometry: target.geometry, frame: placed.frame, visible: placed.visible, after: $0) }
     }
     private weak var target: WindowManager?
 
