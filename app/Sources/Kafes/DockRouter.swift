@@ -21,7 +21,8 @@ extension WindowSurface {
     }
 }
 
-private extension RemoteWindowInfo {
+extension RemoteWindowInfo {
+    /// Whether the user can get to the window.
     var keepsDockAppOpen: Bool { visible != nil || isMinimized }
 }
 

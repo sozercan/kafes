@@ -45,15 +45,15 @@ struct InstalledApp: Codable, Equatable {
     }
 }
 
-/// The apps with open windows, for when no Dock icons keep track of them.
+/// The apps with open windows, whether or not they have a Dock icon.
 struct RunningApps {
-    private var windows: [UInt32: (title: String, appID: String)] = [:]
+    private var windows: [UInt32: (info: RemoteWindowInfo, appID: String)] = [:]
 
     var apps: [(appID: String, name: String)] {
         var seen = Set<String>()
         return windows.sorted { $0.key < $1.key }.map(\.value)
-            .filter { !$0.appID.isEmpty && seen.insert($0.appID.lowercased()).inserted }
-            .map { ($0.appID, DockAppBundle.displayName(title: $0.title, appID: $0.appID)) }
+            .filter { $0.info.keepsDockAppOpen && !$0.appID.isEmpty && seen.insert($0.appID.lowercased()).inserted }
+            .map { ($0.appID, DockAppBundle.displayName(title: $0.info.title, appID: $0.appID)) }
             .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
     }
 
@@ -61,9 +61,9 @@ struct RunningApps {
         switch event {
         case let .windowUpserted(info):
             if windows[info.id] != nil {
-                windows[info.id]?.title = info.title
-            } else if info.ownerID == 0, !info.isTransient, info.visible != nil || info.isMinimized {
-                windows[info.id] = (info.title, "")
+                windows[info.id]?.info = info
+            } else if info.ownerID == 0, !info.isTransient, info.keepsDockAppOpen {
+                windows[info.id] = (info, "")
                 requestApplicationID(info.id)
             }
         case let .applicationID(id, appID):
@@ -90,7 +90,9 @@ final class InstalledApps: ObservableObject {
     private let settings: ConnectionSettings
     private let defaults: UserDefaults
     private var requested = false
-    private var awaitingResult = false
+    /// Launches of `program` without a result yet, and whether they are for the list. Windows
+    /// answers in the order of the launches.
+    private var launches: [Bool] = []
     private var timer: Timer?
 
     init(for settings: ConnectionSettings, defaults: UserDefaults = .standard) {
@@ -117,7 +119,7 @@ final class InstalledApps: ObservableObject {
         let file = folder.appendingPathComponent("\(Self.filePrefix)\(UUID().uuidString).json")
         guard launch(Self.program, Self.arguments(writingTo: file.lastPathComponent)) else { return }
         requested = true
-        awaitingResult = true
+        launches.append(true)
         let deadline = Date() + Self.timeout
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
             guard let self else { return timer.invalidate() }
@@ -148,10 +150,17 @@ final class InstalledApps: ObservableObject {
         return "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command \"\(script)\""
     }
 
+    /// The user can start PowerShell as well.
+    func userLaunched(_ program: String) {
+        if program == Self.program { launches.append(false) }
+    }
+
+    /// Windows does not answer launches from before.
+    func connectionLost() { launches.removeAll() }
+
     /// Whether this was the answer to the request above, which the user did not make.
     func completed(_ program: String, failure: String?) -> Bool {
-        guard awaitingResult, program == Self.program else { return false }
-        awaitingResult = false
+        guard program == Self.program, !launches.isEmpty, launches.removeFirst() else { return false }
         if let failure {
             NSLog("Kafes: could not list the installed apps: %@", failure)
             timer?.invalidate()

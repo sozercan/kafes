@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
 
         var openApps: [StartMenuShortcuts.Choice] {
-            (router?.openApps.map { ($0.appID, $0.name) } ?? running.apps).compactMap { choice(appID: $0.0, name: $0.1) }
+            running.apps.compactMap { choice(appID: $0.appID, name: $0.name) }
         }
 
         func keep(_ keep: Bool, appID: String, name: String) {
@@ -99,8 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
 
         func deliver(_ event: WindowEvent) {
-            if let router { return router.handle(event) }
-            windows.handle(event)
+            if let router { router.handle(event) } else { windows.handle(event) }
             if !settings.fullDesktop { running.handle(event, requestApplicationID: session.requestApplicationID) }
         }
 
@@ -554,6 +553,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         switch event {
         case .connected: connected(connection)
         case let .reconnecting(detail, resizeFallback):
+            // Every attempt reports this. Launches made in between are still to come.
+            if case .connected = phase { connection.installed.connectionLost() }
             phase = .reconnecting(connection)
             files.connectionLost()
             if settings.fullDesktop {
@@ -899,6 +900,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return start(explorer, arguments: explorer.arguments, in: live)
         }
         guard live.session.launch(program: target.program, arguments: arguments) else { return false }
+        live.installed.userLaunched(target.program)
         // The files a launcher opens do not make it another program.
         live.launchers?.requested(target.program, arguments: target.isForAnyPC ? arguments : target.arguments)
         return true

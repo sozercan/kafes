@@ -119,6 +119,23 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: elsewhere.path))
     }
 
+    func testTellsItsPowerShellFromTheUsers() {
+        let installed = InstalledApps(for: settings, defaults: defaults)
+        installed.userLaunched("powershell.exe")
+        installed.userLaunched("notepad.exe")
+        installed.refresh { _, _ in true }
+        installed.userLaunched("powershell.exe")
+        let answers = { (0..<$0).map { _ in installed.completed("powershell.exe", failure: nil) } }
+        XCTAssertFalse(installed.completed("notepad.exe", failure: nil))
+        XCTAssertEqual(answers(3), [false, true, false])
+
+        let lost = InstalledApps(for: settings, defaults: defaults)
+        lost.refresh { _, _ in true }
+        lost.connectionLost()
+        lost.userLaunched("powershell.exe")
+        XCTAssertFalse(lost.completed("powershell.exe", failure: nil))
+    }
+
     func testNeedsTheSharedFolder() {
         settings.openedFiles = nil
         InstalledApps(for: settings, defaults: defaults).refresh { _, _ in XCTFail("nowhere to write"); return true }
@@ -127,7 +144,7 @@ final class InstalledAppsTests: XCTestCase {
         InstalledApps(for: settings, defaults: defaults).refresh { _, _ in XCTFail("a mock host"); return true }
     }
 
-    func testKnowsTheOpenAppsWithoutDockIcons() {
+    func testKnowsTheOpenApps() {
         var running = RunningApps()
         var requested: [UInt32] = []
         let handle = { (event: WindowEvent) in running.handle(event) { requested.append($0) } }
@@ -150,6 +167,11 @@ final class InstalledAppsTests: XCTestCase {
         handle(.applicationID(window: 3, id: tool.uppercased()))
         XCTAssertEqual(running.apps.map(\.appID), [tool])
         XCTAssertEqual(running.apps.map(\.name), ["Tool"])
+        handle(.windowDeleted(3))
+        handle(window(1, 0, "Portable Tool", nil))
+        XCTAssertTrue(running.apps.isEmpty, "it is hidden")
+        handle(window(1, 0, "Portable Tool", frame))
+        XCTAssertEqual(running.apps.count, 1)
 
         handle(.interrupted(true))
         XCTAssertTrue(running.apps.isEmpty)
