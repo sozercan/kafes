@@ -74,8 +74,7 @@ impl Updates {
         let resize = if desk.full_desktop {
             Self::paint_desktop(&mut self.desktop_surface, &mut gfx, &mut desk)?
         } else {
-            Self::paint_windows(&mut self.surfaces, &mut gfx, &desk)?;
-            None
+            Self::paint_windows(&mut self.surfaces, &mut gfx, &mut desk)?
         };
         let output = gfx.drain_output();
         if !output.is_empty() {
@@ -142,16 +141,20 @@ impl Updates {
     fn paint_windows(
         surfaces: &mut BTreeMap<u32, Surface>,
         gfx: &mut GraphicsPipelineServer,
-        desk: &Desk,
-    ) -> ServerResult<()> {
-        // Exercise a full graphics reset on resize. The desktop size is unchanged,
-        // but every mapping, including those of other windows, must be restored.
-        if desk.windows.iter().any(|w| {
-            surfaces
-                .get(&w.id)
-                .is_some_and(|s| s.size != (w.width, w.height))
-        }) {
-            gfx.resize(desk.size.0, desk.size.1);
+        desk: &mut Desk,
+    ) -> ServerResult<Option<DisplayUpdate>> {
+        let (width, height) = desk.size;
+        let desktop_resized = std::mem::take(&mut desk.graphics_resize);
+        // Exercise a full graphics reset when only a window's size changed, too. Every
+        // mapping, including those of other windows, must be restored.
+        if desktop_resized
+            || desk.windows.iter().any(|w| {
+                surfaces
+                    .get(&w.id)
+                    .is_some_and(|s| s.size != (w.width, w.height))
+            })
+        {
+            gfx.resize(width, height);
             surfaces.clear();
         }
         surfaces.retain(|id, surface| {
@@ -189,7 +192,7 @@ impl Updates {
             });
             surface.paint(gfx, window, desk.active == Some(window.id))?;
         }
-        Ok(())
+        Ok(desktop_resized.then_some(DisplayUpdate::GraphicsResize(DesktopSize { width, height })))
     }
 }
 

@@ -109,7 +109,7 @@ pub struct KafesCallbacks {
         Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, Rect, *mut u8, usize)>,
     window_scroll:
         Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, Rect, *const u16, usize)>,
-    desktop_reset: Option<unsafe extern "C" fn(*mut c_void)>,
+    desktop_reset: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
 }
 
 /// # Safety
@@ -207,10 +207,10 @@ impl Sink for KafesCallbacks {
         unsafe { callback(self.context, id) }
     }
 
-    fn desktop_reset(&mut self) {
+    fn desktop_reset(&mut self, width: u32, height: u32) {
         if let Some(callback) = self.desktop_reset {
             // SAFETY: plain values only.
-            unsafe { callback(self.context) }
+            unsafe { callback(self.context, width, height) }
         }
     }
 

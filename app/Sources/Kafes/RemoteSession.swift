@@ -95,6 +95,10 @@ struct RemoteWindowInfo: Codable, Equatable {
 
     var isMinimized: Bool { showState == Self.showMinimized && !isTransient }
 
+    var isMaximized: Bool { showState == UInt32(KAFES_SHOW_MAXIMIZED) }
+    var canMinimize: Bool { style & 0x0002_0000 != 0 } // WS_MINIMIZEBOX
+    var canMaximize: Bool { style & 0x0001_0000 != 0 } // WS_MAXIMIZEBOX
+
     /// Menus, tooltips and dropdowns: shown above everything and never focused.
     var isTransient: Bool {
         let popup: UInt32 = 0x8000_0000
@@ -156,7 +160,9 @@ enum SessionEvent {
 
 /// Local windows and Dock apps consume exactly the same updates.
 enum WindowEvent: Codable, Equatable {
-    case desktopReset
+    /// The connection is down, or up again. Its windows stay, but take no input meanwhile.
+    case interrupted(Bool)
+    case desktopReset(width: UInt32, height: UInt32)
     case windowUpserted(RemoteWindowInfo)
     case windowDeleted(UInt32)
     case windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data)
@@ -201,6 +207,7 @@ enum RemoteInput: Codable, Equatable {
     case releaseAll
     case activateWindow(id: UInt32, active: Bool)
     case minimize(UInt32)
+    case maximize(UInt32)
     case restore(UInt32)
     case close(UInt32)
     /// `frame` is the whole window, as in `RemoteWindowInfo.frame`.
@@ -335,8 +342,8 @@ final class RemoteSession: RemoteControl {
         callbacks.window_deleted = { context, id in
             RemoteSession.relay(context).post(.windowDeleted(id))
         }
-        callbacks.desktop_reset = { context in
-            RemoteSession.relay(context).post(.desktopReset)
+        callbacks.desktop_reset = { context, width, height in
+            RemoteSession.relay(context).post(.desktopReset(width: width, height: height))
         }
         callbacks.window_pixels = { context, id, width, height, region, bgra, length in
             guard let bgra else { return }
@@ -445,6 +452,7 @@ final class RemoteSession: RemoteControl {
         case .releaseAll: kafes_release_all(handle)
         case let .activateWindow(id, active): kafes_window_activate(handle, id, active)
         case let .minimize(id): kafes_window_command(handle, id, UInt32(KAFES_COMMAND_MINIMIZE))
+        case let .maximize(id): kafes_window_command(handle, id, UInt32(KAFES_COMMAND_MAXIMIZE))
         case let .restore(id): kafes_window_command(handle, id, UInt32(KAFES_COMMAND_RESTORE))
         case let .close(id): kafes_window_command(handle, id, UInt32(KAFES_COMMAND_CLOSE))
         case let .move(id, frame): kafes_window_move(handle, id, frame)
@@ -458,6 +466,11 @@ final class RemoteSession: RemoteControl {
     func resizeDesktop(_ geometry: DesktopGeometry) -> Bool {
         let size = geometry.pixelSize
         return kafes_resize_desktop(handle, size.width, size.height, geometry.scalePercent)
+    }
+
+    /// Tells Windows which part of the desktop a maximized window covers.
+    func setWorkArea(_ area: KafesRect) {
+        kafes_set_work_area(handle, area)
     }
 }
 

@@ -567,7 +567,7 @@ final class ConnectWindowTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("old.exe", forKey: "program")
-        defaults.set(false, forKey: "audio")
+        defaults.set(false, forKey: "audio") // Chosen in Settings.
         defaults.set(false, forKey: "savePassword")
         ClipboardMode.off.save(for: "pc", defaults: defaults)
         let controller = ConnectWindowController(
@@ -607,7 +607,7 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertGreaterThan(content.bounds.height, compact.height)
         XCTAssertEqual(content.bounds.width, compact.width)
         let expanded = visibleControls(in: content)
-        XCTAssertEqual(expanded.filter { $0 is NSSwitch }.count, 3)
+        XCTAssertFalse(expanded.contains { $0 is NSSwitch })
         XCTAssertTrue(expanded.contains { $0 is NSPopUpButton })
         let domain = try XCTUnwrap(expanded.compactMap { $0 as? NSTextField }.first {
             $0.isEditable && $0.accessibilityLabel() == "Domain"
@@ -1703,6 +1703,234 @@ final class ConnectWindowTests: XCTestCase {
         }
     }
 
+    private func isolatedDefaults() throws -> UserDefaults {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    func testTheLastConnectionBecomesTheFirstSavedPC() throws {
+        let defaults = try isolatedDefaults()
+        defaults.set("pc", forKey: "host")
+        defaults.set("me", forKey: "username")
+        ConnectWindowController(defaults: defaults).close()
+        let old = SavedPC(host: "PC", username: "me", domain: "")
+        XCTAssertEqual(SavedPC.all(in: defaults), [old])
+        // An attempt to connect to another PC neither replaces nor joins it.
+        defaults.set("another", forKey: "host")
+        XCTAssertEqual(SavedPC.all(in: defaults), [old])
+        SavedPC(host: "another", username: "me", domain: "Work").save(in: defaults)
+        old.save(in: defaults)
+        XCTAssertEqual(SavedPC.all(in: defaults).map(\.host), ["another", "PC"])
+        SavedPC.all(in: defaults).forEach { $0.remove(from: defaults) }
+        // The last connection doesn't come back.
+        SavedPC.migrate(defaults)
+        XCTAssertTrue(SavedPC.all(in: defaults).isEmpty)
+
+        let new = try isolatedDefaults()
+        new.set("pc", forKey: "host")
+        SavedPC.migrate(new)
+        new.set("me", forKey: "username")
+        XCTAssertTrue(SavedPC.all(in: new).isEmpty)
+    }
+
+    func testASavedPCConnectsInOneStepOrAsksForItsPassword() throws {
+        let defaults = try isolatedDefaults()
+        let saved = SavedPC(host: "pc", username: "me", domain: "Work")
+        let locked = SavedPC(host: "other", username: "you", domain: "")
+        saved.save(in: defaults)
+        locked.save(in: defaults)
+        var removed: [String] = []
+        let controller = ConnectWindowController(defaults: defaults, keychain: .init(
+            rename: { _, _ in errSecItemNotFound }, remove: { removed.append($0); return errSecSuccess },
+            read: { $0 == #"Work\me@pc"# ? "secret" : nil }, save: { _, _ in true }
+        ))
+        defer { controller.close() }
+        var attempts: [ConnectionSettings] = []
+        controller.onConnect = { attempts.append($0) }
+        controller.connect(to: locked)
+        XCTAssertTrue(attempts.isEmpty)
+        controller.connect(to: saved)
+        XCTAssertEqual(attempts.map(\.password), ["secret"])
+        XCTAssertEqual(attempts.first?.accountKey, saved.account.lowercased())
+
+        // A connection attempt in progress is not replaced.
+        controller.show(status: "Connecting…", busy: true)
+        controller.connect(to: saved)
+        XCTAssertEqual(attempts.count, 1)
+        controller.show(status: "")
+
+        controller.confirmRemoval = { _ in false }
+        controller.remove(saved)
+        XCTAssertEqual(SavedPC.all(in: defaults), [locked, saved])
+        controller.confirmRemoval = { _ in true }
+        controller.remove(saved)
+        XCTAssertEqual(SavedPC.all(in: defaults), [locked])
+        XCTAssertEqual(removed, [saved.account])
+        XCTAssertNil(defaults.string(forKey: "host"))
+        controller.connectClicked()
+        XCTAssertEqual(attempts.count, 1, "The form still named the removed PC")
+    }
+
+    func testASavedPCStaysUntilItsSignInIsGone() throws {
+        let defaults = try isolatedDefaults()
+        let saved = SavedPC(host: "pc", username: "me", domain: "")
+        saved.save(in: defaults)
+        let key = "entraLogin." + saved.account.lowercased()
+        defaults.set(true, forKey: key)
+        let controller = ConnectWindowController(defaults: defaults, keychain: .init(
+            rename: { _, _ in errSecItemNotFound }, remove: { _ in errSecSuccess },
+            read: { _ in nil }, save: { _, _ in true }
+        ))
+        defer { controller.close() }
+        controller.confirmRemoval = { _ in true }
+        controller.forgetSignIn = { _, _ in errSecInteractionNotAllowed }
+        controller.remove(saved)
+        XCTAssertEqual(SavedPC.all(in: defaults), [saved])
+        XCTAssertTrue(defaults.bool(forKey: key))
+        // The same user name with a password, in a domain.
+        let other = SavedPC(host: "pc", username: "me", domain: "Work")
+        other.save(in: defaults)
+        controller.forgetSignIn = { _, _ in XCTFail("The other account still uses it"); return errSecSuccess }
+        controller.remove(other)
+        XCTAssertEqual(SavedPC.all(in: defaults), [saved])
+        other.save(in: defaults)
+        var forgotten = 0
+        controller.forgetSignIn = { _, _ in forgotten += 1; return errSecSuccess }
+        controller.remove(saved)
+        XCTAssertEqual(SavedPC.all(in: defaults), [other])
+        XCTAssertEqual(forgotten, 1, "The password account never used it")
+        XCTAssertFalse(defaults.bool(forKey: key))
+    }
+
+    func testEverySavedPCKeepsItsOwnChoiceToSaveThePassword() throws {
+        let defaults = try isolatedDefaults()
+        let shared = SavedPC(host: "shared", username: "me", domain: "")
+        let home = SavedPC(host: "home", username: "me", domain: "")
+        let older = SavedPC(host: "older", username: "me", domain: "")
+        [shared, home, older].forEach { $0.save(in: defaults) }
+        var passwords = [home.account: "one", older.account: "two"]
+        let controller = ConnectWindowController(defaults: defaults, keychain: .init(
+            rename: { _, _ in errSecItemNotFound }, remove: { passwords[$0] = nil; return errSecSuccess },
+            read: { passwords[$0] }, save: { passwords[$1] = $0; return true }
+        ))
+        defer { controller.close() }
+        var attempts: [String] = []
+        controller.onConnect = { attempts.append($0.password) }
+        controller.connect(to: home)
+
+        // The password for this one is not to be saved.
+        controller.connect(to: shared)
+        let content = try XCTUnwrap(controller.window?.contentView)
+        let box = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Save password in Keychain"
+        })
+        box.performClick(nil)
+        controller.fill(host: "shared", username: "me", password: "typed")
+        controller.connectClicked()
+        XCTAssertNil(passwords[shared.account])
+
+        controller.connect(to: home)
+        XCTAssertEqual(box.state, .on)
+        controller.connect(to: shared)
+        XCTAssertEqual(box.state, .off)
+        controller.fill(host: "shared", username: "me", password: "typed")
+        controller.connectClicked()
+        // Kafes saved this one's password before it kept a choice for each.
+        controller.connect(to: older)
+        XCTAssertEqual(attempts, ["one", "typed", "one", "typed", "two"])
+        XCTAssertEqual(passwords, [home.account: "one", older.account: "two"])
+
+        // The same goes for a name that is typed.
+        let host = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSTextField }.first {
+            $0.isEditable && $0.stringValue == "older"
+        })
+        func type(_ name: String) {
+            host.stringValue = name
+            controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: host))
+            controller.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: host))
+        }
+        type("shared")
+        XCTAssertEqual(box.state, .off)
+        type("new")
+        XCTAssertEqual(box.state, .off)
+        type("home")
+        XCTAssertEqual(box.state, .on)
+        box.performClick(nil)
+        type("home")
+        XCTAssertEqual(box.state, .off, "The user changed it since")
+        // Typing can pass a saved PC on the way to a new one.
+        type("shared")
+        type("home")
+        XCTAssertEqual(box.state, .on)
+        type("new")
+        XCTAssertEqual(box.state, .off)
+        defaults.removeObject(forKey: "savePassword." + older.account)
+        type("older")
+        XCTAssertEqual(box.state, .on)
+    }
+
+    func testRemovingAPCForgetsAnEarlierMicrosoftSignIn() throws {
+        let defaults = try isolatedDefaults()
+        let saved = SavedPC(host: "pc", username: "me", domain: "Work")
+        let other = SavedPC(host: "other", username: "you", domain: "")
+        saved.save(in: defaults)
+        other.save(in: defaults)
+        // The last sign-in used a password.
+        defaults.set("subject", forKey: "entraProfile.me@pc")
+        let controller = ConnectWindowController(defaults: defaults, keychain: .init(
+            rename: { _, _ in errSecItemNotFound }, remove: { _ in errSecSuccess },
+            read: { _ in nil }, save: { _, _ in true }
+        ))
+        defer { controller.close() }
+        controller.confirmRemoval = { _ in true }
+        var forgotten: [String] = []
+        controller.forgetSignIn = { forgotten.append($1 + "@" + $0); return errSecInteractionNotAllowed }
+        controller.remove(other)
+        XCTAssertTrue(forgotten.isEmpty)
+        controller.remove(saved)
+        XCTAssertEqual(forgotten, ["me@pc"])
+        XCTAssertEqual(SavedPC.all(in: defaults), [saved])
+        XCTAssertTrue(defaults.bool(forKey: "entraForget.me@pc"), "Not the account in the form")
+    }
+
+    func testOnlyARealConnectionIsSaved() throws {
+        let defaults = try isolatedDefaults()
+        let controller = ConnectWindowController(defaults: defaults)
+        defer { controller.close() }
+        let width = try XCTUnwrap(controller.window?.frame.width)
+        var settings = ConnectionSettings(host: "pc", username: "me", password: "", domain: "",
+                                          commandAsControl: true, insecure: true)
+        controller.remember(settings)
+        XCTAssertTrue(SavedPC.all(in: defaults).isEmpty)
+        settings.insecure = false
+        controller.remember(settings)
+        XCTAssertEqual(SavedPC.all(in: defaults).map(\.host), ["pc"])
+        XCTAssertEqual(controller.window?.frame.width, width + SavedPCList.width)
+    }
+
+    /// KAFES_SNAPSHOT_LIST and KAFES_SNAPSHOT_SETTINGS save pictures for a look by eye.
+    func testSavedPCsAndSettingsFitTheirWindows() throws {
+        let defaults = try isolatedDefaults()
+        for host in ["build.example", "office", "surface-laptop-with-a-long-name.example"] {
+            SavedPC(host: host, username: "me@example.com", domain: "").save(in: defaults)
+        }
+        defaults.set("office", forKey: "host")
+        defaults.set("me@example.com", forKey: "username")
+        let controller = ConnectWindowController(defaults: defaults, keychain: .init(read: { _ in "secret" }))
+        defer { controller.close() }
+        for (window, variable) in [(try XCTUnwrap(controller.window), "KAFES_SNAPSHOT_LIST"),
+                                   (SettingsView.makeWindow(), "KAFES_SNAPSHOT_SETTINGS")] {
+            window.orderFront(nil)
+            defer { window.close() }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            let content = try XCTUnwrap(window.contentView)
+            XCTAssertGreaterThanOrEqual(content.bounds.height, content.fittingSize.height)
+            try saveSnapshot(of: content, to: variable)
+        }
+    }
+
     /// Every control stays inside the window, even with a long error message.
     func testControlsFitInsideTheWindow() throws {
         let suite = "KafesTest-\(UUID().uuidString)"
@@ -1734,6 +1962,10 @@ final class ConnectWindowTests: XCTestCase {
         }
 
         // KAFES_SNAPSHOT=/path/to.png saves a picture of the window for a look by eye.
+        try saveSnapshot(of: content, to: snapshot)
+    }
+
+    private func saveSnapshot(of content: NSView, to snapshot: String) throws {
         if let path = ProcessInfo.processInfo.environment[snapshot],
            let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
             content.cacheDisplay(in: content.bounds, to: bitmap)

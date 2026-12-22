@@ -29,6 +29,35 @@ enum KeyboardLayout {
 }
 
 extension KeyboardLayout {
+    /// The key that types `character` without modifiers in the layout `source`, or in the
+    /// current one if that is missing or has no such key.
+    static func keyCode(for character: Character, source: String? = nil) -> UInt16? {
+        if let source {
+            let filter = [kTISPropertyInputSourceID as String: source] as CFDictionary
+            let found = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource]
+            if let layout = found?.first, let code = keyCode(for: character, in: layout) { return code }
+        }
+        return TISCopyCurrentASCIICapableKeyboardLayoutInputSource().flatMap {
+            keyCode(for: character, in: $0.takeRetainedValue())
+        }
+    }
+
+    private static func keyCode(for character: Character, in source: TISInputSource) -> UInt16? {
+        guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        return data.withUnsafeBytes { bytes in
+            guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return nil }
+            return (0..<UInt16(kVK_ANSI_KeypadDecimal)).first { code in
+                var deadKeys: UInt32 = 0
+                var text = [UniChar](repeating: 0, count: 4)
+                var length = 0
+                let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                                            OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeys, text.count, &length, &text)
+                return status == noErr && String(utf16CodeUnits: text, count: length) == String(character)
+            }
+        }
+    }
+
     static var currentSourceID: String {
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
               let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return "" }

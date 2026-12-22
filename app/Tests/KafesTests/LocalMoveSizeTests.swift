@@ -128,6 +128,31 @@ final class LocalMoveSizeTests: XCTestCase {
         )
     }
 
+    func testAFrameSetOnTheMacKeepsTheInvisibleBorders() {
+        // 14 px invisible borders on the left, right and bottom.
+        let frame = KafesRect(x: 186, y: 300, width: 1628, height: 1014)
+        let visible = KafesRect(x: 200, y: 300, width: 1600, height: 1000)
+        let old = geometry.screenRect(for: visible)
+        func moved(_ frame: KafesRect, _ visible: KafesRect, to new: CGRect) -> KafesRect {
+            LocalMoveSize.frame(frame, visible: visible, movedFrom: geometry.screenRect(for: visible), to: new, geometry: geometry)
+        }
+        XCTAssertEqual(moved(frame, visible, to: old.offsetBy(dx: 10, dy: -20)),
+                       KafesRect(x: 206, y: 340, width: 1628, height: 1014))
+        let half = CGRect(x: 0, y: 0, width: 756, height: 950)
+        XCTAssertEqual(moved(frame, visible, to: half), KafesRect(x: -14, y: 64, width: 1540, height: 1914))
+
+        // Half of this one hangs off the right edge.
+        let hanging = KafesRect(x: 2224, y: 300, width: 1600, height: 1000)
+        let shown = KafesRect(x: 2224, y: 300, width: 800, height: 1000)
+        XCTAssertEqual(moved(hanging, shown, to: geometry.screenRect(for: shown).offsetBy(dx: -100, dy: 0)),
+                       KafesRect(x: 2024, y: 300, width: 1600, height: 1000))
+        XCTAssertEqual(moved(hanging, shown, to: half), KafesRect(x: 0, y: 64, width: 1512, height: 1900))
+        // It keeps its width while only its height changes.
+        var taller = geometry.screenRect(for: shown).offsetBy(dx: -100, dy: 0)
+        taller.size.height += 50
+        XCTAssertEqual(moved(hanging, shown, to: taller), KafesRect(x: 2024, y: 200, width: 1600, height: 1100))
+    }
+
     func testOnlyPointerMovesAndResizesAreTracked() {
         XCTAssertNil(tracking(KAFES_MOVE_SIZE_ENDED))
         XCTAssertNil(tracking(10))

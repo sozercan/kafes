@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CKafes
 import IOSurface
 
@@ -13,14 +14,31 @@ final class RemoteWindow: NSWindow {
     private(set) var press: (pointer: CGPoint, frame: KafesRect, visible: KafesRect)?
     enum Drag {
         case tracking(LocalMoveSize)
-        case awaitingServer(timeout: DispatchWorkItem)
+        /// macOS or a window manager moved the window and may not be done yet.
+        case settling(DispatchWorkItem)
+        /// The server was asked for `frame`, or ends the move itself without one.
+        case awaitingServer(frame: KafesRect? = nil, timeout: DispatchWorkItem)
     }
     var drag: Drag? {
-        didSet { if case let .awaitingServer(timeout) = oldValue { timeout.cancel() } }
+        didSet {
+            switch oldValue {
+            case let .settling(work), let .awaitingServer(_, work): work.cancel()
+            case .tracking, nil: break
+            }
+        }
     }
+    /// Where the server's window belongs on screen, and the server's frame for that place. A
+    /// window that is somewhere else was moved on the Mac.
+    var placed: (screen: CGRect, frame: KafesRect, visible: KafesRect)?
+    /// The Mac put it somewhere before Windows listed it again after a reconnection.
+    var movesWhenListed = false
+    /// Where Zoom returns a window that fills a display other than the main one.
+    var unzoomedFrame: CGRect?
+    private weak var target: WindowManager?
 
     init(info: RemoteWindowInfo, target: WindowManager) {
         self.info = info
+        self.target = target
         remoteView = RemoteContentView(target: target)
         let style: NSWindow.StyleMask = info.isTransient ? [.borderless] : [.borderless, .miniaturizable, .resizable]
         super.init(contentRect: .zero, styleMask: style, backing: .buffered, defer: true)
@@ -42,6 +60,11 @@ final class RemoteWindow: NSWindow {
         !info.isTransient
     }
 
+    /// The window's display has fewer or more pixels per point than the session.
+    var isOnAnotherScale: Bool {
+        target.map { $0.geometry.scale != backingScaleFactor } ?? false
+    }
+
     override var canBecomeMain: Bool {
         !info.isTransient
     }
@@ -54,6 +77,34 @@ final class RemoteWindow: NSWindow {
     /// server, and a later press may be on another window.
     func leftButtonReleased() {
         press = nil
+    }
+
+    // Without a title bar, AppKit offers none of these. Windows does them, so its app can
+    // still ask to save.
+    override func performClose(_ sender: Any?) {
+        target?.send(.close(info.id))
+    }
+
+    override func performMiniaturize(_ sender: Any?) {
+        target?.send(.minimize(info.id))
+    }
+
+    override func performZoom(_ sender: Any?) {
+        target?.zoom(self)
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(performClose(_:)): return true
+        case #selector(performMiniaturize(_:)): return !remoteView.isInterrupted && info.canMinimize
+        case #selector(performZoom(_:)): return !remoteView.isInterrupted && info.canMaximize
+        default: return super.validateMenuItem(menuItem)
+        }
+    }
+
+    /// Window managers and assistive apps only move windows they know as such.
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? {
+        info.isTransient ? super.accessibilitySubrole() : .standardWindow
     }
 
     /// The server places windows; AppKit must not pull them out from under the menu bar.
@@ -129,6 +180,11 @@ final class SurfaceView: NSView {
         if window == nil { cancelScroll() }
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsDisplay = true
+    }
+
     private func refreshWhileMoving() {
         guard motion.isMoving else {
             stopRefreshing?()
@@ -197,7 +253,8 @@ final class SurfaceView: NSView {
             layer.contents = nil
             return
         }
-        layer.minificationFilter = window is WorkspaceWindow ? .linear : .nearest
+        let scaled = window is WorkspaceWindow || (window as? RemoteWindow)?.isOnAnotherScale == true
+        layer.minificationFilter = scaled ? .linear : .nearest
         layer.magnificationFilter = .nearest
         let current = layer.contents as? IOSurface
         if motion.isMoving, !buffers.contains(where: { $0.storage === current }) { motion.finish() }
@@ -282,6 +339,10 @@ final class RemoteContentView: NSView {
     // Wait for the chord to decide whether right Option produces text.
     private enum OptionUse { case pending, text, alt }
     private var rightOption: OptionUse?
+    /// Modifiers still held on the Mac that a text shortcut released in Windows. The next
+    /// key or click presses them again.
+    private var suppressedModifiers = Set<UInt16>()
+    private var interruption: NSView?
     private var markedText = ""
     private var eventBeingInterpreted: NSEvent?
     private var horizontalScroll = ScrollDelta()
@@ -363,25 +424,48 @@ final class RemoteContentView: NSView {
         surfaceView.frame = frame
     }
 
+    var isInterrupted: Bool { interruption != nil }
+
+    /// Keeps the last picture, dimmed, until Windows shows the window again.
+    func setInterrupted(_ interrupted: Bool) {
+        guard interrupted != isInterrupted else { return }
+        guard interrupted else {
+            interruption?.removeFromSuperview()
+            interruption = nil
+            resumeModifiers()
+            return
+        }
+        surfaceView.cancelScroll()
+        let dim = InterruptionView(frame: bounds)
+        addSubview(dim)
+        interruption = dim
+    }
+
     // MARK: Mouse
 
-    private var resizingDesktop: Bool { (window as? WorkspaceWindow)?.awaitingResize == true }
+    /// Windows takes no input while its desktop resizes or the connection is down.
+    private var inputPaused: Bool {
+        (window as? WorkspaceWindow)?.awaitingResize == true || isInterrupted
+    }
 
     private func button(_ button: RemoteInput.Button, pressed: Bool, event: NSEvent) {
         surfaceView.cancelScroll()
         // Always finish a drag that started before the resize.
-        guard let target, !pressed || !resizingDesktop else { return }
-        if pressed { useRightOption(as: .alt) }
+        guard let target, !pressed || !inputPaused else { return }
+        if pressed {
+            useRightOption(as: .alt)
+            restoreModifiers()
+        }
         let point = target.pointerLocation(for: event)
         if pressed, button == .left { remoteWindow?.leftButtonPressed(at: point) }
         let position = target.geometry.desktopPoint(for: point)
-        target.control.send(.mouseButton(x: position.x, y: position.y, button: button, pressed: pressed))
+        target.send(.mouseButton(x: position.x, y: position.y, button: button, pressed: pressed))
     }
 
     private func pointerMoved(_ event: NSEvent) {
-        guard let target, !resizingDesktop else { return }
+        guard let target, !inputPaused else { return }
         let position = target.geometry.desktopPoint(for: target.pointerLocation(for: event))
-        target.control.send(.mouseMove(x: position.x, y: position.y))
+        target.send(.mouseMove(x: position.x, y: position.y))
     }
 
     private static let otherButtons: [Int: RemoteInput.Button] = [2: .middle, 3: .back, 4: .forward]
@@ -437,7 +521,7 @@ final class RemoteContentView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard !resizingDesktop else { return }
+        guard !inputPaused else { return }
         if event.phase == .began || event.phase == .cancelled || event.momentumPhase == .cancelled {
             horizontalScroll = ScrollDelta()
             verticalScroll = ScrollDelta()
@@ -454,6 +538,7 @@ final class RemoteContentView: NSView {
         let horizontal = horizontalScroll.units(-event.scrollingDeltaX, precise: precise)
         if vertical != 0 || horizontal != 0 {
             useRightOption(as: .alt)
+            restoreModifiers()
             FrameTrace.mark("Wheel from AppKit", windowID: remoteWindow?.info.id)
             if vertical != 0, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 surfaceView.wheel(vertical)
@@ -462,10 +547,10 @@ final class RemoteContentView: NSView {
             }
         }
         if vertical != 0 {
-            target?.control.send(.mouseWheel(vertical: true, units: vertical))
+            target?.send(.mouseWheel(vertical: true, units: vertical))
         }
         if horizontal != 0 {
-            target?.control.send(.mouseWheel(vertical: false, units: horizontal))
+            target?.send(.mouseWheel(vertical: false, units: horizontal))
         }
         if event.phase == .ended || event.momentumPhase == .ended {
             horizontalScroll = ScrollDelta()
@@ -489,6 +574,11 @@ final class RemoteContentView: NSView {
         if keptByTheMac.contains(event.keyCode) {
             return false
         }
+        // Settings, which only Kafes itself has. An app with its own Dock icon gets Ctrl+,.
+        if event.charactersIgnoringModifiers == ",", NSApp.delegate is AppDelegate,
+           event.modifierFlags.isDisjoint(with: [.control, .option, .shift]) {
+            return false
+        }
         keyDown(with: event)
         return true
     }
@@ -496,8 +586,13 @@ final class RemoteContentView: NSView {
     override func keyDown(with event: NSEvent) {
         // RDP can replay queued input on a different focus after a resize
         // reconnect. Keep releasing earlier keys, but don't start new input.
-        guard !resizingDesktop else { return }
+        guard !inputPaused else { return }
         surfaceView.cancelScroll()
+        if target?.textShortcuts == true, !hasMarkedText(),
+           let shortcut = TextShortcut(keyCode: event.keyCode, modifiers: event.modifierFlags) {
+            press(shortcut, modifiers: event.modifierFlags)
+            return
+        }
         let command = event.modifierFlags.contains(.command)
         let desktopText = shouldTranslateDesktopKey(event)
         if !command, !pressedKeys.contains(event.keyCode), desktopText || target?.textInput == .inputMethod {
@@ -512,7 +607,7 @@ final class RemoteContentView: NSView {
                 }
                 if !hasMarkedText(), let text = event.characters, !text.isEmpty,
                    text.rangeOfCharacter(from: .controlCharacters) == nil {
-                    target?.control.send(.text(text))
+                    target?.send(.text(text))
                     return
                 }
             }
@@ -551,23 +646,59 @@ final class RemoteContentView: NSView {
     }
 
     private func send(_ event: NSEvent, pressed: Bool) {
-        if pressed { useRightOption(as: .alt) }
-        target?.control.send(.key(code: KeyboardLayout.keyCode(for: event), pressed: pressed))
+        if pressed {
+            useRightOption(as: .alt)
+            restoreModifiers()
+        }
+        target?.send(.key(code: KeyboardLayout.keyCode(for: event), pressed: pressed))
     }
 
     private func useRightOption(as use: OptionUse) {
         guard let previous = rightOption, previous != use else { return }
         if previous == .alt || use == .alt {
-            target?.control.send(.key(code: 0x3D, pressed: use == .alt))
+            target?.send(.key(code: 0x3D, pressed: use == .alt))
         }
         rightOption = use
+    }
+
+    /// Presses the shortcut's Windows keys without the Mac modifiers held for it.
+    private func press(_ shortcut: TextShortcut, modifiers: NSEvent.ModifierFlags) {
+        func tap(_ code: UInt16) {
+            target?.send(.key(code: code, pressed: true))
+            target?.send(.key(code: code, pressed: false))
+        }
+        let control = UInt16(kVK_Control)
+        let option = modifiers.contains(.option)
+        if !option, shortcut.control {
+            // ⌘ already holds Ctrl.
+            restoreModifiers()
+            return tap(shortcut.key)
+        }
+        // Alt pressed and released on its own would open the window's menu bar, so press
+        // Ctrl before letting go of it.
+        if shortcut.control { target?.send(.key(code: control, pressed: true)) }
+        for code in option ? [UInt16(kVK_Option), UInt16(kVK_RightOption)] : [UInt16(kVK_Command), UInt16(kVK_RightCommand)] {
+            if code == UInt16(kVK_RightOption), let use = rightOption {
+                if use == .alt { target?.send(.key(code: code, pressed: false)) }
+                rightOption = .text
+            } else if modifiers.rawValue & (Self.modifierBits[code] ?? 0) != 0, suppressedModifiers.insert(code).inserted {
+                target?.send(.key(code: code, pressed: false))
+            }
+        }
+        tap(shortcut.key)
+        if shortcut.control { target?.send(.key(code: control, pressed: false)) }
+    }
+
+    private func restoreModifiers() {
+        for code in suppressedModifiers { target?.send(.key(code: code, pressed: true)) }
+        suppressedModifiers.removeAll()
     }
 
     private func pressModifier(_ code: UInt16) {
         if code == 0x3D, target?.textInput == .desktopLayout {
             rightOption = .pending
         } else {
-            target?.control.send(.key(code: code, pressed: true))
+            target?.send(.key(code: code, pressed: true))
         }
     }
 
@@ -581,29 +712,29 @@ final class RemoteContentView: NSView {
 
     override func flagsChanged(with event: NSEvent) {
         if event.keyCode == 0x39 {
-            guard !resizingDesktop else { return }
+            guard !inputPaused else { return }
             // Caps Lock reports each toggle once; Windows toggles on a full key press.
-            target?.control.send(.key(code: event.keyCode, pressed: true))
-            target?.control.send(.key(code: event.keyCode, pressed: false))
+            target?.send(.key(code: event.keyCode, pressed: true))
+            target?.send(.key(code: event.keyCode, pressed: false))
             return
         }
         guard let deviceBit = Self.modifierBits[event.keyCode] else { return }
         let pressed = event.modifierFlags.rawValue & deviceBit != 0
         if pressed {
-            if resizingDesktop { deferredModifiers.insert(event.keyCode) } else { pressModifier(event.keyCode) }
+            if inputPaused { deferredModifiers.insert(event.keyCode) } else { pressModifier(event.keyCode) }
             return
         }
-        if deferredModifiers.remove(event.keyCode) != nil { return }
+        if deferredModifiers.remove(event.keyCode) != nil || suppressedModifiers.remove(event.keyCode) != nil { return }
         if event.keyCode == 0x3D, let use = rightOption {
             rightOption = nil
             if use == .text { return }
             if use == .pending {
                 // A standalone tap still opens the Windows menu.
-                guard !resizingDesktop else { return }
-                target?.control.send(.key(code: event.keyCode, pressed: true))
+                guard !inputPaused else { return }
+                target?.send(.key(code: event.keyCode, pressed: true))
             }
         }
-        target?.control.send(.key(code: event.keyCode, pressed: false))
+        target?.send(.key(code: event.keyCode, pressed: false))
     }
 
     /// Reapply only modifiers still held when Windows finishes resizing.
@@ -616,6 +747,7 @@ final class RemoteContentView: NSView {
     func keysWereReleased() {
         pressedKeys.removeAll()
         deferredModifiers.removeAll()
+        suppressedModifiers.removeAll()
         rightOption = nil
         if !markedText.isEmpty {
             inputContext?.discardMarkedText()
@@ -655,6 +787,61 @@ final class RemoteContentView: NSView {
     }
 }
 
+/// Dims a window and says why. Clicks still go to the window's content view.
+private final class InterruptionView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        autoresizingMask = [.width, .height]
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
+        layer?.masksToBounds = true
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.startAnimation(nil)
+        let label = NSTextField(labelWithString: "Reconnecting…")
+        let row = NSStackView(views: [spinner, label])
+        row.appearance = NSAppearance(named: .darkAqua)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.centerXAnchor.constraint(equalTo: centerXAnchor),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("not used")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
+// The Edit menu, for apps that show their own menus inside the window.
+extension RemoteContentView: NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        !inputPaused
+    }
+
+    @objc func undo(_ sender: Any?) { pressControl("z") }
+    @objc func redo(_ sender: Any?) { pressControl("y") }
+    @objc func cut(_ sender: Any?) { pressControl("x") }
+    @objc func copy(_ sender: Any?) { pressControl("c") }
+    @objc func paste(_ sender: Any?) { pressControl("v") }
+    override func selectAll(_ sender: Any?) { pressControl("a") }
+
+    private func pressControl(_ character: Character) {
+        guard !inputPaused, let key = target?.keyCode(for: character) else { return }
+        let control = UInt16(kVK_Control)
+        for (code, pressed) in [(control, true), (key, true), (key, false), (control, false)] {
+            target?.send(.key(code: code, pressed: pressed))
+        }
+    }
+}
+
 // The local input method handles composition. Use the Windows input area when
 // available, otherwise keep the preedit text near the bottom of the window.
 extension RemoteContentView: NSTextInputClient {
@@ -664,8 +851,8 @@ extension RemoteContentView: NSTextInputClient {
 
     func insertText(_ string: Any, replacementRange: NSRange) {
         setComposition("")
-        guard !resizingDesktop else { return }
-        target?.control.send(.text(plainText(string)))
+        guard !inputPaused else { return }
+        target?.send(.text(plainText(string)))
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
@@ -709,7 +896,7 @@ extension RemoteContentView: NSTextInputClient {
 
     /// The input method did not use the key, such as Return or an arrow: send it as a key.
     override func doCommand(by selector: Selector) {
-        guard let event = eventBeingInterpreted, !resizingDesktop else { return }
+        guard let event = eventBeingInterpreted, !inputPaused else { return }
         send(event, pressed: true)
         pressedKeys.insert(event.keyCode)
     }

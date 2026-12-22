@@ -3,7 +3,7 @@
 pub use crate::clipboard::ClipboardMode;
 use crate::input::{Input, InputQueue};
 use core::num::NonZeroU16;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
@@ -40,7 +40,30 @@ use crate::trust::{ServerTrust, TrustGuard};
 use crate::windows::{Change, Icon, Margins, Rect, ResizeMargins, Window, WindowModel};
 
 /// How many times an interrupted session reconnects before giving up.
+///
+/// A refused sign-in counts as well, and Windows 11 locks an account after ten by default. So
+/// rather wait longer than try more often.
 const MAX_RECONNECT_ATTEMPTS: u32 = 5;
+
+/// How long to wait before a reconnection, on top of the second IronRDP waits itself. The
+/// waits grow so that a Mac has about a minute to wake up or to join another network. IronRDP
+/// gives up after 30 seconds without a decision.
+fn reconnect_delay(attempt: u32) -> Duration {
+    Duration::from_secs(match attempt {
+        0 | 1 => 0,
+        2 => 3,
+        3 => 10,
+        4 => 20,
+        _ => 25,
+    })
+}
+
+/// How long one address of the server may take to answer. macOS would wait over a minute,
+/// and a Mac that just woke up could spend that on a network it already left.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long windows from before a reconnection may wait for the server to list them again.
+const SYNCHRONIZE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Connection settings for one session.
 #[derive(Clone)]
@@ -251,7 +274,8 @@ pub trait Sink: Send + 'static {
     fn window_upserted(&mut self, window: &Window, visible: Option<Rect>);
     fn window_deleted(&mut self, id: u32);
     /// The graphics pipeline reset or reactivated, even if the resolution stayed the same.
-    fn desktop_reset(&mut self) {}
+    /// RemoteApp sessions report only a new resolution, before the windows on it.
+    fn desktop_reset(&mut self, _width: u32, _height: u32) {}
     /// New pixels for `region` of a window's content. `content` is the size of the bitmap
     /// to fit to the whole window frame. `region` is in bitmap pixels, and `bgra` holds
     /// premultiplied BGRA8888 pixels, row-major. Full desktop sessions send the
@@ -476,9 +500,11 @@ impl Session {
         ));
     }
 
-    /// Request a new resolution on the desktop session's Display Control channel.
+    /// Requests a new resolution over Display Control. A desktop session stops asking once
+    /// that takes a new connection, which would sign in again for every window resize. For
+    /// RemoteApp the size only follows the Mac's displays, and is worth a new connection.
     pub fn resize_desktop(&self, width: u16, height: u16, scale_percent: u32) -> bool {
-        self.can_resize.load(Ordering::Relaxed)
+        (!self.full_desktop || self.can_resize.load(Ordering::Relaxed))
             && width >= 200
             && height >= 200
             && self.input.push(Input::Event(RdpInputEvent::Resize {
@@ -611,6 +637,7 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         "Devices offered to the PC"
     );
     let mut builder = ConfigBuilder::new()
+        .with_tcp_connect_attempt_timeout(CONNECT_TIMEOUT)
         .with_destination(Destination::new(settings.host.as_str()).context("invalid host")?)
         .with_username(settings.username.clone())
         .with_client_name("Kafes")
@@ -766,6 +793,9 @@ struct Router<S> {
     can_resize: Arc<AtomicBool>,
     desktop: DesktopFrame,
     sources: BTreeMap<u32, PaintSource>,
+    /// Windows from before an interruption. They stay with the sink until the server lists
+    /// its windows again, so the Mac can keep showing them.
+    stale: BTreeSet<u32>,
     scratch: Vec<u8>,
 }
 
@@ -783,6 +813,7 @@ impl<S: Sink> Router<S> {
                 pixels: Vec::new(),
             },
             sources: BTreeMap::new(),
+            stale: BTreeSet::new(),
             scratch: Vec::new(),
         }
     }
@@ -795,6 +826,7 @@ impl<S: Sink> Router<S> {
                         continue;
                     };
                     let visible = window.visible_frame(&self.desktop.bounds);
+                    self.stale.remove(&id);
                     self.sink.window_upserted(window, visible);
                     let source = self.sources.entry(id).or_insert(PaintSource::Desktop(None));
                     if let PaintSource::Desktop(previous) = source {
@@ -813,6 +845,7 @@ impl<S: Sink> Router<S> {
                 }
                 Change::Active(id) => self.sink.active_window(id),
                 Change::ZOrder(ids) => self.sink.z_order(&ids),
+                Change::Synchronized => self.drop_stale_windows(),
                 Change::Icon {
                     window_id,
                     big,
@@ -827,6 +860,44 @@ impl<S: Sink> Router<S> {
         self.moving = None;
         let changes = self.model.clear();
         self.apply_changes(changes);
+    }
+
+    /// The connection is gone, but its windows are probably still open on the server. Forget
+    /// what the server said about them without telling the sink to close them.
+    fn interrupt(&mut self) {
+        self.move_limits = None;
+        if let Some(id) = self.moving.take() {
+            self.sink.move_size_ended(id);
+        }
+        self.stale.extend(self.model.iter().map(|window| window.id));
+        self.model.clear();
+        self.sources.clear();
+        self.desktop.pixels.clear();
+        self.sink.active_window(None);
+        self.sink.z_order(&[]);
+        self.sink.cursor(Cursor::Default);
+        self.sink.text_input_area(None);
+    }
+
+    /// Closes the windows that went away while the connection was interrupted.
+    fn drop_stale_windows(&mut self) {
+        for id in std::mem::take(&mut self.stale) {
+            self.sink.window_deleted(id);
+        }
+    }
+
+    /// A RemoteApp session has a new desktop, after the Mac's displays changed.
+    fn desktop_resized(&mut self, width: u32, height: u32) {
+        let bounds = &mut self.desktop.bounds;
+        if (bounds.width, bounds.height) == (width, height) {
+            return;
+        }
+        (bounds.width, bounds.height) = (width, height);
+        self.desktop.pixels.clear();
+        self.sink.desktop_reset(width, height);
+        // The desktop clips each window's visible part.
+        let ids: Vec<u32> = self.model.iter().map(|window| window.id).collect();
+        self.apply_changes(ids.into_iter().map(Change::Upserted));
     }
 
     fn desktop_update(
@@ -1057,7 +1128,12 @@ impl<S: Sink> Router<S> {
             Event::WindowSurfaceUpdates(mut updates) if !self.full_desktop => {
                 self.surface_updates(&mut updates)
             }
-            Event::DesktopSize(_) if self.full_desktop => self.sink.desktop_reset(),
+            Event::DesktopSize(size) if self.full_desktop => self
+                .sink
+                .desktop_reset(u32::from(size.width), u32::from(size.height)),
+            Event::DesktopSize(size) => {
+                self.desktop_resized(u32::from(size.width), u32::from(size.height))
+            }
             Event::DesktopUpdate(update) => {
                 let (buffer, width, height, region) = update.into_parts();
                 let region = Rect {
@@ -1120,14 +1196,7 @@ impl<S: Sink> Router<S> {
             maximum_attempts = maximum,
             "Session interrupted; reconnecting"
         );
-        if attempt == 1 {
-            self.clear_windows();
-            self.desktop.pixels.clear();
-            self.sink.active_window(None);
-            self.sink.z_order(&[]);
-            self.sink.cursor(Cursor::Default);
-            self.sink.text_input_area(None);
-        }
+        self.interrupt();
         self.sink.state(
             SessionState::Reconnecting,
             &format!("attempt {attempt} of {maximum}"),
@@ -1137,6 +1206,7 @@ impl<S: Sink> Router<S> {
 
     fn finish(&mut self, state: SessionState, detail: &str) {
         self.clear_windows();
+        self.drop_stale_windows();
         self.sink.state(state, detail);
     }
 
@@ -1156,7 +1226,20 @@ async fn pump<S: Sink>(
 ) {
     let trust = trust.as_ref();
     let mut resize_fallback_seen = false;
-    while let Some(event) = events.recv().await {
+    let mut synchronize_by = None;
+    loop {
+        let event = match synchronize_by {
+            Some(deadline) => match tokio::time::timeout_at(deadline, events.recv()).await {
+                Ok(event) => event,
+                Err(_) => {
+                    synchronize_by = None;
+                    router.drop_stale_windows();
+                    continue;
+                }
+            },
+            None => events.recv().await,
+        };
+        let Some(event) = event else { break };
         match event {
             RdpOutputEvent::Connected | RdpOutputEvent::AutoReconnected => {
                 info!("Session connected");
@@ -1164,8 +1247,11 @@ async fn pump<S: Sink>(
                     router.sink.server_trusted(&trust.connected());
                 }
                 router.sink.state(SessionState::Connected, "");
+                synchronize_by = (!router.stale.is_empty())
+                    .then(|| tokio::time::Instant::now() + SYNCHRONIZE_TIMEOUT);
             }
             RdpOutputEvent::DisplayResizeFallback(reason) => {
+                synchronize_by = None;
                 // IronRDP reconnects at the requested size. Allow a later resize
                 // after one slow reactivation, but don't keep forcing sign-ins
                 // if the channel is unavailable or a second layout times out.
@@ -1174,6 +1260,9 @@ async fn pump<S: Sink>(
                 resize_fallback_seen = true;
                 router.can_resize.store(retry, Ordering::Relaxed);
                 warn!(?reason, retry, "Desktop resize requires a new connection");
+                if !router.full_desktop {
+                    router.interrupt();
+                }
                 router
                     .sink
                     .state(SessionState::ResizeFallback, "resizing desktop");
@@ -1184,7 +1273,17 @@ async fn pump<S: Sink>(
                 response,
                 ..
             } => {
-                let _ = response.send(router.reconnect(attempt, maximum_attempts, trust));
+                synchronize_by = None;
+                let decision = router.reconnect(attempt, maximum_attempts, trust);
+                if decision == AutoReconnectDecision::Continue {
+                    // Keep delivering events while waiting.
+                    tokio::spawn(async move {
+                        tokio::time::sleep(reconnect_delay(attempt)).await;
+                        let _ = response.send(decision);
+                    });
+                } else {
+                    let _ = response.send(decision);
+                }
             }
             RdpOutputEvent::ConnectionFailure(error) => {
                 let message = format!("{}", error.report());
@@ -1213,7 +1312,8 @@ mod tests {
 
     use ironrdp::pdu::geometry::ExclusiveRectangle;
     use ironrdp::pdu::window::{
-        WindowOrder, WindowOrderBody, WindowPoint, WindowSize, WindowState, WindowingOrder,
+        DesktopOrder, MonitoredDesktop, WindowOrder, WindowOrderBody, WindowPoint, WindowSize,
+        WindowState, WindowingOrder,
     };
 
     use super::*;
@@ -1346,6 +1446,7 @@ mod tests {
         },
         MoveSizeStarted(u32, MoveSize),
         MoveSizeEnded(u32),
+        DesktopReset,
     }
 
     #[derive(Clone, Default)]
@@ -1387,6 +1488,9 @@ mod tests {
                 region,
                 rows: rows.to_vec(),
             });
+        }
+        fn desktop_reset(&mut self, _: u32, _: u32) {
+            self.0.lock().unwrap().push(Seen::DesktopReset);
         }
         fn window_icon(&mut self, _: u32, _: bool, _: &Icon) {}
         fn active_window(&mut self, _: Option<u32>) {}
@@ -1481,6 +1585,28 @@ mod tests {
             pump(rx, router, None).await;
             assert_eq!(can_resize.load(Ordering::Relaxed), should_retry);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resize_reconnection_keeps_windows_past_the_last_deadline() {
+        let (mut router, recorder) = router();
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(1, 1, 2, 2))]);
+        router.apply_changes(changes);
+        router.interrupt();
+        recorder.take();
+        let (tx, rx) = output_channel(8);
+        tx.try_send(RdpOutputEvent::AutoReconnected).unwrap();
+        tx.try_send(RdpOutputEvent::DisplayResizeFallback(
+            DisplayResizeFallbackReason::ReactivationTimedOut,
+        ))
+        .unwrap();
+        let pump = tokio::spawn(pump(rx, router, None));
+        tokio::time::sleep(SYNCHRONIZE_TIMEOUT * 2).await;
+        assert!(!recorder.take().contains(&Seen::Deleted(1)));
+        drop(tx);
+        pump.await.unwrap();
     }
 
     #[test]
@@ -1851,6 +1977,97 @@ mod tests {
 
         full_desktop(&mut router, [0x00FF_FFFF; 16]);
         assert!(recorder.take().is_empty());
+    }
+
+    fn synchronized() -> WindowingOrder {
+        WindowingOrder::Desktop(DesktopOrder::ActivelyMonitored(MonitoredDesktop {
+            hooked: false,
+            arc_began: false,
+            arc_completed: true,
+            active_window_id: None,
+            z_order: None,
+        }))
+    }
+
+    #[test]
+    fn an_interruption_keeps_windows_until_the_server_lists_them_again() {
+        let (mut router, recorder) = router();
+        let changes = router.model.apply(vec![
+            window_order(1, true, rect(0, 0, 2, 2)),
+            window_order(2, true, rect(2, 2, 2, 2)),
+        ]);
+        router.apply_changes(changes);
+        recorder.take();
+
+        // Every attempt reports the interruption.
+        router.interrupt();
+        router.interrupt();
+        assert!(recorder.take().is_empty());
+
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(0, 0, 2, 2))]);
+        router.apply_changes(changes);
+        assert_eq!(recorder.take(), [Seen::Upserted(1, Some(rect(0, 0, 2, 2)))]);
+        let changes = router.model.apply(vec![synchronized()]);
+        router.apply_changes(changes);
+        assert_eq!(recorder.take(), [Seen::Deleted(2)]);
+    }
+
+    #[test]
+    fn a_session_that_ends_while_interrupted_closes_its_windows() {
+        let (mut router, recorder) = router();
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(0, 0, 2, 2))]);
+        router.apply_changes(changes);
+        router.interrupt();
+        recorder.take();
+
+        router.finish(SessionState::Failed, "gone");
+        assert_eq!(recorder.take(), [Seen::Deleted(1)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn windows_the_server_never_lists_again_close_after_a_while() {
+        let (mut router, recorder) = router();
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(0, 0, 2, 2))]);
+        router.apply_changes(changes);
+        router.interrupt();
+        recorder.take();
+
+        let (tx, rx) = output_channel(8);
+        tx.try_send(RdpOutputEvent::AutoReconnected).unwrap();
+        let pump = tokio::spawn(pump(rx, router, None));
+        tokio::time::sleep(SYNCHRONIZE_TIMEOUT - Duration::from_secs(1)).await;
+        assert!(recorder.take().is_empty());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(recorder.take(), [Seen::Deleted(1)]);
+        drop(tx);
+        pump.await.unwrap();
+    }
+
+    #[test]
+    fn a_resized_desktop_shows_more_of_its_windows() {
+        let (mut router, recorder) = router();
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(3, 0, 4, 2))]);
+        router.apply_changes(changes);
+        assert_eq!(recorder.take(), [Seen::Upserted(1, Some(rect(3, 0, 1, 2)))]);
+
+        router.desktop_resized(4, 4);
+        assert!(recorder.take().is_empty());
+        router.desktop_resized(8, 4);
+        assert_eq!(
+            recorder.take(),
+            [
+                Seen::DesktopReset,
+                Seen::Upserted(1, Some(rect(3, 0, 4, 2)))
+            ]
+        );
     }
 
     #[test]

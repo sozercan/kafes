@@ -65,7 +65,7 @@ final class StartMenuTests: XCTestCase {
         let previous = try XCTUnwrap(start.menu.item(withTitle: "Paint"))
         start.invalidate()
         selected.removeAll()
-        for state in [StartMenu.State.reconnecting("WorkPC"), .connecting("WorkPC"), .disconnected] {
+        for state in [StartMenu.State.reconnecting("WorkPC"), .connecting("WorkPC"), .disconnected()] {
             start.update(state)
             XCTAssertNil(start.menu.item(withTitle: "All Apps…"))
             XCTAssertNil(start.menu.item(withTitle: "Run Program…"))
@@ -79,6 +79,32 @@ final class StartMenuTests: XCTestCase {
         start.update(.apps("HomePC"))
         NSApp.sendAction(try XCTUnwrap(previous.action), to: previous.target, from: previous)
         XCTAssertEqual(selected, [.connect])
+    }
+
+    func testSavedPCsConnectFromStartAndTheDock() throws {
+        _ = NSApplication.shared
+        let start = StartMenu()
+        var selected: [StartMenu.Command] = []
+        start.onSelect = { selected.append($0) }
+        let pcs = [SavedPC(host: "home", username: "me", domain: ""), SavedPC(host: "work", username: "me", domain: ""),
+                   SavedPC(host: "work", username: "admin", domain: "")]
+        start.update(.disconnected(pcs))
+        start.menu.performActionForItem(at: start.menu.indexOfItem(withTitle: "Connect to home"))
+        let dock = start.makeDockMenu(.disconnected(pcs))
+        XCTAssertEqual(dock.items.map(\.title), ["Connect to home", "Connect to work as me", "Connect to work as admin"])
+        dock.performActionForItem(at: 2)
+        XCTAssertEqual(selected, [.connectTo(pcs[0]), .connectTo(pcs[2])])
+        let domains = ["", "CORP"].map { SavedPC(host: "work", username: "me", domain: $0) }
+        XCTAssertEqual(start.makeDockMenu(.disconnected(domains)).items.map(\.title),
+                       ["Connect to work as me", #"Connect to work as CORP\me"#])
+
+        let apps = start.makeDockMenu(.apps("work"))
+        XCTAssertGreaterThan(apps.indexOfItem(withTitle: "All Apps…"), 0)
+        XCTAssertEqual(start.makeDockMenu(.reconnecting("work")).items.map(\.title), ["Disconnect"])
+        // The Dock could still show this menu when the session ends.
+        start.invalidate()
+        apps.performActionForItem(at: 0)
+        XCTAssertEqual(selected.count, 2)
     }
 
     func testDesktopOffersOnlySessionCommandsAndSwitchingBack() throws {

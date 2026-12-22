@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Security
+import SwiftUI
 
 /// Sign in to a Windows PC, optionally on behalf of Dock or Spotlight launchers.
 final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
@@ -56,6 +57,15 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         }
     }
 
+    var confirmRemoval: (SavedPC) -> Bool = { pc in
+        let alert = NSAlert()
+        alert.messageText = "Remove “\(pc.host)” from Kafes?"
+        alert.informativeText = "This also deletes the password or Microsoft sign-in Kafes saved for \(pc.username). Nothing changes on the PC."
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     private static let formWidth: CGFloat = 364
     private static let margin: CGFloat = 24
 
@@ -79,17 +89,12 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private let sharingButton = NSButton(title: "Sharing", target: nil, action: nil)
     private let sharingSummary = NSTextField(labelWithString: "")
     private lazy var domainRow = fieldRow("Domain", symbol: "network", field: domainField, placeholder: "Optional")
-    private let savePasswordBox = NSButton(checkboxWithTitle: "Save password in Keychain", target: nil, action: nil)
+    private lazy var savePasswordBox = NSButton(checkboxWithTitle: "Save password in Keychain", target: self, action: #selector(savePasswordClicked))
     private let clipboardMenu = NSPopUpButton()
-    private let audioSwitch = NSSwitch()
-    private let videoSwitch = NSSwitch()
-    private let commandSwitch = NSSwitch()
-    private lazy var options = group([
-        optionRow("Clipboard", control: clipboardMenu),
-        optionRow("Send ⌘ as Ctrl", control: commandSwitch),
-        optionRow("Play Windows audio on this Mac", control: audioSwitch),
-        optionRow("Hardware H.264 decoding", control: videoSwitch),
-    ])
+    private lazy var options = group([optionRow("Clipboard", control: clipboardMenu)])
+    private let savedPCs = SavedPCList.Model()
+    private lazy var sidebar = NSHostingView(rootView: SavedPCList(model: savedPCs))
+    private lazy var sidebarWidth = sidebar.widthAnchor.constraint(equalToConstant: 0)
     private let microphoneSwitch = NSSwitch()
     private let cameraSwitch = NSSwitch()
     private let printerSwitch = NSSwitch()
@@ -127,6 +132,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         tailcat: Tailcat = Tailcat(), prompts: SharingPrompts = .init(),
         safariClipboard: @escaping () -> String? = { NSPasteboard.general.string(forType: .string) }
     ) {
+        SavedPC.migrate(defaults)
         self.defaults = defaults
         self.keychain = keychain
         self.tailcat = tailcat
@@ -213,7 +219,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
         clipboardMenu.addItems(withTitles: ClipboardMode.allCases.map(\.title))
         clipboardMenu.toolTip = "Choose what can be copied between this Mac and Windows in either direction."
-        commandSwitch.toolTip = "⌘C, ⌘V, ⌘S and other shortcuts work in Windows apps as they do on a Mac."
         for button in [optionsButton, sharingButton] {
             button.isBordered = false
             button.setButtonType(.pushOnPushOff)
@@ -243,10 +248,32 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         stack.edgeInsets = NSEdgeInsets(top: 40, left: Self.margin, bottom: Self.margin, right: Self.margin)
         stack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
+
+        let material = NSVisualEffectView()
+        material.material = .sidebar
+        // The list scrolls, so only the form decides the window's height.
+        sidebar.sizingOptions = []
+        for view in [material, sidebar] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
+        content.addSubview(material)
+        material.addSubview(sidebar)
+        savedPCs.select = { [weak self] in self?.select($0) }
+        savedPCs.connect = { [weak self] in self?.connect(to: $0) }
+        savedPCs.remove = { [weak self] in self?.remove($0) }
         NSLayoutConstraint.activate([
+            sidebarWidth,
+            material.topAnchor.constraint(equalTo: content.topAnchor),
+            material.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            material.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            sidebar.leadingAnchor.constraint(equalTo: material.leadingAnchor),
+            sidebar.trailingAnchor.constraint(equalTo: material.trailingAnchor),
+            // Below the window's buttons.
+            sidebar.topAnchor.constraint(equalTo: material.topAnchor, constant: 28),
+            sidebar.bottomAnchor.constraint(equalTo: material.bottomAnchor),
             stack.topAnchor.constraint(equalTo: content.topAnchor),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.leadingAnchor.constraint(equalTo: material.trailingAnchor),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             actions.widthAnchor.constraint(equalTo: credentials.widthAnchor),
             connectButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 100),
@@ -339,7 +366,84 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     private func sizeToFit() {
         guard let window, let content = window.contentView else { return }
-        window.setContentSize(NSSize(width: content.bounds.width, height: content.fittingSize.height))
+        let width = Self.formWidth + 2 * Self.margin + sidebarWidth.constant
+        // The title bar stays where it is.
+        let height = content.fittingSize.height
+        var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: height))
+        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        window.setFrame(frame, display: true)
+    }
+
+    // MARK: Saved PCs
+
+    private func updateSavedPCs() {
+        savedPCs.pcs = SavedPC.all(in: defaults)
+        let current = SavedPC(host: host, username: username, domain: domain)
+        savedPCs.selection = savedPCs.pcs.first { $0 == current }
+        sidebar.isHidden = savedPCs.pcs.isEmpty
+        sidebarWidth.constant = savedPCs.pcs.isEmpty ? 0 : SavedPCList.width
+    }
+
+    /// Fills the form for a saved PC, or empties it for a new one.
+    private func select(_ pc: SavedPC?) {
+        guard connectButton.isEnabled else { return }
+        fillAccount(pc ?? SavedPC(host: "", username: "", domain: ""))
+        if let launcher = pendingLauncher, launcher.host != host || launcher.username != username || launcher.domain != domain {
+            launchers = []
+        }
+        show(status: "")
+        if pc == nil { window?.makeFirstResponder(hostField) }
+    }
+
+    func connect(to pc: SavedPC) {
+        guard connectButton.isEnabled else { return }
+        select(pc)
+        guard usingEntra || !passwordField.stringValue.isEmpty else {
+            show(status: "Enter the password for \(pc.username).")
+            window?.makeFirstResponder(passwordField)
+            return
+        }
+        connectClicked()
+    }
+
+    func remove(_ pc: SavedPC) {
+        guard connectButton.isEnabled, confirmRemoval(pc) else { return }
+        let account = pc.account
+        let entraKey = "entraLogin." + account.lowercased()
+        // Keep the PC while its sign-in is still there, to try again.
+        // A later password sign-in clears `entraLogin`, but not the Microsoft sign-in.
+        let entraAccount = Self.entraAccount(host: pc.host, username: pc.username)
+        // It has no domain, so it can belong to another saved account.
+        let isShared = SavedPC.all(in: defaults).contains {
+            $0 != pc && Self.entraAccount(host: $0.host, username: $0.username) == entraAccount
+                && defaults.bool(forKey: "entraLogin." + $0.account.lowercased())
+        }
+        let mayHaveSignIn = !isShared && (defaults.bool(forKey: entraKey)
+            || ["entraForget.", "entraProfile."].contains { defaults.object(forKey: $0 + entraAccount) != nil })
+        if mayHaveSignIn, let failure = forgetSavedSignIn(host: pc.host, username: pc.username) {
+            return show(status: failure.localizedDescription)
+        }
+        defaults.removeObject(forKey: entraKey)
+        defaults.removeObject(forKey: Self.savePasswordKey(account))
+        let current = pc == SavedPC(host: host, username: username, domain: domain)
+        pc.remove(from: defaults)
+        Keychain.reconcileSavedAccounts(
+            defaults: defaults, forgetting: account, rename: keychain.rename, remove: keychain.remove
+        )
+        if pc == SavedPC(host: defaults.string(forKey: "host") ?? "", username: defaults.string(forKey: "username") ?? "",
+                         domain: defaults.string(forKey: "domain") ?? "") {
+            for key in ["host", "username", "domain"] { defaults.removeObject(forKey: key) }
+        }
+        if current { select(nil) }
+        show(status: "")
+    }
+
+    /// Windows accepted this account, so offer it again.
+    func remember(_ settings: ConnectionSettings) {
+        guard !settings.insecure else { return }
+        SavedPC(host: settings.host, username: settings.username, domain: settings.domain).save(in: defaults)
+        updateSavedPCs()
+        sizeToFit()
     }
 
     private var host: String { hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -356,7 +460,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         return defaults.bool(forKey: "entraLogin." + account.lowercased())
     }
 
-    private var entraAccount: String { Keychain.account(host: host, username: username, domain: "").lowercased() }
+    private static func entraAccount(host: String, username: String) -> String {
+        Keychain.account(host: host, username: username, domain: "").lowercased()
+    }
+    private var entraAccount: String { Self.entraAccount(host: host, username: username) }
     private var rememberKey: String { "rememberEntra." + entraAccount }
     private var pendingForgetKey: String { "entraForget." + entraAccount }
     private var remembersEntra: Bool { defaults.object(forKey: rememberKey) as? Bool != false }
@@ -372,8 +479,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     private func forgetSavedSignIn(host: String, username: String) -> SessionError? {
         let error = EntraRequest.forgetError(forgetSignIn(host, username))
-        if error == nil { defaults.removeObject(forKey: pendingForgetKey) }
-        else { defaults.set(true, forKey: pendingForgetKey) }
+        let key = "entraForget." + Self.entraAccount(host: host, username: username)
+        if error == nil { defaults.removeObject(forKey: key) } else { defaults.set(true, forKey: key) }
         return error
     }
 
@@ -617,11 +724,31 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         usernameField.stringValue = defaults.string(forKey: "username") ?? ""
         domainField.stringValue = defaults.string(forKey: "domain") ?? ""
         loadRoute()
-        audioSwitch.state = defaults.object(forKey: "audio") as? Bool ?? true ? .on : .off
-        videoSwitch.state = defaults.object(forKey: "video") as? Bool ?? true ? .on : .off
-        commandSwitch.state = defaults.object(forKey: "commandAsControl") as? Bool ?? true ? .on : .off
-        savePasswordBox.state = defaults.object(forKey: "savePassword") as? Bool ?? true ? .on : .off
+        loadSavePasswordChoice()
         loadSavedPassword()
+        updateSavedPCs()
+        sizeToFit()
+    }
+
+    /// The account the box was last set for.
+    private var savePasswordAccount: String?
+    private static func savePasswordKey(_ account: String) -> String { "savePassword." + account.lowercased() }
+
+    /// Each account keeps its own choice. Another one starts with the last choice made.
+    private func loadSavePasswordChoice() {
+        let account = Keychain.account(host: host, username: username, domain: domain)
+        // The user may have changed it since.
+        guard account != savePasswordAccount else { return }
+        savePasswordAccount = account
+        let last = defaults.object(forKey: "savePassword") as? Bool ?? true
+        // A password can be from before Kafes kept the choice for each account.
+        let saving = defaults.object(forKey: Self.savePasswordKey(account)) as? Bool
+            ?? (last || !Keychain.isPendingAccount(account, defaults: defaults) && keychain.read(account) != nil)
+        savePasswordBox.state = saving ? .on : .off
+    }
+
+    @objc private func savePasswordClicked() {
+        defaults.set(savePasswordBox.state == .on, forKey: "savePassword")
     }
 
     private func loadSavedPassword() {
@@ -644,14 +771,16 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     /// Windows is signing in. Only the first request may populate the form.
     func prepareLaunchers(_ targets: [ProgramLaunchers.Target], connecting: Bool = false) {
         guard let target = targets.first else { return }
-        if launchers.isEmpty, !connecting { fillLauncher(target) }
+        if launchers.isEmpty, !connecting {
+            fillAccount(SavedPC(host: target.host, username: target.username, domain: target.domain))
+        }
         launchers.append(contentsOf: targets)
         guard !connecting else { return }
         show(status: "")
         showWindow(nil)
     }
 
-    private func fillLauncher(_ target: ProgramLaunchers.Target) {
+    private func fillAccount(_ target: SavedPC) {
         if hostField.stringValue != target.host || usernameField.stringValue != target.username
             || domainField.stringValue != target.domain {
             retryPasswordLookup = nil
@@ -660,6 +789,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         hostField.stringValue = target.host
         usernameField.stringValue = target.username
         domainField.stringValue = target.domain
+        loadSavePasswordChoice()
         loadRoute()
         loadSavedPassword()
     }
@@ -709,6 +839,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             launchers = []
             show(status: "")
         }
+        updateSavedPCs()
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
@@ -717,6 +848,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             if field === hostField, !addressField.stringValue.isEmpty {
                 addressHost = host
             }
+            loadSavePasswordChoice()
             loadSavedPassword()
         }
     }
@@ -725,6 +857,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         retryPasswordLookup = nil
         hostField.stringValue = host
         usernameField.stringValue = username
+        loadSavePasswordChoice()
         loadRoute()
         passwordField.stringValue = usingEntra ? "" : password
     }
@@ -768,11 +901,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             username: username,
             password: usingEntra ? "" : passwordField.stringValue,
             domain: usingEntra ? "" : domain,
-            commandAsControl: commandSwitch.state == .on,
+            commandAsControl: Preference.commandAsControl.isOn(in: defaults),
             insecure: false,
             clipboard: ClipboardMode(rawValue: UInt32(clamping: clipboardMenu.indexOfSelectedItem)) ?? .text,
-            audio: audioSwitch.state == .on,
-            video: videoSwitch.state == .on,
+            audio: Preference.audio.isOn(in: defaults),
+            video: Preference.video.isOn(in: defaults),
             sharing: DeviceSharing(
                 microphone: microphoneSwitch.state == .on,
                 camera: cameraSwitch.state == .on,
@@ -807,10 +940,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             saveAccount(for: settings)
         }
         settings.clipboard.save(for: settings.host, defaults: defaults)
-        defaults.set(settings.audio, forKey: "audio")
-        defaults.set(settings.video, forKey: "video")
         if settings.tunnel?.pendingPairing == nil { saveCaptureChoices(for: settings) }
-        defaults.set(settings.commandAsControl, forKey: "commandAsControl")
         onConnect?(settings)
     }
 
@@ -843,7 +973,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         Keychain.reconcileSavedAccounts(
             defaults: defaults, forgetting: saving ? nil : account, rename: keychain.rename, remove: keychain.remove
         )
-        defaults.set(saving, forKey: "savePassword")
+        defaults.set(saving, forKey: Self.savePasswordKey(account))
         guard saving else { retryPasswordLookup = nil; return }
         guard !Keychain.isPendingAccount(account, defaults: defaults) else { return }
         if !settings.password.isEmpty {
@@ -896,9 +1026,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         let controls: [NSControl] = [
             hostField, usernameField, domainField, passwordField, savePasswordBox, clipboardMenu,
             route, addressField, copyKey, entraBox, rememberBox, forgetButton,
-            commandSwitch, audioSwitch, videoSwitch, optionsButton, connectButton, sharingButton,
+            optionsButton, connectButton, sharingButton,
         ]
         for control in controls { control.isEnabled = !busy }
+        savedPCs.busy = busy
+        updateSavedPCs()
         updateSharingControls()
         spinner.isHidden = !busy
         if busy {

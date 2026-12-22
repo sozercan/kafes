@@ -1,19 +1,90 @@
 import CKafes
 import CoreGraphics
 
-/// Maps between the session desktop, in pixels from its top-left corner, and one Mac
-/// display, in AppKit screen points from the bottom-left corner of the primary display.
+extension KafesRect {
+    func offset(dx: Int32, dy: Int32) -> KafesRect {
+        KafesRect(x: x &+ dx, y: y &+ dy, width: width, height: height)
+    }
+}
+
+/// Keeps the desktop Windows has apart from the one that fits the Mac's displays. Windows
+/// may answer a request late, or keep the size it has and answer nothing.
+struct DesktopRequest {
+    /// The size Windows last reported.
+    var size: KafesRect
+    private(set) var wanted: DesktopGeometry
+    /// The size the connection was made for. Asking again would only make another.
+    private var attempted: KafesRect?
+
+    init(_ geometry: DesktopGeometry) {
+        size = geometry.pixelBounds
+        wanted = geometry
+        attempted = geometry.pixelBounds
+    }
+
+    /// Whether Windows has to be asked for this desktop.
+    mutating func want(_ geometry: DesktopGeometry) -> Bool {
+        // An answer to an earlier request can still come.
+        let bounds = geometry.pixelBounds
+        let changed = bounds != wanted.pixelBounds
+        wanted = geometry
+        if changed { attempted = nil }
+        return changed || (bounds != size && bounds != attempted)
+    }
+
+    /// The connection is made again, because Windows did not resize the one it had.
+    mutating func reconnectingToResize() { attempted = wanted.pixelBounds }
+
+    /// The desktop to follow, once Windows has it. When Windows chose another size for a new
+    /// connection, that covers the `main` display and what fits next to it.
+    func granted(main: CGRect) -> DesktopGeometry? {
+        if wanted.pixelBounds == size { return wanted }
+        guard attempted == wanted.pixelBounds else { return nil }
+        let height = CGFloat(size.height) / wanted.scale
+        return DesktopGeometry(screenFrame: CGRect(x: main.minX, y: main.maxY - height,
+                                                   width: CGFloat(size.width) / wanted.scale, height: height),
+                               scale: wanted.scale)
+    }
+}
+
+/// Maps between the session desktop, in pixels from its top-left corner, and the Mac
+/// displays, in AppKit screen points from the bottom-left corner of the primary display.
 struct DesktopGeometry: Codable, Equatable {
-    /// The display's frame in screen points.
+    /// RDP limits a desktop to this many pixels each way.
+    static let maxPixels = 8192
+
+    /// The frame around the displays in screen points.
     let screenFrame: CGRect
     /// Pixels per point.
     let scale: CGFloat
 
-    /// The session desktop size: the display at its backing resolution.
+    /// One desktop around `displays`, the main one first. A display that would make it too
+    /// large for RDP is left out. `scale` is the session's, which stays the same while its
+    /// displays change; a new session is as sharp as the sharpest display, if that fits.
+    static func covering(_ displays: [(frame: CGRect, scale: CGFloat)], scale: CGFloat? = nil) -> DesktopGeometry? {
+        guard let main = displays.first else { return nil }
+        let fits = { (frame: CGRect, scale: CGFloat) in
+            max(frame.width, frame.height) * scale <= CGFloat(maxPixels)
+        }
+        let all = displays.reduce(main.frame) { $0.union($1.frame) }
+        let sharpest = displays.map(\.scale).max() ?? main.scale
+        let scale = scale ?? (fits(all, sharpest) ? sharpest : main.scale)
+        // Even the main display can be too large. Windows then gets what fits from its top left.
+        let limit = CGFloat(maxPixels) / scale
+        let size = CGSize(width: min(main.frame.width, limit), height: min(main.frame.height, limit))
+        let fitting = CGRect(x: main.frame.minX, y: main.frame.maxY - size.height, width: size.width, height: size.height)
+        let frame = displays.dropFirst().reduce(fitting) {
+            let larger = $0.union($1.frame)
+            return fits(larger, scale) ? larger : $0
+        }
+        return DesktopGeometry(screenFrame: frame, scale: scale)
+    }
+
+    /// The session desktop size: the displays at the session's scale.
     var pixelSize: (width: UInt16, height: UInt16) {
-        // RDP limits a desktop to 8192 pixels and requires an even width.
-        let width = min(Int((screenFrame.width * scale).rounded(.down)), 8192) & ~1
-        let height = min(Int((screenFrame.height * scale).rounded(.down)), 8192)
+        // RDP requires an even width.
+        let width = min(Int((screenFrame.width * scale).rounded(.down)), Self.maxPixels) & ~1
+        let height = min(Int((screenFrame.height * scale).rounded(.down)), Self.maxPixels)
         return (UInt16(max(width, 0)), UInt16(max(height, 0)))
     }
 

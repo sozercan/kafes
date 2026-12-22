@@ -150,7 +150,7 @@ final class DockRouterTests: XCTestCase {
         try option(true)
         try type(123, "\u{F702}", flags: .option)
         try option(false)
-        XCTAssertEqual(control.calls, [.down(61), .down(123), .up(123), .up(61)])
+        XCTAssertEqual(control.calls, [.down(59), .down(123), .up(123), .up(59)])
         control.calls.removeAll()
         try option(true)
         try option(false)
@@ -190,6 +190,254 @@ final class DockRouterTests: XCTestCase {
         manager.updateInputSource(us, inputMethod: false)
         try type(16, "y")
         XCTAssertEqual(control.calls, [.down(16), .up(16)])
+    }
+
+    /// Presses and releases modifiers and keys the way a keyboard does.
+    private func typist(_ view: RemoteContentView) -> (_ code: UInt16, _ down: Bool, _ flags: UInt) -> Void {
+        { code, down, flags in
+            let modifier = [0x37, 0x38, 0x3A, 0x3B].contains(code)
+            let event = NSEvent.keyEvent(
+                with: modifier ? .flagsChanged : down ? .keyDown : .keyUp, location: .zero, modifierFlags: .init(rawValue: flags),
+                timestamp: 0, windowNumber: view.window?.windowNumber ?? 0, context: nil,
+                characters: modifier ? "" : "x", charactersIgnoringModifiers: modifier ? "" : "x", isARepeat: false, keyCode: code
+            )!
+            if modifier { view.flagsChanged(with: event) } else if down { view.keyDown(with: event) } else { view.keyUp(with: event) }
+        }
+    }
+
+    func testMacTextShortcutsPressWindowsKeysWithoutTheirModifiers() throws {
+        local.handle(window(1))
+        let type = typist(try XCTUnwrap(local.remoteWindows.first).remoteView)
+        let command = NSEvent.ModifierFlags.command.rawValue | 0x0008
+        let option = NSEvent.ModifierFlags.option.rawValue | 0x0020
+        control.calls.removeAll()
+
+        // ⌘←, then ⌘C without letting go of ⌘.
+        type(0x37, true, command)
+        type(0x7B, true, command)
+        type(0x7B, true, command)
+        type(0x08, true, command)
+        type(0x37, false, 0)
+        XCTAssertEqual(control.calls, [
+            .down(0x37), .up(0x37), .down(0x73), .up(0x73), .down(0x73), .up(0x73),
+            .down(0x37), .down(0x08), .up(0x08), .up(0x37),
+        ])
+        control.calls.removeAll()
+        type(0x37, true, command)
+        type(0x7D, true, command)
+        type(0x37, false, 0)
+        XCTAssertEqual(control.calls, [.down(0x37), .down(0x77), .up(0x77), .up(0x37)])
+
+        // ⌥⌫ must not leave Alt pressed on its own, which opens the menu bar.
+        control.calls.removeAll()
+        type(0x3A, true, option)
+        type(0x33, true, option)
+        type(0x33, false, option)
+        type(0x3A, false, 0)
+        XCTAssertEqual(control.calls, [.down(0x3A), .down(0x3B), .up(0x3A), .down(0x33), .up(0x33), .up(0x3B)])
+
+        let terminal = WindowManager(control: control, geometry: geometry, textShortcuts: false)
+        defer { terminal.closeAll() }
+        terminal.handle(window(2))
+        control.calls.removeAll()
+        typist(try XCTUnwrap(terminal.remoteWindows.first).remoteView)(0x7B, true, command)
+        XCTAssertEqual(control.calls, [.down(0x7B), .up(0x7B)])
+    }
+
+    func testTheEditAndWindowMenusReachWindows() throws {
+        local.handle(window(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        control.calls.removeAll()
+        window.remoteView.copy(nil)
+        let c = try XCTUnwrap(KeyboardLayout.keyCode(for: "c"))
+        XCTAssertEqual(control.calls, [.down(0x3B), .down(c), .up(c), .up(0x3B)])
+        control.calls.removeAll()
+        window.performMiniaturize(nil)
+        window.performClose(nil)
+        XCTAssertEqual(control.calls, [.minimize(1), .close(1)])
+        XCTAssertTrue(window.isVisible || !window.hasPixels, "Windows closes the window")
+        let zoom = NSMenuItem(title: "", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        XCTAssertFalse(window.validateMenuItem(zoom), "The window has no maximize box")
+        window.info.style |= 0x0001_0000
+        XCTAssertTrue(window.validateMenuItem(zoom))
+    }
+
+    func testWindowsKeepTheirPictureButTakeNoInputWhileReconnecting() throws {
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: ""))
+        router.handle(window(2, title: "Other"))
+        router.handle(.applicationID(window: 2, id: "other.exe"))
+        router.handle(pixels(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        XCTAssertTrue(window.isVisible)
+        let views = window.remoteView.subviews.count
+        router.handle(.interrupted(true))
+        XCTAssertEqual(links[0].received.last, .display(.interrupted(true)))
+        XCTAssertTrue(window.isVisible)
+        XCTAssertNotNil(window.remoteView.surface)
+        XCTAssertEqual(window.remoteView.subviews.count, views + 1)
+
+        control.calls.removeAll()
+        let type = typist(window.remoteView)
+        let command = NSEvent.ModifierFlags.command.rawValue | 0x0008
+        type(0x00, true, 0)
+        type(0x00, false, 0)
+        window.performMiniaturize(nil)
+        window.remoteView.paste(nil)
+        type(0x37, true, command)
+        XCTAssertTrue(control.calls.isEmpty)
+        // An app that starts now shows the same.
+        router.handle(self.window(3, title: "Late"))
+        router.handle(.applicationID(window: 3, id: "late.exe"))
+        let late = links[1].received
+        XCTAssertLessThan(try XCTUnwrap(late.firstIndex(of: .display(.interrupted(true)))),
+                          try XCTUnwrap(late.firstIndex(of: .display(self.window(3, title: "Late")))))
+        router.handle(self.window(4, title: "Late too"))
+        router.handle(.applicationID(window: 4, id: "late.exe"))
+        XCTAssertEqual(links[1].received.filter { $0 == .display(.interrupted(true)) }.count, 1,
+                       "Again, it would forget which windows Windows has listed")
+
+        // This attempt to reconnect fails after Windows listed the window.
+        router.handle(self.window(1))
+        router.handle(.interrupted(true))
+
+        router.handle(.interrupted(false))
+        window.remoteView.paste(nil)
+        XCTAssertTrue(control.calls.isEmpty, "The window may have closed meanwhile")
+        XCTAssertEqual(window.remoteView.subviews.count, views + 1)
+        router.handle(self.window(1))
+        XCTAssertEqual(window.remoteView.subviews.count, views)
+        XCTAssertEqual(control.calls, [.down(0x37)], "⌘ is still held")
+
+        // A new connection has the keyboard layout from the start of the session.
+        let layout = RemoteInput.keyboardLayout(KeyboardLayout.windowsID(for: KeyboardLayout.currentSourceID))
+        local.findKeyWindow = { window }
+        for listedFirst in [false, true] {
+            router.handle(.interrupted(true))
+            control.calls.removeAll()
+            if listedFirst { router.handle(self.window(1)) }
+            router.handle(.interrupted(false))
+            router.handle(self.window(1))
+            router.handle(self.window(1))
+            XCTAssertEqual(control.calls, [layout], "Once, when Windows shows the window again")
+        }
+        local.findKeyWindow = { nil }
+
+        // Windows can list a window just before it reports the new connection.
+        router.handle(.interrupted(true))
+        router.handle(self.window(1))
+        control.calls.removeAll()
+        window.remoteView.paste(nil)
+        XCTAssertTrue(control.calls.isEmpty)
+        router.handle(.interrupted(false))
+        XCTAssertEqual(window.remoteView.subviews.count, views)
+        window.remoteView.paste(nil)
+        XCTAssertFalse(control.calls.isEmpty)
+    }
+
+    func testMovesByMacOSReachWindowsOnce() throws {
+        local.handle(window(1))
+        local.handle(pixels(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        control.calls.removeAll()
+        local.handle(self.window(1))
+        wait(WindowManager.settleDelay * 2)
+        XCTAssertTrue(control.calls.isEmpty, "The server's own frame is not a move")
+
+        // Tiling animates the window through several frames.
+        for step in 1...3 { window.setFrame(CGRect(x: 0, y: 0, width: 200 + 100 * step, height: 600), display: true) }
+        local.handle(self.window(1, title: "Still busy"))
+        XCTAssertEqual(window.frame.width, 500)
+        wait(WindowManager.settleDelay * 2)
+        let half = KafesRect(x: 0, y: 0, width: 500, height: 600)
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: half)])
+
+        var info = try XCTUnwrap(windowInfo(self.window(1)))
+        info.frame = half
+        info.visible = half
+        local.handle(.windowUpserted(info))
+        XCTAssertNil(window.drag)
+        XCTAssertEqual(window.frame, CGRect(x: 0, y: 0, width: 500, height: 600))
+
+        // An app that refuses the size gets its own way.
+        window.setFrame(CGRect(x: 0, y: 0, width: 100, height: 100), display: true)
+        wait(WindowManager.settleDelay + WindowManager.moveTimeout + 0.3)
+        XCTAssertEqual(window.frame, CGRect(x: 0, y: 0, width: 500, height: 600))
+    }
+
+    func testAMoveDuringAnotherStartsWhereTheFirstDid() throws {
+        local.handle(window(1))
+        local.handle(pixels(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        window.setFrame(CGRect(x: 0, y: 0, width: 500, height: 600), display: true)
+        wait(WindowManager.settleDelay * 2)
+        // Windows answers the first move once the next has begun.
+        window.setFrame(CGRect(x: 100, y: 0, width: 300, height: 600), display: true)
+        var info = try XCTUnwrap(windowInfo(self.window(1)))
+        info.frame = KafesRect(x: 0, y: 0, width: 500, height: 600)
+        info.visible = info.frame
+        local.handle(.windowUpserted(info))
+        control.calls.removeAll()
+        wait(WindowManager.settleDelay * 2)
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: KafesRect(x: 100, y: 0, width: 300, height: 600))])
+    }
+
+    func testAWindowListedAfterTheDisplaysChangeStaysInPlace() throws {
+        local.handle(window(1))
+        local.handle(pixels(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        let frame = window.frame
+        local.handle(.interrupted(true))
+        local.handle(.interrupted(false))
+        control.calls.removeAll()
+        local.follow(DesktopGeometry(screenFrame: CGRect(x: -1000, y: 0, width: 1800, height: 900), scale: 1))
+        XCTAssertTrue(control.calls.isEmpty, "Windows may have closed it")
+        local.handle(self.window(1))
+        XCTAssertEqual(control.calls.last, .move(id: 1, frame: KafesRect(x: 1010, y: 310, width: 200, height: 100)))
+        XCTAssertEqual(window.frame, frame)
+        control.calls.removeAll()
+        local.handle(self.window(1))
+        XCTAssertEqual(window.frame, frame)
+        XCTAssertTrue(control.calls.isEmpty)
+    }
+
+    func testAMaximizedWindowStaysMaximizedWhenTheDisplaysChange() throws {
+        var info = try XCTUnwrap(windowInfo(window(1)))
+        info.showState = UInt32(KAFES_SHOW_MAXIMIZED)
+        local.handle(.windowUpserted(info))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        let frame = window.frame
+        control.calls.removeAll()
+        local.follow(DesktopGeometry(screenFrame: CGRect(x: -1000, y: 0, width: 1800, height: 900), scale: 1))
+        XCTAssertTrue(control.calls.isEmpty)
+        XCTAssertNil(window.drag)
+        XCTAssertEqual(window.frame, frame)
+    }
+
+    func testWindowsStayInPlaceWhenTheDisplaysChange() throws {
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: ""))
+        router.handle(window(2, title: "Other"))
+        router.handle(.applicationID(window: 2, id: "other.exe"))
+        router.handle(pixels(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        let frame = window.frame
+        control.calls.removeAll()
+        // A display appears to the left of, and higher than, the one there was.
+        let wider = DesktopGeometry(screenFrame: CGRect(x: -1000, y: 0, width: 1800, height: 900), scale: 1)
+        router.follow(wider)
+        XCTAssertEqual(links[0].received.last, .geometry(wider))
+        let moved = KafesRect(x: 1010, y: 310, width: 200, height: 100)
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: moved)])
+        // The server's list still has the old place.
+        router.handle(self.window(1))
+        XCTAssertEqual(window.frame, frame)
+        var info = try XCTUnwrap(windowInfo(self.window(1)))
+        info.frame = moved
+        info.visible = moved
+        router.handle(.windowUpserted(info))
+        XCTAssertNil(window.drag)
+        XCTAssertEqual(window.frame, frame)
     }
 
     func testDesktopWaitsForFullScreenTransitionsAndCancelsStaleResizes() throws {
@@ -249,7 +497,7 @@ final class DockRouterTests: XCTestCase {
         control.calls.removeAll()
         func paintResize() {
             let size = host.desktopGeometry.pixelSize
-            local.handle(.desktopReset)
+            local.handle(.desktopReset(width: 1600, height: 1000))
             XCTAssertTrue(host.awaitingResize)
             local.handle(.windowPixels(id: 0, contentWidth: Int(size.width), contentHeight: Int(size.height),
                                        region: KafesRect(x: 0, y: 0, width: 1, height: 1), bgra: Data([1, 2, 3, 255])))
@@ -306,13 +554,13 @@ final class DockRouterTests: XCTestCase {
         // server limits both requested layouts to the original 640 × 480.
         local.handle(frame)
         XCTAssertTrue(host.awaitingResize)
-        local.handle(.desktopReset)
+        local.handle(.desktopReset(width: 1600, height: 1000))
         XCTAssertTrue(host.awaitingResize)
         local.handle(frame)
         waitForDesktopResize(host)
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(requests.last, host.desktopGeometry)
-        local.handle(.desktopReset)
+        local.handle(.desktopReset(width: 1600, height: 1000))
         XCTAssertTrue(host.awaitingResize)
         local.handle(frame)
         XCTAssertFalse(host.awaitingResize)
@@ -325,14 +573,14 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(requests.last, host.desktopGeometry)
         host.setContentSize(CGSize(width: 580, height: 420))
         local.sessionReconnecting()
-        local.handle(.desktopReset)
+        local.handle(.desktopReset(width: 1600, height: 1000))
         local.handle(frame)
         waitForDesktopResize(host)
         XCTAssertEqual(requests.count, 4)
         XCTAssertEqual(requests.last, host.desktopGeometry)
         // A transport interruption loses the in-flight request.
         local.sessionReconnecting()
-        local.handle(.desktopReset)
+        local.handle(.desktopReset(width: 1600, height: 1000))
         local.handle(frame)
         waitForDesktopResize(host)
         XCTAssertEqual(requests.count, 5)
@@ -341,7 +589,7 @@ final class DockRouterTests: XCTestCase {
         // A resize fallback already requested that size. Do not immediately
         // retry when the server chooses a smaller bitmap.
         local.sessionReconnecting(resizeFallback: true)
-        local.handle(.desktopReset)
+        local.handle(.desktopReset(width: 1600, height: 1000))
         local.handle(frame)
         wait(0.25)
         XCTAssertEqual(requests.count, 5)
@@ -425,6 +673,21 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(link.received.contains(.display(.cursor(.hidden))))
         XCTAssertTrue(link.received.contains(.display(.textInputArea(area))))
         XCTAssertEqual(link.received.filter { if case .windowPixels = $0.update { return true }; return false }.count, 1)
+    }
+
+    func testAWindowIsIdentifiedAgainAfterAReconnection() throws {
+        router.handle(window(1))
+        requested = []
+        router.handle(.interrupted(true))
+        wait(0.1)
+        XCTAssertTrue(local.remoteWindows.isEmpty, "No answer could come")
+        router.handle(.interrupted(false))
+        XCTAssertTrue(requested.isEmpty)
+        router.handle(window(1))
+        XCTAssertEqual(requested, [1])
+        router.handle(.applicationID(window: 1, id: "paint"))
+        XCTAssertEqual(links.first?.windowIDs, [1])
+        XCTAssertTrue(local.remoteWindows.isEmpty)
     }
 
     func testOldTimeoutCannotClaimAReusedWindowID() throws {

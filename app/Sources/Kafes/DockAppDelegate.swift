@@ -3,13 +3,13 @@ import AppKit
 /// Runs this process as a Dock app: one Windows app's windows, with its own Dock icon,
 /// menus and place in the app switcher. The windows come from the Kafes process that holds
 /// the session, and input goes back to it.
-final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class DockAppDelegate: NSObject, NSApplicationDelegate {
     private var channel: DockChannel<DockCommand>?
     private var windows: WindowManager?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Windows App"
-        NSApp.mainMenu = AppDelegate.makeMainMenu(dockApp: name, minimize: #selector(minimize(_:)))
+        NSApp.mainMenu = AppDelegate.makeMainMenu(dockApp: name)
         // Only a proxy launched by the hub has a pending socket handshake. A user
         // opening this same bundle in Spotlight or the Dock is asking to run it.
         guard CommandLine.arguments.contains(DockAppBundle.proxyArgument) else {
@@ -74,9 +74,11 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
 
     private func handle(_ command: DockCommand) {
         switch command {
-        case let .setup(name, geometry):
+        case let .setup(name, geometry, textShortcuts):
             guard let channel else { return }
-            windows = WindowManager(control: channel, geometry: geometry, appName: name)
+            windows = WindowManager(control: channel, geometry: geometry, appName: name, textShortcuts: textShortcuts)
+        case let .geometry(geometry):
+            windows?.follow(geometry)
         case let .display(.windowIcon(_, _, width, height, rgba)):
             if let image = DockAppBundle.icon(width: width, height: height, rgba: rgba) {
                 NSApp.applicationIconImage = image
@@ -123,14 +125,16 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
         }
     }
 
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.action != #selector(minimize(_:)) || windows?.keyWindow != nil
+    /// Only a launcher knows which program to start again.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard isLauncher else { return nil }
+        let menu = NSMenu()
+        menu.addItem(withTitle: "New Window", action: #selector(newWindow(_:)), keyEquivalent: "").target = self
+        return menu
     }
 
-    @objc private func minimize(_ sender: Any?) {
-        if let window = windows?.keyWindow {
-            channel?.send(.minimize(window.info.id))
-        }
+    @objc private func newWindow(_ sender: Any?) {
+        openKafes(quitAfterOpening: false)
     }
 }
 

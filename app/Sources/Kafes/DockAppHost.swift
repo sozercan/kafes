@@ -31,10 +31,10 @@ final class DockAppHost: DockAppLink {
         bundle.bundleID
     }
 
-    init(bundle: DockAppBundle, geometry: DesktopGeometry, control: RemoteControl) {
+    init(bundle: DockAppBundle, geometry: DesktopGeometry, textShortcuts: Bool = true, control: RemoteControl) {
         self.bundle = bundle
         self.control = control
-        unsent = [.setup(name: bundle.name, geometry: geometry)]
+        unsent = [.setup(name: bundle.name, geometry: geometry, textShortcuts: textShortcuts)]
     }
 
     func launch() {
@@ -194,11 +194,11 @@ final class DockHub {
 
     /// Prepares the bundle for a Windows app and starts it.
     func start(
-        host: String, appID: String, name: String, geometry: DesktopGeometry,
+        host: String, appID: String, name: String, geometry: DesktopGeometry, textShortcuts: Bool,
         control: RemoteControl, bundle: DockAppBundle? = nil
     ) throws -> DockAppHost {
         let bundle = try bundle ?? DockAppBundle.prepare(host: host, appID: appID, name: name)
-        let app = DockAppHost(bundle: bundle, geometry: geometry, control: control)
+        let app = DockAppHost(bundle: bundle, geometry: geometry, textShortcuts: textShortcuts, control: control)
         hosts[bundle.bundleID] = app
         app.launch()
         return app

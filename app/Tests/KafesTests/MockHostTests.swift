@@ -217,6 +217,7 @@ final class MockHostTests: XCTestCase {
         var manager: WindowManager?
         var connected = false
         var failure: String?
+        var resets = 0
         let session = try RemoteSession(
             settings: ConnectionSettings(
                 host: address, username: "kafes", password: "kafes", domain: "",
@@ -228,7 +229,9 @@ final class MockHostTests: XCTestCase {
             switch event {
             case .connected: connected = true
             case let .failed(detail), let .ended(detail): failure = detail
-            case let .display(update): manager?.handle(update)
+            case let .display(update):
+                if case .desktopReset(width: 3200, height: 1000) = update { resets += 1 }
+                manager?.handle(update)
             default: break
             }
         }
@@ -312,6 +315,20 @@ final class MockHostTests: XCTestCase {
         XCTAssertEqual(window.info.frame.y, 200)
         XCTAssertEqual(window.remoteView.surface?.height, 500)
         wait(for: "the resized window's close box") { shows(window, x: 790, y: 10, color: 0xD93025) }
+
+        // A window manager moves the window without a live resize.
+        window.setFrame(CGRect(x: 0, y: 0, width: 300, height: 400), display: true)
+        wait(for: "the server to follow") { window.info.frame == KafesRect(x: 0, y: 200, width: 600, height: 800) }
+        wait(for: "the tiled window's pixels") { window.remoteView.surface?.width == 600 }
+        XCTAssertEqual(window.frame, CGRect(x: 0, y: 0, width: 300, height: 400))
+
+        // A display appears on the left. The window stays where it is on the Mac.
+        let wider = DesktopGeometry(screenFrame: CGRect(x: -800, y: 0, width: 1600, height: 500), scale: 2)
+        XCTAssertTrue(session.resizeDesktop(wider))
+        wait(for: "the wider desktop") { resets == 1 }
+        windows.follow(wider)
+        wait(for: "the window's new place") { window.info.frame.x == 1600 && window.drag == nil }
+        XCTAssertEqual(window.frame, CGRect(x: 0, y: 0, width: 300, height: 400))
 
         // Closing asks the server, which removes the window.
         session.send(.close(window.info.id))

@@ -1,0 +1,48 @@
+import SwiftUI
+
+/// Choices that apply to every PC.
+struct SettingsView: View {
+    @AppStorage(Preference.dockIconPerApp.rawValue) private var dockIconPerApp = true
+    @AppStorage(Preference.useAllDisplays.rawValue) private var useAllDisplays = true
+    @AppStorage(Preference.commandAsControl.rawValue) private var commandAsControl = true
+    @AppStorage(Preference.macTextShortcuts.rawValue) private var macTextShortcuts = true
+    @AppStorage(Preference.audio.rawValue) private var audio = true
+    @AppStorage(Preference.video.rawValue) private var video = true
+
+    static func makeWindow() -> NSWindow {
+        let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
+        window.title = "Settings"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        window.center()
+        return window
+    }
+
+    var body: some View {
+        Form {
+            Section("Windows Apps") {
+                Toggle("Show each app in the Dock", isOn: $dockIconPerApp)
+                Toggle("Use all displays", isOn: $useAllDisplays)
+            }
+            Section("Keyboard") {
+                Toggle("Send ⌘ as Ctrl", isOn: $commandAsControl)
+                Toggle(isOn: $macTextShortcuts) {
+                    Text("Mac text editing shortcuts")
+                    Text("⌘ or ⌥ with an arrow key and ⌥⌫ work as in Mac apps, except in terminals.")
+                }
+                .disabled(!commandAsControl)
+            }
+            Section {
+                Toggle("Play Windows audio on this Mac", isOn: $audio)
+                Toggle("Hardware H.264 decoding", isOn: $video)
+            } header: {
+                Text("Audio and Video")
+            } footer: {
+                Text("Changes apply the next time you connect.").foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 440)
+        .fixedSize()
+    }
+}

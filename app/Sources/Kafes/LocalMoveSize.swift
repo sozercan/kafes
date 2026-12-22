@@ -129,6 +129,34 @@ struct LocalMoveSize {
         return Frames(frame: frame, visible: visible)
     }
 
+    /// The whole window after macOS moved or resized the Mac window that shows its `visible`
+    /// part from `old` to `new`, in screen points.
+    static func frame(
+        _ frame: KafesRect, visible: KafesRect, movedFrom old: CGRect, to new: CGRect, geometry: DesktopGeometry
+    ) -> KafesRect {
+        let pixels = { (points: CGFloat) in Int64((points * geometry.scale).rounded()) }
+        let by = (left: pixels(new.minX - old.minX), top: pixels(old.maxY - new.maxY),
+                  right: pixels(new.maxX - old.maxX), bottom: pixels(old.minY - new.minY))
+        var (left, top, right, bottom) = sides(frame)
+        // A resized side ends where the Mac window does, plus its invisible border. Along an axis
+        // that only moved, a part hanging off the desktop moves along.
+        let shown = sides(visible)
+        let insets = insets(of: frame, visible: visible, desktop: geometry.pixelBounds)
+        if by.left == by.right {
+            (left, right) = (left + by.left, right + by.right)
+        } else {
+            if by.left != 0 { left = shown.left + by.left - insets.left }
+            if by.right != 0 { right = shown.right + by.right + insets.right }
+        }
+        if by.top == by.bottom {
+            (top, bottom) = (top + by.top, bottom + by.bottom)
+        } else {
+            if by.top != 0 { top = shown.top + by.top - insets.top }
+            if by.bottom != 0 { bottom = shown.bottom + by.bottom + insets.bottom }
+        }
+        return rect(left: left, top: top, right: right, bottom: bottom)
+    }
+
     /// Where the pointer holds a window that is now `now` long along one axis. A grab that
     /// falls outside it was measured before Windows resized the window, such as when it
     /// restored a maximized one, so the pointer keeps the same proportion instead.

@@ -654,14 +654,12 @@ impl RdpServerDisplay for Display {
             return;
         };
         let mut desk = self.0.lock().expect("desk lock");
-        if desk.full_desktop {
-            desk.size = (width, height);
-            if let Some(display) = &desk.display {
-                let _ = display.send(DisplayUpdate::Resize(DesktopSize { width, height }));
-            } else {
-                desk.graphics_resize = true;
-                desk.graphics.notify_one();
-            }
+        desk.size = (width, height);
+        if let Some(display) = &desk.display {
+            let _ = display.send(DisplayUpdate::Resize(DesktopSize { width, height }));
+        } else {
+            desk.graphics_resize = true;
+            desk.graphics.notify_one();
         }
     }
 
@@ -687,6 +685,10 @@ impl RdpServerDisplay for Display {
         desk.display = Some(sender);
         if desk.full_desktop {
             desk.start_desktop();
+        } else if desk.announced {
+            // The client starts over with an empty desktop after a resize.
+            let (width, height) = desk.size;
+            desk.repaint((0, 0, width.into(), height.into()));
         }
         Ok(Box::new(Updates(receiver)))
     }

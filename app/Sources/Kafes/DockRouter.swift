@@ -42,6 +42,8 @@ final class DockRouter {
     private final class Window {
         var route: Route = .pending
         var info: RemoteWindowInfo
+        /// Gives up on an application ID that never comes.
+        var resolving: DispatchWorkItem?
         var icons: [Bool: WindowEvent] = [:]
         var surface: WindowSurface?
         // A minimized window can report an offscreen sentinel instead of its restore frame.
@@ -82,6 +84,7 @@ final class DockRouter {
         var pendingEnd: DispatchWorkItem?
         private enum Icon { case small, large }
         private var icon: Icon?
+        private(set) var isInterrupted = false
 
         init(appID: String, link: DockAppLink) {
             self.appID = appID
@@ -94,6 +97,7 @@ final class DockRouter {
                 guard icon == nil || (big && icon == .small) else { return }
                 icon = big ? .large : .small
             }
+            if case let .interrupted(state) = event { isInterrupted = state }
             link.send(.display(event))
         }
     }
@@ -112,6 +116,7 @@ final class DockRouter {
     private var stacking: [UInt32] = []
     private var cursor: RemoteCursor?
     private var inputArea: KafesRect?
+    private var interrupted = false
 
     init(
         local: WindowManager,
@@ -143,7 +148,17 @@ final class DockRouter {
         case let .windowPixels(id, _, _, _, _), let .windowScroll(id, _, _),
              let .windowIcon(id, _, _, _, _), let .moveSize(id, _):
             if let window = windows[id] { deliver(event, to: window) }
-        case .desktopReset: break // Only full desktop sessions use this.
+        case .desktopReset: break // The displays changed; `follow` has the new geometry.
+        case let .interrupted(state):
+            interrupted = state
+            if state {
+                // No answer comes any more. Ask again once Windows lists the window.
+                for window in windows.values where window.pending {
+                    window.resolving?.cancel()
+                    window.resolving = nil
+                }
+            }
+            broadcast(event)
         case let .activeWindow(id):
             activeID = id
             broadcast(event)
@@ -160,6 +175,11 @@ final class DockRouter {
         }
     }
 
+    func follow(_ geometry: DesktopGeometry) {
+        local.follow(geometry)
+        apps.values.forEach { $0.link.send(.geometry(geometry)) }
+    }
+
     func closeAll() {
         apps.values.forEach { $0.link.end() }
         apps.removeAll()
@@ -168,6 +188,7 @@ final class DockRouter {
         stacking = []
         cursor = nil
         inputArea = nil
+        interrupted = false
         local.closeAll()
     }
 
@@ -178,6 +199,7 @@ final class DockRouter {
         window.info = info
         if let visible = info.visible { window.lastPlacement = (info.frame, visible) }
         if windows[id] != nil {
+            if window.pending, window.resolving == nil { identify(window) }
             if case let .parked(appID) = window.route, info.keepsDockAppOpen {
                 attach(window, to: destination(appID, title: info.title))
             } else {
@@ -192,13 +214,20 @@ final class DockRouter {
         switch owner(of: window) {
         case let .attached(destination): return attach(window, to: destination)
         case let .parked(appID): return resolve(window, appID: appID)
-        case .pending: break
-        case nil: requestApplicationID(id)
+        case .pending, nil: identify(window)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + resolveTimeout) { [weak self, weak window] in
+    }
+
+    /// Asks which app owns a window, for as long as its owner cannot tell either.
+    private func identify(_ window: Window) {
+        let id = window.info.id
+        if owner(of: window) == nil { requestApplicationID(id) }
+        let timeout = DispatchWorkItem { [weak self, weak window] in
             guard let self, let window, window.pending, self.windows[id] === window else { return }
             self.resolve(window, appID: "")
         }
+        window.resolving = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + resolveTimeout, execute: timeout)
     }
 
     private func delete(_ id: UInt32) {
@@ -260,8 +289,10 @@ final class DockRouter {
         }
         guard retainSurfaces(for: app) else { return }
         updateLifetime(app)
+        // State can arrive before the proxy exists. Replay once for the entire group. The
+        // windows come after an interruption, as they would have.
+        if interrupted, !app.isInterrupted { app.send(.interrupted(true)) }
         group.forEach { $0.replay() }
-        // State can arrive before the proxy exists. Replay once for the entire group.
         if let cursor { window.app?.send(.cursor(cursor)) }
         if let inputArea { window.app?.send(.textInputArea(inputArea)) }
         if !stacking.isEmpty { window.app?.send(.zOrder(stacking)) }
