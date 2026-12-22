@@ -67,6 +67,9 @@ final class OpenedFiles {
     var onProblem: ((Problem) -> Void)?
     private let root: URL
     private let queue = DispatchQueue(label: "dev.kafes.opened-files", qos: .userInitiated)
+    private let lock = NSLock()
+    /// Problems the user has yet to hear about.
+    private var unreported: [Problem] = []
     // Only on the queue.
     private var entries: [Entry] = []
     private var seen: [String: Version] = [:]
@@ -227,9 +230,11 @@ final class OpenedFiles {
         }
     }
 
-    /// Saves everything before Kafes quits.
+    /// Saves everything before Kafes quits, on the main thread. The main queue no longer runs then,
+    /// so this reports every problem itself.
     func finish() {
         queue.sync { check(final: true) }
+        reportAll()
     }
 
     /// Runs one check now. For tests.
@@ -276,7 +281,13 @@ final class OpenedFiles {
     }
 
     private func report(_ problem: Problem) {
-        DispatchQueue.main.async { self.onProblem?(problem) }
+        lock.withLock { unreported.append(problem) }
+        DispatchQueue.main.async { self.reportAll() }
+    }
+
+    private func reportAll() {
+        // One at a time, as each can wait for the user while more come up.
+        while let problem = lock.withLock({ unreported.isEmpty ? nil : unreported.removeFirst() }) { onProblem?(problem) }
     }
 
     /// Set by the core, in drives.rs.
