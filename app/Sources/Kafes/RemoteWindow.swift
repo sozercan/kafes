@@ -53,15 +53,38 @@ final class RemoteWindow: NSWindow {
     }
     var fullScreen: FullScreen? {
         // What the window does not cover is not the desktop behind it.
-        didSet { backgroundColor = fullScreen == nil ? .clear : .black }
+        didSet {
+            backgroundColor = fullScreen == nil ? .clear : .black
+            target?.homeChanged(self)
+        }
     }
     /// How Windows gets a window back from full screen, once it can.
-    enum AfterFullScreen {
+    enum AfterFullScreen: Codable, Equatable {
         case normal
         /// Maximized, and in this place when the user restores it.
         case maximized(restored: KafesRect?)
+
+        func offset(dx: Int32, dy: Int32) -> Self {
+            guard case let .maximized(restored) = self else { return self }
+            return .maximized(restored: restored?.offset(dx: dx, dy: dy))
+        }
     }
-    var afterFullScreen: AfterFullScreen?
+    var afterFullScreen: AfterFullScreen? {
+        didSet { target?.homeChanged(self) }
+    }
+    /// Where a window that is or was in full screen belongs, on the desktop of `geometry`.
+    /// Kafes keeps it too: the process with the window ends while an app only has hidden ones.
+    struct Home: Codable, Equatable {
+        let geometry: DesktopGeometry
+        let frame: KafesRect
+        let visible: KafesRect
+        let after: AfterFullScreen
+    }
+    var home: Home? {
+        guard let target, let placed else { return nil }
+        let after = afterFullScreen ?? fullScreen.map { $0.wasMaximized ? .maximized(restored: $0.restored) : .normal }
+        return after.map { Home(geometry: target.geometry, frame: placed.frame, visible: placed.visible, after: $0) }
+    }
     private weak var target: WindowManager?
 
     private static func behavior(for info: RemoteWindowInfo) -> CollectionBehavior {
@@ -393,6 +416,8 @@ final class RemoteContentView: NSView {
     private var eventBeingInterpreted: NSEvent?
     private var horizontalScroll = ScrollDelta()
     private var verticalScroll = ScrollDelta()
+    /// Buttons pressed where the window shows nothing.
+    private var ignoredButtons = Set<RemoteInput.Button>()
 
     init(target: WindowManager) {
         self.target = target
@@ -497,8 +522,18 @@ final class RemoteContentView: NSView {
         (window as? WorkspaceWindow)?.awaitingResize == true || isInterrupted
     }
 
+    /// Around a window that does not fill its Space, Windows has others that are not shown.
+    private func isOnContent(_ event: NSEvent) -> Bool {
+        remoteWindow?.fullScreen == nil || surfaceFrame.contains(convert(event.locationInWindow, from: nil))
+    }
+
     private func button(_ button: RemoteInput.Button, pressed: Bool, event: NSEvent) {
         surfaceView.cancelScroll()
+        if pressed, !isOnContent(event) {
+            ignoredButtons.insert(button)
+            return
+        }
+        if ignoredButtons.remove(button) != nil, !pressed { return }
         // Always finish a drag that started before the resize.
         guard let target, !pressed || !inputPaused else { return }
         if pressed {
@@ -549,20 +584,25 @@ final class RemoteContentView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         target?.cursor.set()
-        pointerMoved(event)
+        if isOnContent(event) { pointerMoved(event) }
     }
 
     override func mouseDragged(with event: NSEvent) {
         if let remoteWindow, target?.dragFrame(in: remoteWindow) != nil { return }
-        pointerMoved(event)
+        dragged(.left, event)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        pointerMoved(event)
+        dragged(.right, event)
     }
 
     override func otherMouseDragged(with event: NSEvent) {
-        pointerMoved(event)
+        if let other = Self.otherButtons[event.buttonNumber] { dragged(other, event) }
+    }
+
+    /// A drag that began on the window goes on past its edge.
+    private func dragged(_ button: RemoteInput.Button, _ event: NSEvent) {
+        if !ignoredButtons.contains(button) { pointerMoved(event) }
     }
 
     override func cursorUpdate(with event: NSEvent) {
@@ -579,6 +619,7 @@ final class RemoteContentView: NSView {
                 return
             }
         }
+        guard isOnContent(event) else { return }
         // A wheel mouse has no gesture phases. The pointer could have moved
         // to a different pane while we were waiting for the new desktop.
         if event.phase == .began || window is WorkspaceWindow { pointerMoved(event) }

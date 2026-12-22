@@ -42,6 +42,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     var onDesktopResize: ((DesktopGeometry) -> Bool)?
     /// Tests must not take over the screen.
     var animateFullScreen: (RemoteWindow) -> Void = { $0.animateFullScreen() }
+    /// In a Dock app, tells Kafes where a window belongs after full screen, or that it is there.
+    var onHomeChanged: ((UInt32, RemoteWindow.Home?) -> Void)?
 
     init(control: RemoteControl, geometry: DesktopGeometry, appName: String = "Kafes", textShortcuts: Bool = true,
          initialKeyboardSource: String = KeyboardLayout.currentSourceID) {
@@ -157,16 +159,19 @@ final class WindowManager: NSObject, NSWindowDelegate {
         let old = self.geometry
         self.geometry = geometry
         guard workspace == nil else { return }
-        let dx = Int32(clamping: Int64(((old.screenFrame.minX - geometry.screenFrame.minX) * geometry.scale).rounded()))
-        let dy = Int32(clamping: Int64(((geometry.screenFrame.maxY - old.screenFrame.maxY) * geometry.scale).rounded()))
-        for window in windows.values {
-            guard let visible = window.info.visible, !window.info.isTransient else { continue }
-            window.info.frame = window.info.frame.offset(dx: dx, dy: dy)
-            window.info.visible = visible.offset(dx: dx, dy: dy)
-            window.fullScreen?.restored = window.fullScreen?.restored?.offset(dx: dx, dy: dy)
+        let (dx, dy) = geometry.offset(from: old)
+        for window in windows.values where !window.info.isTransient {
+            // Also of a hidden one, which returns there. `home` needs `placed` to come first.
             window.placed = window.placed.map {
                 ($0.screen, $0.frame.offset(dx: dx, dy: dy), $0.visible.offset(dx: dx, dy: dy))
             }
+            if let restored = window.fullScreen?.restored {
+                window.fullScreen?.restored = restored.offset(dx: dx, dy: dy)
+            }
+            if let after = window.afterFullScreen { window.afterFullScreen = after.offset(dx: dx, dy: dy) }
+            guard let visible = window.info.visible else { continue }
+            window.info.frame = window.info.frame.offset(dx: dx, dy: dy)
+            window.info.visible = visible.offset(dx: dx, dy: dy)
             if window.fullScreen != nil {
                 place(window, frame: window.info.frame, visible: visible)
                 requestFrame(of: window)
@@ -467,7 +472,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     func canToggleFullScreen(_ window: RemoteWindow) -> Bool {
         if let fullScreen = window.fullScreen { return fullScreen.phase == .active }
         guard let screen = window.screen, window.info.visible != nil, window.placed != nil else { return false }
-        return !window.remoteView.isInterrupted && window.info.canMaximize && window.info.ownerID == 0
+        return !window.remoteView.isInterrupted && window.info.canResize && window.info.ownerID == 0
             && geometry.screenFrame.contains(screen.frame)
     }
 
@@ -563,24 +568,46 @@ final class WindowManager: NSObject, NSWindowDelegate {
     func windowDidExitFullScreen(_ notification: Notification) {
         guard let window = notification.object as? RemoteWindow, windows[window.info.id] === window,
               let fullScreen = window.fullScreen else { return }
-        window.fullScreen = nil
         // Without `restored`, Windows still knows where the window belongs.
         if fullScreen.wasMaximized {
             window.afterFullScreen = .maximized(restored: fullScreen.restored)
         } else {
             window.afterFullScreen = window.info.isMaximized ? .maximized(restored: window.placed?.frame) : .normal
         }
+        window.fullScreen = nil
         guard !window.remoteView.isInterrupted else { return }
         // Shows it as Windows has it, or hides it until Windows shows it again.
         if window.info.visible == nil || window.info.isMaximized { return windowUpserted(window.info) }
         moveAsListed(window)
     }
 
+    func homeChanged(_ window: RemoteWindow) {
+        onHomeChanged?(window.info.id, window.home)
+    }
+
+    /// Takes over a window that was in full screen in another process.
+    func returnHome(_ id: UInt32, _ home: RemoteWindow.Home) {
+        guard let window = windows[id] else { return }
+        let (dx, dy) = geometry.offset(from: home.geometry)
+        let visible = home.visible.offset(dx: dx, dy: dy)
+        window.placed = nil
+        window.setFrame(geometry.screenRect(for: visible), display: true)
+        window.placed = (window.frame, home.frame.offset(dx: dx, dy: dy), visible)
+        window.afterFullScreen = home.after.offset(dx: dx, dy: dy)
+        if !window.remoteView.isInterrupted { moveAsListed(window) }
+    }
+
     private func comeBack(_ window: RemoteWindow, _ after: RemoteWindow.AfterFullScreen) {
         window.afterFullScreen = nil
         window.movesWhenListed = false
-        guard case let .maximized(restored) = after else { return requestFrame(of: window) }
         let id = window.info.id
+        guard geometry.screenFrame.intersects(window.frame) else {
+            // Its display is gone, so it stays where Windows has it.
+            if let visible = window.info.visible { place(window, frame: window.info.frame, visible: visible) }
+            if after != .normal, !window.info.isMaximized { send(.maximize(id)) }
+            return
+        }
+        guard case let .maximized(restored) = after else { return requestFrame(of: window) }
         // Already where it ends up, so it stays while Windows restores and maximizes it.
         let isThere = window.info.isMaximized
         if isThere, let visible = window.info.visible { place(window, frame: window.info.frame, visible: visible) }

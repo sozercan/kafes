@@ -20,6 +20,8 @@ enum DockCommand: DockMessage, Equatable {
     case activate
     /// Let another Dock app come to the front.
     case yieldActivation(bundleID: String)
+    /// Where a window from an earlier Dock app process belongs after full screen.
+    case home(id: UInt32, RemoteWindow.Home)
 
     var update: WindowEvent? {
         if case let .display(event) = self { return event }
@@ -37,6 +39,8 @@ enum DockRequest: DockMessage, Equatable {
     case input(RemoteInput)
     /// This app let `bundleID` come to the front, as Kafes asked.
     case yielded(bundleID: String)
+    /// Where a window belongs after full screen, or that it is there.
+    case home(id: UInt32, RemoteWindow.Home?)
 }
 
 extension KafesRect: @retroactive Equatable {

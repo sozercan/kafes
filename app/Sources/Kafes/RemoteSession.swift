@@ -100,6 +100,7 @@ struct RemoteWindowInfo: Codable, Equatable {
     var isMaximized: Bool { showState == UInt32(KAFES_SHOW_MAXIMIZED) }
     var canMinimize: Bool { style & 0x0002_0000 != 0 } // WS_MINIMIZEBOX
     var canMaximize: Bool { style & 0x0001_0000 != 0 } // WS_MAXIMIZEBOX
+    var canResize: Bool { style & 0x0004_0000 != 0 } // WS_THICKFRAME
 
     /// Menus, tooltips and dropdowns: shown above everything and never focused.
     var isTransient: Bool {

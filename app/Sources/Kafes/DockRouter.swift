@@ -48,6 +48,8 @@ final class DockRouter {
         var surface: WindowSurface?
         // A minimized window can report an offscreen sentinel instead of its restore frame.
         var lastPlacement: (frame: KafesRect, visible: KafesRect)?
+        /// Where it belongs after full screen, in case its Dock app ends before it is there.
+        var home: RemoteWindow.Home?
 
         init(_ info: RemoteWindowInfo) { self.info = info }
 
@@ -72,6 +74,7 @@ final class DockRouter {
                 app?.send(.windowUpserted(placement))
             }
             app?.send(.windowUpserted(info))
+            if let home { app?.link.send(.home(id: info.id, home)) }
             [false, true].compactMap { icons[$0] }.forEach { app?.send($0) }
             icons.removeAll()
             if let surface { app?.link.replay(surface, id: info.id) }
@@ -310,6 +313,8 @@ final class DockRouter {
             showLocally(owner)
         }
         local.windowUpserted(window.info, surface: window.surface, lastPlacement: window.lastPlacement)
+        if let home = window.home { local.returnHome(window.info.id, home) }
+        window.home = nil
         window.surface = nil
         window.icons.removeAll()
     }
@@ -383,6 +388,10 @@ final class DockRouter {
         } else if let other = apps.values.first(where: { $0.link.bundleID == front }) {
             other.link.send(.yieldActivation(bundleID: app.link.bundleID))
         }
+    }
+
+    func homeChanged(_ id: UInt32, _ home: RemoteWindow.Home?) {
+        windows[id]?.home = home
     }
 
     func yielded(to bundleID: String) {
