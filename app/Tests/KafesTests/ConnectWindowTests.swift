@@ -1804,6 +1804,73 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertFalse(defaults.bool(forKey: key))
     }
 
+    func testEverySavedPCKeepsItsOwnChoiceToSaveThePassword() throws {
+        let defaults = try isolatedDefaults()
+        let shared = SavedPC(host: "shared", username: "me", domain: "")
+        let home = SavedPC(host: "home", username: "me", domain: "")
+        let older = SavedPC(host: "older", username: "me", domain: "")
+        [shared, home, older].forEach { $0.save(in: defaults) }
+        var passwords = [home.account: "one", older.account: "two"]
+        let controller = ConnectWindowController(defaults: defaults, keychain: .init(
+            rename: { _, _ in errSecItemNotFound }, remove: { passwords[$0] = nil; return errSecSuccess },
+            read: { passwords[$0] }, save: { passwords[$1] = $0; return true }
+        ))
+        defer { controller.close() }
+        var attempts: [String] = []
+        controller.onConnect = { attempts.append($0.password) }
+        controller.connect(to: home)
+
+        // The password for this one is not to be saved.
+        controller.connect(to: shared)
+        let content = try XCTUnwrap(controller.window?.contentView)
+        let box = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
+            $0.title == "Save password in Keychain"
+        })
+        box.performClick(nil)
+        controller.fill(host: "shared", username: "me", password: "typed")
+        controller.connectClicked()
+        XCTAssertNil(passwords[shared.account])
+
+        controller.connect(to: home)
+        XCTAssertEqual(box.state, .on)
+        controller.connect(to: shared)
+        XCTAssertEqual(box.state, .off)
+        controller.fill(host: "shared", username: "me", password: "typed")
+        controller.connectClicked()
+        // Kafes saved this one's password before it kept a choice for each.
+        controller.connect(to: older)
+        XCTAssertEqual(attempts, ["one", "typed", "one", "typed", "two"])
+        XCTAssertEqual(passwords, [home.account: "one", older.account: "two"])
+
+        // The same goes for a name that is typed.
+        let host = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSTextField }.first {
+            $0.isEditable && $0.stringValue == "older"
+        })
+        func type(_ name: String) {
+            host.stringValue = name
+            controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: host))
+            controller.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: host))
+        }
+        type("shared")
+        XCTAssertEqual(box.state, .off)
+        type("new")
+        XCTAssertEqual(box.state, .off)
+        type("home")
+        XCTAssertEqual(box.state, .on)
+        box.performClick(nil)
+        type("home")
+        XCTAssertEqual(box.state, .off, "The user changed it since")
+        // Typing can pass a saved PC on the way to a new one.
+        type("shared")
+        type("home")
+        XCTAssertEqual(box.state, .on)
+        type("new")
+        XCTAssertEqual(box.state, .off)
+        defaults.removeObject(forKey: "savePassword." + older.account)
+        type("older")
+        XCTAssertEqual(box.state, .on)
+    }
+
     func testRemovingAPCForgetsAnEarlierMicrosoftSignIn() throws {
         let defaults = try isolatedDefaults()
         let saved = SavedPC(host: "pc", username: "me", domain: "Work")
