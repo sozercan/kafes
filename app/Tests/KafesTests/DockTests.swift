@@ -292,6 +292,14 @@ final class DockRouterTests: XCTestCase {
         let late = links[1].received
         XCTAssertLessThan(try XCTUnwrap(late.firstIndex(of: .display(.interrupted(true)))),
                           try XCTUnwrap(late.firstIndex(of: .display(self.window(3, title: "Late")))))
+        router.handle(self.window(4, title: "Late too"))
+        router.handle(.applicationID(window: 4, id: "late.exe"))
+        XCTAssertEqual(links[1].received.filter { $0 == .display(.interrupted(true)) }.count, 1,
+                       "Again, it would forget which windows Windows has listed")
+
+        // This attempt to reconnect fails after Windows listed the window.
+        router.handle(self.window(1))
+        router.handle(.interrupted(true))
 
         router.handle(.interrupted(false))
         window.remoteView.paste(nil)
