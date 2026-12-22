@@ -94,6 +94,9 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(dock.items.map(\.title), ["Connect to home", "Connect to work as me", "Connect to work as admin"])
         dock.performActionForItem(at: 2)
         XCTAssertEqual(selected, [.connectTo(pcs[0]), .connectTo(pcs[2])])
+        let domains = ["", "CORP"].map { SavedPC(host: "work", username: "me", domain: $0) }
+        XCTAssertEqual(start.makeDockMenu(.disconnected(domains)).items.map(\.title),
+                       ["Connect to work as me", #"Connect to work as CORP\me"#])
 
         let apps = start.makeDockMenu(.apps("work"))
         XCTAssertGreaterThan(apps.indexOfItem(withTitle: "All Apps…"), 0)
