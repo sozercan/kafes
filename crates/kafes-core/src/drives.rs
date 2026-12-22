@@ -4,15 +4,18 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use ironrdp::client::rdp::{RdpdrBackendFactory, RdpdrBackendFactoryResult, RdpdrBackendProduct};
 use ironrdp::pdu::PduResult;
 use ironrdp::rdpdr::backend::RdpdrBackend;
+use ironrdp::rdpdr::pdu::RdpdrPdu;
 use ironrdp::rdpdr::pdu::efs::{
-    CreateDisposition, DesiredAccess, DeviceControlRequest, DeviceIoRequest, FileInformationClass,
-    PrinterIoRequest, ServerDeviceAnnounceResponse, ServerDriveIoRequest,
+    ClientDriveSetInformationResponse, CreateDisposition, DesiredAccess, DeviceControlRequest,
+    DeviceCreateResponse, DeviceIoRequest, DeviceIoResponse, DeviceWriteResponse,
+    FileInformationClass, Information, NtStatus, PrinterIoRequest, ServerDeviceAnnounceResponse,
+    ServerDriveIoRequest,
 };
 use ironrdp::rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
 use ironrdp::svc::SvcMessage;
@@ -107,30 +110,42 @@ struct Writer {
 }
 
 impl Writer {
-    fn mark(&mut self) {
-        if !self.writing {
-            // SAFETY: the name is NUL-terminated and an empty value needs no pointer.
-            let result = unsafe {
-                libc::fsetxattr(
-                    self.file.as_raw_fd(),
-                    WRITING.as_ptr(),
-                    core::ptr::null(),
-                    0,
-                    0,
-                    0,
-                )
-            };
-            self.writing = result == 0;
-        }
+    /// Nothing may change a file that has no mark: a save that breaks off would look complete.
+    fn mark(&mut self) -> bool {
+        self.writing = self.writing || mark(&self.file, 0).is_ok();
+        self.writing
     }
 
     /// Windows closed the file, so what it holds is what the program saved.
     fn finish(self) {
         if self.writing {
-            // SAFETY: the name is NUL-terminated.
-            unsafe { libc::fremovexattr(self.file.as_raw_fd(), WRITING.as_ptr(), 0) };
+            unmark(&self.file);
         }
     }
+}
+
+fn mark(file: &File, options: core::ffi::c_int) -> std::io::Result<()> {
+    // SAFETY: the name is NUL-terminated and an empty value needs no pointer.
+    let result = unsafe {
+        libc::fsetxattr(
+            file.as_raw_fd(),
+            WRITING.as_ptr(),
+            core::ptr::null(),
+            0,
+            0,
+            options,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn unmark(file: &File) {
+    // SAFETY: the name is NUL-terminated.
+    unsafe { libc::fremovexattr(file.as_raw_fd(), WRITING.as_ptr(), 0) };
 }
 
 impl Backend {
@@ -153,7 +168,20 @@ impl Backend {
                     || empties.contains(&create.create_disposition) =>
             {
                 let path = create.path.trim_start_matches('\\').replace('\\', "/");
+                let marked = if empties.contains(&create.create_disposition) {
+                    match self.mark_existing(&path) {
+                        Ok(marked) => marked,
+                        Err(_) => return Ok(refusal(&req)),
+                    }
+                } else {
+                    None
+                };
                 let reply = self.files.handle_drive_io_request(req)?;
+                if let Some(file) = marked
+                    && opened_id(&reply).is_none()
+                {
+                    unmark(&file);
+                }
                 // The backend refused any path that leads outside the folder.
                 if let Some(file_id) = opened_id(&reply)
                     && let Ok(file) = File::open(self.root.join(path))
@@ -202,15 +230,42 @@ impl Backend {
         self.files.handle_drive_io_request(req)
     }
 
+    /// Marks a file that opening it is about to empty. Returns it if it had no mark.
+    fn mark_existing(&self, path: &str) -> std::io::Result<Option<File>> {
+        // The backend has yet to check the path. What does not lead to a file here, it refuses
+        // or creates.
+        let root = self.root.canonicalize()?;
+        let Ok(path) = root.join(path).canonicalize() else {
+            return Ok(None);
+        };
+        if !path.starts_with(&root) || !path.is_file() {
+            return Ok(None);
+        }
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        match mark(&file, libc::XATTR_CREATE) {
+            Ok(()) => Ok(Some(file)),
+            Err(error) if error.raw_os_error() == Some(libc::EEXIST) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn changing_request(
         &mut self,
         file_id: u32,
         req: ServerDriveIoRequest,
     ) -> PduResult<Vec<SvcMessage>> {
-        if let Some(writer) = self.open.get_mut(&file_id) {
-            writer.mark();
-        }
-        let reply = self.files.handle_drive_io_request(req)?;
+        let refused = self
+            .open
+            .get_mut(&file_id)
+            .is_some_and(|writer| !writer.mark());
+        let reply = if refused {
+            refusal(&req)
+        } else {
+            self.files.handle_drive_io_request(req)?
+        };
         if let Some(writer) = self.open.get(&file_id)
             && status(&reply).is_some_and(|status| status != 0)
         {
@@ -218,6 +273,34 @@ impl Backend {
         }
         Ok(reply)
     }
+}
+
+/// Tells Windows that a request to change a file failed.
+fn refusal(req: &ServerDriveIoRequest) -> Vec<SvcMessage> {
+    use ServerDriveIoRequest as Request;
+    let status = NtStatus::UNSUCCESSFUL;
+    let reply = |request: &DeviceIoRequest| DeviceIoResponse::new(request.clone(), status);
+    let pdu = match req {
+        Request::ServerCreateDriveRequest(req) => {
+            RdpdrPdu::DeviceCreateResponse(DeviceCreateResponse {
+                device_io_reply: reply(&req.device_io_request),
+                file_id: 0,
+                information: Information::empty(),
+            })
+        }
+        Request::DeviceWriteRequest(req) => RdpdrPdu::DeviceWriteResponse(DeviceWriteResponse {
+            device_io_reply: reply(&req.device_io_request),
+            length: 0,
+        }),
+        Request::ServerDriveSetInformationRequest(req) => {
+            match ClientDriveSetInformationResponse::new(req, status) {
+                Ok(response) => RdpdrPdu::ClientDriveSetInformationResponse(response),
+                Err(_) => return Vec::new(),
+            }
+        }
+        _ => return Vec::new(),
+    };
+    vec![SvcMessage::from(pdu)]
 }
 
 /// The file ID of a successful Device Create Response ([MS-RDPEFS] 2.2.1.5.1).
@@ -450,6 +533,43 @@ mod tests {
         save(backend.as_mut(), overwrite(), false);
         backend.reset().unwrap();
         assert!(is_marked(&file));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nothing_changes_a_file_that_cannot_be_marked() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("kafes-unmarked-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("report.txt");
+        std::fs::write(&file, "saved before").unwrap();
+        let devices = Devices::new(None, root.to_str()).unwrap();
+        let mut backend = devices.build_rdpdr_backend().unwrap().into_parts().0;
+        let mut open = |disposition| {
+            open(
+                backend.as_mut(),
+                FILES_DEVICE,
+                "report.txt",
+                DesiredAccess::GENERIC_WRITE,
+                disposition,
+            )
+        };
+        let id = open(CreateDisposition::FILE_OPEN).unwrap();
+        // macOS takes no attribute for a read-only file, even through a handle from before.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(open(CreateDisposition::FILE_OVERWRITE_IF), None);
+        let reply = backend
+            .handle_drive_io_request(ServerDriveIoRequest::DeviceWriteRequest(
+                DeviceWriteRequest {
+                    device_io_request: header(FILES_DEVICE, id, MajorFunction::Write),
+                    offset: 0,
+                    write_data: b"half".to_vec(),
+                },
+            ))
+            .unwrap();
+        assert_ne!(status(&reply), Some(0));
+        assert!(!is_marked(&file));
+        assert_eq!(std::fs::read(&file).unwrap(), b"saved before");
         std::fs::remove_dir_all(root).unwrap();
     }
 

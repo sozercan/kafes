@@ -82,6 +82,7 @@ final class OpenedFilesTests: XCTestCase {
         files.finish()
         XCTAssertEqual(try read(original), "first")
         XCTAssertTrue(problems.isEmpty, "Windows can still finish")
+        XCTAssertNotEqual(try open(original), copy, "It may be damaged")
 
         files.watch(false)
         saveBack()
@@ -138,10 +139,15 @@ final class OpenedFilesTests: XCTestCase {
         try write("other", to: other)
         try FileManager.default.removeItem(at: original)
         try FileManager.default.createSymbolicLink(at: original, withDestinationURL: other)
+        let nowhere = folder.appendingPathComponent("Nowhere.txt")
+        try FileManager.default.createSymbolicLink(
+            at: folder.appendingPathComponent("Report (Windows).txt"), withDestinationURL: nowhere
+        )
         try write("2", to: copy)
         saveBack()
         XCTAssertEqual(try read(other), "other")
-        XCTAssertEqual(try read(folder.appendingPathComponent("Report (Windows).txt")), "2")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nowhere.path))
+        XCTAssertEqual(try read(folder.appendingPathComponent("Report (Windows 2).txt")), "2")
     }
 
     func testChangesOnBothSidesKeepBothVersions() throws {
