@@ -36,6 +36,7 @@ final class ShortcutActionsTests: XCTestCase {
         XCTAssertEqual(apps.filter { $0.pc == home }.map(\.entry.program), StartMenuShortcuts.builtIns.map(\.program))
         let editor = try XCTUnwrap(apps.first { $0.entry.program == #"C:\Tools\Editor.exe"# })
         XCTAssertEqual(editor.pc, work)
+        XCTAssertEqual(editor.detail, #"CORP\me@Work · C:\Tools\Editor.exe"#, "Another Editor.exe has the same name")
         // A shortcut that opens it keeps working, but no new one is suggested.
         XCTAssertEqual(apps.filter { !$0.entry.shown }.map(\.id), [#"corp\me@work"# + "\nnotepad.exe"])
     }
