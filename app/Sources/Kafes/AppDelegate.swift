@@ -366,6 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             )
             app.onFailure = { [weak router, bundleID = app.bundleID] in router?.dockAppFailed(bundleID: bundleID) }
             app.onYielded = { [weak router] in router?.yielded(to: $0) }
+            app.onHomeChanged = { [weak router] in router?.homeChanged($0, $1) }
             return app
         } catch {
             NSLog("Kafes: could not prepare a Dock app for %@: %@", appID, error.localizedDescription)

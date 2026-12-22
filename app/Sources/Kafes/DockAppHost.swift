@@ -9,6 +9,8 @@ final class DockAppHost: DockAppLink {
     var onFailure: (() -> Void)?
     /// Called when the app let another Dock app, named by bundle ID, come forward.
     var onYielded: ((String) -> Void)?
+    /// Called when the app reports where a window belongs after full screen.
+    var onHomeChanged: ((UInt32, RemoteWindow.Home?) -> Void)?
     /// How long the app has to connect after it is launched.
     static let connectTimeout: TimeInterval = 10
 
@@ -75,6 +77,7 @@ final class DockAppHost: DockAppLink {
             switch request {
             case let .input(input): control?.send(input)
             case let .yielded(bundleID): onYielded?(bundleID)
+            case let .home(id, home): onHomeChanged?(id, home)
             case .hello: break
             }
         }

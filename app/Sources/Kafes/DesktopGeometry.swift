@@ -88,6 +88,12 @@ struct DesktopGeometry: Codable, Equatable {
         return (UInt16(max(width, 0)), UInt16(max(height, 0)))
     }
 
+    /// How far a place on the Mac's displays is from where it was on the `old` desktop, in pixels.
+    func offset(from old: DesktopGeometry) -> (dx: Int32, dy: Int32) {
+        (Int32(clamping: Int64(((old.screenFrame.minX - screenFrame.minX) * scale).rounded())),
+         Int32(clamping: Int64(((screenFrame.maxY - old.screenFrame.maxY) * scale).rounded())))
+    }
+
     var pixelBounds: KafesRect {
         let size = pixelSize
         return KafesRect(x: 0, y: 0, width: UInt32(size.width), height: UInt32(size.height))

@@ -88,6 +88,7 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
         case let .setup(name, geometry, textShortcuts):
             guard let channel else { return }
             windows = WindowManager(control: channel, geometry: geometry, appName: name, textShortcuts: textShortcuts)
+            windows?.onHomeChanged = { [weak channel] in channel?.send(.home(id: $0, $1)) }
         case let .geometry(geometry):
             windows?.follow(geometry)
         case let .display(.windowIcon(_, _, width, height, rgba)):
@@ -96,6 +97,8 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
             }
         case let .display(event):
             windows?.handle(event)
+        case let .home(id, home):
+            windows?.returnHome(id, home)
         case .activate:
             AppDelegate.activateKafes()
         case let .yieldActivation(bundleID):
