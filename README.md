@@ -120,7 +120,7 @@ connect. If video looks wrong, turn off **Hardware H.264 decoding** and reconnec
 
 If the connection drops, such as when your Mac sleeps or changes networks, your Windows
 apps stay on screen, dimmed, and take no input while Kafes reconnects. Kafes gives up
-after eight attempts, which takes at least a minute.
+after five attempts, which takes at least a minute.
 
 For password sign-in, Kafes remembers the first certificate the PC presents (Windows
 signs its own). If a later connection presents a different one, Kafes stops **before
