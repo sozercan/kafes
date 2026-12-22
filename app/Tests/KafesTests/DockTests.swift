@@ -343,6 +343,42 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(window.frame, CGRect(x: 0, y: 0, width: 500, height: 600))
     }
 
+    func testAMoveDuringAnotherStartsWhereTheFirstDid() throws {
+        local.handle(window(1))
+        local.handle(pixels(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        window.setFrame(CGRect(x: 0, y: 0, width: 500, height: 600), display: true)
+        wait(WindowManager.settleDelay * 2)
+        // Windows answers the first move once the next has begun.
+        window.setFrame(CGRect(x: 100, y: 0, width: 300, height: 600), display: true)
+        var info = try XCTUnwrap(windowInfo(self.window(1)))
+        info.frame = KafesRect(x: 0, y: 0, width: 500, height: 600)
+        info.visible = info.frame
+        local.handle(.windowUpserted(info))
+        control.calls.removeAll()
+        wait(WindowManager.settleDelay * 2)
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: KafesRect(x: 100, y: 0, width: 300, height: 600))])
+    }
+
+    func testAWindowListedAfterTheDisplaysChangeStaysInPlace() throws {
+        local.handle(window(1))
+        local.handle(pixels(1))
+        let window = try XCTUnwrap(local.remoteWindows.first)
+        let frame = window.frame
+        local.handle(.interrupted(true))
+        local.handle(.interrupted(false))
+        control.calls.removeAll()
+        local.follow(DesktopGeometry(screenFrame: CGRect(x: -1000, y: 0, width: 1800, height: 900), scale: 1))
+        XCTAssertTrue(control.calls.isEmpty, "Windows may have closed it")
+        local.handle(self.window(1))
+        XCTAssertEqual(control.calls.last, .move(id: 1, frame: KafesRect(x: 1010, y: 310, width: 200, height: 100)))
+        XCTAssertEqual(window.frame, frame)
+        control.calls.removeAll()
+        local.handle(self.window(1))
+        XCTAssertEqual(window.frame, frame)
+        XCTAssertTrue(control.calls.isEmpty)
+    }
+
     func testAMaximizedWindowStaysMaximizedWhenTheDisplaysChange() throws {
         var info = try XCTUnwrap(windowInfo(window(1)))
         info.showState = UInt32(KAFES_SHOW_MAXIMIZED)

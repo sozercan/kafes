@@ -411,10 +411,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             connectWindow.remember(settings)
         } else if !settings.fullDesktop {
             live.deliver(.interrupted(false))
-            // The displays may have changed while nothing could follow them. This waits until
-            // Windows has listed its windows again.
-            updateDisplays(reconnected: true)
         }
+        // The displays may have changed while nothing could follow them. This waits until
+        // Windows has listed its windows. A full desktop fits its own window instead.
+        updateDisplays(reconnected: !firstConnection)
         let switching = switchingWindow
         switchingWindow = nil
         let signingIn = firstConnection && (connectWindow.window?.isKeyWindow == true || switching != nil)

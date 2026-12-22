@@ -411,7 +411,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         let account = pc.account
         let entraKey = "entraLogin." + account.lowercased()
         // Keep the PC while its sign-in is still there, to try again.
-        if defaults.bool(forKey: entraKey), let failure = forgetSavedSignIn(host: pc.host, username: pc.username) {
+        // A later password sign-in clears `entraLogin`, but not the Microsoft sign-in.
+        let entraAccount = Self.entraAccount(host: pc.host, username: pc.username)
+        let mayHaveSignIn = defaults.bool(forKey: entraKey)
+            || ["entraForget.", "entraProfile."].contains { defaults.object(forKey: $0 + entraAccount) != nil }
+        if mayHaveSignIn, let failure = forgetSavedSignIn(host: pc.host, username: pc.username) {
             return show(status: failure.localizedDescription)
         }
         defaults.removeObject(forKey: entraKey)
@@ -450,7 +454,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         return defaults.bool(forKey: "entraLogin." + account.lowercased())
     }
 
-    private var entraAccount: String { Keychain.account(host: host, username: username, domain: "").lowercased() }
+    private static func entraAccount(host: String, username: String) -> String {
+        Keychain.account(host: host, username: username, domain: "").lowercased()
+    }
+    private var entraAccount: String { Self.entraAccount(host: host, username: username) }
     private var rememberKey: String { "rememberEntra." + entraAccount }
     private var pendingForgetKey: String { "entraForget." + entraAccount }
     private var remembersEntra: Bool { defaults.object(forKey: rememberKey) as? Bool != false }
@@ -466,8 +473,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     private func forgetSavedSignIn(host: String, username: String) -> SessionError? {
         let error = EntraRequest.forgetError(forgetSignIn(host, username))
-        if error == nil { defaults.removeObject(forKey: pendingForgetKey) }
-        else { defaults.set(true, forKey: pendingForgetKey) }
+        let key = "entraForget." + Self.entraAccount(host: host, username: username)
+        if error == nil { defaults.removeObject(forKey: key) } else { defaults.set(true, forKey: key) }
         return error
     }
 

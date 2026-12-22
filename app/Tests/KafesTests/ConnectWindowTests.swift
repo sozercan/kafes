@@ -1795,6 +1795,30 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertFalse(defaults.bool(forKey: key))
     }
 
+    func testRemovingAPCForgetsAnEarlierMicrosoftSignIn() throws {
+        let defaults = try isolatedDefaults()
+        let saved = SavedPC(host: "pc", username: "me", domain: "Work")
+        let other = SavedPC(host: "other", username: "you", domain: "")
+        saved.save(in: defaults)
+        other.save(in: defaults)
+        // The last sign-in used a password.
+        defaults.set("subject", forKey: "entraProfile.me@pc")
+        let controller = ConnectWindowController(defaults: defaults, keychain: .init(
+            rename: { _, _ in errSecItemNotFound }, remove: { _ in errSecSuccess },
+            read: { _ in nil }, save: { _, _ in true }
+        ))
+        defer { controller.close() }
+        controller.confirmRemoval = { _ in true }
+        var forgotten: [String] = []
+        controller.forgetSignIn = { forgotten.append($1 + "@" + $0); return errSecInteractionNotAllowed }
+        controller.remove(other)
+        XCTAssertTrue(forgotten.isEmpty)
+        controller.remove(saved)
+        XCTAssertEqual(forgotten, ["me@pc"])
+        XCTAssertEqual(SavedPC.all(in: defaults), [saved])
+        XCTAssertTrue(defaults.bool(forKey: "entraForget.me@pc"), "Not the account in the form")
+    }
+
     func testOnlyARealConnectionIsSaved() throws {
         let defaults = try isolatedDefaults()
         let controller = ConnectWindowController(defaults: defaults)
