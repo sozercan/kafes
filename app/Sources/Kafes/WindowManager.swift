@@ -269,7 +269,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     /// Moves a window to where the Mac put it while Windows could not be told.
     private func moveAsListed(_ window: RemoteWindow) {
-        guard window.movesWhenListed, window.info.visible != nil else { return }
+        guard window.info.visible != nil else { return }
+        if window.fullScreen == nil, let after = window.afterFullScreen { return comeBack(window, after) }
+        guard window.movesWhenListed else { return }
         window.movesWhenListed = false
         if window.fullScreen != nil || !window.info.isMaximized { requestFrame(of: window, timeout: 3) }
     }
@@ -548,23 +550,33 @@ final class WindowManager: NSObject, NSWindowDelegate {
         guard let window = notification.object as? RemoteWindow, windows[window.info.id] === window,
               let fullScreen = window.fullScreen else { return }
         window.fullScreen = nil
-        let id = window.info.id
-        // Windows maximized it, or never got to restoring it. It is where Windows has it.
-        if window.info.visible != nil, window.info.isMaximized { return windowUpserted(window.info) }
-        guard let placed = window.placed else { return }
-        guard !window.remoteView.isInterrupted, window.info.visible != nil else {
-            // It returns to its old place once Windows shows it again.
-            window.movesWhenListed = true
-            if !window.remoteView.isInterrupted { windowUpserted(window.info) }
-            return
-        }
+        // Without `restored`, Windows still knows where the window belongs.
         if fullScreen.wasMaximized {
-            // Where it goes the next time the user restores it.
-            if let restored = fullScreen.restored { send(.move(id: id, frame: restored)) }
-            send(.maximize(id))
-            return awaitServer(window, frame: placed.frame, timeout: Self.moveTimeout)
+            window.afterFullScreen = .maximized(restored: fullScreen.restored)
+        } else {
+            window.afterFullScreen = window.info.isMaximized ? .maximized(restored: window.placed?.frame) : .normal
         }
-        requestFrame(of: window)
+        guard !window.remoteView.isInterrupted else { return }
+        // Shows it as Windows has it, or hides it until Windows shows it again.
+        if window.info.visible == nil || window.info.isMaximized { return windowUpserted(window.info) }
+        moveAsListed(window)
+    }
+
+    private func comeBack(_ window: RemoteWindow, _ after: RemoteWindow.AfterFullScreen) {
+        window.afterFullScreen = nil
+        window.movesWhenListed = false
+        guard case let .maximized(restored) = after else { return requestFrame(of: window) }
+        let id = window.info.id
+        // Already where it ends up, so it stays while Windows restores and maximizes it.
+        let isThere = window.info.isMaximized
+        if isThere, let visible = window.info.visible { place(window, frame: window.info.frame, visible: visible) }
+        if let restored {
+            // Windows would keep the size of the display as the one to restore.
+            if isThere { send(.restore(id)) }
+            send(.move(id: id, frame: restored))
+        }
+        send(.maximize(id))
+        awaitServer(window, frame: isThere ? nil : window.placed?.frame, timeout: Self.moveTimeout)
     }
 
     /// The window follows the server again: its frame now, or once the server moves it.

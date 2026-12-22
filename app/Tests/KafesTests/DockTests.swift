@@ -397,8 +397,11 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(toggles, 2)
         control.calls.removeAll()
         finishLeaving(window, frame: frame)
-        XCTAssertTrue(control.calls.isEmpty)
+        XCTAssertEqual(control.calls, [.restore(1), .move(id: 1, frame: place), .maximize(1)],
+                       "Windows would otherwise restore it to the size of the display")
         XCTAssertEqual(window.frame, local.geometry.screenRect(for: maximized))
+        local.handle(resizable(place))
+        XCTAssertEqual(window.frame, local.geometry.screenRect(for: maximized), "Only on the way")
 
         toggles = 0
         local.closeAll()
@@ -412,6 +415,20 @@ final class DockRouterTests: XCTestCase {
         local.handle(resizable(local.geometry.pixelBounds))
         XCTAssertEqual(control.calls.last, .move(id: 1, frame: place))
         XCTAssertEqual(hidden.frame, before)
+
+        toggles = 0
+        local.closeAll()
+        let (again, large) = try enterFullScreen(from: resizable(maximized, state: KAFES_SHOW_MAXIMIZED))
+        local.handle(resizable(place))
+        local.handle(resizable(local.geometry.pixelBounds, visible: false))
+        finishLeaving(again, frame: large)
+        // The connection drops before the user opens it again.
+        local.handle(.interrupted(true))
+        local.handle(.interrupted(false))
+        control.calls.removeAll()
+        local.handle(resizable(local.geometry.pixelBounds))
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: place), .maximize(1)])
+        XCTAssertEqual(again.frame, large)
     }
 
     func testOnlyResizableWindowsOnTheDesktopGetFullScreen() throws {

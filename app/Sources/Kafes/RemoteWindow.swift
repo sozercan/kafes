@@ -55,6 +55,13 @@ final class RemoteWindow: NSWindow {
         // What the window does not cover is not the desktop behind it.
         didSet { backgroundColor = fullScreen == nil ? .clear : .black }
     }
+    /// How Windows gets a window back from full screen, once it can.
+    enum AfterFullScreen {
+        case normal
+        /// Maximized, and in this place when the user restores it.
+        case maximized(restored: KafesRect?)
+    }
+    var afterFullScreen: AfterFullScreen?
     private weak var target: WindowManager?
 
     private static func behavior(for info: RemoteWindowInfo) -> CollectionBehavior {
