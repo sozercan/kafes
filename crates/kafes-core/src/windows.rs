@@ -218,6 +218,8 @@ pub struct Balloon {
     pub title: String,
     /// `NIIF_*` bits.
     pub flags: u32,
+    /// How long to show it, in milliseconds.
+    pub timeout: u32,
 }
 
 /// What an applied batch of orders changed, in order.
@@ -469,6 +471,7 @@ impl WindowModel {
                 text: tip.text,
                 title: tip.title,
                 flags: tip.info_flags,
+                timeout: tip.timeout,
             }));
         }
     }

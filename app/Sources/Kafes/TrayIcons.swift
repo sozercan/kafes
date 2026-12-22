@@ -26,6 +26,7 @@ struct TrayBalloon: Equatable {
     /// An empty text takes the last one away.
     let text: String
     var isSilent = false
+    var timeout: TimeInterval = 0
 }
 
 enum TrayEvent: Equatable {
@@ -45,6 +46,8 @@ final class TrayIcons: NSObject {
     private let desktopPoint: (CGPoint) -> (x: UInt16, y: UInt16)
     private let notifications: Notifications?
     private var icons: [TrayIcon.ID: (icon: TrayIcon, item: NSStatusItem)] = [:]
+    /// Balloons whose app has yet to hear what became of them, with their timeouts.
+    private var balloons: [TrayIcon.ID: DispatchWorkItem] = [:]
     /// The window whose menu may still be open.
     private var clicked: UInt32?
     private var observer: NSObjectProtocol?
@@ -63,7 +66,8 @@ final class TrayIcons: NSObject {
         notifications?.onAnswer = { [weak self] id, message in
             // An icon that is gone has nobody left to answer.
             guard let self, self.icons[id] != nil else { return }
-            if message == KAFES_NOTIFY_BALLOON_CLICK { AppDelegate.activateKafes() }
+            let waiting = self.forgetBalloon(id)
+            if message == KAFES_NOTIFY_BALLOON_CLICK { AppDelegate.activateKafes() } else if !waiting { return }
             self.notify(id, message)
         }
         // A tray app's menu belongs to no window here that could lose the focus, so Windows
@@ -89,14 +93,35 @@ final class TrayIcons: NSObject {
         case let .icon(icon): show(icon)
         case let .removed(id): remove(id)
         case let .balloon(balloon):
-            guard !balloon.text.isEmpty else { notifications?.remove(balloon.id); return }
+            let id = balloon.id
+            forgetBalloon(id)
+            guard !balloon.text.isEmpty else { notifications?.remove(id); return }
+            // The app may hide its icon then. The notification stays in Notification Center.
+            let timeout = DispatchWorkItem { [weak self] in
+                self?.balloons[id] = nil
+                self?.notify(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
+            }
+            balloons[id] = timeout
+            let seconds = min(max(balloon.timeout, Self.balloonTimes.lowerBound), Self.balloonTimes.upperBound)
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: timeout)
             // Windows shows the app's name there when the app has no title for it.
-            let name = icons[balloon.id]?.icon.tooltip.split(whereSeparator: \.isNewline).first.map(String.init)
+            let name = icons[id]?.icon.tooltip.split(whereSeparator: \.isNewline).first.map(String.init)
             notifications?.show(TrayBalloon(
-                id: balloon.id, title: balloon.title.isEmpty ? name ?? "" : balloon.title,
+                id: id, title: balloon.title.isEmpty ? name ?? "" : balloon.title,
                 text: balloon.text, isSilent: balloon.isSilent
-            )) { [weak self] in self?.notify(balloon.id, KAFES_NOTIFY_BALLOON_SHOW) }
+            )) { [weak self] in self?.notify(id, KAFES_NOTIFY_BALLOON_SHOW) }
         }
+    }
+
+    /// Windows keeps a balloon for at least and at most this many seconds.
+    static var balloonTimes: ClosedRange<TimeInterval> = 10...30
+
+    /// Whether its app was still waiting to hear about it.
+    @discardableResult
+    private func forgetBalloon(_ id: TrayIcon.ID) -> Bool {
+        guard let timeout = balloons.removeValue(forKey: id) else { return false }
+        timeout.cancel()
+        return true
     }
 
     func close() {
@@ -124,7 +149,7 @@ final class TrayIcons: NSObject {
     }
 
     private func remove(_ id: TrayIcon.ID) {
-        notifications?.remove(id)
+        if forgetBalloon(id) { notifications?.remove(id) }
         guard let item = icons.removeValue(forKey: id)?.item else { return }
         NSStatusBar.system.removeStatusItem(item)
         if clicked == id.window { clicked = nil }
@@ -197,6 +222,8 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
     private let center = UNUserNotificationCenter.current()
     /// Tells this run's notifications from any left by an earlier one.
     private let run = UUID().uuidString
+    /// The balloons Windows still shows, by identifier. The user can take a while to allow them.
+    private var wanted: [String: UUID] = [:]
 
     override init() {
         super.init()
@@ -209,24 +236,31 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
     private func identifier(_ id: TrayIcon.ID) -> String { "\(run)-\(id.window)-\(id.icon)" }
 
     override func show(_ balloon: TrayBalloon, shown: @escaping () -> Void) {
+        let identifier = identifier(balloon.id)
+        let token = UUID()
+        wanted[identifier] = token
         let content = UNMutableNotificationContent()
         content.title = balloon.title
         content.body = balloon.text
         content.sound = balloon.isSilent ? nil : .default
         content.categoryIdentifier = Self.category
-        content.threadIdentifier = identifier(balloon.id)
+        content.threadIdentifier = identifier
         content.userInfo = [Self.run: run, Self.window: balloon.id.window, Self.icon: balloon.id.icon]
-        let request = UNNotificationRequest(identifier: identifier(balloon.id), content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         // macOS asks the user only the first time.
-        center.requestAuthorization(options: [.alert, .sound]) { [center] allowed, _ in
-            guard allowed else { return }
-            center.add(request) { error in
-                if error == nil { DispatchQueue.main.async(execute: shown) }
+        center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
+            DispatchQueue.main.async {
+                guard allowed, self.wanted[identifier] == token else { return }
+                self.center.add(request) { error in
+                    if error == nil { DispatchQueue.main.async(execute: shown) }
+                }
             }
         }
     }
 
     override func remove(_ id: TrayIcon.ID) {
+        wanted[identifier(id)] = nil
+        center.removePendingNotificationRequests(withIdentifiers: [identifier(id)])
         center.removeDeliveredNotifications(withIdentifiers: [identifier(id)])
     }
 

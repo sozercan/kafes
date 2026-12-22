@@ -108,6 +108,7 @@ pub struct KafesBalloon {
     title: *const c_char,
     text: *const c_char,
     flags: u32,
+    timeout: u32,
 }
 
 #[repr(C)]
@@ -397,6 +398,7 @@ impl Sink for KafesCallbacks {
             title: title.as_ptr(),
             text: text.as_ptr(),
             flags: balloon.flags,
+            timeout: balloon.timeout,
         };
         // SAFETY: `info` and the strings it points to outlive the call.
         unsafe { callback(self.context, &raw const info) }

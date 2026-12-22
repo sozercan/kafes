@@ -87,4 +87,26 @@ final class TrayIconsTests: XCTestCase {
         notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
         XCTAssertEqual(messages.count, 2, "Nobody is left to tell")
     }
+
+    func testABalloonExpiresOnce() {
+        let times = TrayIcons.balloonTimes
+        TrayIcons.balloonTimes = 0...0.05
+        defer { TrayIcons.balloonTimes = times }
+        tray.handle(.icon(icon()))
+        tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Done", timeout: 5)))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_SHOW, KAFES_NOTIFY_BALLOON_TIMEOUT])
+        notifications.onAnswer?(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
+        XCTAssertEqual(messages.count, 2)
+        // The app hides its icon in answer. What it said can still be read.
+        tray.handle(.removed(id))
+        XCTAssertTrue(notifications.removed.isEmpty)
+
+        tray.handle(.icon(icon()))
+        tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Gone")))
+        tray.handle(.removed(id))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertEqual(notifications.removed, [id])
+        XCTAssertEqual(messages.count, 3)
+    }
 }

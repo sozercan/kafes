@@ -406,7 +406,8 @@ final class RemoteSession: RemoteControl {
             RemoteSession.relay(context).post(.tray(.balloon(TrayBalloon(
                 id: .init(window: balloon.window_id, icon: balloon.icon_id),
                 title: balloon.title.map(String.init(cString:)) ?? "", text: balloon.text.map(String.init(cString:)) ?? "",
-                isSilent: balloon.flags & 0x10 != 0 // NIIF_NOSOUND
+                isSilent: balloon.flags & 0x10 != 0, // NIIF_NOSOUND
+                timeout: TimeInterval(balloon.timeout) / 1000
             ))))
         }
         callbacks.application_id = { context, id, application in

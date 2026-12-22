@@ -226,6 +226,8 @@ typedef struct {
     const char *text;
     /* NIIF_* bits. */
     uint32_t flags;
+    /* How long to show it, in milliseconds. */
+    uint32_t timeout;
 } KafesBalloon;
 
 typedef struct {
