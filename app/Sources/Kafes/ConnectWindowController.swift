@@ -89,7 +89,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private let sharingButton = NSButton(title: "Sharing", target: nil, action: nil)
     private let sharingSummary = NSTextField(labelWithString: "")
     private lazy var domainRow = fieldRow("Domain", symbol: "network", field: domainField, placeholder: "Optional")
-    private let savePasswordBox = NSButton(checkboxWithTitle: "Save password in Keychain", target: nil, action: nil)
+    private lazy var savePasswordBox = NSButton(checkboxWithTitle: "Save password in Keychain", target: self, action: #selector(savePasswordClicked))
     private let clipboardMenu = NSPopUpButton()
     private lazy var options = group([optionRow("Clipboard", control: clipboardMenu)])
     private let savedPCs = SavedPCList.Model()
@@ -431,6 +431,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             return show(status: failure.localizedDescription)
         }
         defaults.removeObject(forKey: entraKey)
+        defaults.removeObject(forKey: Self.savePasswordKey(account))
         let current = pc == SavedPC(host: host, username: username, domain: domain)
         pc.remove(from: defaults)
         Keychain.reconcileSavedAccounts(
@@ -730,10 +731,31 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         usernameField.stringValue = defaults.string(forKey: "username") ?? ""
         domainField.stringValue = defaults.string(forKey: "domain") ?? ""
         loadRoute()
-        savePasswordBox.state = defaults.object(forKey: "savePassword") as? Bool ?? true ? .on : .off
+        loadSavePasswordChoice()
         loadSavedPassword()
         updateSavedPCs()
         sizeToFit()
+    }
+
+    /// The account the box was last set for.
+    private var savePasswordAccount: String?
+    private static func savePasswordKey(_ account: String) -> String { "savePassword." + account.lowercased() }
+
+    /// Each account keeps its own choice. Another one starts with the last choice made.
+    private func loadSavePasswordChoice() {
+        let account = Keychain.account(host: host, username: username, domain: domain)
+        // The user may have changed it since.
+        guard account != savePasswordAccount else { return }
+        savePasswordAccount = account
+        let last = defaults.object(forKey: "savePassword") as? Bool ?? true
+        // A password can be from before Kafes kept the choice for each account.
+        let saving = defaults.object(forKey: Self.savePasswordKey(account)) as? Bool
+            ?? (last || !Keychain.isPendingAccount(account, defaults: defaults) && keychain.read(account) != nil)
+        savePasswordBox.state = saving ? .on : .off
+    }
+
+    @objc private func savePasswordClicked() {
+        defaults.set(savePasswordBox.state == .on, forKey: "savePassword")
     }
 
     private func loadSavedPassword() {
@@ -774,6 +796,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         hostField.stringValue = target.host
         usernameField.stringValue = target.username
         domainField.stringValue = target.domain
+        loadSavePasswordChoice()
         loadRoute()
         loadSavedPassword()
     }
@@ -832,6 +855,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             if field === hostField, !addressField.stringValue.isEmpty {
                 addressHost = host
             }
+            loadSavePasswordChoice()
             loadSavedPassword()
         }
     }
@@ -840,6 +864,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         retryPasswordLookup = nil
         hostField.stringValue = host
         usernameField.stringValue = username
+        loadSavePasswordChoice()
         loadRoute()
         passwordField.stringValue = usingEntra ? "" : password
     }
@@ -955,7 +980,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         Keychain.reconcileSavedAccounts(
             defaults: defaults, forgetting: saving ? nil : account, rename: keychain.rename, remove: keychain.remove
         )
-        defaults.set(saving, forKey: "savePassword")
+        defaults.set(saving, forKey: Self.savePasswordKey(account))
         guard saving else { retryPasswordLookup = nil; return }
         guard !Keychain.isPendingAccount(account, defaults: defaults) else { return }
         if !settings.password.isEmpty {
