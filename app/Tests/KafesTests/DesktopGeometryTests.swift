@@ -49,6 +49,25 @@ final class DesktopGeometryTests: XCTestCase {
         XCTAssertEqual(beyond.y, 1963)
     }
 
+    func testADesktopCoversTheDisplaysThatFit() throws {
+        let laptop = (frame: CGRect(x: 0, y: 0, width: 1512, height: 982), scale: CGFloat(2))
+        let left = (frame: CGRect(x: -1920, y: 100, width: 1920, height: 1080), scale: CGFloat(1))
+        XCTAssertNil(DesktopGeometry.covering([]))
+        let both = try XCTUnwrap(DesktopGeometry.covering([laptop, left]))
+        XCTAssertEqual(both, DesktopGeometry(screenFrame: CGRect(x: -1920, y: 0, width: 3432, height: 1180), scale: 2))
+        // Windows sees no negative coordinates, wherever the main display is.
+        let main = both.desktopRect(for: laptop.frame)
+        XCTAssertEqual([main.x, main.y], [3840, 396])
+        // A sharper second display makes the whole session sharp.
+        XCTAssertEqual(DesktopGeometry.covering([left, laptop])?.scale, 2)
+        // A running session keeps its scale.
+        XCTAssertEqual(DesktopGeometry.covering([left, laptop], scale: 1)?.scale, 1)
+
+        let wide = (frame: CGRect(x: 1512, y: 0, width: 5120, height: 1440), scale: CGFloat(1))
+        XCTAssertEqual(DesktopGeometry.covering([laptop, wide, left])?.screenFrame, both.screenFrame)
+        XCTAssertEqual(DesktopGeometry.covering([wide, laptop])?.scale, 1)
+    }
+
     func testWorkAreaIsClippedToTheDisplay() {
         // The visible frame without a 25 point menu bar and a 70 point Dock.
         let visible = CGRect(x: 1000, y: -200 + 70, width: 1512, height: 982 - 70 - 25)

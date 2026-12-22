@@ -3,18 +3,19 @@ import AppKit
 /// The main Kafes process owns Start even when another app owns the application menu.
 final class StartMenu: NSObject {
     enum State: Equatable {
-        case disconnected, connecting(String), reconnecting(String), desktop(String)
+        case disconnected([SavedPC] = []), connecting(String), reconnecting(String), desktop(String)
         case apps(String, programs: [String: URL] = [:], preferences: [StartMenuShortcuts.Entry] = [])
     }
 
     enum Command: Equatable {
-        case connect, runProgram, customize, toggleDesktop, disconnect, quit
+        case connect, connectTo(SavedPC), runProgram, customize, toggleDesktop, disconnect, quit
         case launch(String, arguments: String = "")
     }
 
     let menu = NSMenu(title: "Windows Start")
     var onSelect: ((Command) -> Void)?
     private var statusItem: NSStatusItem?
+    private var dockMenu: NSMenu?
     private var displayed: (State, [String: [Int]])?
     private static let icons = DispatchQueue(label: "dev.kafes.start-icons", qos: .userInitiated)
 
@@ -44,7 +45,47 @@ final class StartMenu: NSObject {
         displayed = nil
         menu.cancelTracking()
         menu.removeAllItems()
+        dockMenu = nil
     }
+
+    /// The Dock shows plain items only, below its own.
+    func makeDockMenu(_ state: State) -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ command: Command) {
+            let item = menu.addItem(withTitle: title, action: #selector(selectItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = command
+        }
+        switch state {
+        case let .disconnected(pcs):
+            for (title, pc) in Self.titles(for: pcs) { add(title, .connectTo(pc)) }
+        case .connecting:
+            add("Cancel Connection", .disconnect)
+        case .reconnecting, .desktop:
+            add("Disconnect", .disconnect)
+        case let .apps(_, programs, preferences):
+            for entry in StartMenuShortcuts(saved: programs, preferences: preferences).visible {
+                add(entry.name, .launch(entry.program))
+            }
+            menu.addItem(.separator())
+            add("All Apps…", Self.allApps)
+            add("Run Program…", .runProgram)
+            menu.addItem(.separator())
+            add("Disconnect", .disconnect)
+        }
+        dockMenu = menu
+        return menu
+    }
+
+    /// Names the account only where the PC alone does not tell two apart.
+    private static func titles(for pcs: [SavedPC]) -> [(String, SavedPC)] {
+        let hosts = Dictionary(grouping: pcs) { $0.host.lowercased() }
+        return pcs.map { pc in
+            (hosts[pc.host.lowercased()]?.count == 1 ? "Connect to \(pc.host)" : "Connect to \(pc.host) as \(pc.username)", pc)
+        }
+    }
+
+    private static let allApps = Command.launch("explorer.exe", arguments: "shell:AppsFolder")
 
     func update(_ state: State) {
         // DockAppBundle uses Finder's custom icon. Overwriting its resource
@@ -64,8 +105,9 @@ final class StartMenu: NSObject {
         menu.removeAllItems()
         menu.autoenablesItems = false
         switch state {
-        case .disconnected:
+        case let .disconnected(pcs):
             header("Kafes", "Disconnected", .tertiaryLabelColor)
+            for (title, pc) in Self.titles(for: pcs) { add(title, "play.desktopcomputer", .connectTo(pc)) }
             add("Connect to Windows…", "desktopcomputer", .connect)
             menu.addItem(.separator())
         case let .connecting(host):
@@ -107,7 +149,7 @@ final class StartMenu: NSObject {
             }
         }
         if !visible.isEmpty { menu.addItem(.separator()) }
-        add("All Apps…", "square.grid.3x3", .launch("explorer.exe", arguments: "shell:AppsFolder"))
+        add("All Apps…", "square.grid.3x3", Self.allApps)
         add("Run Program…", "terminal", .runProgram)
         add("Customize Start Menu…", "slider.horizontal.3", .customize)
         menu.addItem(.separator())
@@ -175,7 +217,7 @@ final class StartMenu: NSObject {
     }
 
     @objc private func selectItem(_ item: NSMenuItem) {
-        guard item.menu === menu, let command = item.representedObject as? Command else { return }
+        guard let owner = item.menu, owner === menu || owner === dockMenu, let command = item.representedObject as? Command else { return }
         onSelect?(command)
     }
 }

@@ -57,6 +57,10 @@ fn reconnect_delay(attempt: u32) -> Duration {
     })
 }
 
+/// How long one address of the server may take to answer. macOS would wait over a minute,
+/// and a Mac that just woke up could spend that on a network it already left.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// How long windows from before a reconnection may wait for the server to list them again.
 const SYNCHRONIZE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -632,6 +636,7 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         "Devices offered to the PC"
     );
     let mut builder = ConfigBuilder::new()
+        .with_tcp_connect_attempt_timeout(CONNECT_TIMEOUT)
         .with_destination(Destination::new(settings.host.as_str()).context("invalid host")?)
         .with_username(settings.username.clone())
         .with_client_name("Kafes")

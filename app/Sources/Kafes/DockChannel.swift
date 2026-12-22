@@ -10,8 +10,11 @@ protocol DockMessage: Codable {
 enum DockCommand: DockMessage, Equatable {
     typealias Reply = DockRequest
 
-    /// The first message: the app's name and the desktop it shares with Kafes.
-    case setup(name: String, geometry: DesktopGeometry)
+    /// The first message: the app's name, the desktop it shares with Kafes, and whether Mac
+    /// text editing shortcuts become their Windows equivalents.
+    case setup(name: String, geometry: DesktopGeometry, textShortcuts: Bool)
+    /// The Mac's displays changed, and the shared desktop with them.
+    case geometry(DesktopGeometry)
     case display(WindowEvent)
     /// Come to the front: Windows activated one of this app's windows.
     case activate

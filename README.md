@@ -28,7 +28,12 @@ from the Mac menu bar.
 
 - **One Dock icon per Windows app.** Notepad, Excel or anything else gets its own icon,
   app menu and place in ⌘-Tab.
-- **Mac shortcuts carry over.** ⌘C, ⌘V, ⌘S and the rest arrive in Windows as Ctrl.
+- **Mac shortcuts carry over.** ⌘C, ⌘V, ⌘S and the rest arrive in Windows as Ctrl, and
+  ⌘← or ⌥⌫ edit text the way they do in Mac apps.
+- **All your displays.** Windows apps can sit on any of them, and stay where macOS tiling
+  or a window manager puts them.
+- **Steady on bad networks.** Windows keep their last picture, dimmed, until the
+  connection is back.
 - **Clipboard controls.** Share text, opt into images and files, or turn sharing off.
 - **Windows audio.** Play remote sound through your Mac, with optional microphone input.
 - **Device sharing.** Choose whether to share your camera, a folder or the default Mac printer.
@@ -93,13 +98,24 @@ stays visible the next time you connect.
 Click **Connect**, then choose an app from [Start](#start-menu) in the Mac
 menu bar. Kafes waits for your choice before starting a program.
 
+After the first connection, Kafes lists the PC beside the form. Click its arrow, or
+double-click it, to connect with the password or Microsoft sign-in in your Keychain.
+The Start menu and the menu of the Kafes Dock icon list the same PCs while you're
+disconnected. Control-click a PC and choose **Remove…** to forget it and its saved
+password or sign-in.
+
 Under **Options**, **Clipboard** starts at **Text only** for each PC. **Text,
 images and files** lets either computer request those items from the other
 clipboard. Choose **Off** to keep both clipboards private. Kafes remembers
 the setting for that PC, including its port.
 
-Windows audio playback and hardware H.264 decoding start enabled. If video looks
-wrong, turn off **Hardware H.264 decoding** in **Options** and reconnect.
+Choose **Kafes → Settings…** for the options that apply to every PC: Dock icons, displays,
+keyboard shortcuts, audio and video. They all start enabled and apply the next time you
+connect. If video looks wrong, turn off **Hardware H.264 decoding** and reconnect.
+
+If the connection drops, such as when your Mac sleeps or changes networks, your Windows
+apps stay on screen, dimmed, and take no input while Kafes reconnects. Kafes gives up
+after eight attempts, which takes at least a minute.
 
 For password sign-in, Kafes remembers the first certificate the PC presents (Windows
 signs its own). If a later connection presents a different one, Kafes stops **before
@@ -374,10 +390,22 @@ brings back the four built-in shortcuts and all saved launchers.
 
 | Shortcut | What it does |
 | --- | --- |
-| ⌘ + key | Sent to Windows as Ctrl + key. You can turn this off when connecting. |
+| ⌘ + key | Sent to Windows as Ctrl + key. You can turn this off in Settings. |
+| ⌘← · ⌘→ | Start and end of the line (Home, End) |
+| ⌘↑ · ⌘↓ | Start and end of the document (Ctrl + Home, Ctrl + End) |
+| ⌥← · ⌥→ | Previous and next word (Ctrl + ←, Ctrl + →) |
+| ⌥⌫ · ⌥⌦ | Delete a word (Ctrl + Backspace, Ctrl + Delete) |
 | ⌘Q | Closes the Windows window in front, so its app can ask to save |
 | ⌥⌘Q | Quits Kafes. The Windows apps keep running on the PC. |
 | ⌘M · ⌘H · ⌘` | Minimize, hide and switch windows, as in any Mac app |
+
+Add ⇧ to a movement shortcut to select text. The four rows for editing text need **Send ⌘
+as Ctrl**, and you can turn them off on their own with **Mac text editing shortcuts** in
+Settings, for example to use Alt + ← in a browser. Windows Terminal and other terminals
+with their own Dock icon always get the keys as you press them.
+
+In Windows apps, the **Edit** menu sends the Windows shortcuts for its commands, and
+**Window → Zoom** maximizes a window or fills the display it is on.
 
 Kafes asks Windows to use the corresponding keyboard layout for common Mac input
 sources. If you change layouts while using Windows Desktop, Kafes sends the
@@ -402,16 +430,18 @@ Quitting one of them (⌘Q, or Quit in the Dock) closes that app's windows on Wi
 can still ask to save. Windows that Windows does not attribute to an app stay with Kafes
 itself.
 
-To keep every window in Kafes instead:
+To open another window of an app that has a launcher, Control-click its Dock icon and
+choose **New Window**.
 
-```sh
-defaults write dev.kafes.Kafes dockIconPerApp -bool false
-```
+To keep every window in Kafes instead, turn off **Show each app in the Dock** in
+**Kafes → Settings…**.
 
 ## Limitations
 
-- **One display.** Individual Windows apps use the size of the main display at
-  connection time. The full desktop follows its Mac window.
+- **Displays are one big screen to Windows.** Double-clicking a title bar maximizes a window
+  to the main display, wherever it was; use **Window → Zoom** to fill another one. All
+  displays share one scale, and ones that would make the desktop larger than 8192 pixels
+  either way are left out. The full desktop follows its Mac window.
 - **No generic USB passthrough or file drag and drop.** Use a shared folder or the clipboard for files.
 - **Server support varies.** Windows policies can disable clipboard transfer, audio or device sharing.
   Some Windows app IDs cannot be matched to a pinned launcher.

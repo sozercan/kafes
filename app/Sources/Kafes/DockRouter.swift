@@ -112,6 +112,7 @@ final class DockRouter {
     private var stacking: [UInt32] = []
     private var cursor: RemoteCursor?
     private var inputArea: KafesRect?
+    private var interrupted = false
 
     init(
         local: WindowManager,
@@ -143,7 +144,10 @@ final class DockRouter {
         case let .windowPixels(id, _, _, _, _), let .windowScroll(id, _, _),
              let .windowIcon(id, _, _, _, _), let .moveSize(id, _):
             if let window = windows[id] { deliver(event, to: window) }
-        case .desktopReset: break // Only full desktop sessions use this.
+        case .desktopReset: break // The displays changed; `follow` has the new geometry.
+        case let .interrupted(state):
+            interrupted = state
+            broadcast(event)
         case let .activeWindow(id):
             activeID = id
             broadcast(event)
@@ -160,6 +164,11 @@ final class DockRouter {
         }
     }
 
+    func follow(_ geometry: DesktopGeometry) {
+        local.follow(geometry)
+        apps.values.forEach { $0.link.send(.geometry(geometry)) }
+    }
+
     func closeAll() {
         apps.values.forEach { $0.link.end() }
         apps.removeAll()
@@ -168,6 +177,7 @@ final class DockRouter {
         stacking = []
         cursor = nil
         inputArea = nil
+        interrupted = false
         local.closeAll()
     }
 
@@ -262,6 +272,7 @@ final class DockRouter {
         updateLifetime(app)
         group.forEach { $0.replay() }
         // State can arrive before the proxy exists. Replay once for the entire group.
+        if interrupted { window.app?.send(.interrupted(true)) }
         if let cursor { window.app?.send(.cursor(cursor)) }
         if let inputArea { window.app?.send(.textInputArea(inputArea)) }
         if !stacking.isEmpty { window.app?.send(.zOrder(stacking)) }

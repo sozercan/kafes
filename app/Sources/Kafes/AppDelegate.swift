@@ -11,23 +11,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         var settings: ConnectionSettings
         var preferences: [StartMenuShortcuts.Entry]
         var launchers: ProgramLaunchers?
+        /// The desktop Windows was asked for after the Mac's displays changed.
+        private(set) var pendingGeometry: DesktopGeometry?
+        private var workArea: KafesRect?
 
-        init(_ session: RemoteSession, settings: ConnectionSettings, geometry: DesktopGeometry,
+        init(_ session: RemoteSession, settings: ConnectionSettings, geometry: DesktopGeometry, workArea: KafesRect,
              makeApp: @escaping (String, String) -> DockAppLink?) {
             self.session = session
             self.settings = settings
+            self.workArea = workArea
             preferences = StartMenuShortcuts.load(for: settings)
-            windows = WindowManager(control: session, geometry: geometry, initialKeyboardSource: session.keyboardSource)
+            windows = WindowManager(
+                control: session, geometry: geometry,
+                textShortcuts: settings.commandAsControl && Preference.macTextShortcuts.isOn(),
+                initialKeyboardSource: session.keyboardSource
+            )
             if settings.fullDesktop {
                 windows.onDesktopResize = { [weak session] in session?.resizeDesktop($0) ?? false }
                 router = nil
-            } else if UserDefaults.standard.object(forKey: "dockIconPerApp") as? Bool ?? true {
+            } else if Preference.dockIconPerApp.isOn() {
                 if !settings.insecure { launchers = ProgramLaunchers() }
                 router = DockRouter(local: windows, requestApplicationID: session.requestApplicationID, makeApp: makeApp)
             } else {
                 router = nil
             }
         }
+
+        func deliver(_ event: WindowEvent) {
+            if let router { router.handle(event) } else { windows.handle(event) }
+        }
+
+        /// Asks for a desktop that fits the displays. The windows keep to the one they have
+        /// until Windows answers.
+        func displaysChanged(reconnected: Bool) {
+            if reconnected { workArea = nil }
+            guard let geometry = AppDelegate.displayGeometry(scale: windows.geometry.scale) else { return }
+            let target = pendingGeometry ?? windows.geometry
+            if geometry.pixelSize != target.pixelSize {
+                guard session.resizeDesktop(geometry) else { return }
+                pendingGeometry = geometry
+                // Windows may keep the size it has, and then reports nothing.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                    if self?.pendingGeometry == geometry { self?.desktopResized() }
+                }
+                return
+            }
+            if reconnected {
+                // A new connection starts at the size of the first one.
+                _ = session.resizeDesktop(geometry)
+                pendingGeometry = nil
+            }
+            if pendingGeometry != nil { pendingGeometry = geometry } else { follow(geometry) }
+        }
+
+        /// Windows cannot be told where its windows go while the connection is down.
+        func desktopResized() {
+            guard let geometry = pendingGeometry, !windows.interrupted else { return }
+            pendingGeometry = nil
+            follow(geometry)
+        }
+
+        private func follow(_ geometry: DesktopGeometry) {
+            if geometry != windows.geometry {
+                if let router { router.follow(geometry) } else { windows.follow(geometry) }
+            }
+            guard let area = AppDelegate.workArea(in: geometry), area != workArea else { return }
+            workArea = area
+            session.setWorkArea(area)
+        }
+    }
+
+    /// The main display comes first. Windows Apps can use the others as well.
+    private static func displayGeometry(scale: CGFloat? = nil) -> DesktopGeometry? {
+        let screens = Preference.useAllDisplays.isOn() ? NSScreen.screens : Array(NSScreen.screens.prefix(1))
+        return .covering(screens.map { ($0.frame, $0.backingScaleFactor) }, scale: scale)
+    }
+
+    /// Windows maximizes to the main display, without its menu bar and Dock.
+    private static func workArea(in geometry: DesktopGeometry) -> KafesRect? {
+        NSScreen.screens.first.map { geometry.desktopRect(for: $0.visibleFrame) }
     }
 
     /// The account stays fixed through sign-in and the delay before a sign-out retry.
@@ -76,12 +138,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private let trustStore = ServerTrustStore()
     /// Replay pending requests once if Windows signs out before showing a window.
     private var retryLaunchers: [ProgramLaunchers.Target]?
+    private var displayUpdate: DispatchWorkItem?
+    private lazy var settingsWindow = SettingsView.makeWindow()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let environment = ProcessInfo.processInfo.environment
         kafes_init_logging(environment["KAFES_LOG"] ?? "warn")
         ProgramLaunchers().refreshDockPins()
-        NSApp.mainMenu = Self.makeMainMenu(minimize: #selector(minimize(_:)))
+        NSApp.mainMenu = Self.makeMainMenu()
         startMenu.install(delegate: self)
         startMenu.onSelect = { [weak self] command in self?.perform(command) }
         connectWindow.onConnect = { [weak self] settings in self?.connect(settings) }
@@ -125,6 +189,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             alert("Some programs require another Windows session.",
                   "Open these separately after disconnecting.\n" + programs.joined(separator: "\n"))
         }
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        startMenu.makeDockMenu(startMenuState)
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        updateDisplays()
+    }
+
+    /// Waits a moment, as plugging in one display can change them several times.
+    private func updateDisplays(reconnected: Bool = false) {
+        guard let live = apps else { return }
+        displayUpdate?.cancel()
+        let update = DispatchWorkItem { [weak self, weak live] in
+            guard let self, let live, self.apps === live else { return }
+            live.displaysChanged(reconnected: reconnected)
+        }
+        displayUpdate = update
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: update)
     }
 
     private func alert(_ title: String, _ detail: String) {
@@ -238,7 +322,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return sessionStopped(status: "No display is available.")
         }
         let display = DesktopGeometry(screenFrame: screen.frame, scale: screen.backingScaleFactor)
-        let geometry = settings.fullDesktop ? (switchingWindow?.desktopGeometry ?? display) : display
+        let geometry = settings.fullDesktop
+            ? switchingWindow?.desktopGeometry ?? display : Self.displayGeometry() ?? display
         let windowedArea = geometry.desktopRect(for: settings.fullDesktop ? geometry.screenFrame : screen.visibleFrame)
         do {
             let session = try RemoteSession(
@@ -248,7 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 authorization: authorization
             ) { [weak self] event in self?.handle(event) }
             if self.authorization == nil { self.authorization = authorization.map(Authorization.pending) }
-            phase = .connecting(Connection(session, settings: settings, geometry: geometry) { [weak self] in
+            phase = .connecting(Connection(session, settings: settings, geometry: geometry, workArea: windowedArea) { [weak self] in
                 self?.startDockApp(appID: $0, name: $1)
             })
             connectWindow.show(status: "Connecting to \(settings.host)…", busy: true)
@@ -267,6 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             let app = try hub.start(
                 host: connection.settings.host, appID: appID, name: name, geometry: connection.windows.geometry,
+                textShortcuts: connection.windows.textShortcuts && !TextShortcut.isTerminal(appID: appID),
                 control: connection.session, bundle: launcher
             )
             app.onFailure = { [weak router, bundleID = app.bundleID] in router?.dockAppFailed(bundleID: bundleID) }
@@ -316,6 +402,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             do { try rememberEnrollment(settings) }
             catch { return sessionStopped(status: error.localizedDescription) }
             guard case .connected(let current) = phase, current === live else { return }
+            connectWindow.remember(settings)
+        } else if !settings.fullDesktop {
+            live.deliver(.interrupted(false))
+            // The displays may have changed while nothing could follow them. This waits until
+            // Windows has listed its windows again.
+            updateDisplays(reconnected: true)
         }
         let switching = switchingWindow
         switchingWindow = nil
@@ -342,7 +434,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .connected: connected(connection)
         case let .reconnecting(detail, resizeFallback):
             phase = .reconnecting(connection)
-            connection.windows.sessionReconnecting(resizeFallback: resizeFallback)
+            if settings.fullDesktop {
+                connection.windows.sessionReconnecting(resizeFallback: resizeFallback)
+            } else {
+                connection.deliver(.interrupted(true))
+            }
             NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", settings.host, detail)
         case let .ended(detail):
             let reason = Self.readable(detail)
@@ -363,7 +459,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if case let .windowUpserted(info) = event, info.visible != nil {
                 retryLaunchers = nil
             }
-            if let router = connection.router { router.handle(event) } else { connection.windows.handle(event) }
+            if case .desktopReset = event, !settings.fullDesktop { connection.desktopResized() }
+            connection.deliver(event)
         }
     }
 
@@ -437,17 +534,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     // MARK: Menus
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        startMenu.update(startMenuState)
+    }
+
+    private var startMenuState: StartMenu.State {
         switch phase {
-        case .disconnected: startMenu.update(.disconnected)
-        case let .signingIn(settings, _): startMenu.update(.connecting(settings.host))
-        case let .retrying(settings, _): startMenu.update(.reconnecting(settings.host))
-        case let .connecting(live): startMenu.update(.connecting(live.settings.host))
-        case let .reconnecting(live): startMenu.update(.reconnecting(live.settings.host))
+        case .disconnected: return .disconnected(SavedPC.all(in: .standard))
+        case let .signingIn(settings, _): return .connecting(settings.host)
+        case let .retrying(settings, _): return .reconnecting(settings.host)
+        case let .connecting(live): return .connecting(live.settings.host)
+        case let .reconnecting(live): return .reconnecting(live.settings.host)
         case let .connected(live):
             let settings = live.settings
-            startMenu.update(settings.fullDesktop ? .desktop(settings.host) : .apps(
+            return settings.fullDesktop ? .desktop(settings.host) : .apps(
                 settings.host, programs: ProgramLaunchers.savedPrograms(for: settings), preferences: live.preferences
-            ))
+            )
         }
     }
 
@@ -457,6 +558,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard case .disconnected = phase else { return }
             Self.activateKafes()
             connectWindow.showWindow(nil)
+        case let .connectTo(pc):
+            guard case .disconnected = phase else { return }
+            Self.activateKafes()
+            connectWindow.showWindow(nil)
+            connectWindow.connect(to: pc)
         case let .launch(program, arguments):
             if let apps { launch(program, arguments: arguments, in: apps) }
         case .runProgram:
@@ -494,7 +600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
-    static func makeMainMenu(dockApp: String? = nil, minimize: Selector) -> NSMenu {
+    static func makeMainMenu(dockApp: String? = nil) -> NSMenu {
         func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.keyEquivalentModifierMask = modifiers
@@ -515,8 +621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             appItems = [
                 item("About Kafes", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
                 .separator(),
-                item("Run Program…", #selector(runProgram(_:))),
-                item("Disconnect", #selector(disconnect(_:))),
+                item("Settings…", #selector(showSettings(_:)), ","),
                 .separator(),
             ]
         }
@@ -530,6 +635,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         appItems.append(item("Quit \(name)", #selector(NSApplication.terminate(_:)), "q",
                              dockApp == nil ? [.command, .option] : .command))
         main.addItem(submenu(name, appItems))
+        // In a Windows app, ⌘W is Ctrl+W instead, which closes one tab or document.
+        let close = item("Close", #selector(NSWindow.performClose(_:)), "w")
+        main.addItem(submenu("File", dockApp != nil ? [close] : [
+            item("Connect to Windows…", #selector(showConnection(_:)), "n"),
+            item("Run Program…", #selector(runProgram(_:))),
+            item("Switch to Windows Desktop", #selector(toggleDesktop(_:))),
+            item("Disconnect", #selector(disconnect(_:))),
+            .separator(),
+            close,
+        ]))
         main.addItem(submenu("Edit", [
             item("Undo", Selector(("undo:")), "z"),
             item("Redo", Selector(("redo:")), "Z"),
@@ -540,12 +655,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
         ]))
         let windowMenu = submenu("Window", [
-            item("Minimize", minimize, "m"),
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+            item("Zoom", #selector(NSWindow.performZoom(_:))),
             .separator(),
             item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))),
         ])
         main.addItem(windowMenu)
         NSApp.windowsMenu = windowMenu.submenu
+        if dockApp == nil {
+            let help = submenu("Help", [item("Kafes Help", #selector(showHelp(_:)))])
+            main.addItem(help)
+            NSApp.helpMenu = help.submenu
+        }
         return main
     }
 
@@ -553,14 +674,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         switch menuItem.action {
         case #selector(runProgram(_:)):
             return apps != nil
+        case #selector(showConnection(_:)):
+            if case .disconnected = phase { return true }
+            return false
+        case #selector(toggleDesktop(_:)):
+            guard case let .connected(live) = phase else { return false }
+            menuItem.title = live.settings.fullDesktop ? "Switch to Windows Apps" : "Switch to Windows Desktop"
+            return true
         case #selector(disconnect(_:)):
             return settings != nil
         case #selector(closeWindowOrQuit(_:)):
             // ⌘Q closes the Windows window in front, so the app can still ask to save.
             menuItem.title = windows?.keyWindow == nil ? "Quit Kafes" : "Close Window"
             return true
-        case #selector(minimize(_:)):
-            return NSApp.keyWindow != nil
         default:
             return true
         }
@@ -568,18 +694,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @objc private func closeWindowOrQuit(_ sender: Any?) {
         if let window = windows?.keyWindow {
-            connection?.session.send(.close(window.info.id))
+            window.performClose(sender)
         } else {
             NSApp.terminate(sender)
         }
     }
 
-    @objc private func minimize(_ sender: Any?) {
-        if let window = NSApp.keyWindow as? RemoteWindow {
-            connection?.session.send(.minimize(window.info.id))
-        } else {
-            NSApp.keyWindow?.performMiniaturize(sender)
-        }
+    @objc private func showSettings(_ sender: Any?) {
+        settingsWindow.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func showConnection(_ sender: Any?) {
+        perform(.connect)
+    }
+
+    @objc private func toggleDesktop(_ sender: Any?) {
+        perform(.toggleDesktop)
+    }
+
+    @objc private func showHelp(_ sender: Any?) {
+        if let url = URL(string: "https://github.com/sozercan/kafes#readme") { NSWorkspace.shared.open(url) }
     }
 
     @objc private func disconnect(_ sender: Any?) {

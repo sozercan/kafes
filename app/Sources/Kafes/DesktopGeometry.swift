@@ -1,19 +1,46 @@
 import CKafes
 import CoreGraphics
 
-/// Maps between the session desktop, in pixels from its top-left corner, and one Mac
-/// display, in AppKit screen points from the bottom-left corner of the primary display.
+extension KafesRect {
+    func offset(dx: Int32, dy: Int32) -> KafesRect {
+        KafesRect(x: x &+ dx, y: y &+ dy, width: width, height: height)
+    }
+}
+
+/// Maps between the session desktop, in pixels from its top-left corner, and the Mac
+/// displays, in AppKit screen points from the bottom-left corner of the primary display.
 struct DesktopGeometry: Codable, Equatable {
-    /// The display's frame in screen points.
+    /// RDP limits a desktop to this many pixels each way.
+    static let maxPixels = 8192
+
+    /// The frame around the displays in screen points.
     let screenFrame: CGRect
     /// Pixels per point.
     let scale: CGFloat
 
-    /// The session desktop size: the display at its backing resolution.
+    /// One desktop around `displays`, the main one first. A display that would make it too
+    /// large for RDP is left out. `scale` is the session's, which stays the same while its
+    /// displays change; a new session is as sharp as the sharpest display, if that fits.
+    static func covering(_ displays: [(frame: CGRect, scale: CGFloat)], scale: CGFloat? = nil) -> DesktopGeometry? {
+        guard let main = displays.first else { return nil }
+        let fits = { (frame: CGRect, scale: CGFloat) in
+            max(frame.width, frame.height) * scale <= CGFloat(maxPixels)
+        }
+        let all = displays.reduce(main.frame) { $0.union($1.frame) }
+        let sharpest = displays.map(\.scale).max() ?? main.scale
+        let scale = scale ?? (fits(all, sharpest) ? sharpest : main.scale)
+        let frame = displays.dropFirst().reduce(main.frame) {
+            let larger = $0.union($1.frame)
+            return fits(larger, scale) ? larger : $0
+        }
+        return DesktopGeometry(screenFrame: frame, scale: scale)
+    }
+
+    /// The session desktop size: the displays at the session's scale.
     var pixelSize: (width: UInt16, height: UInt16) {
-        // RDP limits a desktop to 8192 pixels and requires an even width.
-        let width = min(Int((screenFrame.width * scale).rounded(.down)), 8192) & ~1
-        let height = min(Int((screenFrame.height * scale).rounded(.down)), 8192)
+        // RDP requires an even width.
+        let width = min(Int((screenFrame.width * scale).rounded(.down)), Self.maxPixels) & ~1
+        let height = min(Int((screenFrame.height * scale).rounded(.down)), Self.maxPixels)
         return (UInt16(max(width, 0)), UInt16(max(height, 0)))
     }
 

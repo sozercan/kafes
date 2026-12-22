@@ -1,3 +1,4 @@
+import AppKit
 import Carbon.HIToolbox
 @testable import Kafes
 import XCTest
@@ -10,5 +11,33 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertEqual(KeyboardLayout.keyCode(a, iso: true), a)
         XCTAssertEqual(KeyboardLayout.keyCode(section, iso: false), section)
         XCTAssertEqual(KeyboardLayout.keyCode(grave, iso: false), grave)
+    }
+
+    func testMacTextShortcutsHaveWindowsKeys() {
+        func keys(_ code: Int, _ modifiers: NSEvent.ModifierFlags) -> [Int]? {
+            TextShortcut(keyCode: UInt16(code), modifiers: modifiers.union([.function, .numericPad]))
+                .map { [Int($0.key), $0.control ? 1 : 0] }
+        }
+        XCTAssertEqual(keys(kVK_LeftArrow, .command), [kVK_Home, 0])
+        XCTAssertEqual(keys(kVK_RightArrow, [.command, .shift]), [kVK_End, 0])
+        XCTAssertEqual(keys(kVK_UpArrow, .command), [kVK_Home, 1])
+        XCTAssertEqual(keys(kVK_DownArrow, .command), [kVK_End, 1])
+        XCTAssertEqual(keys(kVK_LeftArrow, [.option, .shift]), [kVK_LeftArrow, 1])
+        XCTAssertEqual(keys(kVK_Delete, .option), [kVK_Delete, 1])
+        XCTAssertNil(keys(kVK_LeftArrow, []))
+        XCTAssertNil(keys(kVK_LeftArrow, [.command, .option]))
+        XCTAssertNil(keys(kVK_LeftArrow, [.command, .control]))
+        XCTAssertNil(keys(kVK_UpArrow, .option))
+        XCTAssertNil(keys(kVK_ANSI_C, .command))
+    }
+
+    func testTerminalsKeepTheirKeys() {
+        for id in ["Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", #"C:\Windows\System32\cmd.exe"#, "PowerShell.exe",
+                   #"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"#] {
+            XCTAssertTrue(TextShortcut.isTerminal(appID: id), id)
+        }
+        for id in ["notepad.exe", #"C:\cmd.exe\editor.exe"#, ""] {
+            XCTAssertFalse(TextShortcut.isTerminal(appID: id), id)
+        }
     }
 }
