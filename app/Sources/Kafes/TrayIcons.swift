@@ -83,12 +83,17 @@ final class TrayIcons: NSObject {
             if let app, !Self.isKafes(app) { self?.closeMenu() }
         }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.clicked != nil, NSApp.keyWindow == nil, event.keyCode == 0x35 else { return event }
+            // With a key window, the keys belong there: nothing says when the menu has closed.
+            guard let self, self.clicked != nil, NSApp.keyWindow == nil, Self.menuKeys.contains(event.keyCode),
+                  event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return event }
             self.send(.key(code: event.keyCode, pressed: true))
             self.send(.key(code: event.keyCode, pressed: false))
             return nil
         }
     }
+
+    /// Escape, Return, Enter, Space and the arrows.
+    private static let menuKeys: Set<UInt16> = [0x35, 0x24, 0x4C, 0x31, 0x7B, 0x7C, 0x7D, 0x7E]
 
     var items: [TrayIcon.ID: NSStatusItem] { icons.compactMapValues(\.item) }
 
