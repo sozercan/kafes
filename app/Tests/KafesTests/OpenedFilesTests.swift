@@ -255,6 +255,29 @@ final class OpenedFilesTests: XCTestCase {
         XCTAssertEqual(try read(original), "third")
     }
 
+    func testProblemsAreReportedBeforeKafesQuits() throws {
+        let copy = try open(original)
+        try write("from Windows", to: copy)
+        try write("from the Mac", to: original)
+        files.finish()
+        // Nothing runs on the main queue after this.
+        XCTAssertEqual(problems.count, 1)
+        guard case .conflict = problems.first else { return XCTFail("\(problems)") }
+
+        let other = folder.appendingPathComponent("Locked.txt")
+        try write("first", to: other)
+        try write("second", to: try open(other))
+        chmod(other.path, 0o400)
+        files.checkNow()
+        files.checkNow()
+        XCTAssertEqual(problems.count, 1)
+        files.finish()
+        XCTAssertEqual(problems.count, 2, "It was found before, but not reported yet")
+        guard case .notSaved = problems.last else { return XCTFail("\(problems)") }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        XCTAssertEqual(problems.count, 2, "Tell only once")
+    }
+
     func testAccountsShareNothingAndFoldersStayOnTheMac() throws {
         let copy = try open(original)
         let other = try open(original, account: "pc someone-else")
