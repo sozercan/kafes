@@ -35,13 +35,30 @@ fi
 values="$root/app/.build/Kafes.swiftconstvalues"
 mkdir -p app/.build
 printf '%s' '["AppIntent","AppEntity","EntityQuery","AppShortcutsProvider"]' > app/.build/intent-protocols.json
-KAFES_ENTRA_BROKER=0 swift build --package-path app -c release \
-    -Xswiftc -emit-const-values-path -Xswiftc "$values" \
-    -Xswiftc -Xfrontend -Xswiftc -const-gather-protocols-file \
-    -Xswiftc -Xfrontend -Xswiftc "$root/app/.build/intent-protocols.json"
-plain=$(KAFES_ENTRA_BROKER=0 swift build --package-path app -c release --show-bin-path)
-bin="$plain"
-if [ "$broker" = 1 ]; then
+build_plain() {
+    KAFES_ENTRA_BROKER=0 KAFES_CORE_LIB_DIR="$1" swift build --package-path app -c release \
+        -Xswiftc -emit-const-values-path -Xswiftc "$values" \
+        -Xswiftc -Xfrontend -Xswiftc -const-gather-protocols-file \
+        -Xswiftc -Xfrontend -Xswiftc "$root/app/.build/intent-protocols.json"
+}
+
+# Every Dock app carries its own executable and never opens a session, so link that one
+# against functions that trap instead of the Rust core, which is most of its size.
+stub="$root/app/.build/dock-core"
+mkdir -p "$stub"
+grep -oE 'kafes_[a-z0-9_]+\(' crates/kafes-core/include/kafes.h | sort -u |
+    sed 's/($/(void) { __builtin_trap(); }/; s/^/void /' > "$stub/kafes_core.c"
+xcrun clang -c -mmacosx-version-min=13.0 "$stub/kafes_core.c" -o "$stub/kafes_core.o"
+xcrun libtool -static -o "$stub/libkafes_core.a" "$stub/kafes_core.o"
+build_plain "$stub"
+bin=$(KAFES_ENTRA_BROKER=0 swift build --package-path app -c release --show-bin-path)
+# Moved, so that nobody runs this one as Kafes.
+mv "$bin/Kafes" "$stub/KafesDock"
+
+if [ "$broker" != 1 ]; then
+    # The same objects, linked again.
+    build_plain "${KAFES_CORE_LIB_DIR:-$root/target/release}"
+else
     KAFES_ENTRA_BROKER=1 swift build --package-path app --scratch-path app/.build/broker -c release
     bin=$(KAFES_ENTRA_BROKER=1 swift build --package-path app --scratch-path app/.build/broker -c release --show-bin-path)
 fi
@@ -72,7 +89,7 @@ fi
 # Dock apps run a copy of this executable. Signed on its own it stays valid in their
 # bundles; the main executable's signature covers the Info.plist of Kafes.app.
 mkdir -p "$app/Contents/Helpers"
-cp "$plain/Kafes" "$app/Contents/Helpers/KafesDock"
+cp "$stub/KafesDock" "$app/Contents/Helpers/KafesDock"
 codesign --force --timestamp=none --sign "$identity" "$app/Contents/Helpers/KafesDock"
 if [ "$tailcat" = 1 ]; then
     if [ "${KAFES_TAILCAT_PREBUILT:-}" != true ]; then

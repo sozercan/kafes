@@ -50,6 +50,8 @@ fi
 test -x "$dock"
 codesign --verify --strict "$dock"
 check_target "$dock" 13.0
+# The Rust core would make every Dock app about 30 MB.
+test "$(stat -f %z "$dock")" -lt 8000000
 standalone=("$dock")
 if [[ $1 == broker ]]; then
     test -x "$msal/MSAL"
