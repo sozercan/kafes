@@ -172,6 +172,8 @@ final class TrayIconsTests: XCTestCase {
         XCTAssertTrue(notifications.removed.isEmpty)
 
         tray.handle(.icon(icon()))
+        notifications.answer(id, KAFES_NOTIFY_BALLOON_CLICK)
+        XCTAssertEqual(messages.count, 3, "It was about an earlier icon with the same ID")
         tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Gone")))
         tray.handle(.removed(id))
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))

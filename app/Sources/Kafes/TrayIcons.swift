@@ -51,6 +51,8 @@ final class TrayIcons: NSObject {
     /// Balloons whose app has yet to hear what became of them, with their timeouts and whether
     /// it heard that they are there.
     private var balloons: [TrayIcon.ID: (token: UUID, timeout: DispatchWorkItem, shown: Bool)] = [:]
+    /// The balloons of each icon while it exists. Windows can give another one the same ID.
+    private var issued: [TrayIcon.ID: Set<UUID>] = [:]
     /// The window whose menu may still be open.
     private var clicked: UInt32?
     private var observer: NSObjectProtocol?
@@ -68,7 +70,7 @@ final class TrayIcons: NSObject {
         super.init()
         notifications?.onAnswer = { [weak self] id, token, message in
             // An icon that is gone has nobody left to answer.
-            guard let self, self.icons[id] != nil else { return }
+            guard let self, self.icons[id] != nil, self.issued[id]?.contains(token) == true else { return }
             // The answer can be to an earlier balloon than the one there now.
             let waiting = self.balloons[id]?.token == token && self.forgetBalloon(id)
             // In Notification Center, a click still opens what an expired one was about.
@@ -119,6 +121,7 @@ final class TrayIcons: NSObject {
             }
             let token = UUID()
             balloons[id] = (token, timeout, false)
+            issued[id, default: []].insert(token)
             let seconds = min(max(balloon.timeout, Self.balloonTimes.lowerBound), Self.balloonTimes.upperBound)
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: timeout)
             // Windows shows the app's name there when the app has no title for it.
@@ -180,6 +183,7 @@ final class TrayIcons: NSObject {
 
     private func remove(_ id: TrayIcon.ID) {
         if forgetBalloon(id) { notifications?.remove(id) }
+        issued[id] = nil
         if let item = icons.removeValue(forKey: id)?.item { NSStatusBar.system.removeStatusItem(item) }
         // A window can have more icons, and the menu may be of one of those.
         if clicked == id.window, !icons.keys.contains(where: { $0.window == id.window }) { clicked = nil }

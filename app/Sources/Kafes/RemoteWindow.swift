@@ -48,6 +48,8 @@ final class RemoteWindow: NSWindow {
         var isRestored: Bool
         /// Where Windows restored it to.
         var restored: KafesRect?
+        /// Its invisible borders. A maximized window has others than it has here.
+        var borders: LocalMoveSize.Insets
         /// Something happened that full screen cannot show, before it could end.
         var mustLeave = false
     }

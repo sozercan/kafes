@@ -419,8 +419,22 @@ final class DockRouterTests: XCTestCase {
         local.handle(self.window(2, owner: 1))
         local.handle(self.window(3, owner: 2))
         local.handle(self.window(4))
-        let inSpace = local.remoteWindows.filter(local.isInFullScreenSpace).map(\.info.id)
+        let inSpace = local.remoteWindows.filter { local.fullScreenOwner(of: $0) === window }.map(\.info.id)
         XCTAssertEqual(Set(inSpace), [1, 2, 3])
+        [2, 3, 4].forEach { local.handle(pixels($0)) }
+        for dialogs: [UInt32] in [[3, 2], [2, 3]] {
+            local.handle(.zOrder(dialogs + [1, 4]))
+            let order = NSApp.orderedWindows.compactMap { ($0 as? RemoteWindow)?.info.id }.filter(dialogs.contains)
+            XCTAssertEqual(order, dialogs)
+        }
+
+        // The desktop grows to the left, so what it cut off there looks like a border.
+        control.calls.removeAll()
+        var larger = local.geometry.screenFrame
+        larger.origin.x -= 50
+        larger.size.width += 50
+        local.follow(DesktopGeometry(screenFrame: larger, scale: 1))
+        XCTAssertTrue(control.calls.contains(.move(id: 1, frame: KafesRect(x: 50, y: 0, width: full.width + 7, height: full.height + 7))))
 
         info.frame = full
         info.visible = full
@@ -428,7 +442,7 @@ final class DockRouterTests: XCTestCase {
         window.toggleFullScreen(nil)
         control.calls.removeAll()
         finishLeaving(window, frame: frame)
-        XCTAssertEqual(control.calls, [.move(id: 1, frame: place)])
+        XCTAssertEqual(control.calls, [.move(id: 1, frame: place.offset(dx: 50, dy: 0))])
     }
 
     func testOnlyTheWindowTakesThePointerInFullScreen() throws {
@@ -573,6 +587,24 @@ final class DockRouterTests: XCTestCase {
         control.calls.removeAll()
         finishLeaving(window, frame: frame)
         XCTAssertEqual(control.calls, [.move(id: 1, frame: place), .maximize(1)])
+    }
+
+    func testAMaximizedWindowFillsTheDisplayWithTheBordersItHasWhenRestored() throws {
+        let screen = try XCTUnwrap(NSScreen.screens.first).frame
+        // Maximized, its borders are off the desktop.
+        let bounds = DesktopGeometry(screenFrame: screen, scale: 1).pixelBounds
+        var info = RemoteWindowInfo(
+            id: 1, ownerID: 0, style: 0x10CF_0000, extendedStyle: 0, showState: UInt32(KAFES_SHOW_MAXIMIZED), title: "",
+            frame: KafesRect(x: -8, y: -8, width: bounds.width + 16, height: bounds.height + 16), visible: bounds
+        )
+        _ = try enterFullScreen(from: .windowUpserted(info))
+        info.showState = UInt32(KAFES_SHOW_NORMAL)
+        info.frame = KafesRect(x: 100, y: 100, width: 314, height: 207)
+        info.visible = KafesRect(x: 107, y: 100, width: 300, height: 200)
+        local.handle(.windowUpserted(info))
+        XCTAssertEqual(control.calls.last, .move(
+            id: 1, frame: KafesRect(x: -7, y: 0, width: bounds.width + 14, height: bounds.height + 7)
+        ))
     }
 
     func testMaximizingOrMinimizingInWindowsEndsFullScreen() throws {

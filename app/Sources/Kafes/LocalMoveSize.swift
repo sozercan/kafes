@@ -62,7 +62,7 @@ struct LocalMoveSize {
     private let insets: Insets
     private let geometry: DesktopGeometry
 
-    private typealias Insets = (left: Int64, top: Int64, right: Int64, bottom: Int64)
+    typealias Insets = (left: Int64, top: Int64, right: Int64, bottom: Int64)
 
     /// `visible` is the shown part of `startFrame`, clipped to the desktop in pixels.
     init?(
@@ -158,10 +158,7 @@ struct LocalMoveSize {
     }
 
     /// The whole window when its shown part fills `screen`, with its invisible borders around it.
-    static func frame(
-        _ frame: KafesRect, visible: KafesRect, filling screen: CGRect, geometry: DesktopGeometry
-    ) -> KafesRect {
-        let insets = insets(of: frame, visible: visible, desktop: geometry.pixelBounds)
+    static func frame(filling screen: CGRect, borders insets: Insets, geometry: DesktopGeometry) -> KafesRect {
         let target = sides(geometry.desktopRect(for: screen))
         return rect(left: target.left - insets.left, top: target.top - insets.top,
                     right: target.right + insets.right, bottom: target.bottom + insets.bottom)
@@ -178,7 +175,7 @@ struct LocalMoveSize {
 
     /// How far `visible` sits inside `frame` on each side. On a side the desktop cuts off,
     /// the shown part ends at the desktop edge, which says nothing about the border.
-    private static func insets(of frame: KafesRect, visible: KafesRect, desktop: KafesRect) -> Insets {
+    static func insets(of frame: KafesRect, visible: KafesRect, desktop: KafesRect) -> Insets {
         let (frame, shown, screen) = (sides(frame), sides(visible), sides(desktop))
         let inset = { (frameSide: Int64, shownSide: Int64, desktopSide: Int64, inward: Int64) in
             let cutOff = shownSide == desktopSide && (frameSide - desktopSide) * inward < 0
