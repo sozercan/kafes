@@ -309,6 +309,20 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(window.remoteView.subviews.count, views)
         XCTAssertEqual(control.calls, [.down(0x37)], "⌘ is still held")
 
+        // A new connection has the keyboard layout from the start of the session.
+        let layout = RemoteInput.keyboardLayout(KeyboardLayout.windowsID(for: KeyboardLayout.currentSourceID))
+        local.findKeyWindow = { window }
+        for listedFirst in [false, true] {
+            router.handle(.interrupted(true))
+            control.calls.removeAll()
+            if listedFirst { router.handle(self.window(1)) }
+            router.handle(.interrupted(false))
+            router.handle(self.window(1))
+            router.handle(self.window(1))
+            XCTAssertEqual(control.calls, [layout], "Once, when Windows shows the window again")
+        }
+        local.findKeyWindow = { nil }
+
         // Windows can list a window just before it reports the new connection.
         router.handle(.interrupted(true))
         router.handle(self.window(1))

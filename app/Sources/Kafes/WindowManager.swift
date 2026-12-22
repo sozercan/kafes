@@ -65,8 +65,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     /// The remote window that has the keyboard, if any.
     var keyWindow: RemoteWindow? {
-        NSApp.keyWindow as? RemoteWindow
+        findKeyWindow() as? RemoteWindow
     }
+    /// Tests cannot rely on being the active app.
+    var findKeyWindow: () -> NSWindow? = { NSApp.keyWindow }
 
     var remoteWindows: [RemoteWindow] {
         Array(windows.values)
@@ -141,8 +143,14 @@ final class WindowManager: NSObject, NSWindowDelegate {
             if window.info.isTransient, interrupted { window.orderOut(nil) }
             if interrupted { window.movesWhenListed = false }
             // A window waits until Windows lists it again: it may have closed.
-            if interrupted || listed.contains(window.info.id) { window.remoteView.setInterrupted(interrupted) }
+            if interrupted || listed.contains(window.info.id) { setInterrupted(interrupted, window) }
         }
+    }
+
+    private func setInterrupted(_ interrupted: Bool, _ window: RemoteWindow) {
+        // A new connection starts with the first keyboard layout again. Keys come after it.
+        if window.remoteView.isInterrupted, !interrupted, window === keyWindow { readInputSource() }
+        window.remoteView.setInterrupted(interrupted)
     }
 
     /// The Mac's displays changed. The windows stay where macOS has them now, which is
@@ -228,7 +236,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
             windows[info.id] = window
         }
         if interrupted { listed.insert(info.id) }
-        window.remoteView.setInterrupted(interrupted)
+        setInterrupted(interrupted, window)
         if window.title != info.title {
             window.title = info.title
             if !info.isTransient {
