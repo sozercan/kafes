@@ -117,6 +117,12 @@ final class DockRouterTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
+    /// For what a timer brings about. A busy Mac can run it late, so a fixed wait could miss it.
+    private func wait(until done: @autoclosure () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !done(), Date() < deadline { wait(0.01) }
+    }
+
     /// Past the grace period in which a Dock app outlives its last window.
     private func waitPastEndGrace() {
         wait(router.endGrace + 0.1)
@@ -130,10 +136,7 @@ final class DockRouterTests: XCTestCase {
     // A busy main run loop can delay the resize timer. Don't send the next
     // size or simulate a server reset until the request is actually in flight.
     private func waitForDesktopResize(_ host: WorkspaceWindow, file: StaticString = #filePath, line: UInt = #line) {
-        let deadline = Date().addingTimeInterval(5)
-        while !host.awaitingResize && Date() < deadline {
-            wait(0.01)
-        }
+        wait(until: host.awaitingResize)
         XCTAssertTrue(host.awaitingResize, "Timed out waiting for a desktop resize request", file: file, line: line)
     }
 
@@ -856,7 +859,7 @@ final class DockRouterTests: XCTestCase {
         for step in 1...3 { window.setFrame(CGRect(x: 0, y: 0, width: 200 + 100 * step, height: 600), display: true) }
         local.handle(self.window(1, title: "Still busy"))
         XCTAssertEqual(window.frame.width, 500)
-        wait(WindowManager.settleDelay * 2)
+        wait(until: !control.calls.isEmpty)
         let half = KafesRect(x: 0, y: 0, width: 500, height: 600)
         XCTAssertEqual(control.calls, [.move(id: 1, frame: half)])
 
@@ -869,7 +872,7 @@ final class DockRouterTests: XCTestCase {
 
         // An app that refuses the size gets its own way.
         window.setFrame(CGRect(x: 0, y: 0, width: 100, height: 100), display: true)
-        wait(WindowManager.settleDelay + WindowManager.moveTimeout + 0.3)
+        wait(until: window.frame.width == 500)
         XCTAssertEqual(window.frame, CGRect(x: 0, y: 0, width: 500, height: 600))
     }
 
@@ -877,8 +880,9 @@ final class DockRouterTests: XCTestCase {
         local.handle(window(1))
         local.handle(pixels(1))
         let window = try XCTUnwrap(local.remoteWindows.first)
+        control.calls.removeAll()
         window.setFrame(CGRect(x: 0, y: 0, width: 500, height: 600), display: true)
-        wait(WindowManager.settleDelay * 2)
+        wait(until: !control.calls.isEmpty)
         // Windows answers the first move once the next has begun.
         window.setFrame(CGRect(x: 100, y: 0, width: 300, height: 600), display: true)
         var info = try XCTUnwrap(windowInfo(self.window(1)))
@@ -886,7 +890,7 @@ final class DockRouterTests: XCTestCase {
         info.visible = info.frame
         local.handle(.windowUpserted(info))
         control.calls.removeAll()
-        wait(WindowManager.settleDelay * 2)
+        wait(until: !control.calls.isEmpty)
         XCTAssertEqual(control.calls, [.move(id: 1, frame: KafesRect(x: 100, y: 0, width: 300, height: 600))])
     }
 
@@ -1469,7 +1473,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertFalse(paint.ended)
 
         router.handle(.windowDeleted(2))
-        waitPastEndGrace()
+        wait(until: paint.ended)
         XCTAssertTrue(paint.ended)
     }
 
@@ -1480,7 +1484,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(window(2, title: "Helper", owner: 1, shown: false))
         router.handle(pixels(2))
         router.handle(.windowDeleted(1))
-        waitPastEndGrace()
+        wait(until: paint.ended)
         XCTAssertTrue(paint.ended)
         XCTAssertTrue(router.appBundleIDs.isEmpty)
 
@@ -1504,7 +1508,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertFalse(paint.ended)
 
         router.handle(.windowUpserted(cloaked))
-        waitPastEndGrace()
+        wait(until: paint.ended)
         XCTAssertTrue(paint.ended)
     }
 
@@ -1515,7 +1519,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(window(2, owner: 1, shown: false))
         router.handle(pixels(2))
         router.handle(.windowDeleted(1))
-        waitPastEndGrace()
+        wait(until: links.first?.ended == true)
         XCTAssertTrue(try XCTUnwrap(links.first).ended)
 
         // The new visible window needs the only slot. Reopening the helper
@@ -1592,7 +1596,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(pixels(1))
         info.visible = nil
         router.handle(.windowUpserted(info))
-        waitPastEndGrace()
+        wait(until: original.ended)
         XCTAssertTrue(original.ended)
 
         info.showState = RemoteWindowInfo.showMinimized
@@ -1629,7 +1633,7 @@ final class DockRouterTests: XCTestCase {
 
         info.showState = UInt32(KAFES_SHOW_HIDDEN)
         router.handle(.windowUpserted(info))
-        waitPastEndGrace()
+        wait(until: paint.ended)
         XCTAssertTrue(paint.ended)
     }
 
