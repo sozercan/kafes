@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore: &docs [README.md, CONTRIBUTING.md, 'docs/**']
+    paths-ignore: &docs [README.md, 'docs/**']
   push:
     branches: [main]
     paths-ignore: *docs

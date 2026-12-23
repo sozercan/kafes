@@ -528,8 +528,7 @@ only offer the PCs and programs you already use in Kafes.
   ask for Keychain, microphone or camera access again. `scripts/build.sh`
   shows how to use the same identity across builds.
 
-Found something broken? [Open an issue](https://github.com/sozercan/kafes/issues). Want to
-help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+Found something broken? [Open an issue](https://github.com/sozercan/kafes/issues).
 
 ## License
 
