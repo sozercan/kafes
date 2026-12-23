@@ -144,6 +144,22 @@ When a Windows app asks Windows to keep the display on, as for a video or a call
 your Mac's display from going to sleep until the app is done or the connection ends. This
 needs Windows Apps mode.
 
+### Share your Mac screen in a call
+
+Teams on the PC can only share what is on the PC. To show others a window or screen of your
+Mac, turn on **Share Mac screen as a camera** under **Sharing** before you connect. This needs
+macOS 14 or later. Then, in the call:
+
+1. Choose **Share → Content from camera** in Teams, and **Video** if it asks for a type.
+2. Select **Mac Screen** as the camera. macOS asks which window, app or screen to show. Until
+   you choose, Kafes sends only a note that asks you to.
+3. Click **Share** in Teams.
+
+The Mac's menu bar shows a purple icon for as long as something is shared, where you can change
+or stop it. Teams may only offer this with two cameras, so share the camera of your Mac too. In
+apps without such a command, choose **Mac Screen** in place of your camera. Others see up to
+1080p, without the Mac's sound.
+
 ## Tray icons and notifications
 
 Icons that Windows apps put in the notification area appear in the Mac menu bar while you're
@@ -175,7 +191,7 @@ only offer the PCs and programs you already use in Kafes.
   to the main display, wherever it was; use **Window → Zoom** to fill another one. All
   displays share one scale, and ones that would make the desktop larger than 8192 pixels
   either way are left out. The full desktop follows its Mac window.
-- **No generic USB passthrough.** You can share a camera, a folder and a printer.
+- **No generic USB passthrough.** You can share a camera, the Mac's screen, a folder and a printer.
 - **Dragging files out of a window does not work.** Use a shared folder or the clipboard.
 - **Server support varies.** Windows policies can disable clipboard transfer, audio or device sharing.
   Some Windows app IDs cannot be matched to a pinned launcher.

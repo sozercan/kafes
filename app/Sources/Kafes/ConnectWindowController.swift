@@ -97,16 +97,24 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private lazy var sidebarWidth = sidebar.widthAnchor.constraint(equalToConstant: 0)
     private let microphoneSwitch = NSSwitch()
     private let cameraSwitch = NSSwitch()
+    private let screenSwitch = NSSwitch()
     private let printerSwitch = NSSwitch()
     private let folderLabel = NSTextField(labelWithString: "")
     private lazy var folderButton = NSButton(title: "Choose…", target: self, action: #selector(chooseFolder))
     private var sharedFolder: URL?
-    private lazy var sharing = group([
-        optionRow("Share microphone", control: microphoneSwitch),
-        optionRow("Share camera", control: cameraSwitch),
-        optionRow("Share default Mac printer", control: printerSwitch),
-        optionRow(folderLabel, control: folderButton),
-    ])
+    private lazy var sharing: NSView = {
+        var rows = [
+            optionRow("Share microphone", control: microphoneSwitch),
+            optionRow("Share camera", control: cameraSwitch),
+        ]
+        // The picker of macOS that chooses the window or screen.
+        if #available(macOS 14, *) { rows.append(optionRow("Share Mac screen as a camera", control: screenSwitch)) }
+        rows += [
+            optionRow("Share default Mac printer", control: printerSwitch),
+            optionRow(folderLabel, control: folderButton),
+        ]
+        return group(rows)
+    }()
     private let sharingNote = NSTextField(wrappingLabelWithString: "")
     private let prompts: SharingPrompts
     private var pendingPermission: UUID?
@@ -648,11 +656,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     private func updateSharingControls() {
         let hasHost = !host.isEmpty
-        for control in [microphoneSwitch, cameraSwitch, printerSwitch, folderButton] {
+        for control in [microphoneSwitch, cameraSwitch, screenSwitch, printerSwitch, folderButton] {
             control.isEnabled = hasHost && connectButton.isEnabled
         }
         sharingNote.stringValue = hasHost
-            ? "Microphone and camera choices are saved for this PC. Printer and folder sharing last for this connection only."
+            ? "Microphone, camera and screen choices are saved for this PC. Printer and folder sharing last for this connection only."
             : "Enter a PC name or address to choose what to share."
     }
 
@@ -660,6 +668,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         var names: [String] = []
         if microphoneSwitch.state == .on { names.append("microphone") }
         if cameraSwitch.state == .on { names.append("camera") }
+        if screenSwitch.state == .on { names.append("Mac screen") }
         if printerSwitch.state == .on { names.append("printer") }
         if sharedFolder != nil { names.append("folder") }
         sharingSummary.stringValue = "Sharing " + ListFormatter.localizedString(byJoining: names)
@@ -695,17 +704,18 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         loadDeviceSharing()
     }
 
-    private func captureKeys(for host: String, tailcat: Bool) -> (microphone: String, camera: String) {
+    private func captureKeys(for host: String, tailcat: Bool) -> (microphone: String, camera: String, screen: String) {
         // Keep the existing Direct preferences separate from the saved Tailcat peer.
         let prefix = tailcat ? "tailcatCapture." : ""
         let pc = host.lowercased()
-        return (prefix + "microphone." + pc, prefix + "camera." + pc)
+        return (prefix + "microphone." + pc, prefix + "camera." + pc, prefix + "screen." + pc)
     }
 
     private func saveCaptureChoices(for settings: ConnectionSettings) {
         let keys = captureKeys(for: settings.host, tailcat: settings.tunnel != nil)
         defaults.set(settings.sharing.microphone, forKey: keys.microphone)
         defaults.set(settings.sharing.camera, forKey: keys.camera)
+        defaults.set(settings.sharing.screen, forKey: keys.screen)
     }
 
     private func loadDeviceSharing() {
@@ -714,6 +724,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         let saved = address.isEmpty
         microphoneSwitch.state = saved && defaults.bool(forKey: keys.microphone) ? .on : .off
         cameraSwitch.state = saved && defaults.bool(forKey: keys.camera) ? .on : .off
+        screenSwitch.state = saved && defaults.bool(forKey: keys.screen) ? .on : .off
         resetTemporarySharing()
     }
 
@@ -916,6 +927,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             sharing: DeviceSharing(
                 microphone: microphoneSwitch.state == .on,
                 camera: cameraSwitch.state == .on,
+                screen: screenSwitch.state == .on,
                 folder: sharedFolder,
                 printer: printerSwitch.state == .on
             )

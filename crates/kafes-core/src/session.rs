@@ -188,6 +188,8 @@ pub enum Mode {
 pub struct Sharing {
     pub microphone: bool,
     pub camera: bool,
+    /// Offers a window or screen that the user picks on the Mac as another camera.
+    pub screen: bool,
     pub folder: Option<String>,
     /// Holds the Mac files opened in Windows apps, which reach them as `\\tsclient\Kafes`.
     pub files: Option<String>,
@@ -768,6 +770,7 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         playback,
         microphone = sharing.microphone,
         camera = sharing.camera,
+        screen = sharing.screen,
         "Devices offered to the PC"
     );
     let mut builder = ConfigBuilder::new()
@@ -823,8 +826,11 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
                 RailSupportLevel::SUPPORTED | RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED,
             );
     }
-    if sharing.camera {
-        builder = builder.with_dvc_setup(crate::camera::attach);
+    let (camera, screen) = (sharing.camera, sharing.screen);
+    if camera || screen {
+        builder = builder.with_dvc_setup(move |channels, sender| {
+            crate::camera::attach(channels, sender, camera, screen);
+        });
     }
     if let Some(authorization) = &settings.entra {
         // Only RDS AAD. IronRDP requires TLS, checks the enrolled peer on every

@@ -27,6 +27,7 @@ as a real window on your Mac, with its own Dock icon, place in ⌘-Tab and menu 
 - **Your trackpad.** Pinch to zoom, and swipe to go back and forward.
 - **Copy, paste and sound.** Text moves between the Mac and Windows, and Windows audio plays
   on your Mac. Images, files, your microphone, camera, a folder and a printer are up to you.
+- **Your Mac screen in Teams calls.** Show a window or screen of your Mac to a call on the PC.
 - **Awake for video and calls.** While a Windows app keeps its display on, your Mac's stays on.
 - **Tray icons in the menu bar.** Their balloons arrive as Mac notifications.
 - **Spotlight and Shortcuts.** Open a Windows app or connect to a PC from either.

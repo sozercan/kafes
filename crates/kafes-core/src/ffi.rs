@@ -37,6 +37,7 @@ pub struct KafesConfig {
     video: bool,
     microphone: bool,
     camera: bool,
+    screen: bool,
     shared_folder: *const c_char,
     opened_files: *const c_char,
     printer: bool,
@@ -776,6 +777,7 @@ unsafe fn start_session(
             sharing: Sharing {
                 microphone: config.microphone,
                 camera: config.camera,
+                screen: config.screen,
                 folder: Some(text(config.shared_folder)).filter(|path| !path.is_empty()),
                 files: Some(text(config.opened_files)).filter(|path| !path.is_empty()),
                 printer: config.printer,

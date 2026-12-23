@@ -87,6 +87,8 @@ typedef struct {
     /* Independent input devices, shared only with macOS permission. */
     bool microphone;
     bool camera;
+    /* A window or screen that the user picks on the Mac, as another camera. Needs macOS 14. */
+    bool screen;
     /* Absolute path to one read/write directory, or NULL/empty to disable. */
     const char *shared_folder;
     /* Absolute path to the Mac files opened in Windows apps, shared read/write as

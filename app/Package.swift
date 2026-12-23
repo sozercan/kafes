@@ -32,6 +32,8 @@ let package = Package(
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("AudioUnit"),
                 .linkedFramework("AudioToolbox"),
+                .linkedFramework("CoreText"),
+                .linkedFramework("ScreenCaptureKit"),
             ]
         ),
         .executableTarget(

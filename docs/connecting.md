@@ -35,7 +35,7 @@ connect. If video looks wrong, turn off **Hardware H.264 decoding** and reconnec
 
 ## Share devices with Windows
 
-Enter the PC name, then open **Sharing** before connecting. All four options
+Enter the PC name, then open **Sharing** before connecting. All options
 start off. A shared device is available to Windows apps throughout the session.
 Disconnect and change the settings before starting a new session.
 
@@ -47,8 +47,11 @@ Disconnect and change the settings before starting a new session.
   **System Settings → Privacy & Security**. You can share the microphone with
   playback off. If Windows doesn't list a recording device, try reconnecting
   with playback enabled. Use headphones to avoid echo. The camera uses the
-  Mac's default device, scales its picture to 720p and requires hardware
-  H.264 encoding.
+  Mac's default device, sends up to 1080p if the camera and the Windows app
+  support it, and requires hardware H.264 encoding.
+- **Mac screen as a camera** (macOS 14 and later). Windows apps get another
+  camera, **Mac Screen**, that shows a window or screen of your Mac. See
+  [Share your Mac screen in a call](using-windows-apps.md#share-your-mac-screen-in-a-call).
 - **Folder.** Click **Choose…** and pick one folder. In Windows File Explorer,
   open `\\tsclient\Mac`. Windows apps can read, change and delete files there.
 - **Printer.** Set a default printer on the Mac. Windows needs the **Microsoft

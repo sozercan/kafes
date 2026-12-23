@@ -40,6 +40,8 @@ enum ClipboardMode: UInt32, CaseIterable {
 struct DeviceSharing: Equatable {
     var microphone = false
     var camera = false
+    /// A window or screen as another camera. macOS asks which one whenever an app starts it.
+    var screen = false
     var folder: URL?
     var printer = false
 }
@@ -341,7 +343,7 @@ final class RemoteSession: RemoteControl {
                 full_desktop: settings.fullDesktop, command_as_control: settings.commandAsControl,
                 clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
                 audio: settings.audio && !settings.insecure, video: settings.video,
-                microphone: sharing.microphone, camera: sharing.camera, shared_folder: folder,
+                microphone: sharing.microphone, camera: sharing.camera, screen: sharing.screen, shared_folder: folder,
                 opened_files: files,
                 printer: sharing.printer, print_failed: {
                     DispatchQueue.main.async { AppDelegate.reportPrintFailure() }
