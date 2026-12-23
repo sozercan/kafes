@@ -22,6 +22,8 @@ enum DockCommand: DockMessage, Equatable {
     case yieldActivation(bundleID: String)
     /// Where a window from an earlier Dock app process belongs after full screen.
     case home(id: UInt32, RemoteWindow.Home)
+    /// Whether the app is in the Start menu of Kafes, or `nil` if it cannot be.
+    case startMenu(kept: Bool?)
 
     var update: WindowEvent? {
         if case let .display(event) = self { return event }
@@ -41,6 +43,8 @@ enum DockRequest: DockMessage, Equatable {
     case yielded(bundleID: String)
     /// Where a window belongs after full screen, or that it is there.
     case home(id: UInt32, RemoteWindow.Home?)
+    /// Keep this app in the Start menu of Kafes, or remove it. Kafes knows which app it is.
+    case keepInStartMenu(Bool)
 }
 
 extension KafesRect: @retroactive Equatable {

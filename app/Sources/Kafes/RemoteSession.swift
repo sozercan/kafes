@@ -459,11 +459,12 @@ final class RemoteSession: RemoteControl {
 
     @discardableResult
     func launch(program: String, arguments: String = "") -> Bool {
+        let appID = InstalledApp.id(ofProgram: program)
         func launch(_ program: UnsafePointer<CChar>, _ arguments: UnsafePointer<CChar>) -> Bool {
-            var request = KafesLaunch(program: program, arguments: arguments, working_directory: nil, is_app_user_model_id: false)
+            var request = KafesLaunch(program: program, arguments: arguments, working_directory: nil, is_app_user_model_id: appID != nil)
             return kafes_session_launch(handle, &request)
         }
-        return launch(program, arguments)
+        return launch(appID ?? program, arguments)
     }
 
     func send(_ input: RemoteInput) {

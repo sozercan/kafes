@@ -269,7 +269,7 @@ final class OpenedFiles {
         }
     }
 
-    private static func isBeingWritten(_ copy: URL) -> Bool {
+    static func isBeingWritten(_ copy: URL) -> Bool {
         getxattr(copy.path, writingMark, nil, 0, 0, 0) >= 0
     }
 

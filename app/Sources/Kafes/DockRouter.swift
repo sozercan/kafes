@@ -21,7 +21,8 @@ extension WindowSurface {
     }
 }
 
-private extension RemoteWindowInfo {
+extension RemoteWindowInfo {
+    /// Whether the user can get to the window.
     var keepsDockAppOpen: Bool { visible != nil || isMinimized }
 }
 
@@ -83,14 +84,16 @@ final class DockRouter {
 
     private final class DockApp {
         let appID: String
+        let name: String
         let link: DockAppLink
         var pendingEnd: DispatchWorkItem?
         private enum Icon { case small, large }
         private var icon: Icon?
         private(set) var isInterrupted = false
 
-        init(appID: String, link: DockAppLink) {
+        init(appID: String, name: String, link: DockAppLink) {
             self.appID = appID
+            self.name = name
             self.link = link
         }
 
@@ -108,6 +111,9 @@ final class DockRouter {
     var resolveTimeout: TimeInterval = 1
     /// How long a Dock app outlives its last window, so a replacement window can keep it.
     var endGrace: TimeInterval = 0.2
+    /// Whether an app's window may only flash up. It has this long to disappear again.
+    var mayFlash: (_ appID: String) -> Bool = { _ in false }
+    var flashTimeout: TimeInterval = 2
     var recoveryLimit = 256 << 20
     private let local: WindowManager
     private let requestApplicationID: (UInt32) -> Void
@@ -141,12 +147,21 @@ final class DockRouter {
 
     var appBundleIDs: [String] { apps.values.map(\.link.bundleID) }
 
+    var openApps: [(appID: String, name: String, link: DockAppLink)] {
+        apps.values.map { ($0.appID, $0.name, $0.link) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
     func handle(_ event: WindowEvent) {
         switch event {
         case let .windowUpserted(info): upsert(info)
         case let .applicationID(id, appID):
             if let window = windows[id], window.pending {
-                resolve(window, appID: appID.trimmingCharacters(in: .whitespacesAndNewlines))
+                let appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if mayFlash(appID) {
+                    resolve(window, appID: appID, after: flashTimeout)
+                } else {
+                    resolve(window, appID: appID)
+                }
             }
         case let .windowDeleted(id):
             delete(id)
@@ -227,12 +242,17 @@ final class DockRouter {
     private func identify(_ window: Window) {
         let id = window.info.id
         if owner(of: window) == nil { requestApplicationID(id) }
+        resolve(window, appID: "", after: resolveTimeout)
+    }
+
+    private func resolve(_ window: Window, appID: String, after delay: TimeInterval) {
+        window.resolving?.cancel()
         let timeout = DispatchWorkItem { [weak self, weak window] in
-            guard let self, let window, window.pending, self.windows[id] === window else { return }
-            self.resolve(window, appID: "")
+            guard let self, let window, window.pending, self.windows[window.info.id] === window else { return }
+            self.resolve(window, appID: appID)
         }
         window.resolving = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + resolveTimeout, execute: timeout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: timeout)
     }
 
     private func delete(_ id: UInt32) {
@@ -271,8 +291,9 @@ final class DockRouter {
         guard !appID.isEmpty else { return .local }
         let key = appID.lowercased()
         if let app = apps[key] { return .app(app) }
-        guard let link = makeApp(appID, DockAppBundle.displayName(title: title, appID: appID)) else { return .local }
-        let app = DockApp(appID: appID, link: link)
+        let name = DockAppBundle.displayName(title: title, appID: appID)
+        guard let link = makeApp(appID, name) else { return .local }
+        let app = DockApp(appID: appID, name: name, link: link)
         apps[key] = app
         return .app(app)
     }
