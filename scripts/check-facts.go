@@ -22,6 +22,7 @@ var facts = []struct {
 		{"app/Sources/Kafes/DockAppBundle.swift", `"LSMinimumSystemVersion": "(\d+)\.0"`},
 		{"scripts/build.sh", `-mmacosx-version-min=(\d+)\.0`},
 		{"scripts/check-bundle.sh", `direct\|safari\) minimum=(\d+)\.0`},
+		{".github/workflows/release.yml", `Apple Silicon and macOS (\d+) `},
 		{"README.md", `Apple Silicon with macOS (\d+) `},
 		{"README.md", `badge/macOS-(\d+)%2B`},
 	}},
@@ -45,6 +46,7 @@ var facts = []struct {
 	}},
 	{"Go", []place{
 		{".github/workflows/ci.yml", `GO_VERSION: '1\.(\d+)\.(\d+)'`},
+		{".github/workflows/release.yml", `GO_VERSION: '1\.(\d+)\.(\d+)'`},
 		{"scripts/build.sh", `\(\$2 == (\d+) && \$3 \+ 0 >= (\d+)\)`},
 		{"README.md", `Go 1\.(\d+)\.(\d+) or later`},
 	}},
@@ -54,6 +56,7 @@ var facts = []struct {
 	}},
 	{"bundle ID", []place{
 		{"app/Info.plist", `CFBundleIdentifier</key>\s*<string>([^<]+)<`},
+		{".github/workflows/release.yml", `Preferences/([\w.]+)\.plist`},
 		{"README.md", `Kafes's own bundle ID, ` + "`([^`]+)`"},
 		{"README.md", "`msauth\\.(dev[^`]+)://auth`"},
 	}},
