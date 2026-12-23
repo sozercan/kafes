@@ -11,6 +11,8 @@ as a real window on your Mac, with its own Dock icon, place in ⌘-Tab and menu 
 [![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-555555?style=flat-square)](#requirements)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
+<img src="docs/images/desktop.png" width="880" alt="File Explorer, Paint and Notepad from a Windows PC as windows on a Mac desktop, each with its own Dock icon">
+
 </div>
 
 ---
@@ -101,6 +103,10 @@ Desktop app.
 Enter your PC's name or address and your Windows user name and password.
 If you use a Windows domain, expand **Options** to enter it. A saved domain
 stays visible the next time you connect.
+
+<p align="center">
+  <img src="docs/images/connect.png" width="600" alt="The Kafes connection window, with saved PCs beside the form for a PC, user name and password">
+</p>
 
 Click **Connect**, then choose an app from [Start](#start-menu) in the Mac
 menu bar. Kafes waits for your choice before starting a program.
@@ -385,6 +391,10 @@ and that the remote app has microphone or camera access in Windows privacy setti
 
 Click the four-pane **Windows Start** icon in the Mac menu bar, even when another
 app is in front. Choose **Connect to Windows…** to bring back the connection window.
+
+<p align="center">
+  <img src="docs/images/start-menu.png" width="600" alt="The Start menu in the Mac menu bar, connected to a PC and listing File Explorer, Calculator, Notepad and Paint">
+</p>
 
 Once connected, start File Explorer, Calculator, Notepad or Paint directly. The
 menu also lists [saved launchers](#dock-icons-and-spotlight) for this PC and
