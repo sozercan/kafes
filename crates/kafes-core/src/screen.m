@@ -18,9 +18,12 @@ bool kafes_screen_available(void) {
 API_AVAILABLE(macos(14.0))
 static SCContentFilter *lastFilter;
 static CFTimeInterval lastUse;
+// Counts connections. The last screen of a connection may stop after the next one begins.
+static uint64_t connection;
 
 void kafes_screen_forget(void) {
     dispatch_async(cameraQueue(), ^{
+        connection++;
         if (@available(macOS 14.0, *)) lastFilter = nil;
     });
 }
@@ -42,7 +45,8 @@ static __weak KafesScreen *sharing;
 
 @implementation KafesPicker
 
-+ (void)present {
+// Lets the user change what is shared from the menu bar, and asks for it now if wanted.
++ (void)activate:(bool)ask {
     dispatch_async(dispatch_get_main_queue(), ^{
         static KafesPicker *observer;
         SCContentSharingPicker *picker = SCContentSharingPicker.sharedPicker;
@@ -56,7 +60,7 @@ static __weak KafesScreen *sharing;
             [picker addObserver:observer];
         }
         picker.active = YES;
-        [picker present];
+        if (ask) [picker present];
     });
 }
 
@@ -84,7 +88,9 @@ static __weak KafesScreen *sharing;
 @implementation KafesScreen {
     SCStream *_stream;
     SCContentFilter *_filter;
+    uint64_t _connection;
     bool _sent;
+    bool _blank;
 }
 
 - (NSString *)start {
@@ -92,7 +98,9 @@ static __weak KafesScreen *sharing;
     NSString *failure = [self prepareEncoder];
     if (failure) return failure;
     sharing = self;
+    _connection = connection;
     if (lastFilter && CACurrentMediaTime() - lastUse < RestartTime) {
+        [KafesPicker activate:false];
         [self share:lastFilter];
     } else {
         [self ask];
@@ -103,12 +111,12 @@ static __weak KafesScreen *sharing;
 
 - (void)ask {
     [self show:@"Choose a window or screen on the Mac"];
-    [KafesPicker present];
+    [KafesPicker activate:true];
 }
 
 - (void)shutdown {
     self.stopped = YES;
-    if (_filter) {
+    if (_filter && _connection == connection) {
         lastFilter = _filter;
         lastUse = CACurrentMediaTime();
     }
@@ -192,8 +200,18 @@ static __weak KafesScreen *sharing;
     if (type != SCStreamOutputTypeScreen || !attachments || !CFArrayGetCount(attachments)) return;
     NSDictionary *frame = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
     SCFrameStatus status = [frame[SCStreamFrameInfoStatus] integerValue];
+    // Do not keep showing what is no longer there.
+    bool blank = status == SCFrameStatusBlank || status == SCFrameStatusSuspended;
+    if (blank && !_blank) {
+        _blank = true;
+        // At once, so that it cannot cover a picture that comes after it.
+        CVPixelBufferRef image = [self draw:@"Nothing to show from the Mac"];
+        [self took:image];
+        CVPixelBufferRelease(image);
+    }
     // The first picture of a still window may be the only one.
     if (status != SCFrameStatusComplete && status != SCFrameStatusStarted) return;
+    _blank = false;
     [self took:CMSampleBufferGetImageBuffer(sample)];
 }
 
