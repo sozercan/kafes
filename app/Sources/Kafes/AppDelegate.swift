@@ -87,7 +87,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             save(shortcuts)
         }
 
-        func updateDockMenu(of link: DockAppLink, appID: String, name: String) {
+        /// `shortcuts` reads every launcher from disk, so get them once for all apps.
+        func updateDockMenu(of link: DockAppLink, appID: String, name: String, shortcuts: StartMenuShortcuts) {
             // An app with a launcher can also be in the menu by its ID.
             link.send(.startMenu(kept: choice(appID: appID, name: name).map {
                 shortcuts.shows($0.program) || shortcuts.shows(InstalledApp.program(forAppID: appID))
@@ -95,7 +96,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
 
         func updateDockMenus() {
-            router?.openApps.forEach { updateDockMenu(of: $0.link, appID: $0.appID, name: $0.name) }
+            guard let apps = router?.openApps, !apps.isEmpty else { return }
+            let shortcuts = shortcuts
+            apps.forEach { updateDockMenu(of: $0.link, appID: $0.appID, name: $0.name, shortcuts: shortcuts) }
         }
 
         func deliver(_ event: WindowEvent) {
@@ -473,7 +476,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             app.onYielded = { [weak router] in router?.yielded(to: $0) }
             app.onHomeChanged = { [weak router] in router?.homeChanged($0, $1) }
             app.onKeep = { [weak connection] in connection?.keep($0, appID: appID, name: name) }
-            connection.updateDockMenu(of: app, appID: appID, name: name)
+            connection.updateDockMenu(of: app, appID: appID, name: name, shortcuts: connection.shortcuts)
             return app
         } catch {
             NSLog("Kafes: could not prepare a Dock app for %@: %@", appID, error.localizedDescription)
