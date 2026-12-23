@@ -235,6 +235,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private let trustStore = ServerTrustStore()
     /// Replay pending requests once if Windows signs out before showing a window.
     private var retryLaunchers: [ProgramLaunchers.Target]?
+    /// Whether Windows showed a window since the last `connect`.
+    private var sawWindow = false
     private var displayUpdate: DispatchWorkItem?
     private let files = OpenedFiles()
     private var network: NetworkMonitor?
@@ -412,6 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             window.showProgress(settings.fullDesktop ? "Switching to Windows Desktop…" : "Switching to Windows Apps…")
             window.makeKeyAndOrderFront(nil)
         }
+        sawWindow = false
         retryLaunchers = afterSignOut || settings.insecure || settings.fullDesktop ? nil : []
         var settings = settings
         // The mock host makes a new certificate each time it starts.
@@ -445,7 +448,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let attempt = EntraSignIn(window: window, confirmReplacement: connectWindow.confirmReplacement, mode: mode,
                                   onBrowserReady: { [weak self] in self?.safariOpened() })
         phase = .signingIn(settings, attempt)
-        connectWindow.show(status: status ?? mode.status, busy: true)
+        connectWindow.show(status: tunnel.allowNote ?? status ?? mode.status, busy: true)
         attempt.start(host: settings.host, username: settings.username, tunnel: tunnel,
                       remember: remember, savedProfile: savedProfile) { [weak self] result in
             guard let self else { return }
@@ -514,7 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             phase = .connecting(connection)
             if let network { session.networkChanged(online: network.isOnline) }
-            connectWindow.show(status: "Connecting to \(settings.host)…", busy: true)
+            connectWindow.show(status: settings.tunnel?.allowNote ?? "Connecting to \(settings.host)…", busy: true)
         } catch {
             sessionStopped(status: error.localizedDescription)
         }
@@ -658,6 +661,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .display(event):
             if case let .windowUpserted(info) = event, info.visible != nil {
                 retryLaunchers = nil
+                sawWindow = true
                 if !settings.fullDesktop {
                     connection.installed.refresh(with: connection.powerShell)
                     connection.notifications?.start()
@@ -714,12 +718,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Windows signs a RemoteApp session out about 20 seconds after its last program closes:
     /// the normal end of a session, so Kafes ends it quietly. A connection made while that
     /// sign-out was still under way ends before any window shows; Kafes connects once more.
+    /// So does a connection to a PC whose user is still signed in there. Windows 11 ends it
+    /// after 30 seconds. People who just allowed this Mac are, and may sign out only then.
     private func signedOut(_ settings: ConnectionSettings) {
+        var settings = settings
+        let pairing = settings.tunnel?.macNumber != nil
+        settings.tunnel?.macNumber = nil
         // A plain session can end without the user ever choosing an app.
         guard let batch = retryLaunchers,
-              isConnecting || !batch.isEmpty || connectWindow.pendingLauncher != nil else {
+              isConnecting || pairing || !batch.isEmpty || connectWindow.pendingLauncher != nil else {
             endSession()
-            connectWindow.show(status: "")
+            connectWindow.show(status: sawWindow || settings.fullDesktop ? "" : """
+            Windows signed you out. If you are still signed in at the PC, sign out there and connect again.
+            """)
             return
         }
         let window = switchingWindow

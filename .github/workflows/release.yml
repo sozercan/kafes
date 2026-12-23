@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag such as v0.1.0 to publish it. A suffix, as in v0.1.0-beta.1, makes a
-# prerelease, which leaves the Homebrew cask alone. Run by hand, this only builds the DMG.
+# prerelease, which leaves the Homebrew cask alone. Run by hand, this only builds the downloads.
 #
 # Secrets:
 #   MACOS_CERTIFICATE, MACOS_CERTIFICATE_PWD  Base64 .p12 to sign with, and its password.
@@ -33,6 +33,7 @@ jobs:
       prerelease: ${{ steps.version.outputs.prerelease }}
       dmg: ${{ steps.version.outputs.dmg }}
       sha256: ${{ steps.dmg.outputs.sha256 }}
+      helper_sha256: ${{ steps.helper.outputs.sha256 }}
       signed: ${{ steps.signing.outputs.signed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,10 +140,21 @@ jobs:
           hdiutil detach -quiet "$RUNNER_TEMP/dmg"
           echo "sha256=$(shasum -a 256 "$DMG" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
+      - name: Build Kafes Helper for the PC
+        id: helper
+        env:
+          KAFES_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          scripts/build-setup.sh
+          cp build/setup/KafesHelperSetup.exe .
+          echo "sha256=$(shasum -a 256 KafesHelperSetup.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.version.outputs.dmg }}
-          path: ${{ steps.version.outputs.dmg }}
+          path: |
+            ${{ steps.version.outputs.dmg }}
+            KafesHelperSetup.exe
           if-no-files-found: error
 
   # Published releases are immutable here, so to replace one, tag a new version.
@@ -165,6 +177,7 @@ jobs:
           DMG: ${{ needs.build.outputs.dmg }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
           SHA256: ${{ needs.build.outputs.sha256 }}
+          HELPER_SHA256: ${{ needs.build.outputs.helper_sha256 }}
           SIGNED: ${{ needs.build.outputs.signed }}
         run: |
           {
@@ -177,10 +190,15 @@ jobs:
               echo "This build is signed ad hoc. macOS may ask again for access you gave an earlier version."
             fi
             echo
-            echo "SHA-256: \`$SHA256\`"
+            echo "**KafesHelperSetup.exe** is only for a PC that you reach through Tailcat. It is not signed,"
+            echo "so when Windows blocks it, click **More info**, then **Run anyway**."
+            echo
+            echo "SHA-256:"
+            echo "- \`$DMG\`: \`$SHA256\`"
+            echo "- \`KafesHelperSetup.exe\`: \`$HELPER_SHA256\`"
             echo
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" "$DMG" --verify-tag --title "$GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" "$DMG" KafesHelperSetup.exe --verify-tag --title "$GITHUB_REF_NAME" \
             --prerelease="$PRERELEASE" --generate-notes --notes-file notes.md
 
   # A job of its own, so that re-running it after a failure leaves the release alone.

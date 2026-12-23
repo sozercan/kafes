@@ -498,6 +498,7 @@ mod tests {
     fn test_tunnel() -> Tunnel {
         Tunnel {
             helper: "/unused".into(),
+            pairing: false,
             input: "unused".into(),
         }
     }

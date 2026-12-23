@@ -33,8 +33,9 @@ var facts = []struct {
 		{"docs/tailcat.md", `It needs macOS (\d+) `},
 	}},
 	{"Tailcat helper", []place{
-		{"scripts/build-tailcat.sh", `tailcat@(v\S+)`},
-		{".github/workflows/ci.yml", `TAILCAT_VERSION: (v\S+)`},
+		{"scripts/build-tailcat.sh", `tailcat@v(\S+)`},
+		{"scripts/build-setup.sh", `\nversion=(\S+)`},
+		{".github/workflows/ci.yml", `TAILCAT_VERSION: v(\S+)`},
 	}},
 	{"Tailcat helper checksum", []place{
 		{"scripts/build-tailcat.sh", `'(h1:\S+)'`},
@@ -53,11 +54,11 @@ var facts = []struct {
 	}},
 	{"Rust", []place{
 		{"rust-toolchain.toml", `channel = "([\d.]+)"`},
-		{"scripts/build-helper.sh", `\nrust=(\S+)`},
+		{"scripts/build-windows.sh", `\nrust=(\S+)`},
 	}},
 	{"Windows helper target", []place{
 		{"rust-toolchain.toml", `targets = \["([^"]+)"\]`},
-		{"scripts/build-helper.sh", `\ntarget=(\S+)`},
+		{"scripts/build-windows.sh", `\ntarget=(\S+)`},
 	}},
 	{"Swift", []place{
 		{"app/Package.swift", `swift-tools-version: (\S+)`},

@@ -39,7 +39,8 @@ const char *kafes_entra_default_client_id(void);
  */
 KafesEntra *kafes_entra_begin(const char *host, const char *username, const char *setup,
                                const char *redirect, bool broker, const char *tailcat_helper,
-                               const char *tailcat_input, bool remember, const char *saved_profile,
+                               const char *tailcat_input, bool tailcat_pairing,
+                               bool remember, const char *saved_profile,
                                char *error, size_t error_len);
 /* Borrowed public PC identity. Save only after the authenticated RDP connection succeeds. */
 const char *kafes_entra_setup(const KafesEntra *handle);
@@ -113,6 +114,8 @@ typedef struct {
     /* Both NULL for direct RDP. The bundled helper and its private stdin payload otherwise. */
     const char *tailcat_helper;
     const char *tailcat_input;
+    /* Give the user of the PC time to allow this Mac. */
+    bool tailcat_pairing;
     /* A successfully completed Entra sign-in over Tailcat, or NULL for password sign-in. */
     const KafesEntra *entra;
 } KafesConfig;

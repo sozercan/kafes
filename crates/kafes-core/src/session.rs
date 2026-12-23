@@ -468,7 +468,13 @@ impl Session {
             }));
         }
         if let Some(tunnel) = settings.tailcat {
-            client = client.with_direct_stream_factory(move || tunnel.clone().open(port));
+            // A reconnect is not the time to wait for somebody at the PC.
+            let pairing = AtomicBool::new(tunnel.pairing);
+            client = client.with_direct_stream_factory(move || {
+                let mut tunnel = tunnel.clone();
+                tunnel.pairing = pairing.swap(false, Ordering::Relaxed);
+                tunnel.open(port)
+            });
         }
 
         let clipboard_waker = ClipboardWaker::new(sink.clipboard_waker());
