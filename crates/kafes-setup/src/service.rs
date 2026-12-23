@@ -158,6 +158,8 @@ fn follow(files: &Files, child: &mut Child, allowed: &[MacKey]) -> Result<()> {
                 Files::replace(&files.address, &address)?;
                 let _ = fs::remove_file(&files.problem);
             }
+            // The same Mac can try many times.
+            Ok(Event::Refused(key)) if waiting.contains(&key) => {}
             Ok(Event::Refused(key)) => {
                 waiting.push(key);
                 Files::replace(&files.waiting, &tunnel::list(&waiting))?;
