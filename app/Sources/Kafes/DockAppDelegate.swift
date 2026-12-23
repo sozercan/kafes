@@ -10,6 +10,8 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
     /// Files that opened this launcher. They arrive before it finishes launching.
     private var files: [URL] = []
     private var launched = false
+    /// Whether the Start menu of Kafes has this app, if it can.
+    private var kept: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         launched = true
@@ -101,6 +103,8 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
             windows?.handle(event)
         case let .home(id, home):
             windows?.returnHome(id, home)
+        case let .startMenu(kept):
+            self.kept = kept
         case .activate:
             AppDelegate.activateKafes()
         case let .yieldActivation(bundleID):
@@ -142,12 +146,26 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Only a launcher knows which program to start again.
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        guard isLauncher else { return nil }
+        Self.dockMenu(target: self, opensNewWindows: isLauncher, kept: channel == nil ? nil : kept)
+    }
+
+    /// Only a launcher knows which program to start again.
+    static func dockMenu(target: DockAppDelegate, opensNewWindows: Bool, kept: Bool?) -> NSMenu? {
         let menu = NSMenu()
-        menu.addItem(withTitle: "New Window", action: #selector(newWindow(_:)), keyEquivalent: "").target = self
-        return menu
+        if opensNewWindows {
+            menu.addItem(withTitle: "New Window", action: #selector(newWindow(_:)), keyEquivalent: "").target = target
+        }
+        if let kept {
+            menu.addItem(withTitle: kept ? "Remove from Start Menu" : "Keep in Start Menu",
+                         action: #selector(toggleKept(_:)), keyEquivalent: "").target = target
+        }
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    @objc private func toggleKept(_ sender: Any?) {
+        // Kafes answers with the new state.
+        if let kept { channel?.send(.keepInStartMenu(!kept)) }
     }
 
     @objc private func newWindow(_ sender: Any?) {

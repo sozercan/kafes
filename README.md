@@ -371,9 +371,15 @@ app is in front. Choose **Connect to Windows…** to bring back the connection w
 
 Once connected, start File Explorer, Calculator, Notepad or Paint directly. The
 menu also lists [saved launchers](#dock-icons-and-spotlight) for this PC and
-Windows account. Choose **All Apps…** to browse installed apps in a Windows
-File Explorer window, or **Run Program…** to enter a program name or path.
-These apps open in the same session.
+Windows account. Choose **All Apps** to start any app installed on the PC by name,
+or **Run Program…** to enter a program name or path. These apps open in the same
+session.
+
+Kafes reads the installed apps and their icons shortly after you open the first Windows app
+and keeps them for next time. To get them, Kafes runs PowerShell on the PC once per
+connection. Until there is a list, or if the PC blocks PowerShell or drive redirection
+or **Open Mac files in Windows apps** is off in Settings, **All Apps…** opens the apps
+in a Windows File Explorer window instead.
 
 Choose **Switch to Windows Desktop** for the entire desktop, including the
 taskbar and Start menu. Resize the Mac window or use the green button for
@@ -387,11 +393,15 @@ Kafes reuses your current sign-in when possible. Windows decides whether to
 resume your existing session and may ask you to sign in again. Save your work
 before switching if you need to keep it.
 
-Choose **Customize Start Menu…** to add a Windows program by name or full path.
-Use the switches to show or hide apps and the arrows to move them, then click
-**Save**. Kafes remembers the list separately for each PC and Windows account.
-Hiding an app leaves its Dock and Spotlight launchers alone. **Restore Defaults**
-brings back the four built-in shortcuts and all saved launchers.
+To add an app you have open, Control-click its Dock icon and choose **Keep in Start
+Menu**. The same menu removes it again.
+
+Choose **Customize Start Menu…** to change the rest. Drag apps to reorder them, and
+click ✕ or press Delete to remove one. **Add App…** finds open, installed and removed
+apps by name, and also takes a program name or full path. Click **Save** when you are
+done. Kafes remembers the list separately for each PC and Windows account. Removing an
+app leaves its Dock and Spotlight launchers alone. **Restore Defaults** brings back
+the four built-in shortcuts and all saved launchers.
 
 ## Keyboard shortcuts
 

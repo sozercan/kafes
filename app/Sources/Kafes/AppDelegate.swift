@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         var settings: ConnectionSettings
         var preferences: [StartMenuShortcuts.Entry]
         var launchers: ProgramLaunchers?
+        let installed: InstalledApps
+        private var running = RunningApps()
         let tray: TrayIcons?
         private var desktop: DesktopRequest
         private var workArea: KafesRect?
@@ -22,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.workArea = workArea
             desktop = DesktopRequest(geometry)
             preferences = StartMenuShortcuts.load(for: settings)
+            installed = InstalledApps(for: settings)
             windows = WindowManager(
                 control: session, geometry: geometry,
                 textShortcuts: settings.commandAsControl && Preference.macTextShortcuts.isOn(),
@@ -40,10 +43,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             } else {
                 router = nil
             }
+            router?.mayFlash = { [weak installed] in installed?.isConsole(appID: $0) ?? false }
+            installed.onChange = { [weak self] in self?.updateDockMenus() }
+        }
+
+        var shortcuts: StartMenuShortcuts {
+            StartMenuShortcuts(saved: ProgramLaunchers.savedPrograms(for: settings), preferences: preferences)
+        }
+
+        func save(_ shortcuts: StartMenuShortcuts) {
+            shortcuts.save(for: settings)
+            preferences = shortcuts.preferences
+            updateDockMenus()
+        }
+
+        /// What the Start menu calls a running app, if it can start it. Windows supplies the ID or
+        /// path, which goes nowhere unless the user keeps the app, and then only to this PC.
+        private func choice(appID: String, name: String) -> StartMenuShortcuts.Choice? {
+            if let bundle = launchers?.bundle(for: appID), let target = ProgramLaunchers.target(for: bundle.document) {
+                return .init(program: target.program, name: StartMenuShortcuts.Entry(program: target.program).name)
+            }
+            let program = InstalledApp.program(forAppID: appID)
+            let app = installed.apps.first { $0.program.lowercased() == program.lowercased() }
+            // An app can make up an ID for its windows that Windows does not know how to start.
+            // A packaged app cannot, and may be newer than the list.
+            if app == nil, let id = InstalledApp.id(ofProgram: program), !InstalledApp.isPackaged(id),
+               !installed.apps.isEmpty { return nil }
+            return .init(program: program, name: app?.name ?? name)
+        }
+
+        var openApps: [StartMenuShortcuts.Choice] {
+            running.apps.compactMap { choice(appID: $0.appID, name: $0.name) }
+        }
+
+        func keep(_ keep: Bool, appID: String, name: String) {
+            guard let choice = choice(appID: appID, name: name) else { return }
+            var shortcuts = shortcuts
+            if keep {
+                shortcuts.add(choice.program, title: choice.name)
+            } else {
+                [choice.program, InstalledApp.program(forAppID: appID)].forEach { shortcuts.remove($0) }
+            }
+            save(shortcuts)
+        }
+
+        /// `shortcuts` reads every launcher from disk, so get them once for all apps.
+        func updateDockMenu(of link: DockAppLink, appID: String, name: String, shortcuts: StartMenuShortcuts) {
+            // An app with a launcher can also be in the menu by its ID.
+            link.send(.startMenu(kept: choice(appID: appID, name: name).map {
+                shortcuts.shows($0.program) || shortcuts.shows(InstalledApp.program(forAppID: appID))
+            }))
+        }
+
+        func updateDockMenus() {
+            guard let apps = router?.openApps, !apps.isEmpty else { return }
+            let shortcuts = shortcuts
+            apps.forEach { updateDockMenu(of: $0.link, appID: $0.appID, name: $0.name, shortcuts: shortcuts) }
         }
 
         func deliver(_ event: WindowEvent) {
             if let router { router.handle(event) } else { windows.handle(event) }
+            if !settings.fullDesktop { running.handle(event, requestApplicationID: session.requestApplicationID) }
         }
 
         /// Asks for a desktop that fits the displays. The windows keep to the one they have
@@ -415,6 +475,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             app.onFailure = { [weak router, bundleID = app.bundleID] in router?.dockAppFailed(bundleID: bundleID) }
             app.onYielded = { [weak router] in router?.yielded(to: $0) }
             app.onHomeChanged = { [weak router] in router?.homeChanged($0, $1) }
+            app.onKeep = { [weak connection] in connection?.keep($0, appID: appID, name: name) }
+            connection.updateDockMenu(of: app, appID: appID, name: name, shortcuts: connection.shortcuts)
             return app
         } catch {
             NSLog("Kafes: could not prepare a Dock app for %@: %@", appID, error.localizedDescription)
@@ -494,6 +556,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         switch event {
         case .connected: connected(connection)
         case let .reconnecting(detail, resizeFallback):
+            // Every attempt reports this. Launches made in between are still to come.
+            if case .connected = phase { connection.installed.connectionLost() }
             phase = .reconnecting(connection)
             files.connectionLost()
             if settings.fullDesktop {
@@ -514,12 +578,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .certificateRefused(sha256):
             certificateRefused(sha256, for: settings)
         case let .launchResult(program, failure):
+            if connection.installed.completed(program, failure: failure) { return }
             do { try connection.launchers?.completed(program, ok: failure == nil, settings: settings) }
             catch { NSLog("Kafes: could not save a launcher: %@", error.localizedDescription) }
-            if let failure { alert("Windows could not start “\(program)”.", failure) }
+            // It also makes a launcher for what is running, which adds the program to the Start menu.
+            connection.updateDockMenus()
+            if let failure {
+                let name = connection.installed.apps.first { $0.id == program }?.name ?? program
+                alert("Windows could not start “\(name)”.", failure)
+            }
         case let .display(event):
             if case let .windowUpserted(info) = event, info.visible != nil {
                 retryLaunchers = nil
+                if !settings.fullDesktop {
+                    connection.installed.refresh { connection.session.launch(program: $0, arguments: $1) }
+                }
             }
             if case let .desktopReset(width, height) = event, !settings.fullDesktop {
                 connection.desktopResized(width: width, height: height)
@@ -612,7 +685,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .connected(live):
             let settings = live.settings
             return settings.fullDesktop ? .desktop(settings.host) : .apps(
-                settings.host, programs: ProgramLaunchers.savedPrograms(for: settings), preferences: live.preferences
+                settings.host, programs: ProgramLaunchers.savedPrograms(for: settings), preferences: live.preferences,
+                installed: live.installed.apps
             )
         }
     }
@@ -642,13 +716,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard let apps else { return }
             Self.activateKafes()
             let settings = apps.settings
-            let shortcuts = StartMenuShortcuts(
-                saved: ProgramLaunchers.savedPrograms(for: settings), preferences: apps.preferences
-            )
             let account = Keychain.account(host: settings.host, username: settings.username, domain: settings.domain)
-            guard let updated = StartMenuEditor.edit(shortcuts, account: account) else { return }
-            updated.save(for: settings)
-            apps.preferences = updated.preferences
+            let shortcuts = apps.shortcuts
+            guard var updated = StartMenuEditor.edit(
+                shortcuts, account: account, open: apps.openApps, installed: apps.installed
+            ) else { return }
+            updated.applyChanges(from: shortcuts, to: apps.shortcuts)
+            apps.save(updated)
         case .disconnect:
             Self.activateKafes()
             disconnect(nil)
@@ -817,7 +891,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func start(_ target: ProgramLaunchers.Target, arguments: String, in live: Connection) -> Bool {
+        if let id = InstalledApp.id(ofProgram: target.program) {
+            // Only packaged apps start by ID in RemoteApp.
+            // For others, such as "{1AC14E77-…}\charmap.exe", Windows gives up after 10 seconds and
+            // holds up every launch until then. File Explorer can start those. Neither way makes a
+            // launcher for the Dock and Spotlight: those start programs by name or path.
+            if InstalledApp.isPackaged(id) { return live.session.launch(program: target.program) }
+            // Its command line needs quotes around commas and spaces. No ID can end them early.
+            let quoted = "\"" + target.program.replacingOccurrences(of: "\"", with: "") + "\""
+            let explorer = ProgramLaunchers.Target(host: target.host, username: target.username, domain: target.domain,
+                                                   program: "explorer.exe", arguments: quoted)
+            return start(explorer, arguments: explorer.arguments, in: live)
+        }
         guard live.session.launch(program: target.program, arguments: arguments) else { return false }
+        live.installed.userLaunched(target.program)
         // The files a launcher opens do not make it another program.
         live.launchers?.requested(target.program, arguments: target.isForAnyPC ? arguments : target.arguments)
         return true

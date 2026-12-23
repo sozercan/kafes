@@ -4,7 +4,8 @@ import AppKit
 final class StartMenu: NSObject {
     enum State: Equatable {
         case disconnected([SavedPC] = []), connecting(String), reconnecting(String), desktop(String)
-        case apps(String, programs: [String: URL] = [:], preferences: [StartMenuShortcuts.Entry] = [])
+        case apps(String, programs: [String: URL] = [:], preferences: [StartMenuShortcuts.Entry] = [],
+                  installed: [InstalledApp] = [])
     }
 
     enum Command: Equatable {
@@ -63,7 +64,7 @@ final class StartMenu: NSObject {
             add("Cancel Connection", .disconnect)
         case .reconnecting, .desktop:
             add("Disconnect", .disconnect)
-        case let .apps(_, programs, preferences):
+        case let .apps(_, programs, preferences, _):
             for entry in StartMenuShortcuts(saved: programs, preferences: preferences).visible {
                 add(entry.name, .launch(entry.program))
             }
@@ -94,7 +95,7 @@ final class StartMenu: NSObject {
     func update(_ state: State) {
         // DockAppBundle uses Finder's custom icon. Overwriting its resource
         // fork changes the icon file's metadata without touching the directory.
-        let programs: [String: URL] = if case let .apps(_, urls, _) = state { urls } else { [:] }
+        let programs: [String: URL] = if case let .apps(_, urls, _, _) = state { urls } else { [:] }
         let changes = programs.mapValues { url in
             let path = url.path
             return [path, path + "/Icon\r"].map { file in
@@ -122,10 +123,10 @@ final class StartMenu: NSObject {
             header(host, "Reconnecting…", .systemOrange)
             add("Disconnect", "eject", .disconnect)
             menu.addItem(.separator())
-        case let .apps(host, _, _), let .desktop(host):
+        case let .apps(host, _, _, _), let .desktop(host):
             header(host, "Connected", .systemGreen, title: "Connected to \(host)")
-            if case let .apps(_, _, preferences) = state {
-                addPrograms(programs, preferences: preferences)
+            if case let .apps(_, _, preferences, installed) = state {
+                addPrograms(programs, preferences: preferences, installed: installed)
                 addDesktopSwitch(toDesktop: true)
             } else {
                 addDesktopSwitch(toDesktop: false)
@@ -135,28 +136,45 @@ final class StartMenu: NSObject {
         add("Quit Kafes", "power", .quit)
     }
 
-    private func addPrograms(_ programs: [String: URL], preferences: [StartMenuShortcuts.Entry]) {
+    private func addPrograms(_ programs: [String: URL], preferences: [StartMenuShortcuts.Entry], installed: [InstalledApp]) {
         let shortcuts = StartMenuShortcuts(saved: programs, preferences: preferences)
         let visible = shortcuts.visible
+        let icons = InstalledApp.icons(of: installed)
         let groups = Dictionary(grouping: visible) { $0.name.lowercased() }
         for entry in visible {
             let name = entry.name
             let title = entry.builtIn != nil || groups[name.lowercased()]?.count == 1 ? name : entry.program
-            let item = add(title, entry.icon, .launch(entry.program))
-            item.toolTip = entry.program
-            guard entry.builtIn == nil, programs[entry.program] != nil else { continue }
+            let item = add(title, icons[entry.program.lowercased()] ?? entry.icon, .launch(entry.program))
+            item.toolTip = entry.path ?? name
+            guard entry.builtIn == nil, icons[entry.program.lowercased()] == nil, programs[entry.program] != nil else { continue }
             // Launch Services can take tens of milliseconds per new bundle.
             Self.icons.async { [weak item] in
                 guard item != nil else { return }
-                let image = shortcuts.image(for: entry)
+                let image = shortcuts.image(for: entry, icons: [:])
                 DispatchQueue.main.async { [weak item] in item?.image = image }
             }
         }
         if !visible.isEmpty { menu.addItem(.separator()) }
-        add("All Apps…", "square.grid.3x3", Self.allApps)
+        addAllApps(installed, icons: icons)
         add("Run Program…", "terminal", .runProgram)
         add("Customize Start Menu…", "slider.horizontal.3", .customize)
         menu.addItem(.separator())
+    }
+
+    /// Without a list, File Explorer shows the apps instead.
+    private func addAllApps(_ installed: [InstalledApp], icons: [String: NSImage]) {
+        guard !installed.isEmpty else { return add("All Apps…", "square.grid.3x3", Self.allApps) }
+        let all = NSMenu(title: "All Apps")
+        all.autoenablesItems = false
+        for app in installed {
+            let icon = icons[app.program.lowercased()] ?? StartMenuShortcuts.Entry(program: app.program).icon
+            add(app.name, icon, .launch(app.program), to: all)
+        }
+        all.addItem(.separator())
+        add("Open in File Explorer…", nil, Self.allApps, to: all)
+        let item = menu.addItem(withTitle: all.title, action: nil, keyEquivalent: "")
+        show(NSImage(systemSymbolName: "square.grid.3x3", accessibilityDescription: nil), in: item)
+        item.submenu = all
     }
 
     private func addDesktopSwitch(toDesktop: Bool) {
@@ -209,19 +227,25 @@ final class StartMenu: NSObject {
     }
 
     @discardableResult
-    private func add(_ title: String, _ image: NSImage?, _ command: Command) -> NSMenuItem {
-        let item = menu.addItem(withTitle: title, action: #selector(selectItem(_:)), keyEquivalent: "")
+    private func add(_ title: String, _ image: NSImage?, _ command: Command, to parent: NSMenu? = nil) -> NSMenuItem {
+        let item = (parent ?? menu).addItem(withTitle: title, action: #selector(selectItem(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = command
+        show(image, in: item)
+        return item
+    }
+
+    private func show(_ image: NSImage?, in item: NSMenuItem) {
         item.image = image
         #if compiler(>=6.4)
         if #available(macOS 27, *) { item.preferredImageVisibility = .visible }
         #endif
-        return item
     }
 
     @objc private func selectItem(_ item: NSMenuItem) {
-        guard let owner = item.menu, owner === menu || owner === dockMenu, let command = item.representedObject as? Command else { return }
+        // A submenu belongs to the menu only until the next update.
+        guard let owner = item.menu, [owner, owner.supermenu].contains(where: { $0 != nil && ($0 === menu || $0 === dockMenu) }),
+              let command = item.representedObject as? Command else { return }
         onSelect?(command)
     }
 }

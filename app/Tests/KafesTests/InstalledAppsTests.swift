@@ -1,0 +1,214 @@
+import CKafes
+import XCTest
+
+@testable import Kafes
+
+final class InstalledAppsTests: XCTestCase {
+    private var folder: URL!
+    private var defaults: UserDefaults!
+    private var settings: ConnectionSettings!
+    private let suite = "KafesTest-\(UUID().uuidString)"
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        settings = ConnectionSettings(host: "pc", username: "me", password: "", domain: "", commandAsControl: true, insecure: false)
+        settings.openedFiles = folder
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    func testProgramsNameAppsTheWayWindowsStartsThem() {
+        for (id, program) in [
+            ("MSTeams_8wekyb3d8bbwe!MSTeams", #"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#),
+            (#"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\charmap.exe"#, #"shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\charmap.exe"#),
+            ("Microsoft.Windows.Explorer", "explorer.exe"),
+            (#"C:\Tools\Editor.exe"#, #"C:\Tools\Editor.exe"#),
+            (#"\\server\Tools\Editor.exe"#, #"\\server\Tools\Editor.exe"#),
+        ] {
+            XCTAssertEqual(InstalledApp.program(forAppID: id), program)
+        }
+        XCTAssertEqual(InstalledApp.id(ofProgram: #"Shell:appsfolder\MSEdge"#), "MSEdge")
+        for program in ["notepad.exe", #"shell:AppsFolder\"#, #"C:\shell:AppsFolder\x"#] {
+            XCTAssertNil(InstalledApp.id(ofProgram: program))
+        }
+    }
+
+    func testListTakesOnlyWhatAMenuCanShow() throws {
+        let json = #"""
+        [{"Name":"Word","AppID":"Word"},{"Name":"Édition 10","AppID":"e10"},{"Name":"Édition 9","AppID":"e9"},
+         {"Name":"word again","AppID":"WORD"},{"Name":" ","AppID":"blank"},{"Name":"No ID","AppID":""},
+         {"Name":"Two\nlines","AppID":"lines"},{"Name":"Website","AppID":"https://example.com"}]
+        """#
+        // Windows PowerShell starts the file with a byte order mark.
+        let apps = try InstalledApp.list(from: Data([0xEF, 0xBB, 0xBF]) + Data(json.utf8))
+        XCTAssertEqual(apps.map(\.name), ["Édition 9", "Édition 10", "Word"])
+        XCTAssertThrowsError(try InstalledApp.list(from: Data("[{".utf8)))
+    }
+
+    func testTakesOnlySmallPNGIcons() throws {
+        let png = { (size: Int) throws -> Data in
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+        let icon = try png(48)
+        let json = try JSONSerialization.data(withJSONObject: [
+            ["Name": "Calculator", "AppID": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Icon": icon.base64EncodedString()],
+            ["Name": "Huge", "AppID": "huge", "Icon": try png(257).base64EncodedString()],
+            ["Name": "Not a PNG", "AppID": "tiff", "Icon": Data(repeating: 0x4D, count: 100).base64EncodedString()],
+            ["Name": "Plain", "AppID": "plain", "Icon": NSNull()],
+        ])
+        let apps = try InstalledApp.list(from: json)
+        XCTAssertEqual(apps.map(\.icon), [icon, nil, nil, nil])
+        let icons = InstalledApp.icons(of: apps)
+        XCTAssertEqual(Array(icons.keys), ["calc.exe"])
+        let shortcuts = StartMenuShortcuts(saved: [:])
+        XCTAssertTrue(shortcuts.image(for: shortcuts.entries[1], icons: icons) === icons["calc.exe"])
+        XCTAssertFalse(shortcuts.image(for: shortcuts.entries[2], icons: icons) === icons["calc.exe"])
+        XCTAssertEqual(icons["calc.exe"]?.size, NSSize(width: 16, height: 16))
+    }
+
+    func testReadsTheListOnceItIsWrittenAndKeepsItForTheAccount() throws {
+        let installed = InstalledApps(for: settings, defaults: defaults)
+        XCTAssertTrue(installed.apps.isEmpty)
+        let leftover = folder.appendingPathComponent("installed-apps-\(UUID().uuidString).json")
+        let document = folder.appendingPathComponent("installed-apps-report.json")
+        for file in [leftover, document] { try Data().write(to: file) }
+        var arguments: [String] = []
+        installed.refresh { _, _ in false }
+        installed.refresh { program, argument in
+            XCTAssertEqual(program, "powershell.exe")
+            arguments.append(argument)
+            return true
+        }
+        installed.refresh { _, _ in XCTFail("once per connection"); return true }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: leftover.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: document.path))
+        XCTAssertTrue(installed.isConsole(appID: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"))
+        XCTAssertFalse(installed.isConsole(appID: "MSTeams_8wekyb3d8bbwe!MSTeams"))
+
+        // Only the first result belongs to Kafes. The user can start PowerShell as well.
+        XCTAssertFalse(installed.completed("notepad.exe", failure: nil))
+        XCTAssertTrue(installed.completed("powershell.exe", failure: nil))
+        XCTAssertFalse(installed.completed("powershell.exe", failure: nil))
+
+        let argument = try XCTUnwrap(arguments.first)
+        let start = try XCTUnwrap(argument.range(of: #"\\tsclient\Kafes\"#)).upperBound
+        let file = folder.appendingPathComponent(String(argument[start...].prefix { $0 != "'" }))
+        try Data(#"[{"Name":"Teams","AppID":"MSTeams!App"}]"#.utf8).write(to: file)
+        setxattr(file.path, OpenedFiles.writingMark, "", 0, 0, 0)
+        RunLoop.main.run(until: Date() + 0.8)
+        XCTAssertTrue(installed.apps.isEmpty, "Windows is still writing")
+
+        let changed = expectation(description: "read")
+        installed.onChange = changed.fulfill
+        removexattr(file.path, OpenedFiles.writingMark, 0)
+        wait(for: [changed], timeout: 5)
+        XCTAssertEqual(installed.apps, [InstalledApp(name: "Teams", id: "MSTeams!App")])
+        RunLoop.main.run(until: Date() + 0.1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(installed.isConsole(appID: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"))
+
+        XCTAssertEqual(InstalledApps(for: settings, defaults: defaults).apps, installed.apps)
+        var other = settings!
+        other.username = "another"
+        XCTAssertTrue(InstalledApps(for: other, defaults: defaults).apps.isEmpty)
+    }
+
+    func testRefusesAListThatIsTooLargeOrALink() throws {
+        let list = Data(#"[{"Name":"Teams","AppID":"MSTeams!App"}]"#.utf8)
+        let elsewhere = folder.appendingPathComponent("elsewhere.json")
+        try list.write(to: elsewhere)
+        for link in [false, true] {
+            let installed = InstalledApps(for: settings, defaults: defaults)
+            var argument = ""
+            installed.refresh { argument = $1; return true }
+            let start = try XCTUnwrap(argument.range(of: #"\\tsclient\Kafes\"#)).upperBound
+            let file = folder.appendingPathComponent(String(argument[start...].prefix { $0 != "'" }))
+            if link {
+                try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere)
+            } else {
+                try (list + Data(repeating: 0x20, count: 1 << 22)).write(to: file)
+            }
+            RunLoop.main.run(until: Date() + 1.2)
+            XCTAssertTrue(installed.apps.isEmpty)
+            XCTAssertNil(try? FileManager.default.attributesOfItem(atPath: file.path), "it is no use any more")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: elsewhere.path))
+    }
+
+    func testTellsItsPowerShellFromTheUsers() {
+        let installed = InstalledApps(for: settings, defaults: defaults)
+        installed.userLaunched("powershell.exe")
+        installed.userLaunched("notepad.exe")
+        installed.refresh { _, _ in true }
+        installed.userLaunched("powershell.exe")
+        let answers = { (0..<$0).map { _ in installed.completed("powershell.exe", failure: nil) } }
+        XCTAssertFalse(installed.completed("notepad.exe", failure: nil))
+        XCTAssertEqual(answers(3), [false, true, false])
+
+        let lost = InstalledApps(for: settings, defaults: defaults)
+        lost.refresh { _, _ in true }
+        lost.connectionLost()
+        lost.userLaunched("powershell.exe")
+        XCTAssertFalse(lost.completed("powershell.exe", failure: nil))
+    }
+
+    func testNeedsTheSharedFolder() {
+        settings.openedFiles = nil
+        InstalledApps(for: settings, defaults: defaults).refresh { _, _ in XCTFail("nowhere to write"); return true }
+        settings.openedFiles = folder
+        settings.insecure = true
+        InstalledApps(for: settings, defaults: defaults).refresh { _, _ in XCTFail("a mock host"); return true }
+    }
+
+    func testKnowsTheOpenApps() {
+        var running = RunningApps()
+        var requested: [UInt32] = []
+        let handle = { (event: WindowEvent) in running.handle(event) { requested.append($0) } }
+        let frame = KafesRect(x: 0, y: 0, width: 100, height: 100)
+        let window = { (id: UInt32, owner: UInt32, title: String, visible: KafesRect?) in
+            WindowEvent.windowUpserted(RemoteWindowInfo(
+                id: id, ownerID: owner, style: 0x10CF_0000, extendedStyle: 0, showState: 1,
+                title: title, frame: frame, visible: visible
+            ))
+        }
+        let tool = #"D:\Tools\tool.exe"#
+        handle(window(1, 0, "", nil))
+        handle(window(1, 0, "Portable Tool", frame))
+        handle(window(1, 0, "Portable Tool", frame))
+        handle(window(2, 1, "Options", frame))
+        handle(window(3, 0, "Portable Tool", frame))
+        XCTAssertEqual(requested, [1, 2, 3])
+        XCTAssertTrue(running.apps.isEmpty)
+        handle(.applicationID(window: 1, id: tool))
+        handle(.applicationID(window: 3, id: tool.uppercased()))
+        XCTAssertEqual(running.apps.map(\.appID), [tool])
+        XCTAssertEqual(running.apps.map(\.name), ["Tool"])
+        handle(.windowDeleted(3))
+        handle(window(1, 0, "Portable Tool", nil))
+        XCTAssertTrue(running.apps.isEmpty, "it is hidden")
+        handle(window(1, 0, "Portable Tool", frame))
+        XCTAssertEqual(running.apps.count, 1)
+
+        handle(.interrupted(true))
+        XCTAssertTrue(running.apps.isEmpty)
+        handle(window(1, 0, "Portable Tool", frame))
+        handle(.applicationID(window: 1, id: tool))
+        XCTAssertEqual(running.apps.count, 1)
+        handle(window(1, 0, "Portable Tool", nil))
+        handle(window(2, 1, "Options", frame))
+        handle(.applicationID(window: 2, id: tool))
+        XCTAssertEqual(running.apps.count, 1, "its dialog is still open")
+        handle(.windowDeleted(2))
+        handle(.windowDeleted(1))
+        XCTAssertTrue(running.apps.isEmpty)
+    }
+}
