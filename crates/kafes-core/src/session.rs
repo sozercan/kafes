@@ -34,6 +34,7 @@ use tracing::{debug, info, warn};
 
 pub use ironrdp_rail::pdu::MoveSizeType;
 
+use crate::device_thread::DeviceThreads;
 use crate::drives::Devices;
 use crate::keymap::{self, CommandKey};
 use crate::trust::{ServerTrust, TrustGuard};
@@ -322,6 +323,8 @@ pub struct Session {
     command_key: CommandKey,
     clipboard: Option<MacClipboard>,
     clipboard_waker: ClipboardWaker,
+    /// Shared with `DeviceThreads`.
+    closing: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -353,8 +356,13 @@ impl Session {
             .with_auto_reconnect(MAX_RECONNECT_ATTEMPTS)
             .with_desktop_updates();
         let input = client.input_sender();
+        let closing = Arc::new(AtomicBool::new(false));
         if let Some(factory) = settings.sharing().backend()? {
-            client = client.with_rdpdr_backend_factory(Box::new(factory));
+            client = client.with_rdpdr_backend_factory(Box::new(DeviceThreads {
+                factory,
+                session: input.clone(),
+                closing: closing.clone(),
+            }));
         }
         if let Some(tunnel) = settings.tailcat {
             client = client.with_direct_stream_factory(move || tunnel.clone().open(port));
@@ -418,6 +426,7 @@ impl Session {
             command_key,
             clipboard,
             clipboard_waker,
+            closing,
             thread: Some(thread),
         })
     }
@@ -577,6 +586,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.closing.store(true, Ordering::Relaxed);
         self.input.close();
         if let Some(thread) = self.thread.take() {
             // No event reaches the sink after this returns.
