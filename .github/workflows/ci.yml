@@ -190,7 +190,8 @@ jobs:
   # secrets, and the firewall keeps Remote Desktop closed to the network.
   windows-host:
     runs-on: windows-2025
-    timeout-minutes: 60
+    # It waits for a Mac, and then for the tests there.
+    timeout-minutes: 210
     permissions:
       contents: read
       actions: read
