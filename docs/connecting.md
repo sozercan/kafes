@@ -24,6 +24,9 @@ images and files** lets either computer request those items from the other
 clipboard. Choose **Off** to keep both clipboards private. Kafes remembers
 the setting for that PC, including its port.
 
+You can paste a password copied from a password manager into Windows. If the Mac app marks it as
+confidential, Kafes asks Windows to keep it out of its clipboard history and cloud clipboard.
+
 ## Settings
 
 Choose **Kafes → Settings…** for the options that apply to every PC: Dock icons, displays,
@@ -62,8 +65,9 @@ and that the remote app has microphone or camera access in Windows privacy setti
 ## Lost connections
 
 If the connection drops, such as when your Mac sleeps or changes networks, your Windows
-apps stay on screen, dimmed, and take no input while Kafes reconnects. Kafes gives up
-after five attempts, which takes at least a minute.
+apps stay on screen, dimmed, and take no input while Kafes reconnects. While your Mac is offline,
+Kafes waits for a network. It gives up after five attempts, which takes at least a minute
+unless your network keeps changing.
 
 ## Passwords and certificates
 

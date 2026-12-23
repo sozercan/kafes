@@ -7,8 +7,8 @@ use ironrdp::cliprdr::backend::{
     ClipboardMessage, ClipboardMessageProxy, CliprdrBackend, CliprdrBackendFactory,
 };
 use ironrdp::cliprdr::pdu::{
-    ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
-    FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
+    ClipboardFormat, ClipboardFormatId, ClipboardFormatName, ClipboardGeneralCapabilityFlags,
+    FileContentsRequest, FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
 };
 use ironrdp::core::IntoOwned;
 use ironrdp_cliprdr_native::MacClipboard;
@@ -100,15 +100,16 @@ fn text_only(message: ClipboardMessage) -> Option<ClipboardMessage> {
     }
 }
 
+/// Text, and the format that keeps a password out of the clipboard history of Windows.
 fn text_formats(formats: &[ClipboardFormat]) -> Vec<ClipboardFormat> {
-    if formats
-        .iter()
-        .any(|format| format.id == TEXT && format.name.is_none())
-    {
-        vec![ClipboardFormat::new(TEXT)]
-    } else {
-        Vec::new()
+    let text = |format: &ClipboardFormat| format.id == TEXT && format.name.is_none();
+    if !formats.iter().any(text) {
+        return Vec::new();
     }
+    let excluded = Some(ClipboardFormatName::EXCLUDE_FROM_MONITORS);
+    let mut formats = formats.to_vec();
+    formats.retain(|format| text(format) || format.name == excluded);
+    formats
 }
 
 impl ClipboardMessageProxy for Proxy {
@@ -171,7 +172,8 @@ impl CliprdrBackend for TextBackend {
         }
     }
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
-        if request.format == TEXT {
+        // Mac images, which the native backend would send as well, have standard formats.
+        if request.format == TEXT || request.format.is_registered() {
             self.native.on_format_data_request(request);
         } else {
             let _ = self.sender.send_clipboard(ClipboardMessage::SendFormatData(
@@ -217,6 +219,11 @@ mod tests {
         assert!(
             matches!(text_only(SendInitiateCopy(offered.to_vec())), Some(SendInitiateCopy(v)) if v == [ClipboardFormat::new(TEXT)])
         );
+        let excluded = ClipboardFormat::new(ClipboardFormatId::new(0xC0FC))
+            .with_name(ClipboardFormatName::EXCLUDE_FROM_MONITORS);
+        let password = [ClipboardFormat::new(TEXT), excluded.clone()];
+        assert_eq!(text_formats(&password), password);
+        assert!(text_formats(&[ClipboardFormat::new(bitmap), excluded]).is_empty());
         assert!(text_only(SendInitiatePaste(bitmap)).is_none());
         assert!(matches!(
             text_only(SendInitiatePaste(TEXT)),

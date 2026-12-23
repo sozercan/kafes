@@ -401,6 +401,12 @@ bool kafes_resize_desktop(KafesSession *session, uint16_t width, uint16_t height
 void kafes_set_work_area(KafesSession *session, KafesRect work_area);
 
 /*
+ * Call when the Mac goes online or offline, moves to another network or wakes up. An
+ * interrupted session reconnects soon after that, and waits while the Mac is offline.
+ */
+void kafes_network_changed(KafesSession *session, bool online);
+
+/*
  * Exchanges clipboard changes with the Mac pasteboard. Call a few times a second, to notice
  * what is copied on the Mac, and after callbacks.clipboard_ready.
  */

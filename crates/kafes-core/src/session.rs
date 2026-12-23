@@ -30,6 +30,8 @@ use ironrdp_rail::pdu::{
     SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
 };
 use ironrdp_rdpdr_native::printer::PrintTarget;
+use tokio::sync::watch;
+use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 pub use ironrdp_rail::pdu::MoveSizeType;
@@ -49,8 +51,7 @@ use crate::windows::{
 const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 
 /// How long to wait before a reconnection, on top of the second IronRDP waits itself. The
-/// waits grow so that a Mac has about a minute to wake up or to join another network. IronRDP
-/// gives up after 30 seconds without a decision.
+/// waits grow so that a PC has about a minute to come back.
 fn reconnect_delay(attempt: u32) -> Duration {
     Duration::from_secs(match attempt {
         0 | 1 => 0,
@@ -59,6 +60,77 @@ fn reconnect_delay(attempt: u32) -> Duration {
         4 => 20,
         _ => 25,
     })
+}
+
+/// How long a network that just changed gets to settle, instead of a longer
+/// `reconnect_delay`. A Mac that wakes up or joins a network reports several changes.
+const NETWORK_SETTLE_TIME: Duration = Duration::from_secs(2);
+
+/// How often an offline Mac looks for a local way to the PC.
+const LOCAL_ROUTE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// What decides when an interrupted session reconnects.
+struct Network {
+    /// Whether the Mac is online. Also sent again when the Mac wakes up.
+    online: watch::Receiver<bool>,
+    /// The PC, unless a tunnel leads to it, which always needs the internet.
+    pc: Option<(String, u16)>,
+}
+
+impl Network {
+    /// Waits for the right time to reconnect. No attempt is made while the Mac is offline,
+    /// so that they are not used up. A change during a failed attempt makes the next one
+    /// start soon.
+    async fn ready(&mut self, attempt: u32) {
+        let mut ready = Instant::now() + reconnect_delay(attempt);
+        loop {
+            let online = *self.online.borrow();
+            tokio::select! {
+                biased;
+                changed = self.online.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let settled = Instant::now() + NETWORK_SETTLE_TIME;
+                    ready = if online { ready.min(settled) } else { settled };
+                }
+                () = tokio::time::sleep_until(ready), if online => return,
+                () = local_route(self.pc.as_ref(), ready), if !online => return,
+            }
+        }
+    }
+}
+
+/// Waits until the Mac can reach `pc` without a network that macOS considers online, such as
+/// in a virtual machine or on the other end of a cable, but at least until `ready`.
+async fn local_route(pc: Option<&(String, u16)>, ready: Instant) {
+    let Some((host, port)) = pc else {
+        return core::future::pending().await;
+    };
+    tokio::time::sleep_until(ready).await;
+    while !has_route(host, *port).await {
+        tokio::time::sleep(LOCAL_ROUTE_INTERVAL).await;
+    }
+}
+
+/// Whether macOS knows a way to `host`. Connecting a UDP socket sends nothing.
+async fn has_route(host: &str, port: u16) -> bool {
+    let Ok(addresses) = tokio::net::lookup_host((host, port)).await else {
+        return false;
+    };
+    for address in addresses {
+        let any: std::net::IpAddr = if address.is_ipv4() {
+            std::net::Ipv4Addr::UNSPECIFIED.into()
+        } else {
+            std::net::Ipv6Addr::UNSPECIFIED.into()
+        };
+        if let Ok(socket) = tokio::net::UdpSocket::bind((any, 0)).await
+            && socket.connect(address).await.is_ok()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// How long one address of the server may take to answer. macOS would wait over a minute,
@@ -325,6 +397,7 @@ pub struct Session {
     command_key: CommandKey,
     clipboard: Option<MacClipboard>,
     clipboard_waker: ClipboardWaker,
+    network: watch::Sender<bool>,
     /// Shared with `DeviceThreads`.
     closing: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -354,8 +427,14 @@ impl Session {
         // backpressures incremental updates, so keep only a few in flight.
         let (output_sender, output_receiver) = output_channel(4);
         let port = config.destination().port();
+        let pc = settings
+            .tailcat
+            .is_none()
+            .then(|| (config.destination().name().to_owned(), port));
         let mut client = RdpClient::new(config, output_sender)
             .with_auto_reconnect(MAX_RECONNECT_ATTEMPTS)
+            // A Mac can be offline for hours. `Network` decides when to go on.
+            .with_auto_reconnect_decision_timeout(Duration::MAX)
             .with_desktop_updates();
         let input = client.input_sender();
         let closing = Arc::new(AtomicBool::new(false));
@@ -407,10 +486,12 @@ impl Session {
             *work_area.lock().expect("work area") = area;
         }
         let can_resize = router.can_resize.clone();
+        let (network, online) = watch::channel(true);
+        let reconnects = Network { online, pc };
         let thread = std::thread::Builder::new()
             .name("kafes-session".to_owned())
             .spawn(move || {
-                let pump = runtime.spawn(pump(output_receiver, router, trust));
+                let pump = runtime.spawn(pump(output_receiver, router, trust, reconnects));
                 runtime.block_on(client.run());
                 // The pump ends once it has delivered the final event.
                 if let Err(error) = runtime.block_on(pump) {
@@ -428,6 +509,7 @@ impl Session {
             command_key,
             clipboard,
             clipboard_waker,
+            network,
             closing,
             thread: Some(thread),
         })
@@ -562,6 +644,12 @@ impl Session {
         self.remote_app(RdpInputEvent::RailSystemParameters(vec![
             work_area_parameter(&work_area),
         ]));
+    }
+
+    /// The Mac went online or offline, moved to another network, or woke up. An interrupted
+    /// session then reconnects soon, or once the Mac is online.
+    pub fn network_changed(&self, online: bool) {
+        self.network.send_replace(online);
     }
 
     /// Exchanges clipboard changes with the Mac pasteboard. Call on the main thread, a few
@@ -1293,8 +1381,10 @@ async fn pump<S: Sink>(
     mut events: OutputEventReceiver,
     mut router: Router<S>,
     trust: Option<TrustGuard>,
+    network: Network,
 ) {
     let trust = trust.as_ref();
+    let network = Arc::new(tokio::sync::Mutex::new(network));
     let mut resize_fallback_seen = false;
     let mut synchronize_by = None;
     loop {
@@ -1317,8 +1407,8 @@ async fn pump<S: Sink>(
                     router.sink.server_trusted(&trust.connected());
                 }
                 router.sink.state(SessionState::Connected, "");
-                synchronize_by = (!router.stale.is_empty())
-                    .then(|| tokio::time::Instant::now() + SYNCHRONIZE_TIMEOUT);
+                synchronize_by =
+                    (!router.stale.is_empty()).then(|| Instant::now() + SYNCHRONIZE_TIMEOUT);
             }
             RdpOutputEvent::DisplayResizeFallback(reason) => {
                 synchronize_by = None;
@@ -1347,8 +1437,9 @@ async fn pump<S: Sink>(
                 let decision = router.reconnect(attempt, maximum_attempts, trust);
                 if decision == AutoReconnectDecision::Continue {
                     // Keep delivering events while waiting.
+                    let network = network.clone();
                     tokio::spawn(async move {
-                        tokio::time::sleep(reconnect_delay(attempt)).await;
+                        network.lock().await.ready(attempt).await;
                         let _ = response.send(decision);
                     });
                 } else {
@@ -1380,6 +1471,7 @@ async fn pump<S: Sink>(
 mod tests {
     mod scrolls;
 
+    use ironrdp::client::output_channel::OutputEventSender;
     use ironrdp::pdu::geometry::ExclusiveRectangle;
     use ironrdp::pdu::window::{
         DesktopOrder, MonitoredDesktop, WindowOrder, WindowOrderBody, WindowPoint, WindowSize,
@@ -1660,9 +1752,90 @@ mod tests {
                     .unwrap();
             }
             drop(tx);
-            pump(rx, router, None).await;
+            pump(rx, router, None, online()).await;
             assert_eq!(can_resize.load(Ordering::Relaxed), should_retry);
         }
+    }
+
+    fn reconnects(online: watch::Receiver<bool>, pc: Option<&str>) -> Network {
+        Network {
+            online,
+            pc: pc.map(|host| (host.to_owned(), 3389)),
+        }
+    }
+
+    fn online() -> Network {
+        reconnects(watch::channel(true).1, None)
+    }
+
+    /// Asks for reconnection `attempt` and returns how long the answer took.
+    async fn reconnection_wait(tx: &OutputEventSender, attempt: u32) -> Duration {
+        let (response, decision) = tokio::sync::oneshot::channel();
+        let asked = Instant::now();
+        tx.try_send(RdpOutputEvent::AutoReconnecting {
+            disconnect_reason: 0,
+            attempt,
+            maximum_attempts: MAX_RECONNECT_ATTEMPTS,
+            response,
+        })
+        .unwrap();
+        assert_eq!(decision.await.unwrap(), AutoReconnectDecision::Continue);
+        asked.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offline_mac_reconnects_once_it_has_a_network() {
+        let (tx, rx) = output_channel(8);
+        let (network, changes) = watch::channel(true);
+        let pump = tokio::spawn(pump(rx, router().0, None, reconnects(changes, None)));
+        network.send_replace(false);
+        let hour = Duration::from_secs(3600);
+        let online = async {
+            tokio::time::sleep(hour).await;
+            network.send_replace(true);
+        };
+        let (waited, ()) = tokio::join!(reconnection_wait(&tx, 1), online);
+        assert_eq!(waited, hour + NETWORK_SETTLE_TIME);
+        // Without another change, the PC gets time to come back.
+        assert_eq!(reconnection_wait(&tx, 4).await, reconnect_delay(4));
+        drop(tx);
+        pump.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offline_mac_still_reconnects_to_a_pc_it_has_a_route_to() {
+        let (tx, rx) = output_channel(8);
+        // macOS always has a route to itself, as it has to a virtual machine.
+        let (_network, changes) = watch::channel(false);
+        let reconnects = reconnects(changes, Some("127.0.0.1"));
+        let pump = tokio::spawn(pump(rx, router().0, None, reconnects));
+        assert_eq!(reconnection_wait(&tx, 1).await, Duration::ZERO);
+        assert_eq!(reconnection_wait(&tx, 4).await, reconnect_delay(4));
+        drop(tx);
+        pump.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_network_change_or_wake_cuts_the_wait_of_one_reconnection() {
+        let (tx, rx) = output_channel(8);
+        let (network, changes) = watch::channel(true);
+        let pump = tokio::spawn(pump(rx, router().0, None, reconnects(changes, None)));
+        let second = Duration::from_secs(1);
+        let wake = async {
+            // The settling time does not start over with every change.
+            for _ in 0..2 {
+                tokio::time::sleep(second).await;
+                network.send_replace(true);
+            }
+        };
+        let (waited, ()) = tokio::join!(reconnection_wait(&tx, 4), wake);
+        assert_eq!(waited, second + NETWORK_SETTLE_TIME);
+        // A change while that attempt is under way counts for the next one.
+        network.send_replace(true);
+        assert_eq!(reconnection_wait(&tx, 5).await, NETWORK_SETTLE_TIME);
+        assert_eq!(reconnection_wait(&tx, 5).await, reconnect_delay(5));
+        drop(tx);
+        pump.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -1680,7 +1853,7 @@ mod tests {
             DisplayResizeFallbackReason::ReactivationTimedOut,
         ))
         .unwrap();
-        let pump = tokio::spawn(pump(rx, router, None));
+        let pump = tokio::spawn(pump(rx, router, None, online()));
         tokio::time::sleep(SYNCHRONIZE_TIMEOUT * 2).await;
         assert!(!recorder.take().contains(&Seen::Deleted(1)));
         drop(tx);
@@ -2139,7 +2312,7 @@ mod tests {
 
         let (tx, rx) = output_channel(8);
         tx.try_send(RdpOutputEvent::AutoReconnected).unwrap();
-        let pump = tokio::spawn(pump(rx, router, None));
+        let pump = tokio::spawn(pump(rx, router, None, online()));
         tokio::time::sleep(SYNCHRONIZE_TIMEOUT - Duration::from_secs(1)).await;
         assert!(recorder.take().is_empty());
         tokio::time::sleep(Duration::from_secs(2)).await;
