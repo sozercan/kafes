@@ -185,7 +185,8 @@ jobs:
           done
           echo "Timed out waiting for the test job" >&2
           exit 1
-      - if: always()
+      - name: Windows sign-in and app logs
+        if: failure()
         shell: pwsh
         run: |
           query session; query user
@@ -195,3 +196,5 @@ jobs:
             "== $log"
             Get-WinEvent -LogName $log -MaxEvents 40 -ErrorAction SilentlyContinue | Format-Table TimeCreated, Id, LevelDisplayName, Message
           }
+          # The query commands above exit with 1 even when they work.
+          exit 0
