@@ -1,0 +1,33 @@
+name: README screenshots
+on:
+  push:
+    branches: [ci/readme-screenshots]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          mkdir -p shots; sw_vers; xcodebuild -version
+          system_profiler SPDisplaysDataType
+          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" 'select service,client,auth_value from access' || true
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" 'select service,client,auth_value from access' || true
+          screencapture -x shots/before.png; sips -g pixelWidth -g pixelHeight shots/before.png
+          clang -fobjc-arc -framework AppKit -undefined dynamic_lookup scripts/shots/display.m -o "$RUNNER_TEMP/display"
+          "$RUNNER_TEMP/display" & sleep 10
+          system_profiler SPDisplaysDataType
+          open -a TextEdit; sleep 4
+          screencapture -x shots/after.png; sips -g pixelWidth -g pixelHeight shots/after.png
+          osascript -e 'tell application "System Events" to get name of every process whose background only is false' || true
+          cat > "$RUNNER_TEMP/p.swift" <<'S'
+          import ApplicationServices
+          print("AX", AXIsProcessTrusted(), "post", CGPreflightPostEventAccess(), "screen", CGPreflightScreenCaptureAccess())
+          S
+          swift "$RUNNER_TEMP/p.swift"
+          ls /System/Library/Desktop\ Pictures | head -60
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: shots, path: shots, retention-days: 1 }
