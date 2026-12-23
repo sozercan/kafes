@@ -52,10 +52,16 @@ impl Files {
         }
     }
 
-    /// One window at a time, as another may add or remove Macs too.
+    /// Waits until no other window has the lock. It ends with the file.
+    pub fn lock(&self, name: &str) -> io::Result<fs::File> {
+        let file = fs::File::create(self.folder.join(name))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    /// Another window may add or remove Macs too.
     pub fn change_allowed(&self, change: impl FnOnce(&mut Vec<MacKey>)) -> io::Result<()> {
-        let lock = fs::File::create(self.folder.join("allowed-macs.lock"))?;
-        lock.lock()?;
+        let _lock = self.lock("allowed-macs.lock")?;
         let mut allowed = self.allowed()?;
         change(&mut allowed);
         Self::replace(&self.allowed, &tunnel::list(&allowed))
