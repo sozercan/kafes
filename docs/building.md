@@ -12,6 +12,10 @@ open build/Kafes.app
 `rustup` installs the pinned Rust toolchain on the first build. Move `build/Kafes.app` to
 `/Applications` if you like.
 
+The build also makes the Windows helper for
+[notifications](using-windows-apps.md#notifications-of-all-windows-apps), and downloads the
+import libraries for it from Rust once.
+
 ## Tailcat
 
 To build the bundled [Tailcat](tailcat.md) helper you also need macOS 14 or later, Swift 6

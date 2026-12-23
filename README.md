@@ -30,6 +30,9 @@ as a real window on your Mac, with its own Dock icon, place in ⌘-Tab and menu 
 - **Your Mac screen in Teams calls.** Show a window or screen of your Mac to a call on the PC.
 - **Awake for video and calls.** While a Windows app keeps its display on, your Mac's stays on.
 - **Tray icons in the menu bar.** Their balloons arrive as Mac notifications.
+- **Notifications from every Windows app.** New chats and mail show up on your Mac.
+  [Optional](docs/using-windows-apps.md#notifications-of-all-windows-apps), as it runs a small
+  helper on the PC.
 - **Spotlight and Shortcuts.** Open a Windows app or connect to a PC from either.
 - **All your displays.** Put Windows apps on any of them.
 - **The whole desktop too.** Switch to it from the menu bar whenever you want it.

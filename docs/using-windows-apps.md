@@ -167,11 +167,32 @@ connected in Windows Apps mode. Click one, double-click it or Control-click it f
 as you would in Windows.
 
 The balloons those icons show arrive as Mac notifications, after macOS asks once whether to
-allow them. Clicking a notification tells the Windows app. Kafes does not turn other Windows
-notifications into Mac ones.
+allow them. Clicking a notification tells the Windows app.
 
 To hide the icons and their notifications, turn off **Show tray icons in the menu bar** in
 **Kafes → Settings…**.
+
+### Notifications of all Windows apps
+
+Chat messages, mail and reminders from Windows apps can arrive as Mac notifications too. Turn on
+**Show the notifications of all Windows apps** in **Kafes → Settings…** and connect again. A
+click opens the app, but not the message in it. When you dismiss a notification on the PC, or its
+app takes it back, it also goes away on the Mac. Kafes shows only what arrives while you are
+connected.
+
+Remote Desktop does not forward these, so Kafes runs a small helper of its own on the PC. It needs
+Windows Apps mode, **Open Mac files in Windows apps** turned on, and a PC that allows PowerShell.
+
+- **What it does.** Kafes copies `KafesHelper.exe` to `%LOCALAPPDATA%\Kafes` when you open an app
+  and starts it as you, without administrator rights. It reads the notifications, only talks to
+  Kafes, over the Remote Desktop connection, and ends with the connection.
+- **On a work PC, ask first.** The helper has no Windows code signature. Security software may
+  block or report it, and Kafes tells you if it cannot start.
+- **If nothing arrives.** Windows can hide notifications from other apps. On the PC, open
+  **Settings → Privacy & security → Notifications** and let apps and desktop apps access them.
+  Apps that you turned off in **Settings → System → Notifications** stay quiet.
+
+To remove the helper, turn the setting off and delete that folder.
 
 ## Shortcuts
 

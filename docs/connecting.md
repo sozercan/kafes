@@ -30,8 +30,10 @@ confidential, Kafes asks Windows to keep it out of its clipboard history and clo
 ## Settings
 
 Choose **Kafes → Settings…** for the options that apply to every PC: Dock icons, displays,
-tray icons, keyboard shortcuts, audio and video. They all start enabled and apply the next time you
-connect. If video looks wrong, turn off **Hardware H.264 decoding** and reconnect.
+tray icons, notifications, keyboard shortcuts, audio and video. They apply the next time you
+connect. All start enabled except the
+[notifications of all Windows apps](using-windows-apps.md#notifications-of-all-windows-apps),
+which run a program on the PC. If video looks wrong, turn off **Hardware H.264 decoding** and reconnect.
 
 ## Share devices with Windows
 
