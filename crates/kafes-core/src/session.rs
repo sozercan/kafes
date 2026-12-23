@@ -1597,6 +1597,10 @@ mod tests {
         let capture = build_config(&settings, &trust, None).unwrap();
         assert!(capture.channels().audio_capture && capture.channels().rdpdr.enabled);
         assert!(!capture.channels().sound);
+        assert!(capture.channels().audio.voice_processing);
+        settings.remove_echo = false;
+        let raw = build_config(&settings, &trust, None).unwrap();
+        assert!(raw.channels().audio_capture && !raw.channels().audio.voice_processing);
         assert!(settings.sharing().backend().unwrap().is_none());
 
         settings.sharing.camera = true;
