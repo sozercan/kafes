@@ -246,7 +246,8 @@ later and Enterprise SSO enabled for the work account and the system browser. Yo
   your team's `com.microsoft.identity.universalstorage` Keychain group.
 
 In [app/Info.plist](app/Info.plist), set `KafesEntraClientID` and `KafesEntraRedirectURI`
-to that registration and `KafesEntraBroker` to `true`. Then build:
+to that registration, `KafesEntraBroker` to `true` and `KafesEntraBrowser` to `embedded`;
+the checked-in `safari-session` mode excludes the broker. Then build:
 
 ```sh
 export KAFES_SIGN_IDENTITY="YOUR_CERTIFICATE_FINGERPRINT"
