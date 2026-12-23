@@ -73,6 +73,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private lazy var route = NSSegmentedControl(labels: ["Direct", "Tailcat"], trackingMode: .selectOne,
                                                 target: self, action: #selector(routeChanged))
     private let addressField = NSSecureTextField()
+    /// PCs with a new address and no connection since. They may still have to allow this Mac.
+    private var unpaired: Set<String> = []
     private lazy var addressRow = fieldRow("Tailcat", symbol: "lock", field: addressField, placeholder: "Pairing code")
     private lazy var copyKey = NSButton(title: "Copy Mac key", target: self, action: #selector(copyPublicKey))
     private let usernameField = NSTextField()
@@ -456,6 +458,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     /// Windows accepted this account, so offer it again.
     func remember(_ settings: ConnectionSettings) {
         guard !settings.insecure else { return }
+        unpaired.remove(settings.host.lowercased())
         SavedPC(host: settings.host, username: settings.username, domain: settings.domain).save(in: defaults)
         updateSavedPCs()
         sizeToFit()
@@ -992,8 +995,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             if defaults.bool(forKey: routeKey) { defaults.set(false, forKey: routeKey) }
             return nil
         }
-        let tunnel = try tailcat.tunnel(host: host, address: address, useEntra: usingEntra,
-                                        savedSetup: defaults.string(forKey: setupKey), confirmReplacement: confirmReplacement)
+        let tunnel = try tailcat.tunnel(host: host, address: address, isUnpaired: unpaired.contains(host.lowercased()),
+                                        useEntra: usingEntra, savedSetup: defaults.string(forKey: setupKey),
+                                        confirmReplacement: confirmReplacement)
+        if tunnel.macNumber != nil { unpaired.insert(host.lowercased()) }
         defaults.set(true, forKey: routeKey)
         addressField.stringValue = ""
         // A blank retry after failed Entra enrollment goes back to the saved peer.

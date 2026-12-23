@@ -750,9 +750,14 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(attempts.count, 2)
         let second = try XCTUnwrap(attempts.last)
         XCTAssertTrue(second.tunnel?.input == input)
-        XCTAssertNil(second.tunnel?.macNumber)
+        // The first attempt can end before anybody allowed this Mac.
+        XCTAssertEqual(second.tunnel?.macNumber, Tailcat.number(key))
         XCTAssertEqual(second.sharing, DeviceSharing(camera: true))
         XCTAssertEqual(controller.takeLaunchers(for: second), [target])
+        controller.remember(second)
+        controller.connectClicked()
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertNil(attempts.last?.tunnel?.macNumber)
         XCTAssertEqual(try tailcat.publicKey(), key)
     }
 

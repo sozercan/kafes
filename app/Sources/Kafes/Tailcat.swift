@@ -58,7 +58,7 @@ struct Tailcat {
     }
 
     func tunnel(
-        host: String, address: String, useEntra: Bool = false, savedSetup: String? = nil,
+        host: String, address: String, isUnpaired: Bool = false, useEntra: Bool = false, savedSetup: String? = nil,
         confirmReplacement: (EntraEnrollment) -> Bool = { _ in false }
     ) throws -> Tunnel {
         guard let helper else { throw Self.unavailable }
@@ -98,7 +98,7 @@ struct Tailcat {
         return Tunnel(
             helper: helper, input: server + "\n" + client.json + "\n", entraSetup: setup,
             pendingPairing: useEntra && !address.isEmpty ? value : nil, previousDevice: previous,
-            macNumber: address.isEmpty ? nil : Self.number(client.publicKey)
+            macNumber: address.isEmpty && !isUnpaired ? nil : Self.number(client.publicKey)
         )
     }
 
