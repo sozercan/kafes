@@ -221,6 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var retryLaunchers: [ProgramLaunchers.Target]?
     private var displayUpdate: DispatchWorkItem?
     private let files = OpenedFiles()
+    private var network: NetworkMonitor?
     private lazy var settingsWindow = SettingsView.makeWindow()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -235,6 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         files.onProblem = { [weak self] in self?.report($0) }
         // Changes may be left from a session that Kafes did not see end.
         files.watch(false)
+        network = NetworkMonitor { [weak self] in self?.connection?.session.networkChanged(online: $0) }
         hasLaunched = true
         refreshShortcuts()
 
@@ -485,6 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 connection.windows.onDrop = { [weak self] in self?.paste($0, into: $1) }
             }
             phase = .connecting(connection)
+            if let network { session.networkChanged(online: network.isOnline) }
             connectWindow.show(status: "Connecting to \(settings.host)…", busy: true)
         } catch {
             sessionStopped(status: error.localizedDescription)

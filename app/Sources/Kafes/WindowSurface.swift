@@ -50,9 +50,13 @@ final class WindowSurface {
     }
 
     private static func allocate(width: Int, height: Int) -> IOSurface? {
-        IOSurface(properties: [
+        let surface = IOSurface(properties: [
             .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: UInt32(0x42475241),
         ])
+        // Without this, macOS shows the colors in the display's own space, which makes them
+        // too vivid on a wide gamut display.
+        surface?.setAttachment(CGColorSpace.sRGB, forKey: kIOSurfaceColorSpace as String)
+        return surface
     }
 
     func makeDisplayBuffer() -> IOSurface? {

@@ -574,6 +574,11 @@ final class RemoteSession: RemoteControl {
     func setWorkArea(_ area: KafesRect) {
         kafes_set_work_area(handle, area)
     }
+
+    /// Lets an interrupted session reconnect at the right time.
+    func networkChanged(online: Bool) {
+        kafes_network_changed(handle, online)
+    }
 }
 
 struct SessionError: LocalizedError {

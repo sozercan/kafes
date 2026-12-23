@@ -203,7 +203,13 @@ async fn retained_scrolls_preserve_pixels_and_order_across_remap_and_reconnect()
     tx.try_send(RdpOutputEvent::WindowSurfaceUpdates(queued))
         .unwrap();
     drop(tx);
-    pump(rx, router, Some(TrustGuard::new(ServerTrust::FirstUse))).await;
+    pump(
+        rx,
+        router,
+        Some(TrustGuard::new(ServerTrust::FirstUse)),
+        online(),
+    )
+    .await;
     assert_eq!(decision.await.unwrap(), AutoReconnectDecision::Continue);
     assert_eq!(recorder.take(), [Seen::Upserted(7, Some(bounds))]);
 }
