@@ -117,12 +117,6 @@ final class DockRouterTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
-    /// For what a timer brings about. A busy Mac can run it late, so a fixed wait could miss it.
-    private func wait(until done: @autoclosure () -> Bool) {
-        let deadline = Date().addingTimeInterval(5)
-        while !done(), Date() < deadline { wait(0.01) }
-    }
-
     /// Past the grace period in which a Dock app outlives its last window.
     private func waitPastEndGrace() {
         wait(router.endGrace + 0.1)
@@ -699,7 +693,7 @@ final class DockRouterTests: XCTestCase {
         XCTAssertNotNil(window.fullScreen)
         let moved = KafesRect(x: 30, y: 20, width: 200, height: 100)
         local.handle(resizable(moved))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        wait(until: window.fullScreen == nil)
         XCTAssertNil(window.fullScreen)
         XCTAssertEqual(window.frame, local.geometry.screenRect(for: moved))
         XCTAssertTrue(local.canToggleFullScreen(window))

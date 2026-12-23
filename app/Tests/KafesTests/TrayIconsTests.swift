@@ -209,7 +209,7 @@ final class TrayIconsTests: XCTestCase {
         defer { TrayIcons.balloonTimes = times }
         tray.handle(.icon(icon()))
         tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Done", timeout: 5)))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        wait(until: messages.count == 2)
         XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_SHOW, KAFES_NOTIFY_BALLOON_TIMEOUT])
         notifications.answer(id, KAFES_NOTIFY_BALLOON_TIMEOUT)
         XCTAssertEqual(messages.count, 2)
@@ -239,7 +239,7 @@ final class TrayIconsTests: XCTestCase {
         messages = []
         tray.handle(.icon(icon()))
         tray.handle(.balloon(TrayBalloon(id: id, title: "", text: "Late")))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        wait(until: !messages.isEmpty)
         notifications.waiting?()
         XCTAssertEqual(notifications.expired, [id])
         XCTAssertEqual(messages, [KAFES_NOTIFY_BALLOON_TIMEOUT], "It was never shown")
