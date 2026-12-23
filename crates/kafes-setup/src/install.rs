@@ -48,8 +48,9 @@ const ALLOW_LIST: &str =
 const POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services";
 const TERMINAL_SERVER: &str = r"SYSTEM\CurrentControlSet\Control\Terminal Server";
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Kafes Helper";
-/// Says in the uninstall entry which of the settings were not there before, one bit for each.
-const ADDED: &str = "AddedSettings";
+/// Says in the uninstall entry which of the settings Kafes Helper changed, one bit for each. The
+/// entry also has the old value of those that had one, under their own names.
+const CHANGED: &str = "ChangedSettings";
 
 /// Lets Remote Desktop start any single program, as windows/setup.ps1 does.
 const SETTINGS: [(&str, &str); 2] = [
@@ -133,27 +134,7 @@ pub fn uninstall() -> Result<()> {
         // SAFETY: The handle is open.
         unsafe { DeleteService(service.0) }?;
     }
-    let added = LOCAL_MACHINE
-        .open(UNINSTALL)
-        .and_then(|entry| entry.get_u32(ADDED))
-        .unwrap_or_default();
-    for (index, (path, name)) in SETTINGS.into_iter().enumerate() {
-        if added & 1 << index == 0 {
-            continue;
-        }
-        let removed = LOCAL_MACHINE
-            .options()
-            .read()
-            .write()
-            .open(path)
-            .and_then(|key| key.remove_value(name));
-        match removed {
-            Err(error) if error.code() != ERROR_FILE_NOT_FOUND.to_hresult() => {
-                return Err(error.into());
-            }
-            _ => {}
-        }
-    }
+    restore_settings()?;
     // This program and its entry in Settings go last, so that people can try again.
     if files.folder.exists() {
         for entry in fs::read_dir(&files.folder)? {
@@ -219,20 +200,52 @@ fn unpack(packed: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Turns on Remote Desktop, but not its firewall rules, as Tailcat connects from this PC.
-/// The entry gets to know which settings are new before they change.
+/// The entry gets to know what was there before it changes. An update keeps what it knows.
 fn allow_single_programs(entry: &Key) -> Result<()> {
-    let mut added = entry.get_u32(ADDED).unwrap_or_default();
+    let mut changed = entry.get_u32(CHANGED).unwrap_or_default();
     for (index, (path, name)) in SETTINGS.into_iter().enumerate() {
         let key = LOCAL_MACHINE.create(path)?;
-        if key.get_u32(name) != Ok(1) {
-            added |= 1 << index;
-            entry.set_u32(ADDED, added)?;
-            key.set_u32(name, 1)?;
+        let old = key.get_u32(name);
+        if old == Ok(1) {
+            continue;
         }
+        if changed & 1 << index == 0 {
+            if let Ok(old) = old {
+                entry.set_u32(name, old)?;
+            }
+            changed |= 1 << index;
+            entry.set_u32(CHANGED, changed)?;
+        }
+        key.set_u32(name, 1)?;
     }
     LOCAL_MACHINE
         .create(TERMINAL_SERVER)?
         .set_u32("fDenyTSConnections", 0)?;
+    Ok(())
+}
+
+fn restore_settings() -> Result<()> {
+    // A failed installation can end before it has an entry.
+    let Ok(entry) = LOCAL_MACHINE.open(UNINSTALL) else {
+        return Ok(());
+    };
+    let changed = entry.get_u32(CHANGED).unwrap_or_default();
+    for (index, (path, name)) in SETTINGS.into_iter().enumerate() {
+        if changed & 1 << index == 0 {
+            continue;
+        }
+        let key = LOCAL_MACHINE.options().read().write().open(path);
+        let restored = key.and_then(|key| match entry.get_u32(name) {
+            Ok(old) => key.set_u32(name, old),
+            Err(_) => key.remove_value(name),
+        });
+        match restored {
+            Err(error) if error.code() != ERROR_FILE_NOT_FOUND.to_hresult() => {
+                return Err(error.into());
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 
