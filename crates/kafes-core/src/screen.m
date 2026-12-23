@@ -4,6 +4,7 @@
 #import "camera.h"
 #import <CoreText/CoreText.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <stdatomic.h>
 
 // Apps restart a camera to go from their preview to the call. Do not ask again for that.
 static const CFTimeInterval RestartTime = 5;
@@ -20,6 +21,8 @@ static SCContentFilter *lastFilter;
 static CFTimeInterval lastUse;
 // Counts connections. The last screen of a connection may stop after the next one begins.
 static uint64_t connection;
+// The connection that the picker was last opened for.
+static _Atomic uint64_t asked;
 
 void kafes_screen_forget(void) {
     dispatch_async(cameraQueue(), ^{
@@ -47,7 +50,9 @@ static __weak KafesScreen *sharing;
 
 // Lets the user change what is shared from the menu bar, and asks for it now if wanted.
 + (void)activate:(bool)ask {
+    uint64_t current = connection;
     dispatch_async(dispatch_get_main_queue(), ^{
+        atomic_store(&asked, current);
         static KafesPicker *observer;
         SCContentSharingPicker *picker = SCContentSharingPicker.sharedPicker;
         if (!observer) {
@@ -64,6 +69,14 @@ static __weak KafesScreen *sharing;
     });
 }
 
+// What the user picked for one PC is not for the next one.
++ (void)reply:(void (^)(void))block {
+    uint64_t answered = atomic_load(&asked);
+    dispatch_async(cameraQueue(), ^{
+        if (answered == connection) block();
+    });
+}
+
 + (void)dismiss {
     dispatch_async(dispatch_get_main_queue(), ^{ SCContentSharingPicker.sharedPicker.active = NO; });
 }
@@ -71,16 +84,16 @@ static __weak KafesScreen *sharing;
 - (void)contentSharingPicker:(SCContentSharingPicker *)picker
          didUpdateWithFilter:(SCContentFilter *)filter
                    forStream:(SCStream *)stream {
-    dispatch_async(cameraQueue(), ^{ [sharing share:filter]; });
+    [KafesPicker reply:^{ [sharing share:filter]; }];
 }
 
 - (void)contentSharingPicker:(SCContentSharingPicker *)picker didCancelForStream:(SCStream *)stream {
-    dispatch_async(cameraQueue(), ^{ [sharing declined]; });
+    [KafesPicker reply:^{ [sharing declined]; }];
 }
 
 - (void)contentSharingPickerStartDidFailWithError:(NSError *)error {
     NSLog(@"Kafes cannot ask what to share: %@", error.localizedDescription);
-    dispatch_async(cameraQueue(), ^{ [sharing declined]; });
+    [KafesPicker reply:^{ [sharing declined]; }];
 }
 
 @end
