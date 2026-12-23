@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -21,8 +22,12 @@ var (
 func anchors(text string) map[string]bool {
 	found := map[string]bool{}
 	for _, match := range heading.FindAllStringSubmatch(fence.ReplaceAllString(text, ""), -1) {
-		slug := symbols.ReplaceAllString(strings.ToLower(match[1]), "")
-		found[strings.ReplaceAll(slug, " ", "-")] = true
+		slug := strings.ReplaceAll(symbols.ReplaceAllString(strings.ToLower(match[1]), ""), " ", "-")
+		unique := slug
+		for i := 1; found[unique]; i++ {
+			unique = fmt.Sprintf("%s-%d", slug, i)
+		}
+		found[unique] = true
 	}
 	return found
 }
