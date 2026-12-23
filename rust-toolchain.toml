@@ -2,3 +2,5 @@
 # Matches the toolchain IronRDP is developed against.
 channel = "1.94.1"
 components = ["rustfmt", "clippy"]
+# For the helper that Kafes runs on the PC.
+targets = ["x86_64-pc-windows-gnullvm"]

@@ -1,0 +1,133 @@
+import CKafes
+import XCTest
+
+@testable import Kafes
+
+final class WindowsNotificationsTests: XCTestCase {
+    private final class FakeNotifications: Notifications {
+        var shown: [WindowsNotification] = []
+        var removed: [UInt32] = []
+        override func show(_ notification: WindowsNotification) { shown.append(notification) }
+        override func remove(windowsID id: UInt32) { removed.append(id) }
+    }
+
+    private var folder: URL!
+    private var launches: [String] = []
+    private var failures: [String] = []
+    private var opened: [String] = []
+    private let mac = FakeNotifications()
+    private var notifications: WindowsNotifications!
+    private lazy var powerShell = PowerShell { [unowned self] _, arguments in
+        launches.append(arguments)
+        return true
+    }
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        notifications = WindowsNotifications(
+            folder: folder, powerShell: powerShell, notifications: mac, helper: { Data("helper".utf8) },
+            onOpen: { [unowned self] in opened.append($0) }, onFailure: { [unowned self] in failures.append($0) }
+        )
+    }
+
+    override func tearDown() {
+        notifications.close()
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private var files: [URL] {
+        (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+    }
+
+    private func answer(_ text: String) throws {
+        try Data(text.utf8).write(to: XCTUnwrap(files.first))
+        RunLoop.main.run(until: Date() + 0.4)
+        XCTAssertTrue(files.isEmpty)
+    }
+
+    func testTheHelperStartsOnceForEachConnection() throws {
+        notifications.start()
+        notifications.start()
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(files.first)), Data("helper".utf8))
+        XCTAssertTrue(launches[0].contains(try XCTUnwrap(files.first).lastPathComponent))
+        try answer("OK")
+        notifications.start()
+        XCTAssertEqual(launches.count, 1, "it runs")
+
+        notifications.connectionLost()
+        notifications.start()
+        XCTAssertEqual(launches.count, 2)
+        // A new connection does not wait for the answer to the old one, nor takes it for its own.
+        let old = try XCTUnwrap(files.first)
+        notifications.connectionLost()
+        notifications.start()
+        XCTAssertEqual(launches.count, 3)
+        try? Data("too late".utf8).write(to: old)
+        RunLoop.main.run(until: Date() + 0.4)
+        XCTAssertEqual(failures, [])
+    }
+
+    func testAHelperThatCannotRunIsReportedOnce() throws {
+        notifications.start()
+        try answer("This program is blocked by group policy.")
+        XCTAssertEqual(failures, ["This program is blocked by group policy."])
+        notifications.connectionLost()
+        notifications.start()
+        notifications.handle(.denied)
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(failures.count, 1)
+    }
+
+    func testNotificationsComeGoAndOpenTheirApp() {
+        let mail = WindowsNotification(id: 7, appName: "Mail", appID: "Mail!App", title: "Ada", body: "Lunch?")
+        notifications.handle(.posted(mail))
+        notifications.handle(.removed(7))
+        XCTAssertEqual(mac.shown, [mail])
+        XCTAssertEqual(mac.removed, [7])
+        mac.onOpen?("Mail!App")
+        XCTAssertEqual(opened, ["Mail!App"])
+        notifications.handle(.denied)
+        notifications.handle(.denied)
+        XCTAssertEqual(failures.count, 1)
+        notifications.close()
+        XCTAssertNil(mac.onOpen, "its apps are gone")
+    }
+
+    func testTheScriptIsOneCommandForPowerShell() {
+        let script = WindowsNotifications.script(file: "helper-1.exe")
+        // It goes in double quotes on a command line.
+        XCTAssertFalse(script.contains("\""))
+        XCTAssertFalse(script.contains("\n"))
+        XCTAssertLessThan(script.utf16.count, 8000)
+    }
+
+    func testAClickLeadsToTheWindowInFront() {
+        var running = RunningApps()
+        let handle = { (event: WindowEvent) in running.handle(event) { _ in } }
+        let frame = KafesRect(x: 0, y: 0, width: 100, height: 100)
+        for (id, state) in [(UInt32(1), UInt32(1)), (2, 1), (3, RemoteWindowInfo.showMinimized), (4, 1)] {
+            handle(.windowUpserted(RemoteWindowInfo(
+                id: id, ownerID: 0, style: 0x10CF_0000, extendedStyle: 0, showState: state,
+                title: "Window", frame: frame, visible: state == 1 ? frame : nil
+            )))
+            handle(.applicationID(window: id, id: id == 4 ? "Other" : "Chat!App"))
+        }
+        handle(.zOrder([4, 3, 1, 2]))
+        XCTAssertEqual(running.window(ofAppID: "chat!app")?.id, 1)
+        handle(.windowDeleted(1))
+        handle(.windowDeleted(2))
+        XCTAssertEqual(running.window(ofAppID: "Chat!App")?.isMinimized, true)
+        XCTAssertNil(running.window(ofAppID: "None"))
+    }
+
+    func testIsOffUntilTurnedOn() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(Preference.allCases.filter { !$0.isOn(in: defaults) }, [.windowsNotifications])
+        defaults.set(true, forKey: "windowsNotifications")
+        XCTAssertTrue(Preference.windowsNotifications.isOn(in: defaults))
+    }
+}

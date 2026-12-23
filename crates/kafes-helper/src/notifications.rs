@@ -1,0 +1,97 @@
+//! The notifications that Windows keeps for the user, from every app.
+
+use std::collections::HashSet;
+
+use kafes_helper::protocol::{Message, Notification};
+use windows::UI::Notifications::Management::{
+    UserNotificationListener, UserNotificationListenerAccessStatus,
+};
+use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
+use windows::core::Result;
+
+pub struct Notifications {
+    listener: UserNotificationListener,
+    /// The ones there at the last look. `None` until the first, as Kafes only tells of new ones.
+    known: Option<HashSet<u32>>,
+}
+
+impl Notifications {
+    pub fn new() -> Result<Self> {
+        let listener = UserNotificationListener::Current()?;
+        if listener.GetAccessStatus()? == UserNotificationListenerAccessStatus::Unspecified {
+            listener.RequestAccessAsync()?.join()?;
+        }
+        Ok(Self {
+            listener,
+            known: None,
+        })
+    }
+
+    /// What is new or gone since the last call, or `None` without permission to look.
+    pub fn changes(&mut self) -> Option<Vec<Message>> {
+        // Without permission, the list would just be empty.
+        if self.listener.GetAccessStatus() != Ok(UserNotificationListenerAccessStatus::Allowed) {
+            self.known = None;
+            return None;
+        }
+        let Ok(list) = self
+            .listener
+            .GetNotificationsAsync(NotificationKinds::Toast)
+            .and_then(|list| list.join())
+        else {
+            // The next look may work again.
+            return Some(Vec::new());
+        };
+        let current: Vec<(u32, UserNotification)> = list
+            .into_iter()
+            .filter_map(|notification| Some((notification.Id().ok()?, notification)))
+            .collect();
+        let ids = current.iter().map(|(id, _)| *id).collect();
+        let Some(known) = self.known.replace(ids) else {
+            return Some(Vec::new());
+        };
+        let mut changes: Vec<Message> = known
+            .iter()
+            .filter(|id| current.iter().all(|(current, _)| current != *id))
+            .map(|id| Message::Removed(*id))
+            .collect();
+        changes.extend(
+            current
+                .iter()
+                .filter(|(id, _)| !known.contains(id))
+                .filter_map(|(id, notification)| describe(*id, notification).ok())
+                .map(Message::Posted),
+        );
+        Some(changes)
+    }
+}
+
+fn describe(id: u32, notification: &UserNotification) -> Result<Notification> {
+    let binding = notification
+        .Notification()?
+        .Visual()?
+        .GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
+    let mut lines = binding
+        .GetTextElements()?
+        .into_iter()
+        .filter_map(|element| Some(element.Text().ok()?.to_string()))
+        .filter(|text| !text.trim().is_empty());
+    let title = lines.next().unwrap_or_default();
+    let body = lines.collect::<Vec<_>>().join("\n");
+    // Windows does not know every app that sends one.
+    let app = notification.AppInfo().ok();
+    Ok(Notification {
+        id,
+        app_name: app
+            .as_ref()
+            .and_then(|app| app.DisplayInfo().ok()?.DisplayName().ok())
+            .unwrap_or_default()
+            .to_string(),
+        app_id: app
+            .and_then(|app| app.AppUserModelId().ok())
+            .unwrap_or_default()
+            .to_string(),
+        title,
+        body,
+    })
+}

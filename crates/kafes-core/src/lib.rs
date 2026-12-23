@@ -9,6 +9,7 @@ pub mod entra;
 mod ffi;
 mod input;
 pub mod keymap;
+pub mod notifications;
 pub mod session;
 pub mod tailcat;
 pub mod trust;

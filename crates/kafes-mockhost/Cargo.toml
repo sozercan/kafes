@@ -7,6 +7,7 @@ publish.workspace = true
 description = "A fake Windows host for developing and testing Kafes without a Windows machine"
 
 [dependencies]
+kafes-helper = { path = "../kafes-helper" }
 ironrdp-server.workspace = true
 ironrdp-acceptor.workspace = true
 ironrdp-svc.workspace = true

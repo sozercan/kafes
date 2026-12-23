@@ -980,7 +980,7 @@ mod tests {
             server_trust: ServerTrust::FirstUse,
         };
         let trust = crate::trust::TrustGuard::new(ServerTrust::FirstUse);
-        let config = crate::session::build_config(&settings, &trust).unwrap();
+        let config = crate::session::build_config(&settings, &trust, None).unwrap();
         assert!(config.channels().audio_capture);
         assert!(config.channels().rdpdr.printers);
         assert!(config.connector().enable_tls);
@@ -988,22 +988,22 @@ mod tests {
         assert!(config.certificate_validation_callback().is_none());
         assert!(authorization.is_current());
         settings.mode = Mode::Desktop;
-        let desktop = crate::session::build_config(&settings, &trust).unwrap();
+        let desktop = crate::session::build_config(&settings, &trust, None).unwrap();
         assert!(!desktop.connector().remote_application_mode);
         assert!(desktop.connector().enable_tls);
         assert!(!desktop.connector().enable_credssp);
         settings.insecure = true;
-        assert!(crate::session::build_config(&settings, &trust).is_err());
+        assert!(crate::session::build_config(&settings, &trust, None).is_err());
         settings.insecure = false;
         settings.password = "unused".into();
-        assert!(crate::session::build_config(&settings, &trust).is_err());
+        assert!(crate::session::build_config(&settings, &trust, None).is_err());
         settings.password.clear();
         settings.host = "another".into();
-        assert!(crate::session::build_config(&settings, &trust).is_err());
+        assert!(crate::session::build_config(&settings, &trust, None).is_err());
         settings.host = authorization.target.host.clone();
         settings.tailcat.as_mut().unwrap().input = "different".into();
-        assert!(crate::session::build_config(&settings, &trust).is_err());
+        assert!(crate::session::build_config(&settings, &trust, None).is_err());
         settings.tailcat = None;
-        assert!(crate::session::build_config(&settings, &trust).is_err());
+        assert!(crate::session::build_config(&settings, &trust, None).is_err());
     }
 }

@@ -279,7 +279,7 @@ enum MenuKeys {
     }
 }
 
-/// Balloons as Mac notifications.
+/// What Windows apps have to say, as Mac notifications.
 class Notifications: NSObject {
     /// The user clicked or dismissed the one with this token: the message its icon's owner expects.
     var onAnswer: ((TrayIcon.ID, _ token: Int, _ message: Int) -> Void)?
@@ -288,6 +288,12 @@ class Notifications: NSObject {
     func remove(_ id: TrayIcon.ID) {}
     /// Too late to show it. One that is there already stays in Notification Center.
     func expire(_ id: TrayIcon.ID) {}
+
+    /// The user clicked one that a Windows app with this ID sent.
+    var onOpen: ((_ appID: String) -> Void)?
+
+    func show(_ notification: WindowsNotification) {}
+    func remove(windowsID id: UInt32) {}
 
     /// New for each connection, whose apps are the only ones to hear about its notifications.
     /// `nil` outside an app bundle, such as in tests, where macOS has no notifications.
@@ -302,11 +308,12 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
     private static let icon = "icon"
     private static let connection = "connection"
     private static let token = "token"
+    private static let app = "app"
 
     private let center = UNUserNotificationCenter.current()
     /// Tells these notifications from any left by an earlier connection, which can have the same IDs.
     private let connection = UUID().uuidString
-    /// The balloons Windows still shows, by identifier. The user can take a while to allow them.
+    /// What Windows still shows, by identifier, with the token of a balloon. The user can take a while to allow them.
     private var wanted: [String: Int] = [:]
 
     override init() {
@@ -318,10 +325,10 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
     }
 
     private func identifier(_ id: TrayIcon.ID) -> String { "\(connection)-\(id.window)-\(id.icon)" }
+    private func identifier(windowsID id: UInt32) -> String { "\(connection)-\(id)" }
 
     override func show(_ balloon: TrayBalloon, token: Int, shown: @escaping () -> Void) {
         let identifier = identifier(balloon.id)
-        wanted[identifier] = token
         let content = UNMutableNotificationContent()
         content.title = balloon.title
         content.body = balloon.text
@@ -330,22 +337,42 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
         content.threadIdentifier = identifier
         content.userInfo = [Self.connection: connection, Self.token: token,
                             Self.window: balloon.id.window, Self.icon: balloon.id.icon]
+        add(content, as: identifier, token: token, added: shown)
+    }
+
+    override func show(_ notification: WindowsNotification) {
+        let titles = [notification.title, notification.appName].filter { !$0.isEmpty }
+        let content = UNMutableNotificationContent()
+        content.title = titles.first ?? "Windows"
+        if titles.count == 2, titles[0] != titles[1] { content.subtitle = titles[1] }
+        content.body = notification.body
+        content.sound = .default
+        content.threadIdentifier = notification.appID
+        content.userInfo = [Self.connection: connection, Self.app: notification.appID]
+        add(content, as: identifier(windowsID: notification.id), token: 0) {}
+    }
+
+    private func add(_ content: UNNotificationContent, as identifier: String, token: Int, added: @escaping () -> Void) {
+        wanted[identifier] = token
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         // macOS asks the user only the first time.
         center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
             DispatchQueue.main.async {
                 guard allowed, self.wanted[identifier] == token else { return }
                 self.center.add(request) { error in
-                    if error == nil { DispatchQueue.main.async(execute: shown) }
+                    if error == nil { DispatchQueue.main.async(execute: added) }
                 }
             }
         }
     }
 
-    override func remove(_ id: TrayIcon.ID) {
-        wanted[identifier(id)] = nil
-        center.removePendingNotificationRequests(withIdentifiers: [identifier(id)])
-        center.removeDeliveredNotifications(withIdentifiers: [identifier(id)])
+    override func remove(_ id: TrayIcon.ID) { remove(identifier(id)) }
+    override func remove(windowsID id: UInt32) { remove(identifier(windowsID: id)) }
+
+    private func remove(_ identifier: String) {
+        wanted[identifier] = nil
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
     }
 
     override func expire(_ id: TrayIcon.ID) { wanted[identifier(id)] = nil }
@@ -364,7 +391,10 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
         let info = response.notification.request.content.userInfo
         let clicked = response.actionIdentifier == UNNotificationDefaultActionIdentifier
         DispatchQueue.main.async {
-            if info[Self.connection] as? String == self.connection, let token = info[Self.token] as? Int,
+            guard info[Self.connection] as? String == self.connection else { return completionHandler() }
+            if let appID = info[Self.app] as? String {
+                if clicked { self.onOpen?(appID) }
+            } else if let token = info[Self.token] as? Int,
                let window = info[Self.window] as? UInt32, let icon = info[Self.icon] as? UInt32 {
                 self.onAnswer?(.init(window: window, icon: icon), token, clicked ? KAFES_NOTIFY_BALLOON_CLICK : KAFES_NOTIFY_BALLOON_TIMEOUT)
             }

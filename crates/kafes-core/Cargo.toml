@@ -10,6 +10,7 @@ description = "RDP RemoteApp session core for Kafes, with a C interface for the 
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+kafes-helper = { path = "../kafes-helper" }
 ironrdp = { workspace = true, features = [
     "client",
     "connector",

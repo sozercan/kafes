@@ -60,6 +60,8 @@ struct ConnectionSettings {
     var clipboard: ClipboardMode = .text
     var audio = true
     var video = true
+    /// The notifications of all Windows apps, through a helper on the PC.
+    var notifications = false
     var sharing = DeviceSharing()
     /// Where the Mac files opened on this PC are, or `nil` if it gets none.
     var openedFiles: URL?
@@ -153,6 +155,7 @@ enum SessionEvent {
     case displayRequired(Bool)
     case display(WindowEvent)
     case tray(TrayEvent)
+    case notification(WindowsNotificationEvent)
 
     init(state: UInt32, message: String) {
         switch Int(state) {
@@ -348,6 +351,7 @@ final class RemoteSession: RemoteControl {
                 printer: sharing.printer, print_failed: {
                     DispatchQueue.main.async { AppDelegate.reportPrintFailure() }
                 },
+                notifications: settings.notifications && !settings.fullDesktop,
                 keyboard_layout: layout, insecure: settings.insecure,
                 server_trust: settings.serverTrust.kind, server_certificate_sha256: sha256,
                 tailcat_helper: helper, tailcat_input: input, entra: authorization?.handle
@@ -484,6 +488,21 @@ final class RemoteSession: RemoteControl {
         }
         callbacks.display_required = { context, required in
             RemoteSession.relay(context).post(.displayRequired(required))
+        }
+        callbacks.notification = { context, notification in
+            guard let notification = notification?.pointee else { return }
+            RemoteSession.relay(context).post(.notification(.posted(WindowsNotification(
+                id: notification.id, appName: notification.app_name.map(String.init(cString:)) ?? "",
+                appID: notification.app_id.map(String.init(cString:)) ?? "",
+                title: notification.title.map(String.init(cString:)) ?? "",
+                body: notification.body.map(String.init(cString:)) ?? ""
+            ))))
+        }
+        callbacks.notification_removed = { context, id in
+            RemoteSession.relay(context).post(.notification(.removed(id)))
+        }
+        callbacks.notifications_denied = { context in
+            RemoteSession.relay(context).post(.notification(.denied))
         }
 
         callbacks.move_size = { context, id, kind, minWidth, minHeight, maxWidth, maxHeight, grabX, grabY in

@@ -27,6 +27,16 @@ codesign --display --entitlements - --xml "$app" | plutil -convert xml1 -o - - |
 test "$(plutil -extract LSMinimumSystemVersion raw "$contents/Info.plist")" = "$minimum"
 check_target "$main" "$minimum"
 
+# Kafes sends this to the PC, and holds it in memory for that.
+helper=$contents/Resources/KafesHelper.exe
+file "$helper" | grep -F 'PE32+ executable' | grep -F x86-64
+test "$(stat -f %z "$helper")" -lt 1000000
+# Windows does not come with the libraries of the compiler.
+if LC_ALL=C grep -aiE 'lib(unwind|gcc|winpthread)[^ ]*\.dll' "$helper"; then
+    echo "$helper needs a library that Windows does not have" >&2
+    exit 1
+fi
+
 # Shortcuts and Spotlight find the actions here.
 intents=$contents/Resources/Metadata.appintents/extract.actionsdata
 for action in ConnectToPC OpenWindowsApp; do

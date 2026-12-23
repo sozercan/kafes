@@ -2324,6 +2324,7 @@ dependencies = [
  "ironrdp-rdpdr-native",
  "ironrdp-rdpecam",
  "ironrdp-tls",
+ "kafes-helper",
  "libc",
  "rcgen",
  "security-framework",
@@ -2338,6 +2339,13 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "kafes-helper"
+version = "0.0.1"
+dependencies = [
+ "windows",
 ]
 
 [[package]]
@@ -2357,6 +2365,7 @@ dependencies = [
  "ironrdp-server",
  "ironrdp-svc",
  "kafes-core",
+ "kafes-helper",
  "rcgen",
  "serde_json",
  "tokio",
