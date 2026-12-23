@@ -1,4 +1,7 @@
 //! Keep the native Mac clipboard, restricting negotiation and requests in text mode.
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
 use ironrdp::client::rdp::RdpInputSender;
 use ironrdp::cliprdr::backend::{
     ClipboardMessage, ClipboardMessageProxy, CliprdrBackend, CliprdrBackendFactory,
@@ -19,19 +22,59 @@ pub enum ClipboardMode {
 
 const TEXT: ClipboardFormatId = ClipboardFormatId::CF_UNICODETEXT;
 
+pub(crate) type Wake = Box<dyn Fn() + Send>;
+
+/// Asks the app for one poll at a time.
+#[derive(Clone)]
+pub(crate) struct ClipboardWaker {
+    wake: Arc<Mutex<Option<Wake>>>,
+    asked: Arc<AtomicBool>,
+}
+
+impl ClipboardWaker {
+    pub(crate) fn new(wake: Option<Wake>) -> Self {
+        Self {
+            wake: Arc::new(Mutex::new(wake)),
+            asked: Arc::default(),
+        }
+    }
+
+    fn wake(&self) {
+        if self.asked.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let wake = self.wake.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(wake) = &*wake {
+            wake();
+        }
+    }
+
+    /// Call before a poll, so that what comes in during it asks for another.
+    pub(crate) fn rearm(&self) {
+        self.asked.store(false, Ordering::Release);
+    }
+
+    /// Nothing is asked for after this returns.
+    pub(crate) fn stop(&self) {
+        *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
 pub(crate) fn open(
     mode: ClipboardMode,
     sender: RdpInputSender,
+    waker: ClipboardWaker,
 ) -> Option<(MacClipboard, Box<dyn CliprdrBackendFactory + Send>)> {
     if mode == ClipboardMode::Off {
         return None;
     }
-    let native = MacClipboard::new(Proxy {
+    let proxy = Proxy {
         mode,
         sender: sender.clone(),
-    })
-    .inspect_err(|error| tracing::warn!(%error, "Clipboard unavailable"))
-    .ok()?;
+    };
+    let native = MacClipboard::with_waker(proxy, move || waker.wake())
+        .inspect_err(|error| tracing::warn!(%error, "Clipboard unavailable"))
+        .ok()?;
     let factory = native.backend_factory();
     let factory: Box<dyn CliprdrBackendFactory + Send> = if mode == ClipboardMode::Text {
         Box::new(TextFactory { factory, sender })
@@ -149,6 +192,23 @@ impl CliprdrBackend for TextBackend {
 mod tests {
     use super::*;
     use ClipboardMessage::*;
+
+    #[test]
+    fn the_app_is_asked_for_one_poll_at_a_time_until_the_session_ends() {
+        let (asked, asks) = std::sync::mpsc::channel();
+        let waker = ClipboardWaker::new(Some(Box::new(move || asked.send(()).unwrap())));
+        waker.wake();
+        waker.wake();
+        assert_eq!(asks.try_iter().count(), 1);
+        waker.rearm();
+        waker.wake();
+        assert_eq!(asks.try_iter().count(), 1);
+        waker.rearm();
+        waker.stop();
+        waker.wake();
+        assert_eq!(asks.try_iter().count(), 0);
+    }
+
     #[test]
     fn only_unicode_text_crosses_in_text_mode() {
         let bitmap = ClipboardFormatId::CF_DIB;

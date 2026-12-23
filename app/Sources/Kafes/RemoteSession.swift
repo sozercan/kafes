@@ -284,6 +284,9 @@ final class RemoteSession: RemoteControl {
         /// Read and written on the main thread only.
         var handler: ((SessionEvent) -> Void)?
 
+        /// Read and written on the main thread only.
+        var pollClipboard: (() -> Void)?
+
         let budget = DeliveryBudget()
 
         func post(_ event: WindowEvent) {
@@ -302,6 +305,9 @@ final class RemoteSession: RemoteControl {
 
     private var handle: OpaquePointer?
     private var clipboardTimer: Timer?
+    private var isPollingClipboard = false
+    /// Another poll was due during one.
+    private var pollsClipboardAgain = false
     private let relay = Relay()
     let keyboardSource = KeyboardLayout.currentSourceID
 
@@ -357,8 +363,28 @@ final class RemoteSession: RemoteControl {
         handle = created
         if settings.clipboard != .off, !settings.insecure {
             clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-                if let handle = self?.handle { kafes_poll_clipboard(handle) }
+                self?.pollClipboard()
             }
+            relay.pollClipboard = { [weak self] in self?.pollClipboard() }
+        }
+    }
+
+    private func pollClipboard() {
+        // Reading the pasteboard can run the main run loop, and with it another poll or `close`.
+        guard let handle else { return }
+        guard !isPollingClipboard else {
+            pollsClipboardAgain = true
+            return
+        }
+        isPollingClipboard = true
+        pollsClipboardAgain = false
+        kafes_poll_clipboard(handle)
+        isPollingClipboard = false
+        if self.handle == nil {
+            kafes_session_free(handle)
+        } else if pollsClipboardAgain {
+            // The core does not ask again until it is polled.
+            DispatchQueue.main.async { [weak self] in self?.pollClipboard() }
         }
     }
 
@@ -442,6 +468,10 @@ final class RemoteSession: RemoteControl {
                 timeout: TimeInterval(balloon.timeout) / 1000
             ))))
         }
+        callbacks.clipboard_ready = { context in
+            let relay = RemoteSession.relay(context)
+            DispatchQueue.main.async { relay.pollClipboard?() }
+        }
         callbacks.application_id = { context, id, application in
             RemoteSession.relay(context).post(.applicationID(window: id, id: application.map(String.init(cString:)) ?? ""))
         }
@@ -483,11 +513,15 @@ final class RemoteSession: RemoteControl {
     func close() {
         clipboardTimer?.invalidate()
         relay.handler = nil
+        relay.pollClipboard = nil
         // Wake a producer waiting for AppKit before joining its thread.
         relay.budget.cancel()
         if let handle {
             self.handle = nil
-            kafes_session_free(handle)
+            // `pollClipboard` frees a session that it still uses.
+            if !isPollingClipboard {
+                kafes_session_free(handle)
+            }
         }
     }
 

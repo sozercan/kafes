@@ -138,6 +138,7 @@ pub struct KafesCallbacks {
     notify_icon_deleted: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
     balloon: Option<unsafe extern "C" fn(*mut c_void, *const KafesBalloon)>,
     display_required: Option<unsafe extern "C" fn(*mut c_void, bool)>,
+    clipboard_ready: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 /// # Safety
@@ -191,7 +192,7 @@ fn owned_pixels_keep_the_original_allocation_after_callback() {
 }
 
 // SAFETY: the header requires callbacks, and the context they receive, to be usable from
-// the session thread.
+// the session thread, and clipboard_ready from any thread.
 unsafe impl Send for KafesCallbacks {}
 
 /// Text for a callback: interior NUL bytes, which C cannot carry, are dropped.
@@ -200,6 +201,17 @@ fn c_text(text: &str) -> CString {
 }
 
 impl Sink for KafesCallbacks {
+    fn clipboard_waker(&self) -> Option<Box<dyn Fn() + Send>> {
+        let callback = self.clipboard_ready?;
+        let callbacks = *self;
+        Some(Box::new(move || {
+            // Borrowing the whole struct moves it into the closure, which makes that Send.
+            let callbacks = &callbacks;
+            // SAFETY: the session drops this closure before the context can go away.
+            unsafe { callback(callbacks.context) }
+        }))
+    }
+
     fn state(&mut self, state: SessionState, message: &str) {
         let Some(callback) = self.state else { return };
         let message = c_text(message);

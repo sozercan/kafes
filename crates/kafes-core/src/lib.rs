@@ -3,6 +3,7 @@
 
 mod camera;
 mod clipboard;
+mod device_thread;
 mod drives;
 pub mod entra;
 mod ffi;
