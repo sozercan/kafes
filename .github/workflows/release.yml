@@ -1,0 +1,248 @@
+name: Release
+
+# Push a tag such as v0.1.0 to publish it. A suffix, as in v0.1.0-beta.1, makes a
+# prerelease, which leaves the Homebrew cask alone. Run by hand, this only builds the DMG.
+#
+# Secrets:
+#   MACOS_CERTIFICATE, MACOS_CERTIFICATE_PWD  Base64 .p12 to sign with, and its password.
+#                                             Without them the app is signed ad hoc.
+#   HOMEBREW_REPO_TOKEN                       Can push to sozercan/homebrew-repo.
+#                                             Without it the cask is not updated.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: '1.27.4'
+
+jobs:
+  build:
+    # Xcode 27 is needed for the icons in the Start menu on macOS 27.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      dmg: ${{ steps.version.outputs.dmg }}
+      sha256: ${{ steps.dmg.outputs.sha256 }}
+      signed: ${{ steps.signing.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Take the version from the tag
+        id: version
+        run: |
+          version=0.0.0-dev.$GITHUB_RUN_NUMBER
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+          fi
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Expected a tag like v1.2.3 or v1.2.3-beta.1, not $GITHUB_REF_NAME"
+            exit 1
+          fi
+          prerelease=false
+          if [[ $version == *-* ]]; then prerelease=true; fi
+          plutil -replace CFBundleShortVersionString -string "$version" app/Info.plist
+          plutil -replace CFBundleVersion -string "$GITHUB_RUN_NUMBER" app/Info.plist
+          {
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "dmg=kafes-v$version.dmg"
+          } >> "$GITHUB_OUTPUT"
+
+      # A certificate that is set but does not work fails the release. Shipping it ad hoc
+      # instead would make every user approve Keychain, microphone and camera access again.
+      - name: Import the signing certificate
+        id: signing
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+        run: |
+          if [ -z "$MACOS_CERTIFICATE" ]; then
+            echo "::warning::MACOS_CERTIFICATE is not set, so this build is signed ad hoc. macOS asks for Keychain, microphone and camera access again after each update, and Shortcuts actions may not run."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          certificate=$RUNNER_TEMP/certificate.p12
+          password=$(openssl rand -hex 24)
+          trap 'rm -f "$certificate"' EXIT
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$certificate"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$certificate" -P "$MACOS_CERTIFICATE_PWD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/^ *1\)/ { print $2 }')
+          if [ -z "$identity" ]; then
+            echo "::error::MACOS_CERTIFICATE has no valid code signing identity. It may have expired."
+            exit 1
+          fi
+          echo "KAFES_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      # Releases build from scratch, without the caches that other runs can write.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Rust tests
+        run: cargo test --workspace --locked
+
+      - name: Build the app
+        env:
+          KAFES_TAILCAT: '1'
+        run: |
+          scripts/build.sh
+          scripts/check-bundle.sh safari
+
+      - name: Launch the packaged app and verify the Notepad Dock window
+        run: swift scripts/test-packaged-app.swift
+
+      - name: App tests
+        run: swift test --package-path app
+
+      - name: Create the DMG
+        id: dmg
+        env:
+          DMG: ${{ steps.version.outputs.dmg }}
+        run: |
+          brew install create-dmg
+          create-dmg \
+            --volname Kafes \
+            --window-pos 200 120 \
+            --window-size 660 400 \
+            --icon-size 100 \
+            --icon Kafes.app 180 190 \
+            --app-drop-link 480 190 \
+            --hide-extension Kafes.app \
+            --no-internet-enable \
+            "$DMG" build/Kafes.app
+          # Check what people will install, not just what went in.
+          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$RUNNER_TEMP/dmg" "$DMG"
+          codesign --verify --deep --strict "$RUNNER_TEMP/dmg/Kafes.app"
+          hdiutil detach -quiet "$RUNNER_TEMP/dmg"
+          echo "sha256=$(shasum -a 256 "$DMG" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.version.outputs.dmg }}
+          path: ${{ steps.version.outputs.dmg }}
+          if-no-files-found: error
+
+  # Published releases are immutable here, so to replace one, tag a new version.
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.dmg }}
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DMG: ${{ needs.build.outputs.dmg }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+        run: |
+          {
+            echo "For Macs with Apple Silicon and macOS 13 or later."
+            echo
+            echo "Kafes is not notarized, so macOS blocks a downloaded copy the first time you open it."
+            echo "Allow it in **System Settings → Privacy & Security** with **Open Anyway**."
+            if [ "$SIGNED" != true ]; then
+              echo
+              echo "This build is signed ad hoc. macOS may ask again for access you gave an earlier version."
+            fi
+            echo
+            echo "SHA-256: \`$SHA256\`"
+            echo
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" "$DMG" --verify-tag --title "$GITHUB_REF_NAME" \
+            --prerelease="$PRERELEASE" --generate-notes --notes-file notes.md
+
+  # A job of its own, so that re-running it after a failure leaves the release alone.
+  cask:
+    needs: [build, publish]
+    if: needs.build.outputs.prerelease == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      HAS_TOKEN: ${{ secrets.HOMEBREW_REPO_TOKEN != '' }}
+    steps:
+      - name: Skip without a token
+        if: env.HAS_TOKEN != 'true'
+        run: echo "::warning::HOMEBREW_REPO_TOKEN is not set, so the Homebrew cask was not updated."
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_TOKEN == 'true'
+        with:
+          repository: sozercan/homebrew-repo
+          token: ${{ secrets.HOMEBREW_REPO_TOKEN }}
+
+      - name: Update the Homebrew cask
+        if: env.HAS_TOKEN == 'true'
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          current=$(sed -n 's/^  version "\(.*\)"$/\1/p' Casks/kafes.rb 2>/dev/null || true)
+          if [ "$(printf '%s\n' "$current" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
+            echo "::notice::The Homebrew cask stays on $current, which is newer."
+            exit 0
+          fi
+          cat > Casks/kafes.rb <<CASK
+          cask "kafes" do
+            version "$VERSION"
+            sha256 "$SHA256"
+
+            url "https://github.com/sozercan/kafes/releases/download/v#{version}/kafes-v#{version}.dmg"
+            name "Kafes"
+            desc "Shows apps from a Windows PC as native windows"
+            homepage "https://github.com/sozercan/kafes"
+
+            depends_on arch: :arm64
+            depends_on macos: :ventura
+
+            app "Kafes.app"
+
+            postflight_steps do
+              run "/usr/bin/xattr", args: ["-cr", "{{appdir}}/Kafes.app"], sudo: false
+            end
+
+            zap trash: [
+              "~/Applications/Kafes",
+              "~/Library/Application Support/Kafes",
+              "~/Library/Preferences/dev.kafes.Kafes.plist",
+              "~/Library/Saved Application State/dev.kafes.Kafes.savedState",
+              "~/Library/WebKit/dev.kafes.Kafes",
+            ]
+          end
+          CASK
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/kafes.rb
+          git diff --cached --quiet || git commit -m "Update kafes to v$VERSION"
+          git push origin HEAD
