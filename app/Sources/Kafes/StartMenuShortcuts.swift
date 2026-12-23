@@ -61,7 +61,7 @@ struct StartMenuShortcuts {
             guard seen.insert(key).inserted else { return nil }
             if entry.addedManually { return entry }
             guard let program = available[key] else { return nil }
-            return Entry(program: program, hidden: entry.hidden)
+            return Entry(program: program, hidden: entry.hidden, title: entry.title)
         }
     }
 
@@ -160,6 +160,7 @@ struct StartMenuShortcuts {
                 // It comes back at the end, like any other addition.
                 var entry = entries.remove(at: index)
                 entry.hidden = false
+                entry.title = title ?? entry.title
                 entries.append(entry)
                 return entries.count - 1
             }

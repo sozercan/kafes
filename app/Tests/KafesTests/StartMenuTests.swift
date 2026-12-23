@@ -322,6 +322,19 @@ final class StartMenuTests: XCTestCase {
         XCTAssertTrue(inDock.shows("editor.exe"))
     }
 
+    func testALauncherAddedByNameKeepsIt() throws {
+        let program = #"C:\Tools\Editor.exe"#
+        let saved = [program: Bundle.main.bundleURL]
+        var shortcuts = StartMenuShortcuts(saved: saved)
+        XCTAssertEqual(shortcuts.visible.last?.name, "Editor")
+        shortcuts.remove(program)
+        shortcuts.add(program, title: "Contoso Editor")
+        let data = try PropertyListEncoder().encode(shortcuts.preferences)
+        let entries = try PropertyListDecoder().decode([StartMenuShortcuts.Entry].self, from: data)
+        XCTAssertEqual(StartMenuShortcuts(saved: saved, preferences: entries).visible.last?.name, "Contoso Editor")
+        XCTAssertFalse(StartMenuShortcuts(saved: [:], preferences: entries).shows(program), "the launcher is gone")
+    }
+
     func testMovingAppsSkipsTheRemovedOnes() {
         var shortcuts = StartMenuShortcuts(saved: [:])
         shortcuts.remove("calc.exe")
