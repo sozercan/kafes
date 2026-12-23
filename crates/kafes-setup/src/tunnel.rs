@@ -59,8 +59,8 @@ pub fn allowance(keys: &[MacKey]) -> String {
 
 /// The Mac that a line of Tailcat's log says it turned away.
 pub fn refused(line: &str) -> Option<MacKey> {
-    let (_, rest) = line.split_once("[peer] refused key=")?;
-    MacKey::parse(rest.split_whitespace().next()?)
+    let (_, rest) = line.split_once("ignoring meow from ")?;
+    MacKey::parse(rest.strip_suffix(": not in allowedClients")?)
 }
 
 /// The address in the first line that `tailcat --json serve` writes.
@@ -115,14 +115,18 @@ mod tests {
         MacKey::parse(&format!("nodekey:{DIGITS}")).unwrap()
     }
 
-    // The lines are from Tailcat 0.8.0.
+    // The lines are from Tailcat 0.6.0.
     #[test]
     fn reads_what_tailcat_writes() {
-        let line =
-            format!("2026/12/23 08:18:06 [peer] refused key=nodekey:{DIGITS} reason=not-in-allow");
+        let line = format!(
+            "2026/12/23 14:43:04 ignoring meow from nodekey:{DIGITS}: not in allowedClients"
+        );
         assert_eq!(refused(&line), Some(key()));
-        assert_eq!(refused(&line.replace("refused", "allowed")), None);
-        assert_eq!(refused("[peer] refused key=nodekey:12 reason=x"), None);
+        assert_eq!(refused(&line.replace("not in", "in")), None);
+        assert_eq!(
+            refused("ignoring meow from nodekey:12: not in allowedClients"),
+            None
+        );
         assert_eq!(
             address(r#"{"listenAddr":"tcomFw-WCC_j"}"#).as_deref(),
             Some("tcomFw-WCC_j")
