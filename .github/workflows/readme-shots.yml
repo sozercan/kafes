@@ -46,7 +46,7 @@ jobs:
       - name: Get the Mac key from Kafes
         run: |
           d=dev.kafes.Kafes
-          defaults write $d host Studio-PC; defaults write $d username alex
+          defaults write $d host Studio-PC; defaults write $d username alex; defaults write $d trayIcons -bool false
           defaults write $d savedPCs -array '{host="Studio-PC";username=alex;domain="";}' '{host="Workshop-PC";username=alex;domain="";}'
           open --env KAFES_LOG=info --stderr "$PWD/shots/kafes.log" --stdout "$PWD/shots/kafes.out" /Applications/Kafes.app; sleep 5
           mkdir -p "$RUNNER_TEMP/mac"; "$RUNNER_TEMP/drive" key > "$RUNNER_TEMP/mac/key"
@@ -126,6 +126,9 @@ jobs:
           $console = (Get-Process explorer -ErrorAction SilentlyContinue | Select-Object -First 1).SessionId
           # Windows 11 has one interactive session, and automatic logon would take it right back.
           foreach ($v in 'AutoAdminLogon','ForceAutoLogon') { reg add 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' /v $v /t REG_SZ /d 0 /f }
+          $trip = 'C:\Users\Public\Island trip'
+          foreach ($d in 'Maps','Photos','Tickets') { New-Item -ItemType Directory -Force "$trip\$d" | Out-Null }
+          Copy-Item scripts/shots/trip/* $trip
           # The runner image's page file setup otherwise greets the user with a notice.
           reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' /v TempPageFile /t REG_DWORD /d 0 /f
           # The first sign-in registers Store apps late, and Notepad would be the old one until then.

@@ -33,8 +33,10 @@ func label(_ e: AXUIElement) -> String {
 }
 func dump(_ e: AXUIElement) { for x in all(e) { log("  \(text(x, kAXRoleAttribute)) '\(label(x))' \(frame(x))") } }
 
+/// Kafes names a Dock app after its program or, if the window comes first, after its title.
+let names = ["Calculator": ["Calc", "Calculator"], "Paint": ["Mspaint", "Paint"], "File Explorer": ["Explorer", "File Explorer"]]
 func apps(_ name: String) -> [NSRunningApplication] {
-    NSWorkspace.shared.runningApplications.filter { $0.localizedName == name && ($0.bundleIdentifier ?? "").hasPrefix("dev.kafes.") }
+    NSWorkspace.shared.runningApplications.filter { (names[name] ?? [name]).contains($0.localizedName ?? "") && ($0.bundleIdentifier ?? "").hasPrefix("dev.kafes.") }
 }
 func ax(_ a: NSRunningApplication) -> AXUIElement {
     let e = AXUIElementCreateApplication(a.processIdentifier); AXUIElementSetMessagingTimeout(e, 5); return e
@@ -168,29 +170,37 @@ case "apps":
         // Drop the file on the launcher that Kafes made, so the app opens with it.
         let root = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/Kafes")
         let launcher = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!.compactMap { $0 as? URL }
-            .first { $0.lastPathComponent == name + ".app" }
+            .first { u in (names[name] ?? [name]).contains { u.lastPathComponent == $0 + ".app" } }
         log("launcher \(String(describing: launcher?.path))")
         guard let launcher else { fail("no launcher for \(name)") }
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-a", launcher.path, "\(NSHomeDirectory())/Trip/\(file)"]; try! p.run(); p.waitUntilExit()
         _ = window(name, seconds: 60); pause(10); shot("06-\(name)")
     }
+    start("File Explorer"); let (explorer, e) = window("File Explorer", seconds: 60); pause(8); shot("07-explorer")
+    explorer.activate(); pause(1); click(CGPoint(x: frame(e).midX, y: frame(e).maxY - 60)); key(37, .maskCommand); pause(1)
+    paste("C:\\Users\\Public\\Island trip"); key(36); pause(6); shot("08-explorer")
 case "stage":
     let (calc, w) = window("Calculator"); calc.activate(); pause(1)
     click(CGPoint(x: frame(w).midX, y: frame(w).minY + 12)); pause(0.5)
     for k: (CGKeyCode, CGEventFlags) in [(20, []), (28, .maskShift), (28, []), (21, []), (24, [])] { key(k.0, k.1); pause(0.4) }
+    // Off to the side until its turn.
+    apps("File Explorer").first?.hide(); pause(1)
     let layouts: [(String, [String: CGRect])] = [
         ("a", ["Paint": CGRect(x: 56, y: 62, width: 790, height: 590), "Notepad": CGRect(x: 470, y: 350, width: 480, height: 340),
                "Calculator": CGRect(x: 900, y: 96, width: 320, height: 520)]),
-        ("b", ["Paint": CGRect(x: 300, y: 56, width: 820, height: 610), "Notepad": CGRect(x: 60, y: 300, width: 450, height: 370),
-               "Calculator": CGRect(x: 906, y: 170, width: 320, height: 520)]),
+        ("b", ["Paint": CGRect(x: 250, y: 56, width: 790, height: 590), "Notepad": CGRect(x: 56, y: 320, width: 460, height: 350),
+               "File Explorer": CGRect(x: 560, y: 318, width: 640, height: 372)]),
     ]
     for (name, layout) in layouts {
-        for (n, r) in layout { place(n, r) }
-        for n in ["Paint", "Calculator", "Notepad"] { front(n) }
+        for (n, r) in layout { apps(n).first?.unhide(); place(n, r) }
+        let third = layout.keys.contains("Calculator") ? "Calculator" : "File Explorer"
+        // The other one would show behind.
+        if third == "File Explorer" { apps("Calculator").first?.terminate(); pause(4) }
+        for n in ["Paint", third, "Notepad"] { front(n) }
         park(); pause(2); shot("hero-\(name)")
         front("Paint"); park(); pause(1); shot("hero-\(name)-paint")
-        for n in ["Paint", "Calculator", "Notepad"] { if let a = apps(n).first, let id = windowID(a) { windowShot("window-\(name)-\(n)", id) } }
+        for n in layout.keys { if let a = apps(n).first, let id = windowID(a) { windowShot("window-\(name)-\(n)", id) } }
         front("Notepad"); click(statusItem()); pause(2); park(); log("menu \(String(describing: menuFrame()))"); shot("menu-\(name)")
         if let all = startMenuItems().first(where: { text($0, kAXTitleAttribute) == "All Apps" }) {
             let f = frame(all)
