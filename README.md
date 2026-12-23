@@ -43,17 +43,18 @@ as a real window on your Mac, with its own Dock icon, place in ⌘-Tab and menu 
 
 ### 1. Install Kafes
 
-Build the app from source with Xcode and [`rustup`](https://rustup.rs):
+With [Homebrew](https://brew.sh):
 
 ```sh
-git clone https://github.com/sozercan/kafes.git
-cd kafes
-scripts/build.sh
-open build/Kafes.app
+brew install --cask sozercan/repo/kafes
 ```
 
-Move `build/Kafes.app` to `/Applications` if you like. [Build Kafes](docs/building.md) lists
-the versions you need and the build options.
+Or download the DMG from the [latest release](https://github.com/sozercan/kafes/releases/latest)
+and drag Kafes to Applications. Kafes is not notarized, so macOS blocks a downloaded copy the
+first time you open it. Allow it in **System Settings → Privacy & Security** with
+**Open Anyway**. The Homebrew install removes that block for you.
+
+You can also [build Kafes from source](docs/building.md).
 
 ### 2. Set up Windows
 
