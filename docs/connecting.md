@@ -1,0 +1,79 @@
+# Connect to a PC
+
+[Set up Windows and connect](../README.md#get-started) once first. This page covers what
+comes after that. To reach a PC that is not on your network, see
+[Connect through Tailcat](tailcat.md).
+
+## Saved PCs
+
+After the first connection, Kafes lists the PC beside the form. Click its arrow, or
+double-click it, to connect with the password or Microsoft sign-in in your Keychain.
+The Start menu and the menu of the Kafes Dock icon list the same PCs while you're
+disconnected. Control-click a PC and choose **Remove…** to forget it and its saved
+password or sign-in.
+
+## Windows domains
+
+If you use a Windows domain, expand **Options** to enter it. A saved domain
+stays visible the next time you connect.
+
+## Clipboard
+
+Under **Options**, **Clipboard** starts at **Text only** for each PC. **Text,
+images and files** lets either computer request those items from the other
+clipboard. Choose **Off** to keep both clipboards private. Kafes remembers
+the setting for that PC, including its port.
+
+## Settings
+
+Choose **Kafes → Settings…** for the options that apply to every PC: Dock icons, displays,
+tray icons, keyboard shortcuts, audio and video. They all start enabled and apply the next time you
+connect. If video looks wrong, turn off **Hardware H.264 decoding** and reconnect.
+
+## Share devices with Windows
+
+Enter the PC name, then open **Sharing** before connecting. All four options
+start off. A shared device is available to Windows apps throughout the session.
+Disconnect and change the settings before starting a new session.
+
+- **Microphone and camera.** Kafes remembers these switches for each PC and
+  port, separately for Direct and Tailcat. Enter the Tailcat address before
+  choosing devices. A new address starts with sharing off, and Kafes saves
+  the choices for a new Entra pairing only after Windows connects.
+  Allow access when macOS asks. You can change the permissions in
+  **System Settings → Privacy & Security**. You can share the microphone with
+  playback off. If Windows doesn't list a recording device, try reconnecting
+  with playback enabled. Use headphones to avoid echo. The camera uses the
+  Mac's default device, scales its picture to 720p and requires hardware
+  H.264 encoding.
+- **Folder.** Click **Choose…** and pick one folder. In Windows File Explorer,
+  open `\\tsclient\Mac`. Windows apps can read, change and delete files there.
+- **Printer.** Set a default printer on the Mac. Windows needs the **Microsoft
+  Print to PDF** driver installed to render jobs for the redirected printer.
+  In the Windows print dialog, select **Mac Printer**. Kafes sends the PDF
+  to the Mac's default queue and alerts you if submission fails. Check Print
+  Center for the status of jobs the Mac accepted.
+
+Folder and printer sharing stay active across automatic reconnects and switches
+between apps and the desktop. After disconnecting, choose them again at sign-in.
+If a device is missing, check that Windows allows redirection for that device
+and that the remote app has microphone or camera access in Windows privacy settings.
+
+## Lost connections
+
+If the connection drops, such as when your Mac sleeps or changes networks, your Windows
+apps stay on screen, dimmed, and take no input while Kafes reconnects. Kafes gives up
+after five attempts, which takes at least a minute.
+
+## Passwords and certificates
+
+Kafes sends your credentials to the Windows host over an encrypted connection (Network Level
+Authentication) instead of typing them into a remote login screen. Saving your password in your
+Mac's Keychain is optional and enabled by default.
+
+For password sign-in, Kafes remembers the first certificate the PC presents (Windows
+signs its own). If a later connection presents a different one, Kafes stops **before
+sending your password**, shows both fingerprints and asks whether to trust the new one.
+Reinstalling Windows changes the certificate; so would someone intercepting the
+connection. A certificate issued for the PC's name by an authority your Mac trusts is
+always accepted.
