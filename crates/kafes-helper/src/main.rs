@@ -31,7 +31,10 @@ fn run() -> Result<(), u8> {
 
     let kafes = channel::Channel::open().map_err(|_| NO_CHANNEL)?;
     let closed = kafes.closed();
-    let mut notifications = notifications::Notifications::new().map_err(|_| NO_NOTIFICATIONS)?;
+    // Those that Kafes showed before this connection. The user can have dismissed them since.
+    let shown = std::env::args().skip(1).filter_map(|id| id.parse().ok());
+    let mut notifications =
+        notifications::Notifications::new(shown.collect()).map_err(|_| NO_NOTIFICATIONS)?;
     let mut denied = false;
     loop {
         let messages = match notifications.changes() {

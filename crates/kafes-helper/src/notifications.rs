@@ -13,10 +13,12 @@ pub struct Notifications {
     listener: UserNotificationListener,
     /// The ones there at the last look. `None` until the first, as Kafes only tells of new ones.
     known: Option<HashSet<u32>>,
+    /// The ones that Kafes still shows from an earlier connection, until the first look.
+    shown: HashSet<u32>,
 }
 
 impl Notifications {
-    pub fn new() -> Result<Self> {
+    pub fn new(shown: HashSet<u32>) -> Result<Self> {
         let listener = UserNotificationListener::Current()?;
         if listener.GetAccessStatus()? == UserNotificationListenerAccessStatus::Unspecified {
             // Windows may refuse to ask. The user can still allow it in Settings.
@@ -27,6 +29,7 @@ impl Notifications {
         Ok(Self {
             listener,
             known: None,
+            shown,
         })
     }
 
@@ -50,14 +53,17 @@ impl Notifications {
             .filter_map(|notification| Some((notification.Id().ok()?, notification)))
             .collect();
         let ids = current.iter().map(|(id, _)| *id).collect();
-        let Some(known) = self.known.replace(ids) else {
-            return Some(Vec::new());
-        };
+        let last = self.known.replace(ids);
+        let is_first = last.is_none();
+        let known = last.unwrap_or_else(|| std::mem::take(&mut self.shown));
         let mut changes: Vec<Message> = known
             .iter()
             .filter(|id| current.iter().all(|(current, _)| current != *id))
             .map(|id| Message::Removed(*id))
             .collect();
+        if is_first {
+            return Some(changes);
+        }
         changes.extend(
             current
                 .iter()

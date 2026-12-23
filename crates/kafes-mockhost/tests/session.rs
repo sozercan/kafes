@@ -1022,7 +1022,7 @@ fn exercise_real_notifications(
         [void](New-Item -Force $key); Set-ItemProperty $key Value Allow; \
         $helper = Join-Path $env:TEMP 'KafesHelper.exe'; \
         Copy-Item '\\\\tsclient\\Kafes\\KafesHelper.exe' $helper; \
-        $process = Start-Process $helper -PassThru; \
+        $process = Start-Process $helper -ArgumentList '4000000000' -PassThru; \
         Start-Sleep 10; \
         $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]; \
         $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]; \
@@ -1069,6 +1069,8 @@ fn exercise_real_notifications(
     assert_eq!(notification.body, "First\nSecond");
     assert!(notification.app_id.ends_with("powershell.exe"));
     assert!(screen.helper.contains(&Message::Removed(notification.id)));
+    // One from an earlier connection that is gone by now.
+    assert!(screen.helper.contains(&Message::Removed(4_000_000_000)));
 }
 
 #[test]

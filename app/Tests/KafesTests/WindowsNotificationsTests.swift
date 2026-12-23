@@ -97,12 +97,23 @@ final class WindowsNotificationsTests: XCTestCase {
         XCTAssertNil(mac.onOpen, "its apps are gone")
     }
 
+    func testTheNextHelperLearnsWhatIsStillShown() {
+        notifications.start()
+        XCTAssertFalse(launches[0].contains("-ArgumentList"))
+        for id in [7, 8, 9] as [UInt32] { notifications.handle(.posted(WindowsNotification(id: id))) }
+        notifications.handle(.removed(8))
+        notifications.connectionLost()
+        XCTAssertEqual(mac.removed, [8], "the others can still be unread")
+        notifications.start()
+        XCTAssertTrue(launches[1].contains("Start-Process $program -ArgumentList '7 9' -PassThru"))
+    }
+
     func testTheScriptIsOneCommandForPowerShell() {
-        let script = WindowsNotifications.script(file: "helper-1.exe")
+        let script = WindowsNotifications.script(file: "helper-\(UUID().uuidString).exe", shown: Set((UInt32.max - 1000)...UInt32.max))
         // It goes in double quotes on a command line.
         XCTAssertFalse(script.contains("\""))
         XCTAssertFalse(script.contains("\n"))
-        XCTAssertLessThan(script.utf16.count, 8000)
+        XCTAssertLessThan(script.utf16.count, 7800, "PowerShell's own options come before it")
     }
 
     func testAClickLeadsToTheWindowInFront() {
