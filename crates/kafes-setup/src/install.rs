@@ -74,8 +74,9 @@ pub fn install() -> Result<()> {
         unpack(TAILCAT).ok_or("This copy of Kafes Helper is incomplete. Download it again.")?;
     let files = Files::new()?;
     let services = Services::open()?;
-    // Write the new programs before the tunnel of an old version stops.
     fs::create_dir_all(&files.folder)?;
+    let _lock = files.lock("setup.lock")?;
+    // Write the new programs before the tunnel of an old version stops.
     let program = fs::read(env::current_exe()?)?;
     for (path, content) in [(&files.tailcat, tailcat), (&files.program, program)] {
         fs::write(path.with_extension("new"), content)?;
