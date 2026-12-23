@@ -91,6 +91,8 @@ final class WindowsNotificationsTests: XCTestCase {
         notifications.handle(.denied)
         notifications.handle(.denied)
         XCTAssertEqual(failures.count, 1)
+        notifications.start()
+        XCTAssertEqual(launches.count, 1, "the user may have allowed it since")
         notifications.close()
         XCTAssertNil(mac.onOpen, "its apps are gone")
     }

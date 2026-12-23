@@ -32,6 +32,7 @@ final class WindowsNotifications {
     /// The file of the start for this connection. One from an earlier connection may still answer.
     private var started: URL?
     private var hasFailed = false
+    private var hasReported = false
 
     init(
         folder: URL?, powerShell: PowerShell, notifications: Notifications?,
@@ -71,8 +72,13 @@ final class WindowsNotifications {
 
     /// Once is enough: what stops the helper, such as a policy of the PC, stops the next one too.
     private func failed(_ reason: String) {
-        guard !hasFailed else { return }
         hasFailed = true
+        report(reason)
+    }
+
+    private func report(_ reason: String) {
+        guard !hasReported else { return }
+        hasReported = true
         onFailure(reason)
     }
 
@@ -81,7 +87,8 @@ final class WindowsNotifications {
         case let .posted(notification): notifications?.show(notification)
         case let .removed(id): notifications?.remove(windowsID: id)
         case .denied:
-            failed("Windows does not let the helper see them. On the PC, open Settings → Privacy & security → "
+            // The helper keeps looking, as the user can allow it at any time.
+            report("Windows does not let the helper see them. On the PC, open Settings → Privacy & security → "
                 + "Notifications, and let apps and desktop apps access your notifications.")
         }
     }

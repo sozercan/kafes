@@ -6,7 +6,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 // Apps restart a camera to go from their preview to the call. Do not ask again for that.
-static const CFTimeInterval RestartTime = 15;
+static const CFTimeInterval RestartTime = 5;
 // A still window makes no new pictures, but an app that waits for one takes the camera for broken.
 static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 
@@ -191,7 +191,9 @@ static __weak KafesScreen *sharing;
     CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
     if (type != SCStreamOutputTypeScreen || !attachments || !CFArrayGetCount(attachments)) return;
     NSDictionary *frame = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
-    if ([frame[SCStreamFrameInfoStatus] integerValue] != SCFrameStatusComplete) return;
+    SCFrameStatus status = [frame[SCStreamFrameInfoStatus] integerValue];
+    // The first picture of a still window may be the only one.
+    if (status != SCFrameStatusComplete && status != SCFrameStatusStarted) return;
     [self took:CMSampleBufferGetImageBuffer(sample)];
 }
 
