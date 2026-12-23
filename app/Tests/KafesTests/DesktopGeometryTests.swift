@@ -1,4 +1,5 @@
 import CKafes
+import IOSurface
 import XCTest
 
 @testable import Kafes
@@ -141,6 +142,14 @@ final class WindowSurfaceTests: XCTestCase {
         let snapshot = try XCTUnwrap(image.dataProvider?.data) as Data
         XCTAssertEqual(snapshot.prefix(8), bytes)
         XCTAssertEqual(surface.bgra(rows: 0..<1), Data(repeating: 255, count: 8))
+    }
+
+    func testSurfacesOnScreenAreMarkedAsSRGB() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 2, height: 1))
+        for buffer in [surface.storage, surface.makeDisplayBuffer()] {
+            let space = try XCTUnwrap(buffer).attachment(forKey: kIOSurfaceColorSpace as String)
+            XCTAssertEqual(space as? String, CGColorSpace.sRGB as String)
+        }
     }
 
     func testRegionIsWrittenAtItsOffset() throws {
