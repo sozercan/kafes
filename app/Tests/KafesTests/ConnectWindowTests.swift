@@ -754,6 +754,17 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(second.tunnel?.macNumber, Tailcat.number(key))
         XCTAssertEqual(second.sharing, DeviceSharing(camera: true))
         XCTAssertEqual(controller.takeLaunchers(for: second), [target])
+        // Nor does it matter that Kafes was quit since.
+        let restarted = ConnectWindowController(
+            defaults: defaults, keychain: keychain, tailcat: tailcat,
+            prompts: .init(status: { _ in .authorized }, request: { _, _ in XCTFail("it may use the camera") })
+        )
+        defer { restarted.close() }
+        var retry: ConnectionSettings?
+        restarted.onConnect = { retry = $0 }
+        restarted.fill(host: host, username: "me", password: "typed")
+        restarted.connectClicked()
+        XCTAssertEqual(retry?.tunnel?.macNumber, Tailcat.number(key))
         controller.remember(second)
         controller.connectClicked()
         XCTAssertEqual(attempts.count, 3)
