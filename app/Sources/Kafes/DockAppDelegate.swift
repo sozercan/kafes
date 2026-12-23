@@ -88,10 +88,11 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
 
     private func handle(_ command: DockCommand) {
         switch command {
-        case let .setup(name, geometry, textShortcuts):
+        case let .setup(name, geometry, textShortcuts, takesFiles):
             guard let channel else { return }
             windows = WindowManager(control: channel, geometry: geometry, appName: name, textShortcuts: textShortcuts)
             windows?.onHomeChanged = { [weak channel] in channel?.send(.home(id: $0, $1)) }
+            if takesFiles { windows?.onDrop = { [weak channel] in channel?.send(.dropped($0, window: $1)) } }
             keyMonitor = windows?.monitorMenuKeys()
         case let .geometry(geometry):
             windows?.follow(geometry)

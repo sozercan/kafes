@@ -119,6 +119,31 @@ copies go away after a week.
 This needs Windows Apps mode and a PC that allows drive redirection. Turn it off with
 **Open Mac files in Windows apps** in **Kafes → Settings…**.
 
+### Drop files into a window
+
+Drop Mac files on a Windows window to paste them where its cursor or selection is, as if you
+had copied them in File Explorer. First click the message, document or folder they should go
+to: where in the window you drop them makes no difference. It takes a few seconds. If you click
+or type in Windows before then, Kafes leaves the files on the Windows clipboard for you to paste.
+A program that takes no pasted files ignores them.
+
+The program gets copies, as [above](#open-mac-files), with the same requirements. The PC must
+also allow PowerShell. Folders cannot be dropped. The files stay on the Windows clipboard, and
+if you share files through the clipboard, they also replace what is on the Mac's.
+
+## Trackpad gestures
+
+Pinch to zoom in Windows apps that zoom with Ctrl and the mouse wheel, such as browsers and
+Office. Swipe left or right with three fingers to go back and forward, like the side buttons
+of a mouse. For that, set **System Settings → Trackpad → More Gestures → Swipe between pages**
+to three fingers. Swipes with two fingers scroll.
+
+## Video and calls
+
+When a Windows app asks Windows to keep the display on, as for a video or a call, Kafes keeps
+your Mac's display from going to sleep until the app is done or the connection ends. This
+needs Windows Apps mode.
+
 ## Tray icons and notifications
 
 Icons that Windows apps put in the notification area appear in the Mac menu bar while you're
@@ -150,7 +175,7 @@ only offer the PCs and programs you already use in Kafes.
   to the main display, wherever it was; use **Window → Zoom** to fill another one. All
   displays share one scale, and ones that would make the desktop larger than 8192 pixels
   either way are left out. The full desktop follows its Mac window.
-- **No generic USB passthrough or dropping files into a window.** Drop them on a
-  [Dock icon](#open-mac-files), or use a shared folder or the clipboard.
+- **No generic USB passthrough.** You can share a camera, a folder and a printer.
+- **Dragging files out of a window does not work.** Use a shared folder or the clipboard.
 - **Server support varies.** Windows policies can disable clipboard transfer, audio or device sharing.
   Some Windows app IDs cannot be matched to a pinned launcher.

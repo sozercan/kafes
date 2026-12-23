@@ -44,6 +44,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     var animateFullScreen: (RemoteWindow) -> Void = { $0.animateFullScreen() }
     /// In a Dock app, tells Kafes where a window belongs after full screen, or that it is there.
     var onHomeChanged: ((UInt32, RemoteWindow.Home?) -> Void)?
+    /// Called when the user drops Mac files on a window, or `nil` where Windows gets none.
+    var onDrop: (([URL], UInt32) -> Void)?
 
     init(control: RemoteControl, geometry: DesktopGeometry, appName: String = "Kafes", textShortcuts: Bool = true,
          initialKeyboardSource: String = KeyboardLayout.currentSourceID) {
@@ -783,6 +785,17 @@ final class WindowManager: NSObject, NSWindowDelegate {
             serverActive = window.info.id
             send(.activateWindow(id: window.info.id, active: true))
         }
+    }
+
+    /// The program pastes the files where it has the focus, so its window has to be active.
+    func drop(_ files: [URL], on window: RemoteWindow) {
+        // macOS may leave the app the files are from in front.
+        serverActive = window.info.id
+        deactivated = false
+        send(.activateWindow(id: window.info.id, active: true))
+        AppDelegate.activateKafes()
+        window.makeKeyAndOrderFront(nil)
+        onDrop?(files, window.info.id)
     }
 
     func windowDidResignKey(_ notification: Notification) {

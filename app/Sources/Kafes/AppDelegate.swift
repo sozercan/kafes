@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CKafes
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
@@ -12,6 +13,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         var preferences: [StartMenuShortcuts.Entry]
         var launchers: ProgramLaunchers?
         let installed: InstalledApps
+        let powerShell: PowerShell
+        /// The window that has the focus in Windows.
+        private(set) var activeWindow: UInt32?
+        /// Whether files dropped on a window are on their way.
+        var isPasting = false
+        /// Keeps the Mac awake while it exists.
+        private var activity: NSObjectProtocol?
         private var running = RunningApps()
         let tray: TrayIcons?
         private var desktop: DesktopRequest
@@ -25,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             desktop = DesktopRequest(geometry)
             preferences = StartMenuShortcuts.load(for: settings)
             installed = InstalledApps(for: settings)
+            powerShell = PowerShell { [weak session] in session?.launch(program: $0, arguments: $1) ?? false }
             windows = WindowManager(
                 control: session, geometry: geometry,
                 textShortcuts: settings.commandAsControl && Preference.macTextShortcuts.isOn(),
@@ -43,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             } else {
                 router = nil
             }
-            router?.mayFlash = { [weak installed] in installed?.isConsole(appID: $0) ?? false }
+            router?.mayFlash = { [weak powerShell] in powerShell?.isConsole(appID: $0) ?? false }
             installed.onChange = { [weak self] in self?.updateDockMenus() }
         }
 
@@ -101,7 +110,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             apps.forEach { updateDockMenu(of: $0.link, appID: $0.appID, name: $0.name, shortcuts: shortcuts) }
         }
 
+        /// The Mac sees no input while someone watches a video in Windows, and would go to sleep.
+        func requireDisplay(_ required: Bool) {
+            if let activity { ProcessInfo.processInfo.endActivity(activity) }
+            activity = required ? ProcessInfo.processInfo.beginActivity(
+                options: .idleDisplaySleepDisabled, reason: "A Windows app is playing a video or in a call"
+            ) : nil
+        }
+
         func deliver(_ event: WindowEvent) {
+            switch event {
+            case let .activeWindow(id): activeWindow = id
+            case .interrupted(true): activeWindow = nil
+            default: break
+            }
             if let router { router.handle(event) } else { windows.handle(event) }
             if !settings.fullDesktop { running.handle(event, requestApplicationID: session.requestApplicationID) }
         }
@@ -455,9 +477,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 authorization: authorization
             ) { [weak self] event in self?.handle(event) }
             if self.authorization == nil { self.authorization = authorization.map(Authorization.pending) }
-            phase = .connecting(Connection(session, settings: settings, geometry: geometry, workArea: windowedArea) { [weak self] in
+            let connection = Connection(session, settings: settings, geometry: geometry, workArea: windowedArea) { [weak self] in
                 self?.startDockApp(appID: $0, name: $1)
-            })
+            }
+            if settings.openedFiles != nil {
+                connection.windows.onDrop = { [weak self] in self?.paste($0, into: $1) }
+            }
+            phase = .connecting(connection)
             connectWindow.show(status: "Connecting to \(settings.host)…", busy: true)
         } catch {
             sessionStopped(status: error.localizedDescription)
@@ -475,11 +501,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let app = try hub.start(
                 host: connection.settings.host, appID: appID, name: name, geometry: connection.windows.geometry,
                 textShortcuts: connection.windows.textShortcuts && !TextShortcut.isTerminal(appID: appID),
-                control: connection.session, bundle: launcher
+                takesFiles: connection.windows.onDrop != nil, control: connection.session, bundle: launcher
             )
             app.onFailure = { [weak router, bundleID = app.bundleID] in router?.dockAppFailed(bundleID: bundleID) }
             app.onYielded = { [weak router] in router?.yielded(to: $0) }
             app.onHomeChanged = { [weak router] in router?.homeChanged($0, $1) }
+            app.onDrop = connection.windows.onDrop
             app.onKeep = { [weak connection] in connection?.keep($0, appID: appID, name: name) }
             connection.updateDockMenu(of: app, appID: appID, name: name, shortcuts: connection.shortcuts)
             return app
@@ -501,6 +528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if let router = live.router { router.closeAll() } else { live.windows.closeAll() }
             live.tray?.close()
             live.session.close()
+            live.requireDisplay(false)
         }
         files.watch(false)
         if window == nil { authorization = nil }
@@ -562,7 +590,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .connected: connected(connection)
         case let .reconnecting(detail, resizeFallback):
             // Every attempt reports this. Launches made in between are still to come.
-            if case .connected = phase { connection.installed.connectionLost() }
+            if case .connected = phase { connection.powerShell.connectionLost() }
             phase = .reconnecting(connection)
             files.connectionLost()
             if settings.fullDesktop {
@@ -583,7 +611,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .certificateRefused(sha256):
             certificateRefused(sha256, for: settings)
         case let .launchResult(program, failure):
-            if connection.installed.completed(program, failure: failure) { return }
+            if connection.powerShell.completed(program, failure: failure) { return }
             do { try connection.launchers?.completed(program, ok: failure == nil, settings: settings) }
             catch { NSLog("Kafes: could not save a launcher: %@", error.localizedDescription) }
             // It also makes a launcher for what is running, which adds the program to the Start menu.
@@ -596,7 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if case let .windowUpserted(info) = event, info.visible != nil {
                 retryLaunchers = nil
                 if !settings.fullDesktop {
-                    connection.installed.refresh { connection.session.launch(program: $0, arguments: $1) }
+                    connection.installed.refresh(with: connection.powerShell)
                 }
             }
             if case let .desktopReset(width, height) = event, !settings.fullDesktop {
@@ -604,6 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             connection.deliver(event)
         case let .tray(event): connection.tray?.handle(event)
+        case let .displayRequired(required): connection.requireDisplay(required)
         }
     }
 
@@ -909,7 +938,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return start(explorer, arguments: explorer.arguments, in: live)
         }
         guard live.session.launch(program: target.program, arguments: arguments) else { return false }
-        live.installed.userLaunched(target.program)
+        live.powerShell.userLaunched(target.program)
         // The files a launcher opens do not make it another program.
         live.launchers?.requested(target.program, arguments: target.isForAnyPC ? arguments : target.arguments)
         return true
@@ -937,6 +966,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             if !sent { self.requestFailed() }
         }
+    }
+
+    /// Copies files dropped on a window to the PC's clipboard, and pastes them there.
+    private func paste(_ dropped: [URL], into window: UInt32) {
+        guard let live = connection, let folder = live.settings.openedFiles, !live.isPasting else { return NSSound.beep() }
+        live.isPasting = true
+        let actions = live.session.userInput.actions
+        files.open(dropped, account: live.settings.accountKey) { [weak self, weak live] paths in
+            guard let self, let live, self.connection === live else { return }
+            do {
+                let paths = try paths.map { try $0.get() }
+                let asked = DroppedFiles.copy(paths, folder: folder, with: live.powerShell) { [weak self, weak live] result in
+                    guard let self, let live, self.connection === live else { return }
+                    switch result {
+                    case .success: self.paste(into: window, in: live, unless: actions)
+                    case let .failure(error):
+                        live.isPasting = false
+                        self.pasteFailed("\(error.localizedDescription) The PC has to allow PowerShell and drive redirection.")
+                    }
+                }
+                if !asked { throw SessionError(message: "Check that the session is connected and try again.") }
+            } catch {
+                live.isPasting = false
+                self.pasteFailed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Waits for the window to have the focus: Windows may have given it to any other when the
+    /// PowerShell console closed. The files must not end up there, such as in another chat. Nor
+    /// in another chat in the same window, if the user did anything there since `actions`.
+    private func paste(into window: UInt32, in live: Connection, unless actions: Int, giveUp: Date? = nil) {
+        let deadline = giveUp ?? Date() + 2
+        guard live.session.userInput.actions == actions, Date() < deadline else {
+            live.isPasting = false
+            return alert("Couldn’t paste the files into this window.",
+                         "They are on the Windows clipboard. Paste them where you want them.")
+        }
+        // A Shift still held would change what this does.
+        guard live.activeWindow == window, live.session.userInput.modifiers.isEmpty else {
+            if giveUp == nil, live.activeWindow != window { live.session.send(.activateWindow(id: window, active: true)) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak live] in
+                guard let self, let live, self.connection === live else { return }
+                self.paste(into: window, in: live, unless: actions, giveUp: deadline)
+            }
+            return
+        }
+        live.isPasting = false
+        let key = live.windows.keyCode(for: "v") ?? UInt16(kVK_ANSI_V)
+        for (code, pressed) in [(UInt16(kVK_Control), true), (key, true), (key, false), (UInt16(kVK_Control), false)] {
+            live.session.send(.key(code: code, pressed: pressed))
+        }
+    }
+
+    private func pasteFailed(_ reason: String) {
+        alert("Couldn’t copy the files to Windows.", reason)
     }
 
     private func report(_ problem: OpenedFiles.Problem) {

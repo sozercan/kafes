@@ -10,9 +10,9 @@ protocol DockMessage: Codable {
 enum DockCommand: DockMessage, Equatable {
     typealias Reply = DockRequest
 
-    /// The first message: the app's name, the desktop it shares with Kafes, and whether Mac
-    /// text editing shortcuts become their Windows equivalents.
-    case setup(name: String, geometry: DesktopGeometry, textShortcuts: Bool)
+    /// The first message: the app's name, the desktop it shares with Kafes, whether Mac text
+    /// editing shortcuts become their Windows equivalents, and whether windows take Mac files.
+    case setup(name: String, geometry: DesktopGeometry, textShortcuts: Bool, takesFiles: Bool)
     /// The Mac's displays changed, and the shared desktop with them.
     case geometry(DesktopGeometry)
     case display(WindowEvent)
@@ -45,6 +45,8 @@ enum DockRequest: DockMessage, Equatable {
     case home(id: UInt32, RemoteWindow.Home?)
     /// Keep this app in the Start menu of Kafes, or remove it. Kafes knows which app it is.
     case keepInStartMenu(Bool)
+    /// The user dropped Mac files on a window.
+    case dropped([URL], window: UInt32)
 }
 
 extension KafesRect: @retroactive Equatable {

@@ -403,6 +403,23 @@ struct ScrollDelta {
     }
 }
 
+/// Turns a pinch into notches of a wheel. Not every program takes less than one to zoom.
+struct PinchZoom {
+    /// Programs commonly zoom by 10% for each.
+    private static let notch: CGFloat = 0.1
+    private var remainder: CGFloat = 0
+
+    mutating func units(_ magnification: CGFloat) -> Int16 {
+        guard magnification.isFinite else { return 0 }
+        if magnification.sign != remainder.sign { remainder = 0 }
+        let total = remainder + magnification
+        // Not quite a whole notch can be one, but for rounding.
+        let notches = max(-10, min(10, (total / Self.notch + (total < 0 ? -1e-6 : 1e-6)).rounded(.towardZero)))
+        remainder = total - notches * Self.notch
+        return Int16(notches) * 120
+    }
+}
+
 /// Shows a remote window's pixels and turns Mac input into session input.
 final class RemoteContentView: NSView {
     /// The window manager; gone once the session ended, after which input is dropped.
@@ -426,6 +443,11 @@ final class RemoteContentView: NSView {
     private var eventBeingInterpreted: NSEvent?
     private var horizontalScroll = ScrollDelta()
     private var verticalScroll = ScrollDelta()
+    private var pinch = PinchZoom()
+    /// Whether a pinch holds Ctrl in Windows.
+    private var pinchHoldsControl = false
+    /// The held keys that can be the same one in Windows as the Ctrl of a pinch.
+    private var controlKeys = Set<UInt16>()
     /// Buttons pressed where the window shows nothing.
     private var ignoredButtons = Set<RemoteInput.Button>()
 
@@ -449,6 +471,7 @@ final class RemoteContentView: NSView {
             options: [.activeAlways, .inVisibleRect, .mouseMoved, .cursorUpdate],
             owner: self
         ))
+        registerForDraggedTypes([.fileURL])
     }
 
     @available(*, unavailable)
@@ -658,6 +681,59 @@ final class RemoteContentView: NSView {
         }
     }
 
+    /// Pinching zooms, as Ctrl and the wheel do in Windows.
+    override func magnify(with event: NSEvent) {
+        if event.phase == .began || event.phase == .cancelled { pinch = PinchZoom() }
+        defer { if event.phase == .ended || event.phase == .cancelled { endPinch() } }
+        guard !inputPaused, event.phase != .cancelled, isOnContent(event) else { return }
+        surfaceView.cancelScroll()
+        if event.phase == .began { pointerMoved(event) }
+        let units = pinch.units(event.magnification)
+        guard units != 0 else { return }
+        if !pinchHoldsControl, !event.modifierFlags.contains(.control) {
+            pinchHoldsControl = true
+            target?.send(.key(code: UInt16(kVK_Control), pressed: true))
+        }
+        target?.send(.mouseWheel(vertical: true, units: units))
+    }
+
+    private func endPinch() {
+        guard pinchHoldsControl else { return }
+        pinchHoldsControl = false
+        target?.send(.key(code: UInt16(kVK_Control), pressed: false))
+        for code in controlKeys.subtracting(suppressedModifiers) { target?.send(.key(code: code, pressed: true)) }
+    }
+
+    /// Swiping between pages with three fingers. macOS reports a swipe with two as scrolling,
+    /// and only Windows knows whether there is anything to scroll.
+    override func swipe(with event: NSEvent) {
+        guard event.deltaX != 0 else { return }
+        let direction: RemoteInput.Button = event.deltaX > 0 ? .back : .forward
+        button(direction, pressed: true, event: event)
+        button(direction, pressed: false, event: event)
+    }
+
+    // MARK: Dropped files
+
+    private func droppedFiles(_ sender: NSDraggingInfo) -> [URL]? {
+        guard target?.onDrop != nil, !inputPaused, remoteWindow?.info.isTransient == false,
+              sender.draggingSourceOperationMask.contains(.copy) else { return nil }
+        let files = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] ?? []
+        return DroppedFiles.accepted(files) ? files : nil
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        droppedFiles(sender) == nil ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let files = droppedFiles(sender), let remoteWindow else { return false }
+        target?.drop(files, on: remoteWindow)
+        return true
+    }
+
     // MARK: Keyboard
 
     /// Command shortcuts go to Windows, as Ctrl shortcuts by default, before the Mac menus
@@ -797,6 +873,7 @@ final class RemoteContentView: NSView {
         if code == 0x3D, target?.textInput == .desktopLayout {
             rightOption = .pending
         } else {
+            if code == kVK_Control || code == kVK_Command { controlKeys.insert(code) }
             target?.send(.key(code: code, pressed: true))
         }
     }
@@ -823,6 +900,7 @@ final class RemoteContentView: NSView {
             if inputPaused { deferredModifiers.insert(event.keyCode) } else { pressModifier(event.keyCode) }
             return
         }
+        let sharedControl = controlKeys.remove(event.keyCode) != nil
         if deferredModifiers.remove(event.keyCode) != nil || suppressedModifiers.remove(event.keyCode) != nil { return }
         if event.keyCode == 0x3D, let use = rightOption {
             rightOption = nil
@@ -834,6 +912,9 @@ final class RemoteContentView: NSView {
             }
         }
         target?.send(.key(code: event.keyCode, pressed: false))
+        if sharedControl, pinchHoldsControl {
+            target?.send(.key(code: UInt16(kVK_Control), pressed: true))
+        }
     }
 
     /// Reapply only modifiers still held when Windows finishes resizing.
@@ -848,6 +929,8 @@ final class RemoteContentView: NSView {
         deferredModifiers.removeAll()
         suppressedModifiers.removeAll()
         rightOption = nil
+        controlKeys.removeAll()
+        pinchHoldsControl = false
         if !markedText.isEmpty {
             inputContext?.discardMarkedText()
             setComposition("")

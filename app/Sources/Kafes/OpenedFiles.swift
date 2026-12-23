@@ -126,7 +126,10 @@ final class OpenedFiles {
         }) {
             entries[index].used = Date()
             try save()
-            Self.matchAccess(of: url(of: entries[index]), to: original)
+            let copy = url(of: entries[index])
+            Self.matchAccess(of: copy, to: original)
+            // Earlier versions took the accents in its name apart.
+            rename(copy.path, copy.deletingLastPathComponent().path + "/" + entries[index].name)
             return Self.path(of: entries[index])
         }
         var entry: Entry?
@@ -142,11 +145,16 @@ final class OpenedFiles {
             do {
                 let copy = folder.appendingPathComponent(name)
                 guard let before = Version(source) else { throw CocoaError(.fileReadUnknown) }
-                if clonefile(source.path, copy.path, UInt32(CLONE_NOFOLLOW)) != 0 {
-                    try Self.copyData(from: source, to: copy)
+                let unnamed = folder.appendingPathComponent("copy")
+                if clonefile(source.path, unnamed.path, UInt32(CLONE_NOFOLLOW)) != 0 {
+                    try Self.copyData(from: source, to: unnamed)
                 }
                 // A copy of a locked original must not be locked itself, so it can go later.
-                chflags(copy.path, 0)
+                chflags(unnamed.path, 0)
+                // A URL takes accents apart. Explorer then does not find the file it was given.
+                guard rename(unnamed.path, folder.path + "/" + name) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
                 Self.matchAccess(of: copy, to: source)
                 guard let version = Version(copy) else { throw CocoaError(.fileReadUnknown) }
                 // A Mac app may have moved it by now, which only `source` tells.

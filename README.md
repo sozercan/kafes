@@ -23,9 +23,11 @@ as a real window on your Mac, with its own Dock icon, place in ⌘-Tab and menu 
 - **Your Mac shortcuts.** ⌘C, ⌘V and ⌘S work in Windows apps, and ⌘← or ⌥⌫ edit text the
   way they do on a Mac.
 - **Your Mac files.** Drop a document on an app's Dock icon or use Open With in Finder. What
-  Windows saves goes back to the original.
+  Windows saves goes back to the original. Drop files on a window to attach or paste them there.
+- **Your trackpad.** Pinch to zoom, and swipe to go back and forward.
 - **Copy, paste and sound.** Text moves between the Mac and Windows, and Windows audio plays
   on your Mac. Images, files, your microphone, camera, a folder and a printer are up to you.
+- **Awake for video and calls.** While a Windows app keeps its display on, your Mac's stays on.
 - **Tray icons in the menu bar.** Their balloons arrive as Mac notifications.
 - **Spotlight and Shortcuts.** Open a Windows app or connect to a PC from either.
 - **All your displays.** Put Windows apps on any of them.
@@ -98,7 +100,7 @@ keep them in the Dock.
 ## Learn more
 
 - [Use Windows apps on your Mac](docs/using-windows-apps.md): the Start menu, keyboard
-  shortcuts, Dock icons, Mac files, tray icons, Shortcuts and
+  shortcuts, Dock icons, Mac files, trackpad gestures, tray icons, Shortcuts and
   [limitations](docs/using-windows-apps.md#limitations).
 - [Connect to a PC](docs/connecting.md): saved PCs, the clipboard, sharing your microphone,
   camera, a folder or a printer, and how Kafes protects your password.
