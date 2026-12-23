@@ -33,7 +33,7 @@ func label(_ e: AXUIElement) -> String {
 func dump(_ e: AXUIElement) { for x in all(e) { log("  \(text(x, kAXRoleAttribute)) '\(label(x))' \(frame(x))") } }
 
 /// Kafes names a Dock app after its program or its window, whichever Windows reports first.
-let names = ["Calculator": ["Calc"], "Paint": ["Mspaint"], "File Explorer": ["Explorer"]]
+let names = ["Paint": ["Mspaint"], "File Explorer": ["Explorer"]]
 func apps(_ name: String) -> [NSRunningApplication] {
     NSWorkspace.shared.runningApplications.filter { a in
         guard (a.bundleIdentifier ?? "").hasPrefix("dev.kafes.") else { return false }
@@ -175,8 +175,10 @@ case "connect":
     }
     pause(2); shot("03-connected")
 case "apps":
-    // Calculator first: it keeps the Windows session open while the others restart.
-    start("Calculator"); _ = window("Calculator", seconds: 60); pause(6); shot("04-calculator")
+    // File Explorer first: it keeps the Windows session open while the others restart.
+    start("File Explorer"); let (explorer, e) = window("File Explorer", seconds: 60); pause(8)
+    explorer.activate(); pause(1); click(CGPoint(x: frame(e).midX, y: frame(e).maxY - 60)); key(37, command: true); pause(1)
+    paste("C:\\Users\\Public\\Island trip"); key(36); pause(6); shot("04-explorer")
     for (name, file) in [("Paint", "Island.png"), ("Notepad", "Island trip.txt")] {
         start(name); let (app, _) = window(name, seconds: 60); pause(10); shot("05-\(name)")
         app.terminate(); _ = wait("\(name) to close", 40) { apps(name).isEmpty ? true : nil }; pause(3)
@@ -184,43 +186,23 @@ case "apps":
         let root = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/Kafes")
         let launcher = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!.compactMap { $0 as? URL }
             .first { u in ([name] + (names[name] ?? [])).contains { u.lastPathComponent == $0 + ".app" } }
-        log("launcher \(String(describing: launcher?.path))")
         guard let launcher else { fail("no launcher for \(name)") }
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-a", launcher.path, "\(NSHomeDirectory())/Trip/\(file)"]; try! p.run(); p.waitUntilExit()
         _ = window(name, seconds: 60); pause(10); shot("06-\(name)")
     }
-    start("File Explorer"); let (explorer, e) = window("File Explorer", seconds: 60); pause(8); shot("07-explorer")
-    explorer.activate(); pause(1); click(CGPoint(x: frame(e).midX, y: frame(e).maxY - 60)); key(37, command: true); pause(1)
-    paste("C:\\Users\\Public\\Island trip"); key(36); pause(6); shot("08-explorer")
 case "stage":
-    let (calc, w) = window("Calculator"); calc.activate(); pause(1)
-    click(CGPoint(x: frame(w).midX, y: frame(w).minY + 12)); pause(0.5)
-    for k: CGKeyCode in [20, 67, 28, 21, 24] { key(k); pause(0.4) } // 3 × 84 =
-    // Off to the side until its turn.
-    apps("File Explorer").first?.hide(); pause(1)
-    let layouts: [(String, [String: CGRect])] = [
-        ("a", ["Paint": CGRect(x: 56, y: 62, width: 790, height: 590), "Notepad": CGRect(x: 470, y: 350, width: 480, height: 340),
-               "Calculator": CGRect(x: 900, y: 96, width: 320, height: 520)]),
-        ("b", ["Paint": CGRect(x: 250, y: 56, width: 790, height: 590), "Notepad": CGRect(x: 56, y: 320, width: 460, height: 350),
-               "File Explorer": CGRect(x: 560, y: 318, width: 640, height: 372)]),
-    ]
-    for (name, layout) in layouts {
-        for (n, r) in layout { apps(n).first?.unhide(); place(n, r) }
-        let third = layout.keys.contains("Calculator") ? "Calculator" : "File Explorer"
-        // The other one would show behind.
-        if third == "File Explorer" { apps("Calculator").first?.terminate(); pause(4) }
-        for n in ["Paint", third, "Notepad"] { front(n) }
-        park(); pause(2); shot("hero-\(name)")
-        front("Paint"); park(); pause(1); shot("hero-\(name)-paint")
-        for n in layout.keys { if let a = apps(n).first, let id = windowID(a) { windowShot("window-\(name)-\(n)", id) } }
-        front("Notepad"); click(statusItem()); pause(2); park(); log("menu \(String(describing: menuFrame()))"); shot("menu-\(name)")
-        if let all = startMenuItems().first(where: { text($0, kAXTitleAttribute) == "All Apps" }) {
-            let f = frame(all)
-            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: f.midX, y: f.midY), mouseButton: .left)!.post(tap: .cghidEventTap)
-            pause(2); shot("menu-\(name)-all")
-        }
-        key(53); pause(0.5); key(53); pause(1)
-    }
+    // Back to front.
+    let layout = [("File Explorer", CGRect(x: 52, y: 60, width: 560, height: 330)),
+                  ("Paint", CGRect(x: 436, y: 66, width: 790, height: 600)),
+                  ("Notepad", CGRect(x: 96, y: 336, width: 420, height: 350))]
+    for (name, frame) in layout { place(name, frame) }
+    for (name, _) in layout { front(name) }
+    park(); pause(2); shot("hero")
+    for (name, _) in layout { apps(name).first?.hide() }
+    NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" }?.activate()
+    pause(2); click(statusItem()); pause(2); park()
+    guard menuVisible() else { fail("no Start menu to capture") }
+    shot("start-menu"); key(53)
 default: fail("unknown step")
 }
