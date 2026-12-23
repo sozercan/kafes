@@ -101,10 +101,13 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
         scheduleResize()
     }
 
+    /// How long the window size has to stay put before the desktop follows it.
+    static var resizeDelay: TimeInterval = 0.15
+
     private func scheduleResize() {
         resizeTimer?.invalidate()
         guard onResize != nil, !inLiveResize, !transitioning, !awaitingResize else { return }
-        resizeTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
+        resizeTimer = Timer.scheduledTimer(withTimeInterval: Self.resizeDelay, repeats: false) { [weak self] _ in
             guard let self, let onResize, !inLiveResize, !transitioning else { return }
             let next = desktopGeometry
             let size = next.pixelSize

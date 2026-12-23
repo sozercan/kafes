@@ -235,16 +235,33 @@ with its original callback before switching.
 
 Tailcat builds include Microsoft's authentication library (MSAL) by default
 unless Safari mode is selected.
-To use Company Portal, Kafes needs a [signed broker build](CONTRIBUTING.md#build-with-the-company-portal-broker)
-with a Kafes-owned public client and a callback matching its bundle ID. The
-legacy core default is a Microsoft-owned Windows App client, not a Kafes
-registration; it is rejected by the Company Portal broker. Set
-`KafesEntraClientID` to your own approved registration, and use `KafesEntraBroker`
-to select broker mode explicitly. For a bundle-matching custom callback, Kafes
-selects the broker automatically unless a browser mode is selected; set
-`KafesEntraBroker` to `false` to use that custom callback in the legacy browser.
-An explicitly selected broker reports missing registration or signing settings
+To use Company Portal, build Kafes yourself on a managed Mac with macOS 14 or
+later and Enterprise SSO enabled for the work account and the system browser. You need:
+
+- A Kafes-owned public client, approved for the
+  [Remote Desktop resource](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e967ebeb-9e9f-443e-857a-5208802943c2),
+  with a [callback matching the bundle ID](https://learn.microsoft.com/en-us/entra/msal/objc/redirect-uris-ios).
+  The legacy core default is a Microsoft-owned Windows App client, which the broker rejects.
+- A signing certificate and a macOS provisioning profile that covers the bundle ID and
+  your team's `com.microsoft.identity.universalstorage` Keychain group.
+
+In [app/Info.plist](app/Info.plist), set `KafesEntraClientID` and `KafesEntraRedirectURI`
+to that registration, `KafesEntraBroker` to `true` and `KafesEntraBrowser` to `embedded`;
+the checked-in `safari-session` mode excludes the broker. Then build:
+
+```sh
+export KAFES_SIGN_IDENTITY="YOUR_CERTIFICATE_FINGERPRINT"
+export KAFES_PROVISIONING_PROFILE=/path/to/kafes.provisionprofile
+KAFES_TAILCAT=1 scripts/build.sh
+```
+
+With `KafesEntraBroker` unset, a bundle-matching custom callback selects the broker
+unless a browser mode is selected; set it to `false` to use that callback in the legacy
+browser. An explicitly selected broker reports missing registration or signing settings
 instead of falling back to WebKit. The native HTTPS callback is browser-only.
+
+`scripts/build-entra-broker.sh` builds a separate app that checks the registration and
+Company Portal sign-in without connecting to Windows. Quit Kafes before opening it.
 
 When you need to sign in, MSAL requests WebAuthn through Company Portal.
 If a browser is needed, MSAL opens the macOS system sign-in session, where
@@ -519,11 +536,10 @@ only offer the PCs and programs you already use in Kafes.
 - **Server support varies.** Windows policies can disable clipboard transfer, audio or device sharing.
   Some Windows app IDs cannot be matched to a pinned launcher.
 - **Permission prompts after rebuilding.** With the default ad hoc signature, macOS may
-  ask for Keychain, microphone or camera access again. [Configure local code signing](CONTRIBUTING.md#local-code-signing)
-  to use the same identity across builds.
+  ask for Keychain, microphone or camera access again. `scripts/build.sh`
+  shows how to use the same identity across builds.
 
-Found something broken? [Open an issue](https://github.com/sozercan/kafes/issues). Want to
-help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+Found something broken? [Open an issue](https://github.com/sozercan/kafes/issues).
 
 ## License
 

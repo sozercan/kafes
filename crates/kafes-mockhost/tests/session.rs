@@ -679,6 +679,56 @@ fn graphics_surfaces_preserve_alpha_and_partial_updates_across_a_reset() {
     );
 }
 
+/// The bar's size follows the display, so no single size may identify it.
+#[test]
+fn the_snap_bar_never_shows_whatever_the_display() {
+    const WS_EX_TOPMOST: u32 = 0x8;
+    let host = start_mock_host(false);
+    let (sender, events) = channel();
+    let session =
+        Session::start(settings(host.port, Some("first.exe")), ChannelSink(sender)).unwrap();
+    let mut screen = Screen::default();
+    wait_until(&events, &mut screen, "the first window", |screen| {
+        screen.active.is_some()
+    });
+    let areas = [
+        None,
+        Some((0, 33, 1512, 879)),
+        Some((106, 50, 1400, 900)),
+        Some((0, 25, 1600, 600)),
+    ];
+    for area in areas {
+        if let Some((x, y, width, height)) = area {
+            session.set_work_area(Rect {
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+        let before = screen.windows.len();
+        assert!(session.launch(&launch("snapbar.exe")));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let event = events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("timed out waiting for the Snap bar");
+            let mut lowered = false;
+            if let Event::Upserted(window, visible) = &event
+                && window.title.is_empty()
+            {
+                assert_eq!(*visible, None, "{area:?}");
+                lowered = window.extended_style & WS_EX_TOPMOST == 0;
+            }
+            screen.apply(event);
+            if lowered {
+                break;
+            }
+        }
+        assert_eq!(screen.windows.len(), before + 1);
+    }
+}
+
 #[test]
 fn windows_stay_when_the_desktop_grows() {
     for graphics in [false, true] {

@@ -473,6 +473,11 @@ impl RdpdrBackend for Backend {
         self.files.reset()
     }
 
+    // Every request is answered before its handler returns, so an idle session needs no polling.
+    fn may_defer_messages(&self) -> bool {
+        false
+    }
+
     fn handle_server_device_announce_response(
         &mut self,
         pdu: ServerDeviceAnnounceResponse,

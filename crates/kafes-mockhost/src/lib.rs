@@ -4,7 +4,8 @@
 //! the client starts opens a window that can be dragged by its title bar, closed with its
 //! red box, recolored with a click, and counts key presses. A right click opens a small
 //! owned popup, like a context menu. `tray.exe` puts an icon in the notification area
-//! instead, whose tooltip names the last event it got. Nothing here is secure: it accepts any login.
+//! instead, whose tooltip names the last event it got. `snapbar.exe` draws the bar that
+//! Windows 11 shows while a window is dragged. Nothing here is secure: it accepts any login.
 
 mod graphics;
 
@@ -25,8 +26,8 @@ use ironrdp_pdu::window::{
 };
 use ironrdp_pdu::{PduResult, decode_err};
 use ironrdp_rail::pdu::{
-    ExecuteResult, ExecuteResultPdu, GetApplicationIdResponsePdu, HandshakePdu, RailPdu,
-    SystemCommand,
+    ClientSystemParameter, ExecuteResult, ExecuteResultPdu, GetApplicationIdResponsePdu,
+    HandshakePdu, RailPdu, SystemCommand, SystemParameterRectangle,
 };
 use ironrdp_server::{
     BitmapUpdate, ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext, DisplayUpdate,
@@ -62,6 +63,7 @@ const WS_SYSMENU: u32 = 0x0008_0000;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+const WS_EX_LAYERED: u32 = 0x0008_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MockWindow {
@@ -119,6 +121,8 @@ fn hit_test(window: &MockWindow, x: i32, y: i32) -> Hit {
 /// The toy window system. Windows are kept bottom to top.
 struct Desk {
     size: (u16, u16),
+    /// Where the client lets windows be maximized.
+    work_area: Option<SystemParameterRectangle>,
     windows: Vec<MockWindow>,
     next_id: u32,
     active: Option<u32>,
@@ -299,6 +303,50 @@ impl Desk {
         self.repaint(window.rect());
         info!(id, title = %window.title, "Opened a window");
         id
+    }
+
+    /// Draws the Snap bar as newer builds of Windows 11 do: a window across the top of the
+    /// work area that stops being topmost shortly before the drag ends.
+    fn show_snap_bar(&mut self) {
+        let Some(area) = &self.work_area else { return };
+        let height = u32::from(area.bottom - area.top) / 3;
+        let bar = MockWindow {
+            id: self.next_id,
+            owner: None,
+            x: area.left.into(),
+            y: area.top.into(),
+            width: (area.right - area.left).into(),
+            height,
+            title: String::new(),
+            color: 0,
+            key_presses: 0,
+            minimized: false,
+        };
+        self.next_id += 1;
+        let style = |topmost| {
+            Some(WindowStyle {
+                style: WS_POPUP,
+                extended_style: WS_EX_LAYERED | WS_EX_TOOLWINDOW | topmost,
+            })
+        };
+        let mut shown = self.state_order(&bar, true);
+        if let WindowingOrder::Window(WindowOrder {
+            body: WindowOrderBody::State(state),
+            ..
+        }) = &mut shown
+        {
+            state.style = style(WS_EX_TOPMOST);
+        }
+        let lowered = WindowingOrder::Window(WindowOrder {
+            window_id: bar.id,
+            is_new: false,
+            body: WindowOrderBody::State(Box::new(WindowState {
+                style: style(0),
+                ..WindowState::default()
+            })),
+        });
+        self.send_orders(vec![shown]);
+        self.send_orders(vec![lowered]);
     }
 
     fn close(&mut self, id: u32) {
@@ -821,6 +869,8 @@ impl SvcProcessor for RailChannel {
                     desk.tray = Some(name);
                     let order = desk.tray_order(true, true);
                     desk.send_orders(vec![order]);
+                } else if name == "snapbar.exe" {
+                    desk.show_snap_bar();
                 } else {
                     desk.open(format!("{name} (Kafes mock host)"), None, None);
                 }
@@ -841,6 +891,11 @@ impl SvcProcessor for RailChannel {
                             application_id,
                         },
                     ))]);
+                }
+            }
+            RailPdu::ClientSystemParameters(parameters) => {
+                if let ClientSystemParameter::WorkArea(area) = parameters.parameter {
+                    desk.work_area = Some(area);
                 }
             }
             RailPdu::NotifyEvent(event) if desk.tray.is_some() => {
@@ -923,6 +978,7 @@ fn build_server(port: u16, graphics: bool) -> anyhow::Result<RdpServer> {
     let (placeholder, _) = mpsc::unbounded_channel();
     let desk: SharedDesk = Arc::new(Mutex::new(Desk {
         size: (1280, 720),
+        work_area: None,
         windows: Vec::new(),
         next_id: 0x1_0000,
         active: None,

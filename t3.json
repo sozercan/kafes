@@ -19,12 +19,12 @@
     },
     {
       "name": "Test",
-      "command": "cargo test --workspace --locked && swift test --package-path app",
+      "command": "cargo test --workspace --locked && scripts/build.sh && swift test --package-path app",
       "icon": "test"
     },
     {
       "name": "Lint & Format",
-      "command": "cargo fmt --all && cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "command": "cargo fmt --all && cargo clippy --workspace --all-targets --locked -- -D warnings && go -C scripts run .",
       "icon": "lint"
     }
   ]

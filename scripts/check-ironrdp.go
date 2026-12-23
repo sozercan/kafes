@@ -1,9 +1,12 @@
-// Check the declared and locked IronRDP sources without resolving the Cargo graph.
 package main
 
 import (
+	"encoding/json"
 	"log"
+	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -70,10 +73,15 @@ func checkManifest(path string) []string {
 	return manifest.Workspace.Members
 }
 
-func main() {
-	log.SetFlags(0)
-	for _, member := range checkManifest("../Cargo.toml") {
-		pattern := filepath.Join("..", member, "Cargo.toml")
+type lockfile struct {
+	Package []struct{ Name, Source string }
+}
+
+// checkIronRDP checks the declared and locked IronRDP sources without resolving the
+// Cargo graph, and returns the locked commit.
+func checkIronRDP() string {
+	for _, member := range checkManifest("Cargo.toml") {
+		pattern := filepath.Join(member, "Cargo.toml")
 		var opts []doublestar.GlobOption
 		if strings.Contains(member, "**") {
 			// Don't recurse through symlink cycles.
@@ -88,10 +96,8 @@ func main() {
 		}
 	}
 
-	var lock struct {
-		Package []struct{ Name, Source string }
-	}
-	if _, err := toml.DecodeFile("../Cargo.lock", &lock); err != nil {
+	var lock lockfile
+	if _, err := toml.DecodeFile("Cargo.lock", &lock); err != nil {
 		log.Fatalf("Cargo.lock: %v", err)
 	}
 	prefix := "git+" + fork + "?branch=" + url.QueryEscape(branch) + "#"
@@ -111,5 +117,46 @@ func main() {
 	}
 	if source == "" {
 		log.Fatal("Cargo.lock: expected one shared IronRDP commit")
+	}
+	return strings.TrimPrefix(source, prefix)
+}
+
+// checkForkHistory checks that the fork's branch still holds the locked commit and the one
+// that Kafes locked at `base`, so nobody rewrote it.
+func checkForkHistory(locked, base string) {
+	text, err := exec.Command("git", "show", base+":Cargo.lock").Output()
+	if err != nil {
+		log.Fatalf("No Cargo.lock at %s: %v", base, err)
+	}
+	commits := []string{locked}
+	before := regexp.MustCompile(regexp.QuoteMeta(fork) + `[^"]*#([0-9a-f]{40})`).FindSubmatch(text)
+	if before != nil {
+		commits = append(commits, string(before[1]))
+	}
+	for _, commit := range commits {
+		address := "https://api.github.com/repos/" + strings.TrimPrefix(fork, "https://github.com/") +
+			"/compare/" + commit + "..." + branch
+		request, err := http.NewRequest("GET", address, nil)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if token := os.Getenv("GH_TOKEN"); token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer response.Body.Close()
+		var result struct{ Status string }
+		if response.StatusCode != http.StatusNotFound {
+			if err := json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != http.StatusOK {
+				log.Fatalf("%s: %s %v", address, response.Status, err)
+			}
+		}
+		if result.Status != "ahead" && result.Status != "identical" {
+			log.Fatalf("Cargo.lock: IronRDP %s is not on the fork's %s. Push it there, and merge into that branch instead of rewriting it.",
+				commit, branch)
+		}
 	}
 }

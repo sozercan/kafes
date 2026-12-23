@@ -15,7 +15,7 @@ ironrdp-displaycontrol = { git = "https://github.com/sozercan/IronRDP", branch =
 ironrdp-dvc = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-rdpecam = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-rdpdr-native = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
-ironrdp-client = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main", default-features = false, features = ["text-input"] }
+ironrdp-client = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main", default-features = false, features = ["text-input", "parallel-graphics"] }
 ironrdp-egfx = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-cliprdr-native = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-server = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main", default-features = false, features = ["rayon", "egfx", "rustls-aws-lc-rs"] }

@@ -109,6 +109,8 @@ final class DockRouter {
     }
 
     var resolveTimeout: TimeInterval = 1
+    /// How long a Dock app outlives its last window, so a replacement window can keep it.
+    var endGrace: TimeInterval = 0.2
     /// Whether an app's window may only flash up. It has this long to disappear again.
     var mayFlash: (_ appID: String) -> Bool = { _ in false }
     var flashTimeout: TimeInterval = 2
@@ -436,7 +438,7 @@ final class DockRouter {
             app.link.end()
         }
         app.pendingEnd = end
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: end)
+        DispatchQueue.main.asyncAfter(deadline: .now() + endGrace, execute: end)
     }
 
     static func yieldOwnActivation(to bundleID: String) {

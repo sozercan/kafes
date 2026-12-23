@@ -869,6 +869,14 @@ pub extern "C" fn kafes_resize_desktop(
     session.is_some_and(|session| session.resize_desktop(width, height, scale_percent))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn kafes_prepare_connection() {
+    // A connection loads the roots itself if this fails, and reports why it can't.
+    let _ = std::thread::Builder::new()
+        .name("kafes-roots".to_owned())
+        .spawn(ironrdp_tls::platform_root_certificates);
+}
+
 /// # Safety
 ///
 /// `level` is NULL or NUL-terminated.

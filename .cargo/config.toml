@@ -1,3 +1,3 @@
-# The oldest macOS the app supports; keep in step with app/Package.swift and app/Info.plist.
+# The oldest macOS the app supports.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "13.0"

@@ -94,6 +94,8 @@ pub struct Window {
     /// Whether the desktop window manager hides the window although it is shown, as
     /// Windows 11 does with shell windows such as the Snap bar between uses.
     cloaked: bool,
+    /// Whether the window is the Snap bar, by the work area when its last order came.
+    snap_bar: bool,
 }
 
 impl Window {
@@ -114,6 +116,7 @@ impl Window {
             visible_offset: (0, 0),
             visible_bounds: None,
             cloaked: false,
+            snap_bar: false,
         }
     }
 
@@ -163,6 +166,28 @@ impl Window {
         self.extended_style & overlay == overlay
     }
 
+    /// Whether the window is the strip in which newer builds of Windows 11 draw the Snap
+    /// bar: a new window for each drag, across the top of the work area. The Mac moves the
+    /// window itself, so nothing can be dropped on the bar.
+    ///
+    /// Menus, tooltips and notifications can share its style, but not its exact place. A
+    /// drag in progress is no help: the bar can come before Windows reports the drag.
+    fn is_snap_bar(&self, work_area: &Rect) -> bool {
+        const WS_POPUP: u32 = 0x8000_0000;
+        // Windows takes this one away shortly before the drag ends.
+        const WS_EX_TOPMOST: u32 = 0x0000_0008;
+        const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+        const WS_EX_LAYERED: u32 = 0x0008_0000;
+        self.style == WS_POPUP
+            && self.extended_style & !WS_EX_TOPMOST == WS_EX_LAYERED | WS_EX_TOOLWINDOW
+            && self.owner_id.is_none()
+            && self.title.is_empty()
+            && (self.frame.x, self.frame.y, self.frame.width)
+                == (work_area.x, work_area.y, work_area.width)
+            // It takes a third of a laptop display. An app's own toolbar is far thinner.
+            && (work_area.height / 10..work_area.height).contains(&self.frame.height)
+    }
+
     /// The part of the window to show, in desktop pixels and clipped to `desktop`.
     ///
     /// It is the bounding box of the server's visibility rectangles, which leaves out the
@@ -170,6 +195,7 @@ impl Window {
     /// server sent no visibility for is shown whole. `None` means nothing is visible.
     pub fn visible_frame(&self, desktop: &Rect) -> Option<Rect> {
         if self.cloaked
+            || self.snap_bar
             || self.is_overlay()
             || self.show_state == ShowState::Hide
             || self.show_state == ShowState::Minimized
@@ -293,6 +319,8 @@ impl ResizeMargins {
 pub struct WindowModel {
     windows: BTreeMap<u32, Window>,
     pub(crate) resize_margins: ResizeMargins,
+    /// The work area Windows was last told, which the input thread can change.
+    pub(crate) work_area: Arc<Mutex<Rect>>,
     /// Windows the server cloaked, kept apart from `windows` because a cloak can come
     /// before the window's first order.
     cloaked: BTreeSet<u32>,
@@ -406,6 +434,7 @@ impl WindowModel {
                 });
                 let before = window.clone();
                 window.apply(&state);
+                window.snap_bar = window.is_snap_bar(&self.work_area.lock().expect("work area"));
                 if order.is_new || *window != before {
                     changes.push(Change::Upserted(id));
                 }
@@ -1048,6 +1077,70 @@ mod tests {
         for extended_style in [0x0000_00A8, 0x0020_0088] {
             model.apply(vec![state_order(2, true, style(extended_style))]);
             assert!(model.get(2).unwrap().visible_frame(&DESKTOP).is_some());
+        }
+    }
+
+    #[test]
+    fn the_snap_bar_shows_nothing() {
+        let mut model = WindowModel::default();
+        // As Windows 11 sent it for a drag on a Mac with its Dock on the right.
+        *model.work_area.lock().unwrap() = Rect {
+            x: 0,
+            y: 68,
+            width: 3350,
+            height: 2166,
+        };
+        let desktop = Rect {
+            x: 0,
+            y: 0,
+            width: 3456,
+            height: 2234,
+        };
+        let bar = WindowState {
+            owner_window_id: Some(0),
+            title: Some(String::new()),
+            style: Some(WindowStyle {
+                style: 0x8000_0000,
+                extended_style: 0x0008_0088,
+            }),
+            ..placed(0, 68, 3350, 720)
+        };
+        model.apply(vec![state_order(1, true, bar.clone())]);
+        assert_eq!(model.get(1).unwrap().visible_frame(&desktop), None);
+        let lowered = WindowState {
+            style: Some(WindowStyle {
+                style: 0x8000_0000,
+                extended_style: 0x0008_0080,
+            }),
+            ..WindowState::default()
+        };
+        model.apply(vec![state_order(1, false, lowered)]);
+        assert_eq!(model.get(1).unwrap().visible_frame(&desktop), None);
+
+        // Anything else with this style is an app's own.
+        let owned = WindowState {
+            owner_window_id: Some(7),
+            ..bar.clone()
+        };
+        let titled = WindowState {
+            title: Some("Presenting".to_owned()),
+            ..bar.clone()
+        };
+        let placed = |x, y, width, height| WindowState {
+            window_offset: Some(WindowPoint { x, y }),
+            window_size: Some(WindowSize { width, height }),
+            ..bar.clone()
+        };
+        for other in [
+            owned,
+            titled,
+            placed(0, 68, 800, 200),
+            placed(0, 68, 3350, 120),
+            placed(0, 1400, 3350, 720),
+            placed(0, 68, 3350, 2166),
+        ] {
+            model.apply(vec![state_order(2, true, other)]);
+            assert!(model.get(2).unwrap().visible_frame(&desktop).is_some());
         }
     }
 
