@@ -29,7 +29,8 @@ var facts = []struct {
 	{"oldest macOS with Tailcat", []place{
 		{"scripts/build-tailcat.sh", `\nMACOSX_DEPLOYMENT_TARGET=(\d+)\.0`},
 		{"scripts/build.sh", `cut -d\. -f1\)" -ge (\d+)`},
-		{"README.md", `For Tailcat\*\* you also need macOS (\d+) `},
+		{"docs/building.md", `helper you also need macOS (\d+) `},
+		{"docs/tailcat.md", `It needs macOS (\d+) `},
 	}},
 	{"Tailcat helper", []place{
 		{"scripts/build-tailcat.sh", `tailcat@(v\S+)`},
@@ -41,24 +42,24 @@ var facts = []struct {
 	}},
 	{"Tailcat server", []place{
 		{"scripts/test-tailcat.sh", `tailcat@v(\S+)`},
-		{"README.md", `\[Tailcat (\S+) server\]`},
-		{"README.md", `tailcat/tree/v([\d.]+)\)`},
+		{"docs/tailcat.md", `\[Tailcat (\S+) server\]`},
+		{"docs/tailcat.md", `tailcat/tree/v([\d.]+)\)`},
 	}},
 	{"Go", []place{
 		{".github/workflows/ci.yml", `GO_VERSION: '1\.(\d+)\.(\d+)'`},
 		{".github/workflows/release.yml", `GO_VERSION: '1\.(\d+)\.(\d+)'`},
 		{"scripts/build.sh", `\(\$2 == (\d+) && \$3 \+ 0 >= (\d+)\)`},
-		{"README.md", `Go 1\.(\d+)\.(\d+) or later`},
+		{"docs/building.md", `Go 1\.(\d+)\.(\d+) or later`},
 	}},
 	{"Swift", []place{
 		{"app/Package.swift", `swift-tools-version: (\S+)`},
-		{"README.md", `Swift (\S+) or later, and Rust`},
+		{"docs/building.md", `Swift (\S+) or later, and Rust`},
 	}},
 	{"bundle ID", []place{
 		{"app/Info.plist", `CFBundleIdentifier</key>\s*<string>([^<]+)<`},
 		{".github/workflows/release.yml", `Preferences/([\w.]+)\.plist`},
-		{"README.md", `Kafes's own bundle ID, ` + "`([^`]+)`"},
-		{"README.md", "`msauth\\.(dev[^`]+)://auth`"},
+		{"docs/entra.md", `Kafes's own bundle ID, ` + "`([^`]+)`"},
+		{"docs/entra.md", "`msauth\\.(dev[^`]+)://auth`"},
 	}},
 	{"RemoteApp settings", []place{
 		{"windows/setup.ps1", `(?:allowList|policy) -Name (\w+) -Value (\d) -Type DWord`},
