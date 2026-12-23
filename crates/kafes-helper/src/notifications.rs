@@ -13,7 +13,8 @@ pub struct Notifications {
     listener: UserNotificationListener,
     /// The ones there at the last look. `None` until the first, as Kafes only tells of new ones.
     known: Option<HashSet<u32>>,
-    /// The ones that Kafes still shows from an earlier connection, until the first look.
+    /// The ones that Kafes can still show from before the first look, or before the user took
+    /// the permission away.
     shown: HashSet<u32>,
 }
 
@@ -37,7 +38,9 @@ impl Notifications {
     pub fn changes(&mut self) -> Option<Vec<Message>> {
         // Without permission, the list would just be empty.
         if self.listener.GetAccessStatus() != Ok(UserNotificationListenerAccessStatus::Allowed) {
-            self.known = None;
+            if let Some(known) = self.known.take() {
+                self.shown = known;
+            }
             return None;
         }
         let Ok(list) = self
