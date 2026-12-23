@@ -19,7 +19,14 @@ pub struct Tunnel {
     pub helper: PathBuf,
     /// Two lines: the secret server address and the Mac's private identity.
     pub input: String,
+    /// This Mac may be new to the PC, whose user has to allow it first.
+    pub pairing: bool,
 }
+
+/// Time to answer a question on the PC, which may be in another room.
+const PAIRING: Duration = Duration::from_secs(180);
+/// What TailcatKit allows by default, in this file for both sides of the pipe.
+const CONNECTING: Duration = Duration::from_secs(15);
 
 impl Tunnel {
     pub(crate) async fn open(self, port: u16) -> io::Result<(Stream, SocketAddr)> {
@@ -29,9 +36,11 @@ impl Tunnel {
         let (local, remote) = Socket::pair()?;
         local.set_nonblocking(true)?;
         let socket = UnixStream::from_std(local)?;
+        let limit = if self.pairing { PAIRING } else { CONNECTING };
         let child = Command::new(self.helper)
             .arg("connect")
             .arg(port.to_string())
+            .arg(limit.as_secs().to_string())
             .stdin(OwnedFd::from(remote.try_clone()?))
             .stdout(OwnedFd::from(remote))
             .stderr(Stdio::null())
@@ -40,22 +49,37 @@ impl Tunnel {
         let mut stream = Stream { socket, child };
         // Wait for the helper to finish reading its configuration before RDP
         // can write to the same stream. Never forward diagnostics as RDP data.
-        let ready = tokio::time::timeout(Duration::from_secs(20), async {
+        let ready = tokio::time::timeout(limit + Duration::from_secs(5), async {
             stream.socket.write_all(self.input.as_bytes()).await?;
             stream.socket.read_u8().await
         })
         .await;
-        ready_status(ready)?;
+        ready_status(ready, &mac_number(&self.input))?;
         Ok((stream, SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
     }
 }
 
-fn ready_status(ready: Result<io::Result<u8>, tokio::time::error::Elapsed>) -> io::Result<()> {
+/// The part of this Mac's public key that Kafes Helper shows on the PC.
+fn mac_number(input: &str) -> String {
+    let identity = input.lines().nth(1).unwrap_or_default();
+    let digits = serde_json::from_str::<serde_json::Value>(identity)
+        .ok()
+        .and_then(|identity| {
+            let key = identity["public_key"].as_str()?.strip_prefix("nodekey:")?;
+            Some([key.get(..4)?, key.get(4..8)?, key.get(8..12)?].join(" "))
+        });
+    digits.unwrap_or_default()
+}
+
+fn ready_status(
+    ready: Result<io::Result<u8>, tokio::time::error::Elapsed>,
+    number: &str,
+) -> io::Result<()> {
     match ready {
         Ok(Ok(0)) => Ok(()),
-        Ok(Ok(1)) => Err(io::Error::other(
-            "Tailcat timed out waiting for the PC to respond. Check that the Tailcat server is running, the address is current and this Mac key is allowed.",
-        )),
+        Ok(Ok(1)) => Err(io::Error::other(format!(
+            "Tailcat timed out waiting for the PC to respond. Open Kafes Helper on the PC to allow this Mac ({number}), or check that the Tailcat server is running, the address is current and this Mac key is allowed."
+        ))),
         _ => Err(io::Error::other(
             "Tailcat could not connect. Check the address, the PC and its list of allowed Mac keys",
         )),
@@ -109,13 +133,19 @@ mod tests {
 
     #[test]
     fn helper_reports_only_safe_tailcat_failure_reasons() {
-        assert!(ready_status(Ok(Ok(0))).is_ok());
-        let timeout = ready_status(Ok(Ok(1))).unwrap_err().to_string();
+        let input = format!(
+            "tcsecret\n{{\"private_key\":\"secret\",\"public_key\":\"nodekey:884db9bb1b03{}\"}}\n",
+            "0".repeat(52)
+        );
+        let number = mac_number(&input);
+        assert!(ready_status(Ok(Ok(0)), &number).is_ok());
+        let timeout = ready_status(Ok(Ok(1)), &number).unwrap_err().to_string();
+        assert!(timeout.contains("allow this Mac (884d b9bb 1b03)"));
         assert!(timeout.contains("timed out waiting for the PC"));
         assert!(timeout.contains("Mac key"));
         assert!(!timeout.contains("secret"));
         for ready in [Ok(Ok(2)), Ok(Err(io::Error::other("secret")))] {
-            let generic = ready_status(ready).unwrap_err().to_string();
+            let generic = ready_status(ready, "").unwrap_err().to_string();
             assert!(generic.contains("Tailcat could not connect"));
             assert!(!generic.contains("secret"));
         }

@@ -51,6 +51,7 @@ pub struct KafesConfig {
     server_certificate_sha256: *const c_char,
     tailcat_helper: *const c_char,
     tailcat_input: *const c_char,
+    tailcat_pairing: bool,
     entra: *const SignIn,
 }
 
@@ -618,6 +619,7 @@ pub unsafe extern "C" fn kafes_entra_begin(
     broker: bool,
     tailcat_helper: *const c_char,
     tailcat_input: *const c_char,
+    tailcat_pairing: bool,
     remember: bool,
     saved_profile: *const c_char,
     error: *mut c_char,
@@ -634,6 +636,7 @@ pub unsafe extern "C" fn kafes_entra_begin(
             crate::tailcat::Tunnel {
                 helper: text(tailcat_helper).into(),
                 input: text(tailcat_input),
+                pairing: tailcat_pairing,
             },
             crate::entra::CacheOptions {
                 remember,
@@ -805,6 +808,7 @@ unsafe fn start_session(
                 Some(crate::tailcat::Tunnel {
                     helper: text(config.tailcat_helper).into(),
                     input: text(config.tailcat_input),
+                    pairing: config.tailcat_pairing,
                 })
             },
             username: text(config.username),

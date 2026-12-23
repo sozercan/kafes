@@ -10,6 +10,34 @@ struct Tailcat {
         var entraSetup: String?
         var pendingPairing: String?
         var previousDevice: EntraEnrollment?
+        /// Set if the PC may not know this Mac yet. Its user compares the number.
+        var macNumber: String?
+
+        var allowNote: String? {
+            macNumber.map { "If Kafes Helper asks on the PC, allow this Mac: \($0)" }
+        }
+    }
+
+    /// What Kafes Helper shows on the PC: its address, and what else the form needs.
+    struct PairingCode {
+        let address: String
+        let pc: String
+        let user: String
+        let domain: String
+
+        init?(_ text: String) {
+            struct Details: Decodable {
+                let pc: String
+                let user: String
+                let domain: String
+            }
+            let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "#")
+            // The identity of an Entra PC also follows an address, and has no user.
+            guard parts.count == 2, parts[0].hasPrefix("tc"), let data = Data(base64Encoded: String(parts[1])),
+                  let details = try? JSONDecoder().decode(Details.self, from: data), !details.pc.isEmpty else { return nil }
+            address = String(parts[0])
+            (pc, user, domain) = (details.pc, details.user, details.domain)
+        }
     }
 
     static var bundledHelper: URL? {
@@ -69,8 +97,15 @@ struct Tailcat {
         // A cancelled sign-in or failed TLS handshake must leave a working pairing intact.
         return Tunnel(
             helper: helper, input: server + "\n" + client.json + "\n", entraSetup: setup,
-            pendingPairing: useEntra && !address.isEmpty ? value : nil, previousDevice: previous
+            pendingPairing: useEntra && !address.isEmpty ? value : nil, previousDevice: previous,
+            macNumber: address.isEmpty ? nil : Self.number(client.publicKey)
         )
+    }
+
+    /// Kafes Helper shows the same part of the key.
+    static func number(_ publicKey: String) -> String {
+        let digits = publicKey.dropFirst("nodekey:".count)
+        return stride(from: 0, to: 12, by: 4).map { digits.dropFirst($0).prefix(4) }.joined(separator: " ")
     }
 
     func rememberPairing(_ tunnel: Tunnel, host: String) throws {
