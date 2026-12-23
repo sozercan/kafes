@@ -116,6 +116,25 @@ jobs:
           $listening = Test-NetConnection localhost -Port 3389
           if (-not $listening.TcpTestSucceeded) { throw 'Remote Desktop is not listening' }
 
+      - name: Free the console session
+        shell: pwsh
+        run: |
+          query session; query user
+          Get-Process Runner.Worker, explorer, pwsh -ErrorAction SilentlyContinue | Format-Table Name, Id, SessionId
+          $mine = (Get-Process -Id $PID).SessionId
+          "My session: $mine"
+          $console = (Get-Process explorer -ErrorAction SilentlyContinue | Select-Object -First 1).SessionId
+          # Windows 11 has one interactive session, and automatic logon would take it right back.
+          foreach ($v in 'AutoAdminLogon','ForceAutoLogon') { reg add 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' /v $v /t REG_SZ /d 0 /f }
+          # The runner image's page file setup otherwise greets the user with a notice.
+          reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' /v TempPageFile /t REG_DWORD /d 0 /f
+          # The first sign-in registers Store apps late, and Notepad would be the old one until then.
+          $register = 'Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.WindowsNotepad_8wekyb3d8bbwe *> C:\Users\Public\register.txt'
+          $action = New-ScheduledTaskAction -Execute conhost.exe -Argument "--headless powershell.exe -NoProfile -Command `"$register`""
+          Register-ScheduledTask -TaskName Notepad -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User alex) -Principal (New-ScheduledTaskPrincipal -UserId alex -LogonType Interactive) | Out-Null
+          tsdiscon $mine /v
+          Start-Sleep 8; query session; query user; exit 0
+
       - name: Wait for the Mac's Tailcat key
         shell: bash
         run: scripts/await-artifact.sh "kafes-mac-key-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/mac" shots
@@ -166,6 +185,9 @@ jobs:
       - if: always()
         shell: pwsh
         run: |
+          query session; query user
+          Get-Content C:\Users\Public\register.txt -ErrorAction SilentlyContinue; Get-ScheduledTaskInfo Notepad | Format-List
+          Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object UserName -like '*alex' | Format-Table Name, SessionId
           foreach ($log in 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational','Microsoft-Windows-AppXDeploymentServer/Operational','Application') {
             "== $log"
             Get-WinEvent -LogName $log -MaxEvents 40 -ErrorAction SilentlyContinue | Format-Table TimeCreated, Id, LevelDisplayName, Message

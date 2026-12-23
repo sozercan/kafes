@@ -160,18 +160,44 @@ case "connect":
     }
     pause(2); shot("03-connected")
 case "apps":
-    start("Notepad"); _ = window("Notepad", seconds: 240); pause(8); shot("04-notepad")
-    start("Paint"); _ = window("Paint", seconds: 180); pause(8); shot("05-paint")
-    start("Calculator"); _ = window("Calculator", seconds: 180); pause(8); shot("06-calculator")
-    open("\(NSHomeDirectory())/Trip/Island trip.txt", with: window("Notepad").0); pause(10)
-    open("\(NSHomeDirectory())/Trip/Island.png", with: window("Paint").0); pause(12); shot("07-files")
-    for n in ["Notepad", "Paint", "Calculator"] { dump(ax(window(n).0)) }
+    // Calculator first: it keeps the Windows session open while the others restart.
+    start("Calculator"); _ = window("Calculator", seconds: 60); pause(6); shot("04-calculator")
+    for (name, file) in [("Paint", "Island.png"), ("Notepad", "Island trip.txt")] {
+        start(name); let (app, _) = window(name, seconds: 60); pause(10); shot("05-\(name)")
+        app.terminate(); _ = wait("\(name) to close", 40) { apps(name).isEmpty ? true : nil }; pause(3)
+        // Drop the file on the launcher that Kafes made, so the app opens with it.
+        let root = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/Kafes")
+        let launcher = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!.compactMap { $0 as? URL }
+            .first { $0.lastPathComponent == name + ".app" }
+        log("launcher \(String(describing: launcher?.path))")
+        guard let launcher else { fail("no launcher for \(name)") }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-a", launcher.path, "\(NSHomeDirectory())/Trip/\(file)"]; try! p.run(); p.waitUntilExit()
+        _ = window(name, seconds: 60); pause(10); shot("06-\(name)")
+    }
 case "stage":
-    place("Paint", CGRect(x: 60, y: 62, width: 800, height: 600))
-    place("Notepad", CGRect(x: 500, y: 330, width: 460, height: 360))
-    place("Calculator", CGRect(x: 900, y: 120, width: 320, height: 500))
-    front("Paint"); front("Calculator"); front("Notepad"); park(); pause(2); shot("hero")
-    click(statusItem()); pause(2); park(); log("menu \(String(describing: menuFrame()))"); shot("start-menu")
-    key(53)
+    let (calc, w) = window("Calculator"); calc.activate(); pause(1)
+    click(CGPoint(x: frame(w).midX, y: frame(w).minY + 12)); pause(0.5)
+    for k: (CGKeyCode, CGEventFlags) in [(20, []), (28, .maskShift), (28, []), (21, []), (24, [])] { key(k.0, k.1); pause(0.4) }
+    let layouts: [(String, [String: CGRect])] = [
+        ("a", ["Paint": CGRect(x: 56, y: 62, width: 790, height: 590), "Notepad": CGRect(x: 470, y: 350, width: 480, height: 340),
+               "Calculator": CGRect(x: 900, y: 96, width: 320, height: 520)]),
+        ("b", ["Paint": CGRect(x: 300, y: 56, width: 820, height: 610), "Notepad": CGRect(x: 60, y: 300, width: 450, height: 370),
+               "Calculator": CGRect(x: 906, y: 170, width: 320, height: 520)]),
+    ]
+    for (name, layout) in layouts {
+        for (n, r) in layout { place(n, r) }
+        for n in ["Paint", "Calculator", "Notepad"] { front(n) }
+        park(); pause(2); shot("hero-\(name)")
+        front("Paint"); park(); pause(1); shot("hero-\(name)-paint")
+        for n in ["Paint", "Calculator", "Notepad"] { if let a = apps(n).first, let id = windowID(a) { windowShot("window-\(name)-\(n)", id) } }
+        front("Notepad"); click(statusItem()); pause(2); park(); log("menu \(String(describing: menuFrame()))"); shot("menu-\(name)")
+        if let all = startMenuItems().first(where: { text($0, kAXTitleAttribute) == "All Apps" }) {
+            let f = frame(all)
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: f.midX, y: f.midY), mouseButton: .left)!.post(tap: .cghidEventTap)
+            pause(2); shot("menu-\(name)-all")
+        }
+        key(53); pause(0.5); key(53); pause(1)
+    }
 default: fail("unknown step")
 }
