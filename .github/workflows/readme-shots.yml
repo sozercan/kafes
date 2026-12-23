@@ -48,7 +48,7 @@ jobs:
           d=dev.kafes.Kafes
           defaults write $d host Studio-PC; defaults write $d username alex
           defaults write $d savedPCs -array '{host="Studio-PC";username=alex;domain="";}' '{host="Workshop-PC";username=alex;domain="";}'
-          open /Applications/Kafes.app; sleep 5
+          open --env KAFES_LOG=info --stderr "$PWD/shots/kafes.log" --stdout "$PWD/shots/kafes.out" /Applications/Kafes.app; sleep 5
           mkdir -p "$RUNNER_TEMP/mac"; "$RUNNER_TEMP/drive" key > "$RUNNER_TEMP/mac/key"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -63,7 +63,7 @@ jobs:
       - run: '"$RUNNER_TEMP/drive" apps'
       - run: '"$RUNNER_TEMP/drive" stage'
       - if: always()
-        run: screencapture -x shots/last.png
+        run: screencapture -x shots/last.png; tail -80 shots/kafes.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: shots, path: shots, retention-days: 1 }
@@ -163,3 +163,10 @@ jobs:
           done
           echo "Timed out waiting for the test job" >&2
           exit 1
+      - if: always()
+        shell: pwsh
+        run: |
+          foreach ($log in 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational','Microsoft-Windows-AppXDeploymentServer/Operational','Application') {
+            "== $log"
+            Get-WinEvent -LogName $log -MaxEvents 40 -ErrorAction SilentlyContinue | Format-Table TimeCreated, Id, LevelDisplayName, Message
+          }

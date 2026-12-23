@@ -96,10 +96,26 @@ func menuFrame() -> CGRect? {
         .flatMap { CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary) }
 }
 func menuVisible() -> Bool { menuFrame() != nil }
+/// Starts an app from the menu like a person would, connecting again if Windows signed out.
 func start(_ title: String) {
-    _ = wait("Start menu") { openStart() ? true : nil }
-    guard let i = startMenuItems().first(where: { text($0, kAXTitleAttribute) == title }) else { dump(statusItem()); fail("no menu item \(title)") }
-    click(i); park()
+    for attempt in 1...5 {
+        if !apps(title).isEmpty { return }
+        _ = wait("Start menu") { openStart() ? true : nil }
+        if let again = startMenuItems().first(where: { text($0, kAXTitleAttribute) == "Connect to Studio-PC" }) {
+            log("disconnected, connecting again"); click(again)
+            let end = Date().addingTimeInterval(60)
+            while Date() < end, !(menuVisible() && startMenuItems().contains { text($0, kAXTitleAttribute) == title }) { pause(1) }
+            pause(2)
+        }
+        guard menuVisible(), let i = startMenuItems().first(where: { text($0, kAXTitleAttribute) == title }) else {
+            shot("no-item-\(title)-\(attempt)"); key(53); pause(2); continue
+        }
+        log("\(title) attempt \(attempt) at \(frame(i)) menu \(String(describing: menuFrame()))")
+        click(i); park(); pause(3); shot("try-\(title)-\(attempt)")
+        let end = Date().addingTimeInterval(50)
+        while Date() < end { if let a = apps(title).first, windowID(a) != nil { return }; pause(1) }
+        shot("late-\(title)-\(attempt)")
+    }
 }
 func open(_ file: String, with app: NSRunningApplication) {
     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-a", app.bundleURL!.path, file]
@@ -128,12 +144,12 @@ case "connect":
     let w = wait("connect window") { (get(kafes, kAXWindowsAttribute) as? [AXUIElement])?.first }
     let password = wait("password field") { all(w).first { text($0, kAXSubroleAttribute) == "AXSecureTextField" } }
     click(password); key(0, .maskCommand); paste(env["HOST_PASSWORD"]!)
-    // Take the focus ring away from the password.
-    click(wait("Tailcat") { element(w, role: "AXRadioButton", "Tailcat") }); pause(1)
-    let address = wait("address field") { all(w).first { text($0, kAXRoleAttribute) == "AXTextField" && label($0).hasPrefix("Tailcat") } }
-    click(wait("Direct") { element(w, role: "AXRadioButton", "Direct") }); pause(1); park()
+    let row = wait("saved PC") { element(w, role: "AXStaticText", "Studio-PC") }
+    // The list takes the focus from the password.
+    key(53); click(row); pause(1); park()
     windowShot("connect", windowID(app)!); shot("02-connect")
     click(wait("Tailcat") { element(w, role: "AXRadioButton", "Tailcat") }); pause(1)
+    let address = wait("address field") { all(w).first { text($0, kAXRoleAttribute) == "AXTextField" && label($0).hasPrefix("Tailcat") } }
     click(address); paste(env["HOST_ADDRESS"]!)
     NSPasteboard.general.clearContents()
     click(wait("Connect") { element(w, role: "AXButton", "Connect") })
