@@ -446,6 +446,8 @@ final class RemoteContentView: NSView {
     private var pinch = PinchZoom()
     /// Whether a pinch holds Ctrl in Windows.
     private var pinchHoldsControl = false
+    /// The held keys that can be the same one in Windows as the Ctrl of a pinch.
+    private var controlKeys = Set<UInt16>()
     /// Buttons pressed where the window shows nothing.
     private var ignoredButtons = Set<RemoteInput.Button>()
 
@@ -699,6 +701,7 @@ final class RemoteContentView: NSView {
         guard pinchHoldsControl else { return }
         pinchHoldsControl = false
         target?.send(.key(code: UInt16(kVK_Control), pressed: false))
+        for code in controlKeys { target?.send(.key(code: code, pressed: true)) }
     }
 
     /// Swiping between pages with three fingers. macOS reports a swipe with two as scrolling,
@@ -870,6 +873,7 @@ final class RemoteContentView: NSView {
         if code == 0x3D, target?.textInput == .desktopLayout {
             rightOption = .pending
         } else {
+            if code == kVK_Control || code == kVK_Command { controlKeys.insert(code) }
             target?.send(.key(code: code, pressed: true))
         }
     }
@@ -907,6 +911,9 @@ final class RemoteContentView: NSView {
             }
         }
         target?.send(.key(code: event.keyCode, pressed: false))
+        if controlKeys.remove(event.keyCode) != nil, pinchHoldsControl {
+            target?.send(.key(code: UInt16(kVK_Control), pressed: true))
+        }
     }
 
     /// Reapply only modifiers still held when Windows finishes resizing.
@@ -921,6 +928,7 @@ final class RemoteContentView: NSView {
         deferredModifiers.removeAll()
         suppressedModifiers.removeAll()
         rightOption = nil
+        controlKeys.removeAll()
         pinchHoldsControl = false
         if !markedText.isEmpty {
             inputContext?.discardMarkedText()

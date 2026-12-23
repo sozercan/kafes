@@ -79,14 +79,20 @@ final class DroppedFilesTests: XCTestCase {
         XCTAssertEqual(results, [Data("OK".utf8)])
     }
 
-    func testClicksAndTypingCanMoveTheFocus() {
-        let actions: [RemoteInput] = [.key(code: 0x24, pressed: true), .text("a"), .mouseButton(x: 1, y: 1, button: .left, pressed: true)]
-        XCTAssertTrue(actions.allSatisfy(\.isAction))
-        let others: [RemoteInput] = [
-            .key(code: 0x24, pressed: false), .key(code: 0x38, pressed: true), .mouseMove(x: 1, y: 1),
-            .mouseButton(x: 1, y: 1, button: .left, pressed: false), .activateWindow(id: 1, active: true),
-        ]
-        XCTAssertFalse(others.contains(where: \.isAction))
+    func testPastingWaitsForTheUser() {
+        var input = UserInput()
+        let note = { (inputs: [RemoteInput]) in inputs.forEach { input.note($0) } }
+        note([.key(code: 0x24, pressed: true), .text("a"), .mouseButton(x: 1, y: 1, button: .left, pressed: true)])
+        XCTAssertEqual(input.actions, 3)
+        note([.key(code: 0x24, pressed: false), .text(""), .mouseButton(x: 1, y: 1, button: .left, pressed: false),
+              .mouseMove(x: 1, y: 1), .activateWindow(id: 1, active: true)])
+        XCTAssertTrue(input.modifiers.isEmpty)
+
+        note([.key(code: 0x38, pressed: true), .key(code: 0x37, pressed: true), .key(code: 0x38, pressed: false)])
+        XCTAssertEqual(input.modifiers, [0x37])
+        note([.releaseAll])
+        XCTAssertTrue(input.modifiers.isEmpty)
+        XCTAssertEqual(input.actions, 3)
     }
 
     func testAnUnansweredCommandFails() {

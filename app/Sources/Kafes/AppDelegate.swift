@@ -972,7 +972,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func paste(_ dropped: [URL], into window: UInt32) {
         guard let live = connection, let folder = live.settings.openedFiles, !live.isPasting else { return NSSound.beep() }
         live.isPasting = true
-        let actions = live.session.actions
+        let actions = live.session.userInput.actions
         files.open(dropped, account: live.settings.accountKey) { [weak self, weak live] paths in
             guard let self, let live, self.connection === live else { return }
             do {
@@ -999,13 +999,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// in another chat in the same window, if the user did anything there since `actions`.
     private func paste(into window: UInt32, in live: Connection, unless actions: Int, giveUp: Date? = nil) {
         let deadline = giveUp ?? Date() + 2
-        guard live.session.actions == actions, Date() < deadline else {
+        guard live.session.userInput.actions == actions, Date() < deadline else {
             live.isPasting = false
             return alert("Couldn’t paste the files into this window.",
                          "They are on the Windows clipboard. Paste them where you want them.")
         }
-        guard live.activeWindow == window else {
-            if giveUp == nil { live.session.send(.activateWindow(id: window, active: true)) }
+        // A Shift still held would change what this does.
+        guard live.activeWindow == window, live.session.userInput.modifiers.isEmpty else {
+            if giveUp == nil, live.activeWindow != window { live.session.send(.activateWindow(id: window, active: true)) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak live] in
                 guard let self, let live, self.connection === live else { return }
                 self.paste(into: window, in: live, unless: actions, giveUp: deadline)
@@ -1014,8 +1015,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         live.isPasting = false
         let key = live.windows.keyCode(for: "v") ?? UInt16(kVK_ANSI_V)
-        // A Shift still held would change what this does.
-        live.session.send(.releaseAll)
         for (code, pressed) in [(UInt16(kVK_Control), true), (key, true), (key, false), (UInt16(kVK_Control), false)] {
             live.session.send(.key(code: code, pressed: pressed))
         }

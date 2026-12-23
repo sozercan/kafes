@@ -1253,6 +1253,27 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(keysAndWheel, [.mouseWheel(vertical: true, units: 120)])
     }
 
+    func testPinchAndUserEachKeepTheirHoldOnControl() throws {
+        let view = try showWindow().remoteView
+        let press = typist(view)
+        let control: UInt16 = 0x3B
+        for (code, flag) in [(control, UInt(0x0001)), (0x37, 0x0008)] {
+            // Letting go of the key does not end the zoom.
+            self.control.calls.removeAll()
+            for gesture in [Gesture.of(0, .began), .of(0.1)] { view.magnify(with: gesture) }
+            press(code, true, flag)
+            press(code, false, 0)
+            XCTAssertEqual(keysAndWheel.suffix(3), [.down(code), .up(code), .down(control)])
+
+            // Nor does the end of the zoom let go of the key.
+            press(code, true, flag)
+            view.magnify(with: Gesture.of(0, .ended))
+            XCTAssertEqual(keysAndWheel.suffix(3), [.down(code), .up(control), .down(code)])
+            press(code, false, 0)
+            XCTAssertEqual(keysAndWheel.last, .up(code))
+        }
+    }
+
     func testAnInterruptedPinchLeavesNoKeyDown() throws {
         let view = try showWindow().remoteView
         view.magnify(with: Gesture.of(0, .began))
