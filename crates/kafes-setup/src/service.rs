@@ -121,10 +121,10 @@ fn serve(files: &Files) -> Result<()> {
     }
     let allowed = files.allowed()?;
     let mut child = tailcat(files)
-        .args(["--json", "serve", "--log", "--key=kafes"])
+        // Only its detailed log names the Macs it turns away.
+        .args(["--json", "--verbose", "serve", "--key=kafes"])
         .arg(format!("--allow={}", tunnel::allowance(&allowed)))
-        // Kafes always asks for the usual port. The PC may use another one.
-        .arg(format!("3389:localhost:{}", remote_desktop_port()))
+        .arg(remote_desktop_port().to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -213,7 +213,7 @@ fn tailcat(files: &Files) -> Command {
     command
 }
 
-fn remote_desktop_port() -> u32 {
+pub fn remote_desktop_port() -> u32 {
     LOCAL_MACHINE
         .open(r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp")
         .and_then(|key| key.get_u32("PortNumber"))

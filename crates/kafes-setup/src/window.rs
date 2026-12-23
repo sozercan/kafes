@@ -35,7 +35,7 @@ use windows_registry::LOCAL_MACHINE;
 use crate::files::Files;
 use crate::install;
 use crate::tunnel::{self, MacKey};
-use crate::{NAME, Result};
+use crate::{NAME, Result, service};
 
 const PROCEED: i32 = 100;
 const COPY: i32 = 101;
@@ -284,7 +284,11 @@ fn this_pc() -> (String, String, String) {
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_default();
     let (user, domain) = tunnel::account(&name, &pc);
-    (pc, user, domain)
+    // Kafes asks Tailcat for the port in the name of the PC.
+    match service::remote_desktop_port() {
+        3389 => (pc, user, domain),
+        port => (format!("{pc}:{port}"), user, domain),
+    }
 }
 
 /// Whether the person who signed in runs this. Windows signs nobody else out, such as the user
