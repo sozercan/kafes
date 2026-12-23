@@ -293,6 +293,24 @@ final class OpenedFilesTests: XCTestCase {
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: files.folder(for: "pc me").path).contains("index.json"))
     }
 
+    func testWindowsFindsTheCopyByTheNameItWasGiven() throws {
+        let accented = folder.appendingPathComponent("Résumé.txt")
+        try write("first", to: accented)
+        let copy = try open(accented)
+        let folder = copy.deletingLastPathComponent().path
+        // Strings that differ only in how they hold an accent are equal.
+        let names = { try FileManager.default.contentsOfDirectory(atPath: folder).map { Array($0.utf8) } }
+        let name = Array("R\u{E9}sum\u{E9}.txt".utf8)
+        XCTAssertEqual(try names(), [name])
+
+        // As earlier versions left it.
+        XCTAssertEqual(rename(copy.path, folder + "/copy"), 0)
+        XCTAssertEqual(rename(folder + "/copy", folder + "/Re\u{301}sume\u{301}.txt"), 0)
+        XCTAssertNotEqual(try names(), [name])
+        XCTAssertEqual(try open(accented), copy)
+        XCTAssertEqual(try names(), [name])
+    }
+
     func testNamesFitWindows() {
         let long = String(repeating: "ä", count: 250)
         for (name, expected) in [

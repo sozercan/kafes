@@ -249,6 +249,10 @@ final class DockRouter {
         window.resolving?.cancel()
         let timeout = DispatchWorkItem { [weak self, weak window] in
             guard let self, let window, window.pending, self.windows[window.info.id] === window else { return }
+            // A console can stay minimized for as long as its command runs.
+            if window.info.visible == nil, self.mayFlash(appID) {
+                return self.resolve(window, appID: appID, after: delay)
+            }
             self.resolve(window, appID: appID)
         }
         window.resolving = timeout

@@ -33,6 +33,7 @@ enum Event {
     NotifyIcon(NotifyIcon),
     NotifyIconDeleted(u32, u32),
     Balloon(Balloon),
+    DisplayRequired(bool),
 }
 
 struct ChannelSink(Sender<Event>);
@@ -83,6 +84,9 @@ impl Sink for ChannelSink {
     fn balloon(&mut self, balloon: &Balloon) {
         let _ = self.0.send(Event::Balloon(balloon.clone()));
     }
+    fn display_required(&mut self, required: bool) {
+        let _ = self.0.send(Event::DisplayRequired(required));
+    }
     // The mock host moves windows itself.
     fn move_size_started(&mut self, _: u32, _: MoveSize) {}
     fn move_size_ended(&mut self, _: u32) {}
@@ -101,6 +105,7 @@ struct Screen {
     application_ids: BTreeMap<u32, String>,
     notify_icons: BTreeMap<(u32, u32), NotifyIcon>,
     balloons: Vec<Balloon>,
+    display_required: bool,
 }
 
 #[derive(Default)]
@@ -185,6 +190,7 @@ impl Screen {
                 self.notify_icons.remove(&(window_id, id)).unwrap();
             }
             Event::Balloon(balloon) => self.balloons.push(balloon),
+            Event::DisplayRequired(required) => self.display_required = required,
         }
     }
 
@@ -952,6 +958,7 @@ fn real_windows_starts_notepad_through_tailcat() {
         );
     }
     std::fs::remove_dir_all(files).unwrap();
+    exercise_real_display_request(&session, &events, &mut screen);
     exercise_real_tray(&session, &events, &mut screen);
 }
 
@@ -1002,6 +1009,25 @@ fn a_tray_icon_reports_its_clicks_and_returns_after_a_reconnection() {
         screen.connected && tooltip(screen).as_deref() == clicked
     });
     assert_eq!(screen.balloons.len(), 1);
+}
+
+/// Keeps the display on for a while, as a video does.
+fn exercise_real_display_request(session: &Session, events: &Receiver<Event>, screen: &mut Screen) {
+    // ES_CONTINUOUS | ES_DISPLAY_REQUIRED. Windows drops the request when the program ends.
+    const SCRIPT: &str = "$power = Add-Type -PassThru -Name Power -MemberDefinition \
+            '[DllImport(\\\"kernel32\\\")] public static extern uint SetThreadExecutionState(uint state);'; \
+        $power::SetThreadExecutionState(2147483650); \
+        Start-Sleep 5";
+    assert!(session.launch(&Launch {
+        arguments: format!("-NoProfile -WindowStyle Hidden -Command \"{SCRIPT}\""),
+        ..launch("powershell.exe")
+    }));
+    let timeout = Duration::from_secs(120);
+    for required in [true, false] {
+        wait_for(events, screen, "the display request", timeout, |screen| {
+            screen.display_required == required
+        });
+    }
 }
 
 /// Shows an icon and a balloon from a program of its own, and clicks the icon.

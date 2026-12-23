@@ -98,10 +98,10 @@ final class DockRouterTests: XCTestCase {
          WindowManager.moveSizeEndTimeout, WorkspaceWindow.resizeDelay) = delays
     }
 
-    private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0, shown: Bool = true) -> WindowEvent {
+    private func window(_ id: UInt32, title: String = "", owner: UInt32 = 0, shown: Bool = true, minimized: Bool = false) -> WindowEvent {
         let frame = KafesRect(x: 10, y: 10, width: 200, height: 100)
         return .windowUpserted(RemoteWindowInfo(
-            id: id, ownerID: owner, style: 0x10C0_0000, extendedStyle: 0, showState: shown ? 5 : 0,
+            id: id, ownerID: owner, style: 0x10C0_0000, extendedStyle: 0, showState: minimized ? 2 : shown ? 5 : 0,
             title: title, frame: frame, visible: shown ? frame : nil
         ))
     }
@@ -1181,6 +1181,215 @@ final class DockRouterTests: XCTestCase {
         RunLoop.main.run(until: Date() + 0.3)
         XCTAssertEqual(links.first?.windowIDs.contains(2), true, "one that stays is the user's")
         XCTAssertEqual(router.openApps.map(\.appID), ["console"])
+    }
+
+    func testAMinimizedConsoleGetsNoDockAppWhileItsCommandRuns() throws {
+        var running = true
+        router.mayFlash = { _ in running }
+        router.flashTimeout = 0.1
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "console"))
+        router.handle(window(1, shown: false, minimized: true))
+        RunLoop.main.run(until: Date() + 0.3)
+        XCTAssertTrue(links.isEmpty)
+        running = false
+        RunLoop.main.run(until: Date() + 0.3)
+        XCTAssertEqual(links.first?.windowIDs.contains(1), true, "nothing else would show it")
+    }
+
+    // MARK: Gestures and drops
+
+    /// AppKit offers no way to make a gesture event.
+    private final class Gesture: NSEvent {
+        var amount: CGFloat = 0
+        var step: NSEvent.Phase = .changed
+        var flags: NSEvent.ModifierFlags = []
+        override var magnification: CGFloat { amount }
+        override var deltaX: CGFloat { amount }
+        override var phase: NSEvent.Phase { step }
+        override var modifierFlags: NSEvent.ModifierFlags { flags }
+        override var locationInWindow: NSPoint { .zero }
+
+        static func of(_ amount: CGFloat, _ step: NSEvent.Phase = .changed, flags: NSEvent.ModifierFlags = []) -> Gesture {
+            let gesture = Gesture()
+            (gesture.amount, gesture.step, gesture.flags) = (amount, step, flags)
+            return gesture
+        }
+    }
+
+    private func showWindow() throws -> RemoteWindow {
+        local.handle(window(1))
+        local.handle(pixels(1))
+        control.calls.removeAll()
+        return try XCTUnwrap(local.remoteWindows.first)
+    }
+
+    private var keysAndWheel: [RemoteInput] {
+        control.calls.filter {
+            switch $0 {
+            case .key, .mouseWheel: return true
+            default: return false
+            }
+        }
+    }
+
+    func testPinchZoomsInWholeNotchesWhileItHoldsControl() throws {
+        let view = try showWindow().remoteView
+        let control: UInt16 = 0x3B
+        view.magnify(with: Gesture.of(0, .began))
+        for _ in 0..<5 { view.magnify(with: Gesture.of(0.03)) }
+        XCTAssertEqual(keysAndWheel, [.down(control), .mouseWheel(vertical: true, units: 120)])
+        view.magnify(with: Gesture.of(-0.2))
+        view.magnify(with: Gesture.of(0, .ended))
+        XCTAssertEqual(keysAndWheel.dropFirst(2), [.mouseWheel(vertical: true, units: -240), .up(control)])
+
+        // One too small to zoom presses nothing.
+        self.control.calls.removeAll()
+        for gesture in [Gesture.of(0, .began), .of(0.05), .of(0, .ended)] { view.magnify(with: gesture) }
+        XCTAssertEqual(keysAndWheel, [])
+
+        // The user holds Ctrl, which stays down.
+        for gesture in [Gesture.of(0, .began), .of(0.1, flags: .control), .of(0, .ended)] { view.magnify(with: gesture) }
+        XCTAssertEqual(keysAndWheel, [.mouseWheel(vertical: true, units: 120)])
+    }
+
+    func testPinchAndUserEachKeepTheirHoldOnControl() throws {
+        let view = try showWindow().remoteView
+        let press = typist(view)
+        let control: UInt16 = 0x3B
+        for (code, flag) in [(control, UInt(0x0001)), (0x37, 0x0008)] {
+            // Letting go of the key does not end the zoom.
+            self.control.calls.removeAll()
+            for gesture in [Gesture.of(0, .began), .of(0.1)] { view.magnify(with: gesture) }
+            press(code, true, flag)
+            press(code, false, 0)
+            XCTAssertEqual(keysAndWheel.suffix(3), [.down(code), .up(code), .down(control)])
+
+            // Nor does the end of the zoom let go of the key.
+            press(code, true, flag)
+            view.magnify(with: Gesture.of(0, .ended))
+            XCTAssertEqual(keysAndWheel.suffix(3), [.down(code), .up(control), .down(code)])
+            press(code, false, 0)
+            XCTAssertEqual(keysAndWheel.last, .up(code))
+        }
+    }
+
+    func testAPinchPressesNoKeyThatATextShortcutLetGo() throws {
+        let view = try showWindow().remoteView
+        let press = typist(view)
+        let command: UInt16 = 0x37, left: UInt16 = 0x7B
+        func pinch() {
+            control.calls.removeAll()
+            for gesture in [Gesture.of(0, .began), .of(0.1), .of(0, .ended)] { view.magnify(with: gesture) }
+        }
+        let zoom: [RemoteInput] = [.down(0x3B), .mouseWheel(vertical: true, units: 120), .up(0x3B)]
+        press(command, true, 0x100008)
+        press(left, true, 0xB00008)
+        XCTAssertTrue(control.calls.contains(.up(command)), "Home goes without Ctrl")
+        press(left, false, 0xB00008)
+        pinch()
+        XCTAssertEqual(keysAndWheel, zoom)
+        press(command, false, 0)
+        pinch()
+        XCTAssertEqual(keysAndWheel, zoom)
+    }
+
+    func testAnInterruptedPinchLeavesNoKeyDown() throws {
+        let view = try showWindow().remoteView
+        view.magnify(with: Gesture.of(0, .began))
+        view.magnify(with: Gesture.of(0.1))
+        local.handle(.interrupted(true))
+        XCTAssertEqual(control.calls.last, .releaseAll)
+        control.calls.removeAll()
+        view.magnify(with: Gesture.of(0.5))
+        view.magnify(with: Gesture.of(0, .ended))
+        XCTAssertEqual(control.calls, [])
+    }
+
+    func testSwipeGoesBackAndForward() throws {
+        let view = try showWindow().remoteView
+        for direction: CGFloat in [1, -1, 0] { view.swipe(with: Gesture.of(direction)) }
+        let buttons = control.calls.compactMap { call -> String? in
+            guard case let .mouseButton(_, _, button, pressed) = call else { return nil }
+            return "\(button) \(pressed)"
+        }
+        XCTAssertEqual(buttons, ["back true", "back false", "forward true", "forward false"])
+    }
+
+    private final class Drag: NSObject, NSDraggingInfo {
+        let draggingPasteboard = NSPasteboard(name: .init("KafesTest-\(UUID().uuidString)"))
+        var draggingSourceOperationMask: NSDragOperation = [.copy, .generic]
+        var draggingDestinationWindow: NSWindow?
+        var draggingLocation = NSPoint.zero
+        var draggedImageLocation = NSPoint.zero
+        var draggedImage: NSImage?
+        var draggingSource: Any?
+        var draggingSequenceNumber = 1
+        var draggingFormation = NSDraggingFormation.default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        var springLoadingHighlight = NSSpringLoadingHighlight.none
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                    searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                    using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+        func resetSpringLoading() {}
+
+        init(_ files: [URL]) {
+            super.init()
+            draggingPasteboard.clearContents()
+            draggingPasteboard.writeObjects(files as [NSURL])
+        }
+
+        deinit { draggingPasteboard.releaseGlobally() }
+    }
+
+    func testDroppedFilesActivateTheWindowFirst() throws {
+        let window = try showWindow()
+        let view = window.remoteView
+        let file = URL(fileURLWithPath: "/etc/hosts", isDirectory: false)
+        let drag = Drag([file])
+        XCTAssertEqual(view.draggingEntered(drag), [], "Windows gets no files")
+
+        var dropped: [([URL], UInt32)] = []
+        local.onDrop = { [unowned self] in
+            XCTAssertEqual(control.calls.first, .activateWindow(id: 1, active: true))
+            dropped.append(($0, $1))
+        }
+        XCTAssertEqual(view.draggingEntered(drag), .copy)
+        XCTAssertEqual(view.draggingEntered(Drag([file, URL(fileURLWithPath: "/etc", isDirectory: true)])), [])
+        XCTAssertTrue(view.performDragOperation(drag))
+        XCTAssertEqual(dropped.map(\.0), [[file]])
+        XCTAssertEqual(dropped.map(\.1), [1])
+
+        local.handle(.interrupted(true))
+        XCTAssertEqual(view.draggingEntered(drag), [])
+        XCTAssertFalse(view.performDragOperation(drag))
+        XCTAssertEqual(dropped.count, 1)
+    }
+
+    func testDockAppPassesDroppedFilesOn() {
+        let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
+        let host = DockAppHost(bundle: bundle, geometry: geometry, takesFiles: true, control: control)
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        let kafes = DockChannel<DockRequest>(fd: fds[0])
+        let app = DockChannel<DockCommand>(fd: fds[1])
+        defer { host.end(); app.close() }
+        let file = URL(fileURLWithPath: "/tmp/ü.txt")
+        app.onMessage = { [unowned app] command in
+            if case .setup(_, _, _, takesFiles: true) = command { app.send(.dropped([file], window: 7)) }
+        }
+        let arrived = expectation(description: "drop")
+        host.onDrop = { files, window in
+            XCTAssertEqual(files, [file])
+            XCTAssertEqual(window, 7)
+            arrived.fulfill()
+        }
+        app.start()
+        kafes.start()
+        host.attach(kafes)
+        wait(for: [arrived], timeout: 3)
     }
 
     func testDockMenuOffersWhatTheAppCanDo() {

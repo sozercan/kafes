@@ -1,4 +1,5 @@
 import AVFoundation
+import Carbon.HIToolbox
 import CKafes
 import Foundation
 import os
@@ -146,6 +147,8 @@ enum SessionEvent {
     /// fingerprint, so the session ended before the password was sent.
     case certificateRefused(String)
     case launchResult(program: String, failure: String?)
+    /// A program needs the display to stay on, such as for a video or a call, or no longer.
+    case displayRequired(Bool)
     case display(WindowEvent)
     case tray(TrayEvent)
 
@@ -218,6 +221,31 @@ enum RemoteInput: Codable, Equatable {
     case move(id: UInt32, frame: KafesRect)
 }
 
+/// What the user does in Windows while something waits to press keys there.
+struct UserInput {
+    /// Counts clicks and typing, which can move the focus within a window.
+    private(set) var actions = 0
+    /// The modifiers held in Windows, which change what other keys do.
+    private(set) var modifiers = Set<UInt16>()
+
+    mutating func note(_ input: RemoteInput) {
+        switch input {
+        case .mouseButton(_, _, _, pressed: true): actions += 1
+        case let .key(code, pressed):
+            if !(kVK_RightCommand...kVK_Function).contains(Int(code)) {
+                if pressed { actions += 1 }
+            } else if pressed {
+                modifiers.insert(code)
+            } else {
+                modifiers.remove(code)
+            }
+        case let .text(text) where !text.isEmpty: actions += 1
+        case .releaseAll: modifiers.removeAll()
+        default: break
+        }
+    }
+}
+
 protocol RemoteControl: AnyObject {
     func send(_ input: RemoteInput)
 }
@@ -248,6 +276,9 @@ extension KafesRect: @retroactive Codable {
 
 /// One connection to a Windows host. Used on the main thread only.
 final class RemoteSession: RemoteControl {
+    /// From all of the Mac apps.
+    private(set) var userInput = UserInput()
+
     /// Receives the core's callbacks on the session thread and hands them to the main thread.
     private final class Relay {
         /// Read and written on the main thread only.
@@ -439,6 +470,9 @@ final class RemoteSession: RemoteControl {
                 program: program.map(String.init(cString:)) ?? "", failure: ok ? nil : (detail.map(String.init(cString:)) ?? "")
             ))
         }
+        callbacks.display_required = { context, required in
+            RemoteSession.relay(context).post(.displayRequired(required))
+        }
 
         callbacks.move_size = { context, id, kind, minWidth, minHeight, maxWidth, maxHeight, grabX, grabY in
             let request = MoveSizeRequest(
@@ -492,6 +526,7 @@ final class RemoteSession: RemoteControl {
     }
 
     func send(_ input: RemoteInput) {
+        userInput.note(input)
         switch input {
         case let .mouseMove(x, y): kafes_mouse_move(handle, x, y)
         case let .mouseButton(x, y, button, pressed): kafes_mouse_button(handle, x, y, button.rawValue, pressed)

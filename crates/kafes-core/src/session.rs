@@ -311,6 +311,8 @@ pub trait Sink: Send + 'static {
     /// The server ended a move or resize, after the button release or because it was
     /// cancelled, such as with Escape.
     fn move_size_ended(&mut self, id: u32);
+    /// A program needs the display to stay on, such as for a video or a call, or no longer.
+    fn display_required(&mut self, _required: bool) {}
 }
 
 /// The handle the embedding app keeps. Dropping it ends the session.
@@ -840,6 +842,8 @@ struct Router<S> {
     /// Windows from before an interruption. They stay with the sink until the server lists
     /// its windows again, so the Mac can keep showing them.
     stale: BTreeSet<u32>,
+    /// Whether a program needs the display to stay on.
+    display_required: bool,
     scratch: Vec<u8>,
 }
 
@@ -858,6 +862,7 @@ impl<S: Sink> Router<S> {
             },
             sources: BTreeMap::new(),
             stale: BTreeSet::new(),
+            display_required: false,
             scratch: Vec::new(),
         }
     }
@@ -929,6 +934,7 @@ impl<S: Sink> Router<S> {
         self.sink.z_order(&[]);
         self.sink.cursor(Cursor::Default);
         self.sink.text_input_area(None);
+        self.require_display(false);
     }
 
     /// Closes the windows that went away while the connection was interrupted.
@@ -1152,6 +1158,13 @@ impl<S: Sink> Router<S> {
             .move_size_started(id, MoveSize::new(pdu, limits, margins));
     }
 
+    fn require_display(&mut self, required: bool) {
+        if self.display_required != required {
+            self.display_required = required;
+            self.sink.display_required(required);
+        }
+    }
+
     fn rail_control(&mut self, control: RailControlEvent) {
         match control {
             RailControlEvent::ZOrderSync(sync) => debug!(?sync, "Server z-order marker"),
@@ -1164,6 +1177,10 @@ impl<S: Sink> Router<S> {
             RailControlEvent::LocalMoveSize(pdu) => {
                 debug!(?pdu, "Local move or resize");
                 self.local_move(&pdu);
+            }
+            RailControlEvent::PowerDisplayRequest(request) => {
+                debug!(?request, "Display power request");
+                self.require_display(request.active);
             }
             other => debug!(event = ?core::mem::discriminant(&other), "Unhandled RAIL control"),
         }
@@ -1257,6 +1274,7 @@ impl<S: Sink> Router<S> {
     }
 
     fn finish(&mut self, state: SessionState, detail: &str) {
+        self.require_display(false);
         self.clear_windows();
         self.drop_stale_windows();
         self.sink.state(state, detail);
@@ -1503,6 +1521,7 @@ mod tests {
         MoveSizeStarted(u32, MoveSize),
         MoveSizeEnded(u32),
         DesktopReset,
+        DisplayRequired(bool),
     }
 
     #[derive(Clone, Default)]
@@ -1561,6 +1580,9 @@ mod tests {
         }
         fn move_size_ended(&mut self, id: u32) {
             self.0.lock().unwrap().push(Seen::MoveSizeEnded(id));
+        }
+        fn display_required(&mut self, required: bool) {
+            self.0.lock().unwrap().push(Seen::DisplayRequired(required));
         }
         fn launch_result(&mut self, _: &str, _: Option<String>) {}
     }
@@ -2068,6 +2090,27 @@ mod tests {
         let changes = router.model.apply(vec![synchronized()]);
         router.apply_changes(changes);
         assert_eq!(recorder.take(), [Seen::Deleted(2)]);
+    }
+
+    #[test]
+    fn a_program_needs_the_display_only_while_connected() {
+        let (mut router, recorder) = router();
+        let request = |active| {
+            RailControlEvent::PowerDisplayRequest(ironrdp_rail::pdu::PowerDisplayRequestPdu {
+                active,
+            })
+        };
+        for active in [false, true, true, false, true] {
+            router.rail_control(request(active));
+        }
+        router.interrupt();
+        router.interrupt();
+        router.rail_control(request(true));
+        router.finish(SessionState::Ended, "");
+        assert_eq!(
+            recorder.take(),
+            [true, false, true, false, true, false].map(Seen::DisplayRequired)
+        );
     }
 
     #[test]

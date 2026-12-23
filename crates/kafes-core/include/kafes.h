@@ -301,6 +301,9 @@ typedef struct {
     /* The icon is gone, or the connection to it is lost. Not called for one that is only hidden. */
     void (*notify_icon_deleted)(void *context, uint32_t window_id, uint32_t icon_id);
     void (*balloon)(void *context, const KafesBalloon *balloon);
+    /* A program needs the display to stay on, such as for a video or a call, or no longer.
+     * Windows only tells RemoteApp sessions. */
+    void (*display_required)(void *context, bool required);
     /* Call kafes_poll_clipboard soon. Not called again before that. */
     void (*clipboard_ready)(void *context);
 } KafesCallbacks;

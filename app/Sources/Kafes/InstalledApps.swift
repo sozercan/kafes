@@ -105,10 +105,7 @@ struct RunningApps {
 /// The apps installed on the connected PC. Windows writes the list to the folder that Kafes
 /// shares for opened files. The last list stays available until then, and where that fails.
 final class InstalledApps: ObservableObject {
-    // Windows echoes this in the launch result.
-    static let program = "powershell.exe"
     static let timeout: TimeInterval = 60
-    private static let filePrefix = "installed-apps-"
     private static let sizeLimit = 1 << 22
 
     @Published private(set) var apps: [InstalledApp] { didSet { icons = InstalledApp.icons(of: apps) } }
@@ -117,10 +114,6 @@ final class InstalledApps: ObservableObject {
     private let settings: ConnectionSettings
     private let defaults: UserDefaults
     private var requested = false
-    /// Launches of `program` without a result yet, and whether they are for the list. Windows
-    /// answers in the order of the launches.
-    private var launches: [Bool] = []
-    private var timer: Timer?
 
     init(for settings: ConnectionSettings, defaults: UserDefaults = .standard) {
         self.settings = settings
@@ -131,54 +124,37 @@ final class InstalledApps: ObservableObject {
         icons = InstalledApp.icons(of: apps)
     }
 
-    deinit { timer?.invalidate() }
-
     private static func key(for settings: ConnectionSettings) -> String {
         StartMenuShortcuts.key("installedApps", for: settings)
     }
 
     /// Reads the list once per connection. Call this only while a Windows app is open: Windows
     /// signs a session out soon after its last program ends, and PowerShell must not be that one.
-    func refresh(launch: (_ program: String, _ arguments: String) -> Bool) {
+    func refresh(with powerShell: PowerShell) {
         guard !requested, !settings.insecure, let folder = settings.openedFiles else { return }
-        // A list can arrive after Kafes stopped waiting for it.
-        let old = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        old.filter { Self.isList($0.lastPathComponent) }.forEach { unlink($0.path) }
-
-        let file = folder.appendingPathComponent("\(Self.filePrefix)\(UUID().uuidString).json")
-        guard launch(Self.program, Self.arguments(writingTo: file.lastPathComponent)) else { return }
-        requested = true
-        launches.append(true)
-        let deadline = Date() + Self.timeout
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
-            guard let self else { return timer.invalidate() }
-            guard self.read(file) || Date() > deadline else { return }
-            timer.invalidate()
-            unlink(file.path)
+        // A list can arrive after Kafes stopped waiting for it, which this removes.
+        let file = PowerShell.file("installed-apps-", ".json", in: folder)
+        requested = powerShell.run(Self.script(writingTo: file.lastPathComponent), file: file,
+                                   limit: Self.sizeLimit, timeout: Self.timeout) { [weak self] result in
+            do { try self?.take(result.get()) }
+            catch { NSLog("Kafes: could not list the installed apps: %@", error.localizedDescription) }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
     }
 
-    /// Windows apps can save files of their own in the folder.
-    private static func isList(_ name: String) -> Bool {
-        name.hasPrefix(filePrefix) && name.hasSuffix(".json")
-            && UUID(uuidString: String(name.dropFirst(filePrefix.count).dropLast(5))) != nil
-    }
-
-    /// PowerShell opens a console window for a moment before it hides it.
-    func isConsole(appID: String) -> Bool {
-        let id = appID.lowercased()
-        return timer?.isValid == true
-            && (id == "microsoft.windowsterminal_8wekyb3d8bbwe!app" || id.hasSuffix("\\" + Self.program))
+    private func take(_ data: Data) throws {
+        let list = try InstalledApp.list(from: data)
+        guard !list.isEmpty, list != apps else { return }
+        apps = list
+        defaults.set(try PropertyListEncoder().encode(list), forKey: Self.key(for: settings))
+        onChange?()
     }
 
     /// Store apps come with their icon in several sizes: 32 pixels fill a menu on a Retina display.
     /// Others have it in the program. Drive redirection takes long to open a file and for every
     /// write, so this opens it while it reads the icons, and then writes once. If the PC does not
     /// allow any of that, it sends the names alone.
-    static func arguments(writingTo file: String) -> String {
-        let script = #"""
+    static func script(writingTo file: String) -> String {
+        #"""
         $ErrorActionPreference = 'Stop'; $file = '\\tsclient\Kafes\\#(file)';
         try {
           Add-Type -AssemblyName System.Drawing;
@@ -213,48 +189,5 @@ final class InstalledApps: ObservableObject {
           try { if (-not $stream) { $stream = $open.EndInvoke($opening)[0] }; $stream.Close() } catch {};
           ConvertTo-Json -Compress @(Get-StartApps | Select-Object Name, AppID) | Set-Content -Encoding UTF8 -LiteralPath $file }
         """#.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
-        return "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command \"\(script)\""
-    }
-
-    /// The user can start PowerShell as well.
-    func userLaunched(_ program: String) {
-        if program == Self.program { launches.append(false) }
-    }
-
-    /// Windows does not answer launches from before.
-    func connectionLost() { launches.removeAll() }
-
-    /// Whether this was the answer to the request above, which the user did not make.
-    func completed(_ program: String, failure: String?) -> Bool {
-        guard program == Self.program, !launches.isEmpty, launches.removeFirst() else { return false }
-        if let failure {
-            NSLog("Kafes: could not list the installed apps: %@", failure)
-            timer?.invalidate()
-        }
-        return true
-    }
-
-    /// Whether Windows is done with the file.
-    private func read(_ file: URL) -> Bool {
-        guard !OpenedFiles.isBeingWritten(file) else { return false }
-        // The PC can replace or grow the file at any time, so check and limit what is really read.
-        let descriptor = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { return errno != ENOENT }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return true }
-        do {
-            // PowerShell creates the file before it writes.
-            guard let data = try handle.read(upToCount: Self.sizeLimit + 1), !data.isEmpty else { return false }
-            guard data.count <= Self.sizeLimit else { return true }
-            let list = try InstalledApp.list(from: data)
-            guard !list.isEmpty, list != apps else { return true }
-            apps = list
-            defaults.set(try PropertyListEncoder().encode(list), forKey: Self.key(for: settings))
-            onChange?()
-        } catch {
-            NSLog("Kafes: could not read the installed apps: %@", error.localizedDescription)
-        }
-        return true
     }
 }

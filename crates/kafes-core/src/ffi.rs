@@ -137,6 +137,7 @@ pub struct KafesCallbacks {
     notify_icon: Option<unsafe extern "C" fn(*mut c_void, *const KafesNotifyIcon)>,
     notify_icon_deleted: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
     balloon: Option<unsafe extern "C" fn(*mut c_void, *const KafesBalloon)>,
+    display_required: Option<unsafe extern "C" fn(*mut c_void, bool)>,
     clipboard_ready: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
@@ -416,6 +417,13 @@ impl Sink for KafesCallbacks {
         };
         // SAFETY: `info` and the strings it points to outlive the call.
         unsafe { callback(self.context, &raw const info) }
+    }
+
+    fn display_required(&mut self, required: bool) {
+        if let Some(callback) = self.display_required {
+            // SAFETY: plain values only.
+            unsafe { callback(self.context, required) }
+        }
     }
 
     fn application_id(&mut self, window_id: u32, application_id: &str) {
