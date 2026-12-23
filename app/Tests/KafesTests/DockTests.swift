@@ -1958,6 +1958,22 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(control.calls.contains(.activateWindow(id: 1, active: true)))
     }
 
+    func testAMinimizedWindowKeepsItsPlaceWhenTheDisplaysChange() throws {
+        var info = try XCTUnwrap(windowInfo(window(1)))
+        router.handle(.windowUpserted(info))
+        info.showState = RemoteWindowInfo.showMinimized
+        info.visible = nil
+        info.frame = KafesRect(x: -32000, y: -32000, width: 160, height: 28)
+        router.handle(.windowUpserted(info))
+        // A display appears to the left of, and higher than, the one there was.
+        router.follow(DesktopGeometry(screenFrame: CGRect(x: -1000, y: 0, width: 1800, height: 900), scale: 1))
+        router.handle(.applicationID(window: 1, id: "paint"))
+        let received = try XCTUnwrap(links.first).received.compactMap { update -> RemoteWindowInfo? in
+            if case let .windowUpserted(info) = update.update { return info } else { return nil }
+        }
+        XCTAssertEqual(received.map(\.frame), [KafesRect(x: 1010, y: 310, width: 200, height: 100), info.frame])
+    }
+
     func testRecoveryKeepsAMinimizedWindowInTheDockUntilReopened() throws {
         // The test runner needs the same Dock presence as Kafes to minimize a window.
         let policy = NSApp.activationPolicy()

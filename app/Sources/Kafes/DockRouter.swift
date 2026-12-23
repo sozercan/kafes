@@ -196,6 +196,13 @@ final class DockRouter {
     }
 
     func follow(_ geometry: DesktopGeometry) {
+        let (dx, dy) = geometry.offset(from: local.geometry)
+        // Windows says nothing new about a minimized window, which returns to the same place on the Mac.
+        for window in windows.values {
+            window.lastPlacement = window.lastPlacement.map {
+                ($0.frame.offset(dx: dx, dy: dy), $0.visible.offset(dx: dx, dy: dy))
+            }
+        }
         local.follow(geometry)
         apps.values.forEach { $0.link.send(.geometry(geometry)) }
     }

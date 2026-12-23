@@ -40,6 +40,14 @@ pub fn scancode(mac_key_code: u16, command: CommandKey) -> Option<Scancode> {
     (code != 0).then(|| Scancode::from_u16(code))
 }
 
+/// Whether a key only changes what others do: Shift, Ctrl, Alt or the Windows key.
+pub fn is_modifier(key: Scancode) -> bool {
+    matches!(
+        key.as_u16(),
+        0x2A | 0x36 | 0x1D | 0xE01D | 0x38 | 0xE038 | 0xE05B | 0xE05C
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

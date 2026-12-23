@@ -125,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             default: break
             }
             if let router { router.handle(event) } else { windows.handle(event) }
+            tray?.handle(event)
             if !settings.fullDesktop { running.handle(event, requestApplicationID: session.requestApplicationID) }
         }
 
@@ -590,7 +591,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .connected: connected(connection)
         case let .reconnecting(detail, resizeFallback):
             // Every attempt reports this. Launches made in between are still to come.
-            if case .connected = phase { connection.powerShell.connectionLost() }
+            if case .connected = phase {
+                connection.powerShell.connectionLost()
+                connection.launchers?.connectionLost()
+            }
             phase = .reconnecting(connection)
             files.connectionLost()
             if settings.fullDesktop {

@@ -161,6 +161,32 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertFalse(Keychain.isPendingAccount(scoped, defaults: defaults))
     }
 
+    func testAccountsAreTheSameInAnyCase() throws {
+        let saved = ["me@pc", "Me@PC", "me@pc:3390", #"Work\me@pc"#]
+        XCTAssertEqual(Keychain.spellings(of: "Me@PC", in: saved), ["Me@PC", "me@pc"])
+        XCTAssertEqual(Keychain.spellings(of: "ME@pc", in: saved), ["me@pc", "Me@PC"])
+        XCTAssertTrue(Keychain.spellings(of: "you@pc", in: saved).isEmpty)
+
+        // Otherwise a password saved under the new spelling would go with the old one.
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: "Me@PC", remove: { _ in errSecInteractionNotAllowed })
+        XCTAssertTrue(Keychain.isPendingAccount("me@pc", defaults: defaults))
+        XCTAssertFalse(Keychain.isPendingAccount("me@pc:3390", defaults: defaults))
+        // One pending under another spelling outlasts a migration that found nothing.
+        for legacy in ["me@pc", "Me@PC"] {
+            defaults.set(["Me@PC"], forKey: "pendingPasswordDeletions")
+            defaults.set(["legacy": legacy, "scoped": #"Work\me@pc"#], forKey: "domainAccountMigration")
+            var removed: [String] = []
+            Keychain.reconcileSavedAccounts(defaults: defaults, rename: { _, _ in errSecItemNotFound }, remove: {
+                removed.append($0)
+                return errSecSuccess
+            })
+            XCTAssertEqual(removed, ["Me@PC"])
+        }
+    }
+
     func testRetryScopedLookupOnlyForAnUntouchedPasswordField() throws {
         for edited in [false, true] {
             let suite = "KafesTest-\(UUID().uuidString)"

@@ -210,6 +210,13 @@ impl Window {
         bounds.y = bounds.y.checked_add(self.visible_offset.1)?;
         bounds.intersect(&frame)
     }
+
+    /// Whether the user has the window open. A minimized one shows nothing, but its program
+    /// runs, unlike with the hidden windows that Windows keeps.
+    pub fn is_open(&self, desktop: &Rect) -> bool {
+        (self.show_state == ShowState::Minimized && !self.cloaked)
+            || self.visible_frame(desktop).is_some()
+    }
 }
 
 /// A decoded window icon: RGBA8888 rows, top-down, not premultiplied.
