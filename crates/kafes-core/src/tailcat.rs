@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::net::UnixStream;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Tunnel {
     pub helper: PathBuf,
     /// Two lines: the secret server address and the Mac's private identity.
@@ -29,6 +29,11 @@ const PAIRING: Duration = Duration::from_secs(180);
 const CONNECTING: Duration = Duration::from_secs(15);
 
 impl Tunnel {
+    /// Whether both lead to the same PC as the same Mac, however long they wait.
+    pub(crate) fn is_same_peer(&self, other: &Self) -> bool {
+        self.helper == other.helper && self.input == other.input
+    }
+
     pub(crate) async fn open(self, port: u16) -> io::Result<(Stream, SocketAddr)> {
         if !self.helper.is_absolute() || self.input.is_empty() {
             return Err(io::Error::other("missing Tailcat settings"));

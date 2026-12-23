@@ -177,10 +177,11 @@ fn pair(files: &Files) -> Result<()> {
         }
         .show(Some(window))?;
         if answer == PROCEED || answer == SIGN_OUT {
-            // Another window may have removed the Macs in the meantime.
-            let mut allowed = files.allowed()?;
-            allowed.push(key);
-            Files::replace(&files.allowed, &tunnel::list(&allowed))?;
+            files.change_allowed(|allowed| {
+                if !allowed.contains(&key) {
+                    allowed.push(key);
+                }
+            })?;
             if answer == SIGN_OUT {
                 // Apps with unsaved work can still ask about it.
                 // SAFETY: The call has no other requirements.
@@ -212,7 +213,7 @@ fn pair(files: &Files) -> Result<()> {
                 }
             }
             Event::Click(FORGET) => {
-                if let Err(error) = Files::replace(&files.allowed, "") {
+                if let Err(error) = files.change_allowed(Vec::clear) {
                     failed(&error.to_string());
                 }
             }
