@@ -21,13 +21,14 @@ use tokio::sync::{Notify, Semaphore};
 type Deliver = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool;
 #[cfg(test)]
 use tests::{
-    kafes_camera_authorized, kafes_camera_full_hd, kafes_camera_request, kafes_camera_start,
-    kafes_camera_stop, kafes_screen_available, kafes_screen_forget,
+    kafes_camera_authorized, kafes_camera_full_hd, kafes_camera_look, kafes_camera_request,
+    kafes_camera_start, kafes_camera_stop, kafes_screen_available, kafes_screen_forget,
 };
 #[cfg(not(test))]
 unsafe extern "C" {
     fn kafes_camera_authorized() -> bool;
     fn kafes_camera_full_hd() -> bool;
+    fn kafes_camera_look();
     fn kafes_screen_available() -> bool;
     fn kafes_screen_forget();
     fn kafes_camera_start(
@@ -105,7 +106,7 @@ pub(crate) fn attach(
         if source == Source::Camera {
             // SAFETY: This only starts a look at the camera, so that Windows gets the right
             // sizes later.
-            unsafe { kafes_camera_full_hd() };
+            unsafe { kafes_camera_look() };
         } else {
             // SAFETY: This only queues the change. What the user picked was for the last
             // connection, which can have been to another PC.
@@ -272,7 +273,8 @@ impl CameraBackend for Camera {
         if index != 0 {
             return Err(ErrorCode::InvalidStreamNumber);
         }
-        // SAFETY: This only reads what the last look at the camera found.
+        // SAFETY: This only reads what the last look at the camera found, or waits a moment for
+        // the first one.
         let full_hd = self.source == Source::Screen || unsafe { kafes_camera_full_hd() };
         Ok(if full_hd { vec![FULL_HD, HD] } else { vec![HD] })
     }
@@ -378,6 +380,8 @@ mod tests {
     }
 
     pub(super) unsafe fn kafes_screen_forget() {}
+
+    pub(super) unsafe fn kafes_camera_look() {}
 
     pub(super) unsafe fn kafes_camera_full_hd() -> bool {
         true

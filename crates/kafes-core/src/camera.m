@@ -6,6 +6,7 @@
 
 // Whether the default camera takes 1920x1080 pictures, as of the last look.
 static atomic_bool fullHD;
+static atomic_bool looked;
 
 dispatch_queue_t cameraQueue(void) {
     static dispatch_queue_t queue;
@@ -414,13 +415,31 @@ bool kafes_camera_authorized(void) {
     }
 }
 
-// Finding the camera can take a while, so answer with what the last look found.
-bool kafes_camera_full_hd(void) {
-    dispatch_async(cameraQueue(), ^{
+static dispatch_group_t cameraLooks(void) {
+    static dispatch_group_t looks;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ looks = dispatch_group_create(); });
+    return looks;
+}
+
+// Finding the camera can take a while.
+void kafes_camera_look(void) {
+    dispatch_group_async(cameraLooks(), cameraQueue(), ^{
         AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
         atomic_store(&fullHD, [device supportsAVCaptureSessionPreset:AVCaptureSessionPreset1920x1080]);
+        atomic_store(&looked, true);
     });
-    return atomic_load(&fullHD);
+}
+
+// Answers with what the last look found. Windows picks a size from the first answer and keeps it,
+// so that one waits for the first look, but not for long, as the session waits too.
+bool kafes_camera_full_hd(void) {
+    if (!atomic_load(&looked)) {
+        dispatch_group_wait(cameraLooks(), dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+    }
+    bool found = atomic_load(&fullHD);
+    kafes_camera_look();
+    return found;
 }
 
 // The context belongs to the stream until the last queued operation lets go,
