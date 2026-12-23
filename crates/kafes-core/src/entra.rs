@@ -968,6 +968,7 @@ mod tests {
             command_key: CommandKey::Control,
             clipboard: ClipboardMode::Off,
             audio: false,
+            remove_echo: false,
             video: false,
             sharing: crate::session::Sharing {
                 microphone: true,

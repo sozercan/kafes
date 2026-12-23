@@ -2,7 +2,7 @@ import Foundation
 
 /// Choices for every connection. All but one are on until turned off in Settings.
 enum Preference: String, CaseIterable {
-    case dockIconPerApp, useAllDisplays, macFiles, trayIcons, commandAsControl, macTextShortcuts, audio, video
+    case dockIconPerApp, useAllDisplays, macFiles, trayIcons, commandAsControl, macTextShortcuts, audio, removeEcho, video
     /// Runs a program on the PC, so only when asked for.
     case windowsNotifications
 
