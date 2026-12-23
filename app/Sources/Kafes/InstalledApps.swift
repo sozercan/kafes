@@ -150,7 +150,7 @@ final class InstalledApps: ObservableObject {
         requested = true
         launches.append(true)
         let deadline = Date() + Self.timeout
-        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
             guard let self else { return timer.invalidate() }
             guard self.read(file) || Date() > deadline else { return }
             timer.invalidate()
@@ -173,38 +173,45 @@ final class InstalledApps: ObservableObject {
             && (id == "microsoft.windowsterminal_8wekyb3d8bbwe!app" || id.hasSuffix("\\" + Self.program))
     }
 
-    /// Store apps come with their icon in several sizes. Others have it in the program. The PC
-    /// may not allow all of this, so the list goes without the icons it cannot get.
+    /// Store apps come with their icon in several sizes: 32 pixels fill a menu on a Retina display.
+    /// Others have it in the program. Drive redirection takes long to open a file and for every
+    /// write, so this opens it while it reads the icons, and then writes once. If the PC does not
+    /// allow any of that, it sends the names alone.
     static func arguments(writingTo file: String) -> String {
         let script = #"""
-        $ErrorActionPreference = 'Stop'; $icons = @{};
+        $ErrorActionPreference = 'Stop'; $file = '\\tsclient\Kafes\\#(file)';
         try {
           Add-Type -AssemblyName System.Drawing;
-          foreach ($app in (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items()) { try {
-            $logo = $app.ExtendedProperty('System.Tile.SmallLogoPath');
-            if ($logo) {
-              $logo = Join-Path $app.ExtendedProperty('System.AppUserModel.PackageInstallPath') $logo;
-              $best = Get-ChildItem -LiteralPath (Split-Path $logo) -Filter ([IO.Path]::GetFileNameWithoutExtension($logo) + '*.png') |
-                Where-Object Name -NotMatch 'contrast|lightunplated' | Sort-Object {
-                  $(if ($_.Name -match 'targetsize-(\d+)') { [Math]::Abs(48 - $Matches[1]) }
-                    elseif ($_.Name -match 'scale-(\d+)') { 500 + [Math]::Abs(200 - $Matches[1]) } else { 900 }) +
-                  $(if ($_.Name -match 'unplated') { 0 } else { 100 }) } | Select-Object -First 1;
-              $png = [IO.File]::ReadAllBytes($best.FullName)
-            } else {
+          $items = (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items();
+          if (-not $items.Count) { throw 'No apps' };
+          $open = [PowerShell]::Create().AddScript({ [IO.File]::Create($args[0], 1) }).AddArgument($file);
+          $opening = $open.BeginInvoke();
+          $apps = @(foreach ($app in $items) {
+            $icon = $null;
+            try {
               $program = switch ($app.Path) {
                 'Microsoft.Windows.Explorer' { $env:windir + '\explorer.exe' }
                 'Microsoft.Windows.ControlPanel' { $env:windir + '\system32\control.exe' }
                 default { $app.ExtendedProperty('System.Link.TargetParsingPath') } };
-              if (([IO.DriveInfo]$program).DriveType -ne 'Fixed') { continue };
-              $stream = New-Object IO.MemoryStream;
-              [Drawing.Icon]::ExtractAssociatedIcon($program).ToBitmap().Save($stream, [Drawing.Imaging.ImageFormat]::Png);
-              $png = $stream.ToArray()
-            };
-            $icons[$app.Path] = [Convert]::ToBase64String($png)
-          } catch {} }
-        } catch {};
-        ConvertTo-Json -Compress @(Get-StartApps | Select-Object Name, AppID, @{ n = 'Icon'; e = { $icons[$_.AppID] } }) |
-          Set-Content -Encoding UTF8 -LiteralPath '\\tsclient\Kafes\\#(file)'
+              if (-not $program) {
+                $logo = Join-Path $app.ExtendedProperty('System.AppUserModel.PackageInstallPath') $app.ExtendedProperty('System.Tile.SmallLogoPath');
+                foreach ($kind in 'targetsize-32_altform-unplated.', 'altform-unplated_targetsize-32.',
+                    'targetsize-48_altform-unplated.', 'altform-unplated_targetsize-48.',
+                    'targetsize-24_altform-unplated.', 'scale-200.', 'scale-100.', '') {
+                  $path = [IO.Path]::ChangeExtension($logo, $kind + 'png');
+                  if ([IO.File]::Exists($path)) { $icon = [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)); break } }
+              } elseif (([IO.DriveInfo]$program).DriveType -eq 'Fixed') {
+                $png = New-Object IO.MemoryStream;
+                [Drawing.Icon]::ExtractAssociatedIcon($program).ToBitmap().Save($png, [Drawing.Imaging.ImageFormat]::Png);
+                $icon = [Convert]::ToBase64String($png.ToArray()) }
+            } catch {};
+            @{ Name = $app.Name; AppID = $app.Path; Icon = $icon } });
+          $json = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress $apps));
+          if ($json.Length -gt \#(sizeLimit)) { throw 'Too large' };
+          $stream = $open.EndInvoke($opening)[0]; $stream.Write($json, 0, $json.Length); $stream.Close()
+        } catch {
+          try { if (-not $stream) { $stream = $open.EndInvoke($opening)[0] }; $stream.Close() } catch {};
+          ConvertTo-Json -Compress @(Get-StartApps | Select-Object Name, AppID) | Set-Content -Encoding UTF8 -LiteralPath $file }
         """#.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
         return "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command \"\(script)\""
     }
