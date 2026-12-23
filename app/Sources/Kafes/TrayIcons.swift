@@ -57,6 +57,13 @@ final class TrayIcons: NSObject {
     private var firstTokens: [TrayIcon.ID: Int] = [:]
     /// The window whose menu may still be open.
     private var clicked: UInt32?
+    /// What came of the last click, for the keys.
+    private enum Menu {
+        case awaited
+        /// The menu and its submenus, in whichever process they are.
+        case open(Set<UInt32>)
+    }
+    private var menu: Menu?
     private var observer: NSObjectProtocol?
     private var keyMonitor: Any?
 
@@ -88,7 +95,9 @@ final class TrayIcons: NSObject {
             if let app, !Self.isKafes(app) { self?.closeMenu() }
         }
         // The menu may be in the process of a Dock app while Kafes is in front.
-        keyMonitor = MenuKeys.monitor(while: { [weak self] in self?.clicked != nil }, send: send)
+        keyMonitor = MenuKeys.monitor(while: { [weak self] in
+            if case .open = self?.menu { return true } else { return false }
+        }, send: send)
     }
 
     var items: [TrayIcon.ID: NSStatusItem] { icons.compactMapValues(\.item) }
@@ -209,6 +218,7 @@ final class TrayIcons: NSObject {
         guard let icon = icons[id]?.icon else { return }
         if clicked != id.window { closeMenu() }
         clicked = id.window
+        menu = .awaited
         AppDelegate.activateKafes()
         let position = desktopPoint(point)
         send(.mouseMove(x: position.x, y: position.y))
@@ -221,7 +231,24 @@ final class TrayIcons: NSObject {
         messages.forEach { notify(id, $0) }
     }
 
+    /// Nothing says when a menu closes, but its window goes then.
+    func handle(_ event: WindowEvent) {
+        guard let menu else { return }
+        var open: Set<UInt32> = []
+        if case let .open(windows) = menu { open = windows }
+        switch event {
+        case let .windowUpserted(info) where info.isTransient && info.visible != nil: open.insert(info.id)
+        case let .windowUpserted(info): open.remove(info.id)
+        case let .windowDeleted(id): open.remove(id)
+        // Windows closes menus when it loses the connection.
+        case .interrupted(true): return self.menu = nil
+        default: return
+        }
+        if !open.isEmpty { self.menu = .open(open) } else if case .open = menu { self.menu = nil }
+    }
+
     private func closeMenu() {
+        menu = nil
         guard let window = clicked else { return }
         clicked = nil
         send(.activateWindow(id: window, active: false))
@@ -242,7 +269,7 @@ enum MenuKeys {
 
     static func monitor(while mayBeOpen: @escaping () -> Bool, send: @escaping (RemoteInput) -> Void) -> Any? {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // With a key window, the keys belong there: nothing says when the menu has closed.
+            // With a key window, the keys belong there: what is open can also be a tooltip.
             guard mayBeOpen(), NSApp.keyWindow == nil, codes.contains(event.keyCode),
                   event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return event }
             send(.key(code: event.keyCode, pressed: true))

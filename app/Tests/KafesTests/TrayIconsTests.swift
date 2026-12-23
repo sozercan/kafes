@@ -124,6 +124,55 @@ final class TrayIconsTests: XCTestCase {
         XCTAssertEqual(inputs.filter { $0 == .activateWindow(id: 9, active: false) }.count, 1)
     }
 
+    func testKeysGoToAMenuOnlyWhileItIsOpen() throws {
+        try XCTSkipIf(NSApp.keyWindow != nil)
+        func press(_ code: UInt16) throws {
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code
+            )))
+        }
+        func show(_ id: UInt32, _ shown: Bool = true, style: UInt32 = 0x8000_0000) {
+            let frame = KafesRect(x: 10, y: 10, width: 200, height: 100)
+            tray.handle(.windowUpserted(RemoteWindowInfo(
+                id: id, ownerID: 9, style: style, extendedStyle: 0, showState: shown ? 5 : 0, title: "",
+                frame: frame, visible: shown ? frame : nil
+            )))
+        }
+        /// Whether Windows gets the arrow key.
+        func takesKeys() throws -> Bool {
+            inputs = []
+            try press(0x7D)
+            return inputs == [.key(code: 0x7D, pressed: true), .key(code: 0x7D, pressed: false)]
+        }
+        tray.handle(.icon(icon()))
+        show(20)
+        XCTAssertFalse(try takesKeys(), "No icon was clicked")
+        tray.click(id, at: .zero, right: true)
+        XCTAssertFalse(try takesKeys())
+        show(1, style: 0x10C0_0000)
+        XCTAssertFalse(try takesKeys(), "It is not a menu")
+        show(21)
+        show(22)
+        XCTAssertTrue(try takesKeys())
+        tray.handle(.windowDeleted(22))
+        XCTAssertTrue(try takesKeys(), "Only a submenu closed")
+        show(21, false)
+        XCTAssertFalse(try takesKeys())
+        show(23)
+        XCTAssertFalse(try takesKeys(), "A tooltip is not the menu")
+
+        // A second click opens the menu anew. The first one can go after that.
+        tray.click(id, at: .zero, right: true)
+        show(24)
+        tray.click(id, at: .zero, right: true)
+        tray.handle(.windowDeleted(24))
+        show(25)
+        XCTAssertTrue(try takesKeys())
+        tray.handle(.interrupted(true))
+        XCTAssertFalse(try takesKeys())
+    }
+
     func testAMenuCanStillBeClosedWithoutItsIcon() {
         let second = TrayIcon.ID(window: 9, icon: 2)
         let other = TrayIcon.ID(window: 10, icon: 1)

@@ -151,6 +151,7 @@ final class OpenedFiles {
                 }
                 // A copy of a locked original must not be locked itself, so it can go later.
                 chflags(unnamed.path, 0)
+                try Self.clearMark(of: unnamed)
                 // A URL takes accents apart. Explorer then does not find the file it was given.
                 guard rename(unnamed.path, folder.path + "/" + name) == 0 else {
                     throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -175,6 +176,17 @@ final class OpenedFiles {
     /// What cannot be saved on the Mac is read-only in Windows as well.
     private static func matchAccess(of copy: URL, to original: URL) {
         chmod(copy.path, access(original.path, W_OK) == 0 ? 0o600 : 0o400)
+    }
+
+    /// The original can itself be a copy Windows never finished, which the user chose to go on with.
+    /// The new copy starts whole: with the mark, no later save of a part of it would count.
+    private static func clearMark(of copy: URL) throws {
+        guard isBeingWritten(copy) else { return }
+        // Only a writable file gives it up. `matchAccess` comes later.
+        chmod(copy.path, 0o600)
+        guard removexattr(copy.path, writingMark, 0) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     private static func path(of entry: Entry) -> String { #"\\tsclient\Kafes\\#(entry.id)\\#(entry.name)"# }

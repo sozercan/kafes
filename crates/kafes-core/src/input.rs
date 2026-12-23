@@ -4,8 +4,10 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use ironrdp::client::rdp::{RdpInputEvent, RdpInputSender};
-use ironrdp::input::{Database, Operation, WheelRotations};
+use ironrdp::input::{Database, Operation, Scancode, WheelRotations};
 use tokio::sync::{Notify, mpsc::Permit, mpsc::error::TrySendError};
+
+use crate::keymap;
 
 const LIMIT: usize = 4096;
 
@@ -20,11 +22,50 @@ impl Input {
     fn is_motion(&self) -> bool {
         matches!(self, Self::Operations(ops) if matches!(ops.as_slice(), [Operation::MouseMove(_)]))
     }
+
+    fn presses(&self, key: Scancode) -> bool {
+        matches!(self, Self::Operations(ops)
+            if ops.iter().any(|op| matches!(op, Operation::KeyPressed(pressed) if *pressed == key)))
+    }
 }
 
 struct State {
     database: Database,
     pending: VecDeque<Input>,
+    /// The modifiers the user holds, whether or not their presses found room.
+    held: Vec<Scancode>,
+    /// Whether input was dropped, which leaves Windows without the modifiers in `held`.
+    dropped: bool,
+}
+
+impl State {
+    fn note(&mut self, item: &Input) {
+        match item {
+            Input::Release => self.held.clear(),
+            Input::Operations(ops) => {
+                for op in ops {
+                    match op {
+                        Operation::KeyPressed(key) if keymap::is_modifier(*key) => {
+                            if !self.held.contains(key) {
+                                self.held.push(*key);
+                            }
+                        }
+                        Operation::KeyReleased(key) => self.held.retain(|held| held != key),
+                        _ => {}
+                    }
+                }
+            }
+            Input::Wheel { .. } | Input::Event(_) => {}
+        }
+    }
+
+    /// Presses the modifiers again that the user still holds since input was dropped. Those
+    /// that `next` presses itself need no help.
+    fn restored(&self, next: &Input) -> Option<Input> {
+        let keys = self.held.iter().filter(|key| !next.presses(**key));
+        let presses: Vec<_> = keys.map(|key| Operation::KeyPressed(*key)).collect();
+        (self.dropped && !presses.is_empty()).then_some(Input::Operations(presses))
+    }
 }
 
 pub(crate) struct InputQueue {
@@ -40,6 +81,8 @@ impl InputQueue {
             state: Mutex::new(State {
                 database: Database::new(),
                 pending: VecDeque::new(),
+                held: Vec::new(),
+                dropped: false,
             }),
             retry: Notify::new(),
         }
@@ -47,6 +90,7 @@ impl InputQueue {
 
     pub(crate) fn push(&self, mut item: Input) -> bool {
         let mut state = self.state.lock().expect("input lock");
+        state.note(&item);
         if item.is_motion() && state.pending.back().is_some_and(Input::is_motion) {
             state.pending.pop_back();
         }
@@ -68,14 +112,18 @@ impl InputQueue {
         }
         // A disconnected transport must not accumulate input indefinitely. If even
         // the retry queue fills, end the accepted stream with a release of all keys.
-        if state.pending.len() >= LIMIT {
+        let restored = state.restored(&item);
+        if state.pending.len() + usize::from(restored.is_some()) >= LIMIT {
             if state.pending.len() == LIMIT && !matches!(state.pending.back(), Some(Input::Release))
             {
                 tracing::warn!("Input backlog exhausted, releasing all held keys and buttons");
                 state.pending.push_back(Input::Release);
             }
+            state.dropped = true;
             return false;
         }
+        state.dropped = false;
+        state.pending.extend(restored);
         state.pending.push_back(item);
         match self.flush(&mut state, None) {
             Err(TrySendError::Closed(_)) => false,
@@ -310,6 +358,49 @@ mod tests {
             let Some(RdpInputEvent::FastPath(events)) = rx.recv().await else { panic!() };
             assert!(matches!(&events[0], FastPathInputEvent::MouseEvent(mouse) if mouse.x_position == 500));
         }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn held_modifiers_come_back_after_an_overflow() {
+        let press =
+            |code| Input::Operations(vec![Operation::KeyPressed(Scancode::from_u8(false, code))]);
+        let release =
+            |code| Input::Operations(vec![Operation::KeyReleased(Scancode::from_u8(false, code))]);
+        let (shift, ctrl, alt, a, b) = (0x2A, 0x1D, 0x38, 0x1E, 0x30);
+        let (tx, mut rx) = RdpInputSender::channel(1);
+        let input = InputQueue::new(tx);
+        for code in [shift, alt] {
+            assert!(input.push(press(code)));
+        }
+        while input.push(press(a)) {}
+        // These find no room either. Alt goes up and Ctrl down meanwhile.
+        assert!(!input.push(release(alt)));
+        assert!(!input.push(press(ctrl)));
+
+        let mut keys = Vec::new();
+        let mut drain = || {
+            while let Ok(RdpInputEvent::FastPath(events)) = rx.try_recv() {
+                for event in events {
+                    let FastPathInputEvent::KeyboardEvent(flags, code) = event else {
+                        panic!()
+                    };
+                    keys.push((code, flags.is_empty()));
+                }
+                let _ = input.flush(&mut input.state.lock().unwrap(), None);
+            }
+            std::mem::take(&mut keys)
+        };
+        let before = drain();
+        let mut released = before[before.len() - 3..].to_vec();
+        released.sort_unstable();
+        assert_eq!(released, [(a, false), (shift, false), (alt, false)]);
+
+        assert!(input.push(press(b)));
+        assert_eq!(drain(), [(shift, true), (ctrl, true), (b, true)]);
+        // Once is enough.
+        assert!(input.push(release(b)));
+        assert!(input.push(release(ctrl)));
+        assert_eq!(drain(), [(b, false), (ctrl, false)]);
     }
 
     #[tokio::test]
