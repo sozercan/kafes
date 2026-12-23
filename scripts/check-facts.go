@@ -34,7 +34,6 @@ var facts = []struct {
 	}},
 	{"Tailcat helper", []place{
 		{"scripts/build-tailcat.sh", `tailcat@v(\S+)`},
-		{"scripts/build-setup.sh", `\nversion=(\S+)`},
 		{".github/workflows/ci.yml", `TAILCAT_VERSION: v(\S+)`},
 	}},
 	{"Tailcat helper checksum", []place{
@@ -43,6 +42,7 @@ var facts = []struct {
 	}},
 	{"Tailcat server", []place{
 		{"scripts/test-tailcat.sh", `tailcat@v(\S+)`},
+		{"scripts/build-setup.sh", `\nversion=(\S+)`},
 		{"docs/tailcat.md", `\[Tailcat (\S+) server\]`},
 		{"docs/tailcat.md", `tailcat/tree/v([\d.]+)\)`},
 	}},
