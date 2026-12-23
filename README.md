@@ -375,8 +375,8 @@ Windows account. Choose **All Apps** to start any app installed on the PC by nam
 or **Run Program…** to enter a program name or path. These apps open in the same
 session.
 
-Kafes reads the list of installed apps shortly after you open the first Windows app
-and keeps it for next time. To get it, Kafes runs PowerShell on the PC once per
+Kafes reads the installed apps and their icons shortly after you open the first Windows app
+and keeps them for next time. To get them, Kafes runs PowerShell on the PC once per
 connection. Until there is a list, or if the PC blocks PowerShell or drive redirection
 or **Open Mac files in Windows apps** is off in Settings, **All Apps…** opens the apps
 in a Windows File Explorer window instead.

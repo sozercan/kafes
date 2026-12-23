@@ -139,35 +139,36 @@ final class StartMenu: NSObject {
     private func addPrograms(_ programs: [String: URL], preferences: [StartMenuShortcuts.Entry], installed: [InstalledApp]) {
         let shortcuts = StartMenuShortcuts(saved: programs, preferences: preferences)
         let visible = shortcuts.visible
+        let icons = InstalledApp.icons(of: installed)
         let groups = Dictionary(grouping: visible) { $0.name.lowercased() }
         for entry in visible {
             let name = entry.name
             let title = entry.builtIn != nil || groups[name.lowercased()]?.count == 1 ? name : entry.program
-            let item = add(title, entry.icon, .launch(entry.program))
+            let item = add(title, icons[entry.program.lowercased()] ?? entry.icon, .launch(entry.program))
             item.toolTip = entry.path ?? name
-            guard entry.builtIn == nil, programs[entry.program] != nil else { continue }
+            guard entry.builtIn == nil, icons[entry.program.lowercased()] == nil, programs[entry.program] != nil else { continue }
             // Launch Services can take tens of milliseconds per new bundle.
             Self.icons.async { [weak item] in
                 guard item != nil else { return }
-                let image = shortcuts.image(for: entry)
+                let image = shortcuts.image(for: entry, icons: [:])
                 DispatchQueue.main.async { [weak item] in item?.image = image }
             }
         }
         if !visible.isEmpty { menu.addItem(.separator()) }
-        addAllApps(installed)
+        addAllApps(installed, icons: icons)
         add("Run Program…", "terminal", .runProgram)
         add("Customize Start Menu…", "slider.horizontal.3", .customize)
         menu.addItem(.separator())
     }
 
     /// Without a list, File Explorer shows the apps instead.
-    private func addAllApps(_ installed: [InstalledApp]) {
+    private func addAllApps(_ installed: [InstalledApp], icons: [String: NSImage]) {
         guard !installed.isEmpty else { return add("All Apps…", "square.grid.3x3", Self.allApps) }
         let all = NSMenu(title: "All Apps")
         all.autoenablesItems = false
         for app in installed {
-            let entry = StartMenuShortcuts.Entry(program: app.program)
-            add(app.name, entry.icon, .launch(app.program), to: all)
+            let icon = icons[app.program.lowercased()] ?? StartMenuShortcuts.Entry(program: app.program).icon
+            add(app.name, icon, .launch(app.program), to: all)
         }
         all.addItem(.separator())
         add("Open in File Explorer…", nil, Self.allApps, to: all)

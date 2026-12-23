@@ -78,7 +78,9 @@ struct StartMenuShortcuts {
 
     var visible: [Entry] { entries.filter { !$0.hidden } }
 
-    func image(for entry: Entry) -> NSImage {
+    /// `icons` are those Windows has, by program.
+    func image(for entry: Entry, icons: [String: NSImage]) -> NSImage {
+        if let icon = icons[entry.program.lowercased()] { return icon }
         if entry.builtIn == nil, let bundle = bundles[entry.program] {
             let image = NSWorkspace.shared.icon(forFile: bundle.path)
             image.size = NSSize(width: 16, height: 16)

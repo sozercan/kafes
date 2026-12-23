@@ -33,7 +33,7 @@ struct StartMenuEditor: View {
                 .controlSize(.large)
                 .popover(isPresented: $adding, arrowEdge: .bottom) {
                     StartMenuPicker(shortcuts: $shortcuts, selection: $selection, open: open,
-                                    installed: installed.apps.map(\.choice))
+                                    installed: installed.apps.map(\.choice), icons: installed.icons)
                 }
         }
         HStack {
@@ -81,7 +81,7 @@ struct StartMenuEditor: View {
         HStack(spacing: 12) {
             // A hint only: the whole row can be dragged.
             Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).accessibilityHidden(true)
-            Image(nsImage: shortcuts.image(for: entry)).frame(width: 20)
+            Image(nsImage: shortcuts.image(for: entry, icons: installed.icons)).frame(width: 20)
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.name)
                 if let path = entry.path { Text(path).font(.caption).foregroundStyle(.secondary) }
@@ -124,6 +124,7 @@ struct StartMenuPicker: View {
     @Binding var selection: String?
     let open: [StartMenuShortcuts.Choice]
     let installed: [StartMenuShortcuts.Choice]
+    let icons: [String: NSImage]
     @State private var search = ""
     @FocusState private var searching: Bool
 
@@ -162,7 +163,7 @@ struct StartMenuPicker: View {
 
     private func row(_ choice: StartMenuShortcuts.Choice) -> some View {
         HStack(spacing: 10) {
-            Image(nsImage: shortcuts.image(for: .init(program: choice.program))).frame(width: 20)
+            Image(nsImage: shortcuts.image(for: .init(program: choice.program), icons: icons)).frame(width: 20)
             Text(choice.name).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
             if shortcuts.shows(choice.program) {

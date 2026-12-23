@@ -1,11 +1,13 @@
-import Foundation
+import AppKit
 
 /// An app in the Start menu of a Windows account.
 struct InstalledApp: Codable, Equatable {
     let name: String
     let id: String
+    /// A PNG, where Windows has one.
+    var icon: Data?
 
-    private enum CodingKeys: String, CodingKey { case name = "Name", id = "AppID" }
+    private enum CodingKeys: String, CodingKey { case name = "Name", id = "AppID", icon = "Icon" }
 
     /// Windows' own notation for an app it starts by ID instead of by path. The path of a Store
     /// app changes with every update.
@@ -29,6 +31,25 @@ struct InstalledApp: Codable, Equatable {
         return String(program.dropFirst(folder.count))
     }
 
+    /// The icons by program, in lowercase, at the size of a menu.
+    static func icons(of apps: [InstalledApp]) -> [String: NSImage] {
+        Dictionary(apps.compactMap { app in
+            guard let image = app.icon.flatMap(NSImage.init(data:)) else { return nil }
+            image.size = NSSize(width: 16, height: 16)
+            return (app.program.lowercased(), image)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Whether this is a PNG of a sensible size. A small file can hold a huge picture.
+    private static func isIcon(_ data: Data) -> Bool {
+        let bytes = [UInt8](data.prefix(24))
+        guard data.count <= 1 << 15, bytes.count == 24,
+              bytes.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) else { return false }
+        return [16, 20].allSatisfy { start in
+            (1...256).contains(bytes[start..<start + 4].reduce(0) { $0 << 8 | Int($1) })
+        }
+    }
+
     /// Reads what PowerShell wrote. The PC chooses the contents, so take only what a menu can show.
     static func list(from data: Data) throws -> [InstalledApp] {
         let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
@@ -41,6 +62,10 @@ struct InstalledApp: Codable, Equatable {
             }
             // Start also lists links to websites.
             return isText && !app.id.contains("://") && seen.insert(app.id.lowercased()).inserted
+        }.map { app in
+            var app = app
+            if let icon = app.icon, !isIcon(icon) { app.icon = nil }
+            return app
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }
@@ -84,9 +109,10 @@ final class InstalledApps: ObservableObject {
     static let program = "powershell.exe"
     static let timeout: TimeInterval = 60
     private static let filePrefix = "installed-apps-"
-    private static let sizeLimit = 1 << 20
+    private static let sizeLimit = 1 << 22
 
-    @Published private(set) var apps: [InstalledApp]
+    @Published private(set) var apps: [InstalledApp] { didSet { icons = InstalledApp.icons(of: apps) } }
+    private(set) var icons: [String: NSImage]
     var onChange: (() -> Void)?
     private let settings: ConnectionSettings
     private let defaults: UserDefaults
@@ -100,7 +126,9 @@ final class InstalledApps: ObservableObject {
         self.settings = settings
         self.defaults = defaults
         let saved = settings.insecure ? nil : defaults.data(forKey: Self.key(for: settings))
-        apps = saved.flatMap { try? PropertyListDecoder().decode([InstalledApp].self, from: $0) } ?? []
+        let apps = saved.flatMap { try? PropertyListDecoder().decode([InstalledApp].self, from: $0) } ?? []
+        self.apps = apps
+        icons = InstalledApp.icons(of: apps)
     }
 
     deinit { timer?.invalidate() }
@@ -145,9 +173,39 @@ final class InstalledApps: ObservableObject {
             && (id == "microsoft.windowsterminal_8wekyb3d8bbwe!app" || id.hasSuffix("\\" + Self.program))
     }
 
+    /// Store apps come with their icon in several sizes. Others have it in the program. The PC
+    /// may not allow all of this, so the list goes without the icons it cannot get.
     static func arguments(writingTo file: String) -> String {
-        let script = "ConvertTo-Json -Compress @(Get-StartApps | Select-Object Name, AppID)"
-            + #" | Set-Content -Encoding UTF8 -LiteralPath '\\tsclient\Kafes\\#(file)'"#
+        let script = #"""
+        $ErrorActionPreference = 'Stop'; $icons = @{};
+        try {
+          Add-Type -AssemblyName System.Drawing;
+          foreach ($app in (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items()) { try {
+            $logo = $app.ExtendedProperty('System.Tile.SmallLogoPath');
+            if ($logo) {
+              $logo = Join-Path $app.ExtendedProperty('System.AppUserModel.PackageInstallPath') $logo;
+              $best = Get-ChildItem -LiteralPath (Split-Path $logo) -Filter ([IO.Path]::GetFileNameWithoutExtension($logo) + '*.png') |
+                Where-Object Name -NotMatch 'contrast|lightunplated' | Sort-Object {
+                  $(if ($_.Name -match 'targetsize-(\d+)') { [Math]::Abs(48 - $Matches[1]) }
+                    elseif ($_.Name -match 'scale-(\d+)') { 500 + [Math]::Abs(200 - $Matches[1]) } else { 900 }) +
+                  $(if ($_.Name -match 'unplated') { 0 } else { 100 }) } | Select-Object -First 1;
+              $png = [IO.File]::ReadAllBytes($best.FullName)
+            } else {
+              $program = switch ($app.Path) {
+                'Microsoft.Windows.Explorer' { $env:windir + '\explorer.exe' }
+                'Microsoft.Windows.ControlPanel' { $env:windir + '\system32\control.exe' }
+                default { $app.ExtendedProperty('System.Link.TargetParsingPath') } };
+              if (([IO.DriveInfo]$program).DriveType -ne 'Fixed') { continue };
+              $stream = New-Object IO.MemoryStream;
+              [Drawing.Icon]::ExtractAssociatedIcon($program).ToBitmap().Save($stream, [Drawing.Imaging.ImageFormat]::Png);
+              $png = $stream.ToArray()
+            };
+            $icons[$app.Path] = [Convert]::ToBase64String($png)
+          } catch {} }
+        } catch {};
+        ConvertTo-Json -Compress @(Get-StartApps | Select-Object Name, AppID, @{ n = 'Icon'; e = { $icons[$_.AppID] } }) |
+          Set-Content -Encoding UTF8 -LiteralPath '\\tsclient\Kafes\\#(file)'
+        """#.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
         return "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command \"\(script)\""
     }
 

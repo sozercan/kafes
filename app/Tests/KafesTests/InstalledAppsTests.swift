@@ -50,6 +50,31 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertThrowsError(try InstalledApp.list(from: Data("[{".utf8)))
     }
 
+    func testTakesOnlySmallPNGIcons() throws {
+        let png = { (size: Int) throws -> Data in
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+        let icon = try png(48)
+        let json = try JSONSerialization.data(withJSONObject: [
+            ["Name": "Calculator", "AppID": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Icon": icon.base64EncodedString()],
+            ["Name": "Huge", "AppID": "huge", "Icon": try png(257).base64EncodedString()],
+            ["Name": "Not a PNG", "AppID": "tiff", "Icon": Data(repeating: 0x4D, count: 100).base64EncodedString()],
+            ["Name": "Plain", "AppID": "plain", "Icon": NSNull()],
+        ])
+        let apps = try InstalledApp.list(from: json)
+        XCTAssertEqual(apps.map(\.icon), [icon, nil, nil, nil])
+        let icons = InstalledApp.icons(of: apps)
+        XCTAssertEqual(Array(icons.keys), ["calc.exe"])
+        let shortcuts = StartMenuShortcuts(saved: [:])
+        XCTAssertTrue(shortcuts.image(for: shortcuts.entries[1], icons: icons) === icons["calc.exe"])
+        XCTAssertFalse(shortcuts.image(for: shortcuts.entries[2], icons: icons) === icons["calc.exe"])
+        XCTAssertEqual(icons["calc.exe"]?.size, NSSize(width: 16, height: 16))
+    }
+
     func testReadsTheListOnceItIsWrittenAndKeepsItForTheAccount() throws {
         let installed = InstalledApps(for: settings, defaults: defaults)
         XCTAssertTrue(installed.apps.isEmpty)
@@ -110,7 +135,7 @@ final class InstalledAppsTests: XCTestCase {
             if link {
                 try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere)
             } else {
-                try (list + Data(repeating: 0x20, count: 1 << 20)).write(to: file)
+                try (list + Data(repeating: 0x20, count: 1 << 22)).write(to: file)
             }
             RunLoop.main.run(until: Date() + 1.2)
             XCTAssertTrue(installed.apps.isEmpty)
