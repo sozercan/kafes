@@ -59,6 +59,8 @@ struct ConnectionSettings {
     var serverTrust: ServerTrust = .firstUse
     var clipboard: ClipboardMode = .text
     var audio = true
+    /// Keeps what the Mac plays out of its microphone.
+    var removeEcho = true
     var video = true
     /// The notifications of all Windows apps, through a helper on the PC.
     var notifications = false
@@ -346,7 +348,7 @@ final class RemoteSession: RemoteControl {
                 full_desktop: settings.fullDesktop, command_as_control: settings.commandAsControl,
                 clipboard_mode: settings.insecure ? 0 : settings.clipboard.rawValue,
                 audio: settings.audio && !settings.insecure, video: settings.video,
-                microphone: sharing.microphone, camera: sharing.camera, screen: sharing.screen, shared_folder: folder,
+                microphone: sharing.microphone, remove_echo: settings.removeEcho, camera: sharing.camera, screen: sharing.screen, shared_folder: folder,
                 opened_files: files,
                 printer: sharing.printer, print_failed: {
                     DispatchQueue.main.async { AppDelegate.reportPrintFailure() }

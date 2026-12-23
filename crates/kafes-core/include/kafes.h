@@ -86,6 +86,8 @@ typedef struct {
     bool video;
     /* Independent input devices, shared only with macOS permission. */
     bool microphone;
+    /* Keep the sound of the default output device out of the microphone. */
+    bool remove_echo;
     bool camera;
     /* A window or screen that the user picks on the Mac, as another camera. Needs macOS 14. */
     bool screen;

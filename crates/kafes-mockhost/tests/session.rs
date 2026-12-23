@@ -346,6 +346,7 @@ fn settings(port: u16, program: Option<&str>) -> Settings {
         // The pasteboard needs the main thread, which a test does not run on.
         clipboard: kafes_core::session::ClipboardMode::Off,
         audio: false,
+        remove_echo: false,
         video: false,
         sharing: Default::default(),
         keyboard_layout: 0,
