@@ -763,6 +763,10 @@ final class ConnectWindowTests: XCTestCase {
         var retry: ConnectionSettings?
         restarted.onConnect = { retry = $0 }
         restarted.fill(host: host, username: "me", password: "typed")
+        // Nor that the PC accepted a direct connection.
+        var direct = second
+        direct.tunnel = nil
+        restarted.remember(direct)
         restarted.connectClicked()
         XCTAssertEqual(retry?.tunnel?.macNumber, Tailcat.number(key))
         controller.remember(second)

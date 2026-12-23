@@ -456,7 +456,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     /// Windows accepted this account, so offer it again.
     func remember(_ settings: ConnectionSettings) {
         guard !settings.insecure else { return }
-        defaults.removeObject(forKey: Self.unpairedKey(settings.host))
+        // A direct connection says nothing about the pairing.
+        if settings.tunnel != nil { defaults.removeObject(forKey: Self.unpairedKey(settings.host)) }
         SavedPC(host: settings.host, username: settings.username, domain: settings.domain).save(in: defaults)
         updateSavedPCs()
         sizeToFit()
