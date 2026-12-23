@@ -728,7 +728,7 @@ fn is_sign_out(reason: &GracefulDisconnectReason, router: &Router<impl Sink>) ->
             && !router
                 .model
                 .iter()
-                .any(|window| window.visible_frame(&router.desktop.bounds).is_some()))
+                .any(|window| window.is_open(&router.desktop.bounds)))
 }
 
 /// Client Window Move includes the resize margins omitted from the server's frame.
@@ -1474,8 +1474,8 @@ mod tests {
     use ironrdp::client::output_channel::OutputEventSender;
     use ironrdp::pdu::geometry::ExclusiveRectangle;
     use ironrdp::pdu::window::{
-        DesktopOrder, MonitoredDesktop, WindowOrder, WindowOrderBody, WindowPoint, WindowSize,
-        WindowState, WindowingOrder,
+        DesktopOrder, MonitoredDesktop, ShowState, WindowOrder, WindowOrderBody, WindowPoint,
+        WindowSize, WindowState, WindowingOrder,
     };
 
     use super::*;
@@ -2391,6 +2391,22 @@ mod tests {
         apps.model.apply(vec![window_order(1, true, DESKTOP)]);
         assert!(!is_sign_out(&by_tool, &apps));
         assert!(is_sign_out(&logoff, &apps));
+        // A minimized window has nothing to show, but its program still runs.
+        for (state, open) in [
+            (ShowState::Hide, false),
+            (ShowState::Minimized, true),
+            (ShowState::Show, true),
+        ] {
+            apps.model.apply(vec![WindowingOrder::Window(WindowOrder {
+                window_id: 1,
+                is_new: false,
+                body: WindowOrderBody::State(Box::new(WindowState {
+                    show_state: Some(state),
+                    ..WindowState::default()
+                })),
+            })]);
+            assert_eq!(is_sign_out(&by_tool, &apps), !open);
+        }
         let desktop = Router::new(DESKTOP, true, Recorder::default());
         assert!(!is_sign_out(&by_tool, &desktop));
         assert!(is_sign_out(&logoff, &desktop));

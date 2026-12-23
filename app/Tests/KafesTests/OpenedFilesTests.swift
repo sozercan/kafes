@@ -117,6 +117,25 @@ final class OpenedFilesTests: XCTestCase {
         XCTAssertEqual(problems.count, 2)
     }
 
+    func testAnUnfinishedCopyCanBeOpenedAsAFileOfItsOwn() throws {
+        // What "Show in Finder" leads to after a save that was cut short.
+        XCTAssertEqual(setxattr(original.path, OpenedFiles.writingMark, nil, 0, 0, 0), 0)
+        for access: mode_t in [0o600, 0o400] {
+            try write("first", to: original)
+            chmod(original.path, access)
+            defer { chmod(original.path, 0o600) }
+            let copy = try open(original)
+            XCTAssertFalse(OpenedFiles.isBeingWritten(copy))
+            XCTAssertEqual(try read(copy), "first")
+            XCTAssertEqual(try XCTUnwrap(FileManager.default.attributesOfItem(atPath: copy.path)[.posixPermissions] as? Int), Int(access))
+            guard access == 0o600 else { continue }
+            try write("second", to: copy)
+            saveBack()
+            XCTAssertEqual(try read(original), "second")
+        }
+        XCTAssertTrue(problems.isEmpty)
+    }
+
     func testCopiesExpireWithoutTakingOtherDocumentsAlong() throws {
         let copy = try open(original)
         let beside = copy.deletingLastPathComponent().appendingPathComponent("New.txt")

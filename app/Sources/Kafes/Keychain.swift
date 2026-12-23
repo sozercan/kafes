@@ -1,7 +1,8 @@
 import Foundation
 import Security
 
-/// Saved Windows passwords, one per domain, user and host, in the login keychain.
+/// Saved Windows passwords, one per domain, user and host, in the login keychain. Like Windows,
+/// Kafes ignores the case of all three, but Keychain does not.
 enum Keychain {
     private static let service = "dev.kafes.Kafes"
     private static let migrationKey = "domainAccountMigration"
@@ -64,10 +65,11 @@ enum Keychain {
         if let pending = defaults.dictionary(forKey: migrationKey),
            let legacy = pending["legacy"] as? String, let scoped = pending["scoped"] as? String {
             switch rename(legacy, scoped) {
-            case errSecSuccess, errSecItemNotFound:
+            case errSecSuccess:
                 deletions.remove(legacy)
                 defaults.set(true, forKey: migrationKey)
-            case errSecDuplicateItem:
+            // It can still be there in another spelling, for a deletion below to find.
+            case errSecItemNotFound, errSecDuplicateItem:
                 defaults.set(true, forKey: migrationKey)
             default:
                 // Neither account can be touched until the rename is resolved.
@@ -85,20 +87,44 @@ enum Keychain {
 
     private static func awaitingMigration(_ account: String, defaults: UserDefaults) -> Bool {
         guard let pending = defaults.dictionary(forKey: migrationKey) else { return false }
-        return pending["legacy"] as? String == account || pending["scoped"] as? String == account
+        return ["legacy", "scoped"].contains { (pending[$0] as? String).map { isSame($0, account) } == true }
+    }
+
+    private static func isSame(_ account: String, _ other: String) -> Bool {
+        account.lowercased() == other.lowercased()
     }
 
     static func isPendingAccount(_ account: String, defaults: UserDefaults) -> Bool {
         awaitingMigration(account, defaults: defaults)
-            || defaults.stringArray(forKey: deletionKey)?.contains(account) == true
+            || defaults.stringArray(forKey: deletionKey)?.contains { isSame($0, account) } == true
     }
 
     private static func renameAccount(_ old: String, _ new: String) -> OSStatus {
         SecItemUpdate(query(account: old) as CFDictionary, [kSecAttrAccount: new] as CFDictionary)
     }
 
+    /// Which of the `saved` accounts are `account`, however they were typed. The same spelling comes first.
+    static func spellings(of account: String, in saved: [String]) -> [String] {
+        let same = saved.filter { isSame($0, account) }
+        return same.filter { $0 == account } + same.filter { $0 != account }
+    }
+
+    private static func savedSpellings(of account: String) -> (status: OSStatus, accounts: [String]) {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecReturnAttributes: true,
+            kSecMatchLimit: kSecMatchLimitAll,
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let saved = (result as? [[CFString: Any]] ?? []).compactMap { $0[kSecAttrAccount] as? String }
+        return (status, spellings(of: account, in: saved))
+    }
+
     static func password(account: String) -> String? {
-        var query = query(account: account)
+        guard let saved = savedSpellings(of: account).accounts.first else { return nil }
+        var query = query(account: saved)
         query[kSecReturnData] = true
         query[kSecMatchLimit] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -111,18 +137,25 @@ enum Keychain {
     @discardableResult
     static func save(password: String, account: String) -> Bool {
         let data = Data(password.utf8)
-        let query = query(account: account)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var item = query
-            item[kSecValueData] = data
-            return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+        let saved = savedSpellings(of: account).accounts
+        // Each spelling gets it, so that none keeps an old password.
+        return (saved.isEmpty ? [account] : saved).allSatisfy { account in
+            let query = query(account: account)
+            let status = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
+            if status == errSecItemNotFound {
+                var item = query
+                item[kSecValueData] = data
+                return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+            }
+            return status == errSecSuccess
         }
-        return status == errSecSuccess
     }
 
     @discardableResult
     static func delete(account: String) -> OSStatus {
-        SecItemDelete(query(account: account) as CFDictionary)
+        let (status, accounts) = savedSpellings(of: account)
+        guard status == errSecSuccess else { return status }
+        let results = accounts.map { SecItemDelete(query(account: $0) as CFDictionary) }
+        return results.first { $0 != errSecSuccess && $0 != errSecItemNotFound } ?? (results.isEmpty ? errSecItemNotFound : errSecSuccess)
     }
 }

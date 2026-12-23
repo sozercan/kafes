@@ -73,6 +73,10 @@ struct ProgramLaunchers {
         pending.append((program, arguments.isEmpty))
     }
 
+    /// Windows does not answer launches from before. A later one of the same program must not
+    /// take the place of one of those.
+    mutating func connectionLost() { pending.removeAll() }
+
     mutating func completed(_ program: String, ok: Bool, settings: ConnectionSettings) throws {
         guard let index = pending.firstIndex(where: { $0.program == program }) else { return }
         let (requested, save) = pending.remove(at: index)

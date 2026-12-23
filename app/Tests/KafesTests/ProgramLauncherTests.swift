@@ -76,6 +76,20 @@ final class ProgramLauncherTests: XCTestCase {
         XCTAssertNotNil(launchers.bundle(for: "explorer.exe"))
     }
 
+    func testALostLaunchCannotTakeTheResultOfALaterOne() throws {
+        launchers.requested("explorer.exe", arguments: "shell:AppsFolder")
+        launchers.connectionLost()
+        launchers.requested("explorer.exe")
+        try launchers.completed("explorer.exe", ok: true, settings: settings)
+        XCTAssertNotNil(launchers.bundle(for: "explorer.exe"))
+
+        launchers.requested(paint)
+        launchers.connectionLost()
+        launchers.requested(paint, arguments: "a.png")
+        try launchers.completed(paint, ok: true, settings: settings)
+        XCTAssertNil(launchers.bundle(for: paint))
+    }
+
     func testStartMenuListsOnlyExistingLaunchersForThisAccount() throws {
         launchers.requested(paint)
         try launchers.completed(paint, ok: true, settings: settings)
