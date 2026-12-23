@@ -727,10 +727,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // A plain session can end without the user ever choosing an app.
         guard let batch = retryLaunchers,
               isConnecting || pairing || !batch.isEmpty || connectWindow.pendingLauncher != nil else {
+            guard sawWindow || settings.fullDesktop else {
+                return sessionStopped(status: """
+                Windows signed you out. If you are still signed in at the PC, sign out there and connect again.
+                """)
+            }
             endSession()
-            connectWindow.show(status: sawWindow || settings.fullDesktop ? "" : """
-            Windows signed you out. If you are still signed in at the PC, sign out there and connect again.
-            """)
+            connectWindow.show(status: "")
             return
         }
         let window = switchingWindow

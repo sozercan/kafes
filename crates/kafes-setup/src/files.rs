@@ -52,6 +52,15 @@ impl Files {
         }
     }
 
+    /// One window at a time, as another may add or remove Macs too.
+    pub fn change_allowed(&self, change: impl FnOnce(&mut Vec<MacKey>)) -> io::Result<()> {
+        let lock = fs::File::create(self.folder.join("allowed-macs.lock"))?;
+        lock.lock()?;
+        let mut allowed = self.allowed()?;
+        change(&mut allowed);
+        Self::replace(&self.allowed, &tunnel::list(&allowed))
+    }
+
     /// Nobody reads half of a new file.
     pub fn replace(path: &Path, text: &str) -> io::Result<()> {
         let new = path.with_extension("new");
