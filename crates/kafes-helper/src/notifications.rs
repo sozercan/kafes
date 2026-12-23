@@ -70,10 +70,11 @@ impl Notifications {
 }
 
 fn describe(id: u32, notification: &UserNotification) -> Result<Notification> {
-    let binding = notification
-        .Notification()?
-        .Visual()?
-        .GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
+    let visual = notification.Notification()?.Visual()?;
+    // Older apps use other templates.
+    let binding = visual
+        .GetBinding(&KnownNotificationBindings::ToastGeneric()?)
+        .or_else(|_| visual.Bindings()?.GetAt(0))?;
     let mut lines = binding
         .GetTextElements()?
         .into_iter()

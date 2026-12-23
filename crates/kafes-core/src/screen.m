@@ -164,7 +164,15 @@ static __weak KafesScreen *sharing;
     configuration.queueDepth = 5;
     _filter = filter;
     if (_stream) {
-        [_stream updateContentFilter:filter completionHandler:nil];
+        SCStream *stream = _stream;
+        [stream updateContentFilter:filter completionHandler:^(NSError *failure) {
+            if (!failure) return;
+            // The stream still shows what the user no longer wants to share.
+            [stream stopCaptureWithCompletionHandler:nil];
+            dispatch_async(cameraQueue(), ^{
+                if (stream == self->_stream) [self ended:failure];
+            });
+        }];
         [_stream updateConfiguration:configuration completionHandler:nil];
         return;
     }
