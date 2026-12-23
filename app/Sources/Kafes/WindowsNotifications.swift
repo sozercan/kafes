@@ -24,7 +24,7 @@ final class WindowsNotifications {
     static let timeout: TimeInterval = 60
     private static let accepted = "OK"
     /// The launch takes 8000 characters with the script. Windows keeps 20 for each app.
-    private static let mostShown = 400
+    static let mostShown = 400
 
     private let folder: URL?
     private let helper: () -> Data?
@@ -60,6 +60,8 @@ final class WindowsNotifications {
     func start() {
         guard started == nil, !hasFailed, let folder else { return }
         guard let helper = helper() else { return failed("This copy of Kafes does not include the helper.") }
+        // The helper cannot say whether the oldest of too many are gone, so they do not stay.
+        for id in shown.sorted().dropLast(Self.mostShown) { handle(.removed(id)) }
         let file = PowerShell.file("helper-", ".exe", in: folder)
         let asked = powerShell.run(Self.script(file: file.lastPathComponent, shown: shown), file: file, request: helper,
                                     limit: 1 << 12, timeout: Self.timeout) { [weak self] result in
@@ -113,7 +115,7 @@ final class WindowsNotifications {
     /// Runs a copy, as the shared folder goes away with the connection. A helper that ends right
     /// away says why with its exit code.
     static func script(file: String, shown: Set<UInt32> = []) -> String {
-        let ids = shown.sorted().suffix(mostShown).map(String.init).joined(separator: " ")
+        let ids = shown.sorted().map(String.init).joined(separator: " ")
         let arguments = ids.isEmpty ? "" : " -ArgumentList '\(ids)'"
         return #"""
         $ErrorActionPreference = 'Stop';

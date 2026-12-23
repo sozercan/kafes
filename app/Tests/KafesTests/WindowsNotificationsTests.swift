@@ -106,10 +106,19 @@ final class WindowsNotificationsTests: XCTestCase {
         XCTAssertEqual(mac.removed, [8], "the others can still be unread")
         notifications.start()
         XCTAssertTrue(launches[1].contains("Start-Process $program -ArgumentList '7 9' -PassThru"))
+
+        // One too many for the launch.
+        let most = UInt32(WindowsNotifications.mostShown)
+        for id in 10..<(9 + most) { notifications.handle(.posted(WindowsNotification(id: id))) }
+        notifications.connectionLost()
+        notifications.start()
+        XCTAssertEqual(mac.removed, [8, 7])
+        XCTAssertTrue(launches[2].contains("-ArgumentList '9 10 "))
     }
 
     func testTheScriptIsOneCommandForPowerShell() {
-        let script = WindowsNotifications.script(file: "helper-\(UUID().uuidString).exe", shown: Set((UInt32.max - 1000)...UInt32.max))
+        let shown = Set(UInt32.max - UInt32(WindowsNotifications.mostShown)..<UInt32.max)
+        let script = WindowsNotifications.script(file: "helper-\(UUID().uuidString).exe", shown: shown)
         // It goes in double quotes on a command line.
         XCTAssertFalse(script.contains("\""))
         XCTAssertFalse(script.contains("\n"))
