@@ -1,6 +1,7 @@
 //! One RemoteApp or desktop session. Runs IronRDP and delivers updates to the Mac.
 
 pub use crate::clipboard::ClipboardMode;
+use crate::clipboard::ClipboardWaker;
 use crate::input::{Input, InputQueue};
 use core::num::NonZeroU16;
 use std::collections::{BTreeMap, BTreeSet};
@@ -257,8 +258,15 @@ impl MoveSize {
     }
 }
 
-/// Receives session events. Every method is called on the session's own thread.
+/// Receives session events. Every method but `clipboard_waker` is called on the session's own
+/// thread.
 pub trait Sink: Send + 'static {
+    /// Called once as the session starts. The result runs on any thread when
+    /// `Session::poll_clipboard` has something to do, and not again before that is called.
+    /// It must not block.
+    fn clipboard_waker(&self) -> Option<Box<dyn Fn() + Send>> {
+        None
+    }
     fn state(&mut self, state: SessionState, message: &str);
     /// The session connected, trusting the server as `trust` says. Called before
     /// `SessionState::Connected`, after every connection, reconnects included.
@@ -313,6 +321,7 @@ pub struct Session {
     work_area: Arc<Mutex<Rect>>,
     command_key: CommandKey,
     clipboard: Option<MacClipboard>,
+    clipboard_waker: ClipboardWaker,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -343,15 +352,18 @@ impl Session {
         let mut client = RdpClient::new(config, output_sender)
             .with_auto_reconnect(MAX_RECONNECT_ATTEMPTS)
             .with_desktop_updates();
+        let input = client.input_sender();
         if let Some(factory) = settings.sharing().backend()? {
             client = client.with_rdpdr_backend_factory(Box::new(factory));
         }
         if let Some(tunnel) = settings.tailcat {
             client = client.with_direct_stream_factory(move || tunnel.clone().open(port));
         }
-        let input = client.input_sender();
 
-        let (client, clipboard) = match crate::clipboard::open(settings.clipboard, input.clone()) {
+        let clipboard_waker = ClipboardWaker::new(sink.clipboard_waker());
+        let opened =
+            crate::clipboard::open(settings.clipboard, input.clone(), clipboard_waker.clone());
+        let (client, clipboard) = match opened {
             Some((clipboard, factory)) => (
                 client.with_cliprdr_backend_factory(factory),
                 Some(clipboard),
@@ -405,6 +417,7 @@ impl Session {
             work_area,
             command_key,
             clipboard,
+            clipboard_waker,
             thread: Some(thread),
         })
     }
@@ -541,8 +554,9 @@ impl Session {
     }
 
     /// Exchanges clipboard changes with the Mac pasteboard. Call on the main thread, a few
-    /// times a second.
+    /// times a second and whenever the sink's `clipboard_waker` asks for it.
     pub fn poll_clipboard(&mut self) {
+        self.clipboard_waker.rearm();
         if let Some(clipboard) = &mut self.clipboard {
             clipboard.poll();
         }
@@ -568,6 +582,8 @@ impl Drop for Session {
             // No event reaches the sink after this returns.
             let _ = thread.join();
         }
+        // macOS can still ask for a copied file from a thread of its own.
+        self.clipboard_waker.stop();
     }
 }
 

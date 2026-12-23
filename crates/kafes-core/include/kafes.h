@@ -2,7 +2,7 @@
  * Kafes session core: the interface between the Rust RDP core and the macOS app.
  *
  * Threading: call session functions on the main thread. Callbacks run on the session's own
- * thread. Unless ownership is transferred, pointers are only valid until return. No callback
+ * thread, clipboard_ready on others as well. Unless ownership is transferred, pointers are only valid until return. No callback
  * runs after kafes_session_free returns, so a callback must not block on the main thread.
  *
  * Coordinates are desktop pixels: (0, 0) is the top-left corner of the session desktop,
@@ -301,6 +301,8 @@ typedef struct {
     /* The icon is gone, or the connection to it is lost. Not called for one that is only hidden. */
     void (*notify_icon_deleted)(void *context, uint32_t window_id, uint32_t icon_id);
     void (*balloon)(void *context, const KafesBalloon *balloon);
+    /* Call kafes_poll_clipboard soon. Not called again before that. */
+    void (*clipboard_ready)(void *context);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */
@@ -395,7 +397,10 @@ void kafes_window_request_application_id(KafesSession *session, uint32_t window_
 bool kafes_resize_desktop(KafesSession *session, uint16_t width, uint16_t height, uint32_t scale_percent);
 void kafes_set_work_area(KafesSession *session, KafesRect work_area);
 
-/* Exchanges clipboard changes with the Mac pasteboard. Call a few times a second. */
+/*
+ * Exchanges clipboard changes with the Mac pasteboard. Call a few times a second, to notice
+ * what is copied on the Mac, and after callbacks.clipboard_ready.
+ */
 void kafes_poll_clipboard(KafesSession *session);
 
 /* Sends log lines at `level` ("error", "warn", "info", "debug", "trace") to stderr. Call once. */
