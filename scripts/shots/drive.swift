@@ -6,15 +6,14 @@ func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 func fail(_ s: String) -> Never { shot("failure"); log("FAILED: " + s); exit(1) }
 func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
 
-func shot(_ name: String, _ r: CGRect? = nil) {
+func capture(_ name: String, _ options: [String]) {
     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    p.arguments = ["-x"] + (r.map { ["-R\($0.minX),\($0.minY),\($0.width),\($0.height)"] } ?? []) + ["shots/\(name).png"]
+    p.arguments = ["-x"] + options + ["shots/\(name).png"]
     try! p.run(); p.waitUntilExit()
+    guard p.terminationStatus == 0 else { log("FAILED: could not capture \(name)"); exit(1) }
 }
-func windowShot(_ name: String, _ id: CGWindowID) {
-    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    p.arguments = ["-x", "-l\(id)", "shots/\(name).png"]; try! p.run(); p.waitUntilExit()
-}
+func shot(_ name: String) { capture(name, []) }
+func windowShot(_ name: String, _ id: CGWindowID) { capture(name, ["-l\(id)"]) }
 
 func get(_ e: AXUIElement, _ a: String) -> CFTypeRef? {
     var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil
@@ -33,10 +32,15 @@ func label(_ e: AXUIElement) -> String {
 }
 func dump(_ e: AXUIElement) { for x in all(e) { log("  \(text(x, kAXRoleAttribute)) '\(label(x))' \(frame(x))") } }
 
-/// Kafes names a Dock app after its program or, if the window comes first, after its title.
-let names = ["Calculator": ["Calc", "Calculator"], "Paint": ["Mspaint", "Paint"], "File Explorer": ["Explorer", "File Explorer"]]
+/// Kafes names a Dock app after its program or its window, whichever Windows reports first.
+let names = ["Calculator": ["Calc"], "Paint": ["Mspaint"], "File Explorer": ["Explorer"]]
 func apps(_ name: String) -> [NSRunningApplication] {
-    NSWorkspace.shared.runningApplications.filter { (names[name] ?? [name]).contains($0.localizedName ?? "") && ($0.bundleIdentifier ?? "").hasPrefix("dev.kafes.") }
+    NSWorkspace.shared.runningApplications.filter { a in
+        guard (a.bundleIdentifier ?? "").hasPrefix("dev.kafes.") else { return false }
+        if ([name] + (names[name] ?? [])).contains(a.localizedName ?? "") { return true }
+        guard a.bundleIdentifier != "dev.kafes.Kafes" else { return false }
+        return (get(ax(a), kAXWindowsAttribute) as? [AXUIElement] ?? []).contains { text($0, kAXTitleAttribute).hasSuffix(name) }
+    }
 }
 func ax(_ a: NSRunningApplication) -> AXUIElement {
     let e = AXUIElementCreateApplication(a.processIdentifier); AXUIElementSetMessagingTimeout(e, 5); return e
@@ -60,10 +64,19 @@ func click(_ p: CGPoint) {
 }
 func park() { CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: 1279, y: 500), mouseButton: .left)!.post(tap: .cghidEventTap); pause(0.4) }
 func click(_ e: AXUIElement) { let f = frame(e); click(CGPoint(x: f.midX, y: f.midY)) }
-func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
-    for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!; e.flags = flags; e.post(tap: .cghidEventTap); pause(0.05) }
+/// Kafes follows the modifier keys themselves, so press and release those as well.
+func key(_ code: CGKeyCode, command: Bool = false) {
+    func post(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+        e.flags = flags; e.post(tap: .cghidEventTap); pause(0.06)
+    }
+    // The left Command key, with the flag that tells it from the right one.
+    let held: CGEventFlags = command ? [.maskCommand, CGEventFlags(rawValue: 0x8)] : []
+    if command { post(55, true, held) }
+    post(code, true, held); post(code, false, held)
+    if command { post(55, false, []) }
 }
-func paste(_ s: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(s, forType: .string); pause(0.3); key(9, .maskCommand); pause(0.6) }
+func paste(_ s: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(s, forType: .string); pause(0.3); key(9, command: true); pause(0.6) }
 func window(_ name: String, seconds: Double = 120) -> (NSRunningApplication, AXUIElement) {
     wait("\(name) window", seconds) {
         for a in apps(name) { if let w = (get(ax(a), kAXWindowsAttribute) as? [AXUIElement])?.first(where: { frame($0).width > 200 }) { return (a, w) } }
@@ -145,7 +158,7 @@ case "connect":
     let app = wait("Kafes") { apps("Kafes").first }; app.activate(); pause(1)
     let w = wait("connect window") { (get(kafes, kAXWindowsAttribute) as? [AXUIElement])?.first }
     let password = wait("password field") { all(w).first { text($0, kAXSubroleAttribute) == "AXSecureTextField" } }
-    click(password); key(0, .maskCommand); paste(env["HOST_PASSWORD"]!)
+    click(password); key(0, command: true); paste(env["HOST_PASSWORD"]!)
     let row = wait("saved PC") { element(w, role: "AXStaticText", "Studio-PC") }
     // The list takes the focus from the password.
     key(53); click(row); pause(1); park()
@@ -170,7 +183,7 @@ case "apps":
         // Drop the file on the launcher that Kafes made, so the app opens with it.
         let root = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/Kafes")
         let launcher = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!.compactMap { $0 as? URL }
-            .first { u in (names[name] ?? [name]).contains { u.lastPathComponent == $0 + ".app" } }
+            .first { u in ([name] + (names[name] ?? [])).contains { u.lastPathComponent == $0 + ".app" } }
         log("launcher \(String(describing: launcher?.path))")
         guard let launcher else { fail("no launcher for \(name)") }
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -178,12 +191,12 @@ case "apps":
         _ = window(name, seconds: 60); pause(10); shot("06-\(name)")
     }
     start("File Explorer"); let (explorer, e) = window("File Explorer", seconds: 60); pause(8); shot("07-explorer")
-    explorer.activate(); pause(1); click(CGPoint(x: frame(e).midX, y: frame(e).maxY - 60)); key(37, .maskCommand); pause(1)
+    explorer.activate(); pause(1); click(CGPoint(x: frame(e).midX, y: frame(e).maxY - 60)); key(37, command: true); pause(1)
     paste("C:\\Users\\Public\\Island trip"); key(36); pause(6); shot("08-explorer")
 case "stage":
     let (calc, w) = window("Calculator"); calc.activate(); pause(1)
     click(CGPoint(x: frame(w).midX, y: frame(w).minY + 12)); pause(0.5)
-    for k: (CGKeyCode, CGEventFlags) in [(20, []), (28, .maskShift), (28, []), (21, []), (24, [])] { key(k.0, k.1); pause(0.4) }
+    for k: CGKeyCode in [20, 67, 28, 21, 24] { key(k); pause(0.4) } // 3 × 84 =
     // Off to the side until its turn.
     apps("File Explorer").first?.hide(); pause(1)
     let layouts: [(String, [String: CGRect])] = [
