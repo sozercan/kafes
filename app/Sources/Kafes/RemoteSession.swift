@@ -1,4 +1,5 @@
 import AVFoundation
+import Carbon.HIToolbox
 import CKafes
 import Foundation
 import os
@@ -146,6 +147,8 @@ enum SessionEvent {
     /// fingerprint, so the session ended before the password was sent.
     case certificateRefused(String)
     case launchResult(program: String, failure: String?)
+    /// A program needs the display to stay on, such as for a video or a call, or no longer.
+    case displayRequired(Bool)
     case display(WindowEvent)
     case tray(TrayEvent)
 
@@ -216,6 +219,16 @@ enum RemoteInput: Codable, Equatable {
     case close(UInt32)
     /// `frame` is the whole window, as in `RemoteWindowInfo.frame`.
     case move(id: UInt32, frame: KafesRect)
+
+    /// Whether the user clicks or types, which can move the focus within a window.
+    var isAction: Bool {
+        switch self {
+        case let .mouseButton(_, _, _, pressed): return pressed
+        case let .key(code, pressed): return pressed && !(kVK_RightCommand...kVK_Function).contains(Int(code))
+        case let .text(text): return !text.isEmpty
+        default: return false
+        }
+    }
 }
 
 protocol RemoteControl: AnyObject {
@@ -248,6 +261,9 @@ extension KafesRect: @retroactive Codable {
 
 /// One connection to a Windows host. Used on the main thread only.
 final class RemoteSession: RemoteControl {
+    /// How often the user clicked or typed, in any of the Mac apps.
+    private(set) var actions = 0
+
     /// Receives the core's callbacks on the session thread and hands them to the main thread.
     private final class Relay {
         /// Read and written on the main thread only.
@@ -419,6 +435,9 @@ final class RemoteSession: RemoteControl {
                 program: program.map(String.init(cString:)) ?? "", failure: ok ? nil : (detail.map(String.init(cString:)) ?? "")
             ))
         }
+        callbacks.display_required = { context, required in
+            RemoteSession.relay(context).post(.displayRequired(required))
+        }
 
         callbacks.move_size = { context, id, kind, minWidth, minHeight, maxWidth, maxHeight, grabX, grabY in
             let request = MoveSizeRequest(
@@ -468,6 +487,7 @@ final class RemoteSession: RemoteControl {
     }
 
     func send(_ input: RemoteInput) {
+        if input.isAction { actions += 1 }
         switch input {
         case let .mouseMove(x, y): kafes_mouse_move(handle, x, y)
         case let .mouseButton(x, y, button, pressed): kafes_mouse_button(handle, x, y, button.rawValue, pressed)

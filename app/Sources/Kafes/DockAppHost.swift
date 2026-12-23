@@ -13,6 +13,8 @@ final class DockAppHost: DockAppLink {
     var onHomeChanged: ((UInt32, RemoteWindow.Home?) -> Void)?
     /// Called when the user keeps the app in the Start menu or removes it.
     var onKeep: ((Bool) -> Void)?
+    /// Called when the user drops Mac files on a window.
+    var onDrop: (([URL], UInt32) -> Void)?
     /// How long the app has to connect after it is launched.
     static let connectTimeout: TimeInterval = 10
 
@@ -35,10 +37,11 @@ final class DockAppHost: DockAppLink {
         bundle.bundleID
     }
 
-    init(bundle: DockAppBundle, geometry: DesktopGeometry, textShortcuts: Bool = true, control: RemoteControl) {
+    init(bundle: DockAppBundle, geometry: DesktopGeometry, textShortcuts: Bool = true, takesFiles: Bool = false,
+         control: RemoteControl) {
         self.bundle = bundle
         self.control = control
-        unsent = [.setup(name: bundle.name, geometry: geometry, textShortcuts: textShortcuts)]
+        unsent = [.setup(name: bundle.name, geometry: geometry, textShortcuts: textShortcuts, takesFiles: takesFiles)]
     }
 
     func launch() {
@@ -81,6 +84,7 @@ final class DockAppHost: DockAppLink {
             case let .yielded(bundleID): onYielded?(bundleID)
             case let .home(id, home): onHomeChanged?(id, home)
             case let .keepInStartMenu(keep): onKeep?(keep)
+            case let .dropped(files, window): onDrop?(files, window)
             case .hello: break
             }
         }
@@ -201,10 +205,10 @@ final class DockHub {
     /// Prepares the bundle for a Windows app and starts it.
     func start(
         host: String, appID: String, name: String, geometry: DesktopGeometry, textShortcuts: Bool,
-        control: RemoteControl, bundle: DockAppBundle? = nil
+        takesFiles: Bool, control: RemoteControl, bundle: DockAppBundle? = nil
     ) throws -> DockAppHost {
         let bundle = try bundle ?? DockAppBundle.prepare(host: host, appID: appID, name: name)
-        let app = DockAppHost(bundle: bundle, geometry: geometry, textShortcuts: textShortcuts, control: control)
+        let app = DockAppHost(bundle: bundle, geometry: geometry, textShortcuts: textShortcuts, takesFiles: takesFiles, control: control)
         hosts[bundle.bundleID] = app
         app.launch()
         return app
