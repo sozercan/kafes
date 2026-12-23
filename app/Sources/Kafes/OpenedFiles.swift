@@ -126,7 +126,10 @@ final class OpenedFiles {
         }) {
             entries[index].used = Date()
             try save()
-            Self.matchAccess(of: url(of: entries[index]), to: original)
+            let copy = url(of: entries[index])
+            Self.matchAccess(of: copy, to: original)
+            // Earlier versions took the accents in its name apart.
+            rename(copy.path, copy.deletingLastPathComponent().path + "/" + entries[index].name)
             return Self.path(of: entries[index])
         }
         var entry: Entry?
