@@ -32,7 +32,7 @@ helper=$contents/Resources/KafesHelper.exe
 file "$helper" | grep -F 'PE32+ executable' | grep -F x86-64
 test "$(stat -f %z "$helper")" -lt 1000000
 # Windows does not come with the libraries of the compiler.
-if LC_ALL=C grep -aiE 'lib(unwind|gcc|winpthread)[^ ]*\.dll' "$helper"; then
+if LC_ALL=C grep -aoiE 'lib(unwind|gcc|winpthread)[a-z0-9_.+-]*\.dll' "$helper"; then
     echo "$helper needs a library that Windows does not have" >&2
     exit 1
 fi
