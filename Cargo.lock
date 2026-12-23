@@ -1485,7 +1485,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 [[package]]
 name = "ironrdp"
 version = "0.19.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-client",
  "ironrdp-cliprdr",
@@ -1504,7 +1504,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-acceptor"
 version = "0.14.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "async-trait",
  "ironrdp-async",
@@ -1524,7 +1524,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-ainput"
 version = "0.11.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -1536,7 +1536,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-async"
 version = "0.14.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bytes",
  "ironrdp-connector",
@@ -1549,12 +1549,12 @@ dependencies = [
 [[package]]
 name = "ironrdp-bulk"
 version = "0.2.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 
 [[package]]
 name = "ironrdp-cfg"
 version = "0.5.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-propertyset",
 ]
@@ -1562,7 +1562,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-client"
 version = "0.3.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1618,7 +1618,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-cliprdr"
 version = "0.10.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -1630,7 +1630,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-cliprdr-format"
 version = "0.3.1"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "png",
@@ -1639,7 +1639,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-cliprdr-native"
 version = "0.10.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "block2 0.5.1",
  "ironrdp-cliprdr",
@@ -1661,7 +1661,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-connector"
 version = "0.14.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-error",
@@ -1684,7 +1684,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-core"
 version = "0.3.1"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-error",
 ]
@@ -1692,7 +1692,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-displaycontrol"
 version = "0.12.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1704,7 +1704,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-dvc"
 version = "0.11.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
@@ -1716,7 +1716,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-echo"
 version = "0.7.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1727,7 +1727,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-egfx"
 version = "0.6.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -1742,7 +1742,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-egfx-native"
 version = "0.3.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-egfx",
  "tracing",
@@ -1752,12 +1752,12 @@ dependencies = [
 [[package]]
 name = "ironrdp-error"
 version = "0.2.1"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 
 [[package]]
 name = "ironrdp-graphics"
 version = "0.12.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -1774,7 +1774,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-input"
 version = "0.10.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bitvec",
  "ironrdp-pdu",
@@ -1784,7 +1784,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-mstsgu"
 version = "0.1.2"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.2",
@@ -1797,6 +1797,7 @@ dependencies = [
  "ironrdp-tls",
  "log",
  "portpicker",
+ "sha2 0.11.3",
  "sspi",
  "time",
  "tokio",
@@ -1804,12 +1805,13 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "uuid",
+ "x509-cert",
 ]
 
 [[package]]
 name = "ironrdp-pdu"
 version = "0.12.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -1834,12 +1836,12 @@ dependencies = [
 [[package]]
 name = "ironrdp-propertyset"
 version = "0.1.1"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 
 [[package]]
 name = "ironrdp-rail"
 version = "0.4.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-pdu",
@@ -1849,7 +1851,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdcleanpath"
 version = "0.3.1"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "der",
 ]
@@ -1857,7 +1859,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpdr"
 version = "0.10.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bitflags 2.13.2",
  "getrandom 0.3.4",
@@ -1872,7 +1874,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpdr-native"
 version = "0.10.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-pdu",
@@ -1888,7 +1890,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpeai"
 version = "0.4.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1901,7 +1903,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpecam"
 version = "0.3.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1914,7 +1916,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpei"
 version = "0.4.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -1927,7 +1929,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpemsc"
 version = "0.2.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1938,7 +1940,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpemt"
 version = "0.1.1"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-error",
@@ -1949,7 +1951,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpetxt"
 version = "0.2.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -1962,7 +1964,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpeudp"
 version = "0.1.2"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -1973,7 +1975,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpeudp-tokio"
 version = "0.4.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bytes",
  "ironrdp-async",
@@ -1992,7 +1994,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpev"
 version = "0.1.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -2004,7 +2006,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpev-native"
 version = "0.1.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-pdu",
  "ironrdp-rdpev",
@@ -2017,7 +2019,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpexps"
 version = "0.1.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -2029,7 +2031,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpsec"
 version = "0.1.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-core",
  "ironrdp-pdu",
@@ -2042,7 +2044,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpsnd"
 version = "0.12.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -2056,7 +2058,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpsnd-native"
 version = "0.10.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "block2 0.6.2",
  "cmake",
@@ -2075,7 +2077,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-server"
 version = "0.15.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2111,7 +2113,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-server-session"
 version = "0.2.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-ainput",
  "ironrdp-core",
@@ -2127,7 +2129,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-session"
 version = "0.15.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
@@ -2146,7 +2148,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-str"
 version = "0.2.2"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bytemuck",
  "ironrdp-core",
@@ -2155,7 +2157,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-svc"
 version = "0.11.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -2166,7 +2168,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-tls"
 version = "0.3.2"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "rustls-native-certs",
  "tokio",
@@ -2177,7 +2179,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-tokio"
 version = "0.14.0"
-source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#fc3d153d3825d884fe2389e25ee89e5f7bed45cd"
+source = "git+https://github.com/sozercan/IronRDP?branch=kafes%2Fmain#1b0e878713bd648bdda49f9c6f5278d9d41e9217"
 dependencies = [
  "ironrdp-async",
  "ironrdp-connector",
