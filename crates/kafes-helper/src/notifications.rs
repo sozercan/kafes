@@ -19,7 +19,10 @@ impl Notifications {
     pub fn new() -> Result<Self> {
         let listener = UserNotificationListener::Current()?;
         if listener.GetAccessStatus()? == UserNotificationListenerAccessStatus::Unspecified {
-            listener.RequestAccessAsync()?.join()?;
+            // Windows may refuse to ask. The user can still allow it in Settings.
+            let _ = listener
+                .RequestAccessAsync()
+                .and_then(|answer| answer.join());
         }
         Ok(Self {
             listener,

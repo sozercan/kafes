@@ -190,7 +190,9 @@ Windows Apps mode, **Open Mac files in Windows apps** turned on, and a PC that a
   block or report it, and Kafes tells you if it cannot start.
 - **If nothing arrives.** Windows can hide notifications from other apps. On the PC, open
   **Settings → Privacy & security → Notifications** and let apps and desktop apps access them.
-  Apps that you turned off in **Settings → System → Notifications** stay quiet.
+  Apps that you turned off in **Settings → System → Notifications** stay quiet. Windows
+  also has no notifications in Kafes while the same account is signed in on the PC itself, so
+  sign out there.
 
 To remove the helper, turn the setting off and delete that folder.
 

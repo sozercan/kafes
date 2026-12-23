@@ -22,13 +22,14 @@ type Deliver = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool;
 #[cfg(test)]
 use tests::{
     kafes_camera_authorized, kafes_camera_full_hd, kafes_camera_request, kafes_camera_start,
-    kafes_camera_stop, kafes_screen_available,
+    kafes_camera_stop, kafes_screen_available, kafes_screen_forget,
 };
 #[cfg(not(test))]
 unsafe extern "C" {
     fn kafes_camera_authorized() -> bool;
     fn kafes_camera_full_hd() -> bool;
     fn kafes_screen_available() -> bool;
+    fn kafes_screen_forget();
     fn kafes_camera_start(
         context: *mut c_void,
         pending: unsafe extern "C" fn(*mut c_void) -> bool,
@@ -105,6 +106,10 @@ pub(crate) fn attach(
             // SAFETY: This only starts a look at the camera, so that Windows gets the right
             // sizes later.
             unsafe { kafes_camera_full_hd() };
+        } else {
+            // SAFETY: This only queues the change. What the user picked was for the last
+            // connection, which can have been to another PC.
+            unsafe { kafes_screen_forget() };
         }
         let device = session
             .select_device(source.descriptor())
@@ -371,6 +376,8 @@ mod tests {
     pub(super) unsafe fn kafes_screen_available() -> bool {
         true
     }
+
+    pub(super) unsafe fn kafes_screen_forget() {}
 
     pub(super) unsafe fn kafes_camera_full_hd() -> bool {
         true

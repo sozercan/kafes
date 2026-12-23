@@ -86,7 +86,7 @@ final class WindowsNotifications {
         }
     }
 
-    /// The helper ends with the connection.
+    /// The helper ends with the connection. What it showed stays, as most of it is still unread.
     func connectionLost() { started = nil }
 
     func close() {

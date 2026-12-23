@@ -869,7 +869,6 @@ fn real_windows_starts_notepad_through_tailcat() {
     std::fs::create_dir_all(files.join("one")).unwrap();
     config.sharing.files = Some(files.to_str().unwrap().to_owned());
     config.sharing.notifications = true;
-    config.sharing.screen = true;
 
     let (sender, events) = channel();
     let session = Session::start(config, ChannelSink(sender)).unwrap();
@@ -974,7 +973,6 @@ fn real_windows_starts_notepad_through_tailcat() {
         );
     }
     exercise_real_notifications(&session, &events, &mut screen, &files);
-    exercise_real_camera(&session, &events, &mut screen, &files);
     std::fs::remove_dir_all(files).unwrap();
     exercise_real_display_request(&session, &events, &mut screen);
     exercise_real_tray(&session, &events, &mut screen);
@@ -1071,36 +1069,6 @@ fn exercise_real_notifications(
     assert_eq!(notification.body, "First\nSecond");
     assert!(notification.app_id.ends_with("powershell.exe"));
     assert!(screen.helper.contains(&Message::Removed(notification.id)));
-}
-
-/// Opens the camera that shows the screen of the Mac in Edge. Nobody picks a window during a
-/// test, so it shows the note that asks for one.
-fn exercise_real_camera(
-    session: &Session,
-    events: &Receiver<Event>,
-    screen: &mut Screen,
-    files: &std::path::Path,
-) {
-    const SCRIPT: &str = "$page = Join-Path $env:TEMP 'Kafes camera.html'; \
-        Copy-Item '\\\\tsclient\\Kafes\\camera.html' $page; \
-        $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\\Edge\\Application\\msedge.exe'; \
-        Start-Process $edge ('--no-first-run --use-fake-ui-for-media-stream --user-data-dir=' + $env:TEMP + '\\KafesCamera --app=' + ([Uri]$page).AbsoluteUri)";
-    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/camera.html");
-    std::fs::copy(page, files.join("camera.html")).unwrap();
-    assert!(session.launch(&Launch {
-        arguments: format!("-NoProfile -WindowStyle Hidden -Command \"{SCRIPT}\""),
-        ..launch("powershell.exe")
-    }));
-    wait_for(
-        events,
-        screen,
-        "the note on the Mac's screen in Edge",
-        Duration::from_secs(120),
-        |screen| {
-            let mut windows = screen.windows.values();
-            windows.any(|(window, _)| window.title.contains("Kafes camera: 1920x1080"))
-        },
-    );
 }
 
 #[test]

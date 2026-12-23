@@ -16,6 +16,16 @@ bool kafes_screen_available(void) {
 }
 
 API_AVAILABLE(macos(14.0))
+static SCContentFilter *lastFilter;
+static CFTimeInterval lastUse;
+
+void kafes_screen_forget(void) {
+    dispatch_async(cameraQueue(), ^{
+        if (@available(macOS 14.0, *)) lastFilter = nil;
+    });
+}
+
+API_AVAILABLE(macos(14.0))
 @interface KafesScreen () <SCStreamDelegate, SCStreamOutput>
 - (void)share:(SCContentFilter *)filter;
 - (void)declined;
@@ -29,9 +39,6 @@ API_AVAILABLE(macos(14.0))
 
 API_AVAILABLE(macos(14.0))
 static __weak KafesScreen *sharing;
-API_AVAILABLE(macos(14.0))
-static SCContentFilter *lastFilter;
-static CFTimeInterval lastUse;
 
 @implementation KafesPicker
 

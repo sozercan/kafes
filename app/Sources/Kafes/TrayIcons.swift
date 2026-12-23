@@ -349,7 +349,9 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
         content.sound = .default
         content.threadIdentifier = notification.appID
         content.userInfo = [Self.connection: connection, Self.app: notification.appID]
-        add(content, as: identifier(windowsID: notification.id), token: 0) {}
+        let identifier = identifier(windowsID: notification.id)
+        // From here on, macOS knows it, and so can `remove`.
+        add(content, as: identifier, token: 0) { self.wanted[identifier] = nil }
     }
 
     private func add(_ content: UNNotificationContent, as identifier: String, token: Int, added: @escaping () -> Void) {
@@ -358,7 +360,11 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
         // macOS asks the user only the first time.
         center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
             DispatchQueue.main.async {
-                guard allowed, self.wanted[identifier] == token else { return }
+                guard allowed else {
+                    self.wanted[identifier] = nil
+                    return
+                }
+                guard self.wanted[identifier] == token else { return }
                 self.center.add(request) { error in
                     if error == nil { DispatchQueue.main.async(execute: added) }
                 }
