@@ -122,6 +122,8 @@ final class WindowsNotificationsTests: XCTestCase {
         handle(.windowDeleted(2))
         XCTAssertEqual(running.window(ofAppID: "Chat!App")?.isMinimized, true)
         XCTAssertNil(running.window(ofAppID: "None"))
+        handle(.applicationID(window: 4, id: ""))
+        XCTAssertNil(running.window(ofAppID: ""))
     }
 
     func testIsOffUntilTurnedOn() throws {

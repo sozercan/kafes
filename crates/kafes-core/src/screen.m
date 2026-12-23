@@ -91,6 +91,9 @@ static __weak KafesScreen *sharing;
     uint64_t _connection;
     bool _sent;
     bool _blank;
+    // Requests of Windows without a picture. Briefly -1 when the picture comes first.
+    int _wanted;
+    bool _repeating;
 }
 
 - (NSString *)start {
@@ -234,14 +237,28 @@ static __weak KafesScreen *sharing;
 
 - (void)send {
     if (!_latest || self.stopped || _encodingFailed || !self.pending(self.context)) return;
-    _sent = true;
     [self submit:_latest];
+    _sent = _delivered;
+    if (_delivered) _wanted--;
 }
 
 - (void)request {
     dispatch_async(_frames, ^{
-        if (!self->_sent) return [self send];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, RepeatTime), self->_frames, ^{ [self send]; });
+        self->_wanted++;
+        if (!self->_sent) [self send];
+        [self repeat];
+    });
+}
+
+// The session may have no room for a picture yet, and a still window makes no other. So this
+// goes on until Windows has what it asked for.
+- (void)repeat {
+    if (_repeating || _wanted <= 0 || self.stopped) return;
+    _repeating = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, RepeatTime), _frames, ^{
+        self->_repeating = false;
+        if (self->_wanted > 0) [self send];
+        [self repeat];
     });
 }
 
@@ -293,6 +310,15 @@ static __weak KafesScreen *sharing;
     return image;
 }
 
+// For tests: waits until Windows has what it asked for. Encoders can be slow to start.
+- (void)settle {
+    __block bool done = false;
+    for (int i = 0; i < 100 && !done; i++) {
+        usleep(RepeatTime / 1000);
+        dispatch_sync(_frames, ^{ done = self->_wanted <= 0; });
+    }
+}
+
 @end
 
 // Drive what an app sees before the user picks anything: a picture at once,
@@ -311,7 +337,8 @@ int kafes_screen_test_repeat(void *context, Pending pending, Deliver deliver, in
             if (failure) return 1;
             [screen show:@"Test"];
             [screen request];
-            usleep(3 * RepeatTime / 1000);
+            [screen request];
+            [screen settle];
             dispatch_sync(cameraQueue(), ^{ [screen shutdown]; });
             return 0;
         }

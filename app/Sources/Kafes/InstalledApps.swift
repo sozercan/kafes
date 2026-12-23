@@ -77,6 +77,8 @@ struct RunningApps {
 
     /// The window of an app to show when the user asks for the app: the one in front.
     func window(ofAppID appID: String) -> RemoteWindowInfo? {
+        // Windows does not know every app that sends a notification, nor does Kafes every window's.
+        guard !appID.isEmpty else { return nil }
         let open = windows.values.filter { $0.info.keepsDockAppOpen && $0.appID.lowercased() == appID.lowercased() }.map(\.info)
         let shown = stacking.lazy.compactMap { id in open.first { $0.id == id && !$0.isMinimized } }.first
         return shown ?? open.max { $0.id < $1.id }

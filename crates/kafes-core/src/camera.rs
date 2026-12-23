@@ -524,30 +524,38 @@ mod tests {
         assert_decodable(1280, 720, FULL_HD);
     }
 
+    /// The pictures that the session took, and how many more it has no room for.
+    type Screen = (Vec<Vec<u8>>, usize);
+
     unsafe extern "C" fn wants_two(raw: *mut c_void) -> bool {
-        // SAFETY: Only the frame queue of the probe uses the frames while it runs.
-        unsafe { &*raw.cast::<Vec<Vec<u8>>>() }.len() < 2
+        // SAFETY: Only the frame queue of the probe uses the screen while it runs.
+        unsafe { &*raw.cast::<Screen>() }.0.len() < 2
     }
 
     unsafe extern "C" fn keep(raw: *mut c_void, bytes: *const u8, len: usize) -> bool {
         // SAFETY: As above, and the encoder keeps its buffer during the call.
-        let frames = unsafe { &mut *raw.cast::<Vec<Vec<u8>>>() };
+        let (frames, full) = unsafe { &mut *raw.cast::<Screen>() };
+        if bytes.is_null() || !frames.is_empty() && *full > 0 {
+            *full = full.saturating_sub(1);
+            return false;
+        }
         frames.push(unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec());
         true
     }
 
     #[test]
-    fn a_screen_shows_a_picture_at_once_and_repeats_it_while_nothing_changes() {
-        let mut frames: Vec<Vec<u8>> = Vec::new();
+    fn a_screen_repeats_a_still_picture_until_the_session_has_room_for_it() {
+        let mut screen: Screen = (Vec::new(), 3);
         // SAFETY: The probe captures nothing and stops its queue before it returns.
         let status = unsafe {
-            kafes_screen_test_repeat((&raw mut frames).cast(), wants_two, keep, 1920, 1080)
+            kafes_screen_test_repeat((&raw mut screen).cast(), wants_two, keep, 1920, 1080)
         };
         if status == 1 {
             return; // An older macOS, or no hardware encoder on this Mac.
         }
         assert_eq!(status, 0);
-        assert_eq!(frames.len(), 2);
+        let (frames, full) = screen;
+        assert_eq!((frames.len(), full), (2, 0));
         if let Some(factory) = crate::video::decoder_factory() {
             let mut decoder = factory.create().unwrap();
             for frame in &frames {

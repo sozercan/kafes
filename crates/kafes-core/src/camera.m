@@ -221,6 +221,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
 
 // Returns nil when the picture was handled, or why encoding cannot continue.
 - (NSString *)encode:(CVPixelBufferRef)source {
+    _delivered = false;
     if (!source) return @"capture delivered no image";
     CVPixelBufferRef image = [self fit:source];
     if (!image)
@@ -255,7 +256,8 @@ static NSData *annexB(CMSampleBufferRef sample) {
         return @"encoder did not finish a frame within a second";
     if (dropped || self.stopped) return nil;
     if (!frame) return [NSString stringWithFormat:@"encoder produced no usable frame (%d)", (int)encoded];
-    _forceKey = !_deliver(_context, frame.bytes, frame.length);
+    _delivered = _deliver(_context, frame.bytes, frame.length);
+    _forceKey = !_delivered;
     return nil;
 }
 

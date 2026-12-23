@@ -17,6 +17,8 @@ dispatch_queue_t cameraQueue(void);
     dispatch_queue_t _frames;
     CVPixelBufferRef _latest;
     bool _encodingFailed;
+    // Whether Windows gets the last picture that was submitted.
+    bool _delivered;
 }
 @property(atomic) BOOL stopped;
 @property(nonatomic) int width;
