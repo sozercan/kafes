@@ -73,8 +73,6 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private lazy var route = NSSegmentedControl(labels: ["Direct", "Tailcat"], trackingMode: .selectOne,
                                                 target: self, action: #selector(routeChanged))
     private let addressField = NSSecureTextField()
-    /// PCs with a new address and no connection since. They may still have to allow this Mac.
-    private var unpaired: Set<String> = []
     private lazy var addressRow = fieldRow("Tailcat", symbol: "lock", field: addressField, placeholder: "Pairing code")
     private lazy var copyKey = NSButton(title: "Copy Mac key", target: self, action: #selector(copyPublicKey))
     private let usernameField = NSTextField()
@@ -458,7 +456,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     /// Windows accepted this account, so offer it again.
     func remember(_ settings: ConnectionSettings) {
         guard !settings.insecure else { return }
-        unpaired.remove(settings.host.lowercased())
+        defaults.removeObject(forKey: Self.unpairedKey(settings.host))
         SavedPC(host: settings.host, username: settings.username, domain: settings.domain).save(in: defaults)
         updateSavedPCs()
         sizeToFit()
@@ -470,6 +468,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private var address: String { addressField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var routeKey: String { "tailcat." + host.lowercased() }
     private var setupKey: String { "entraSetup." + host.lowercased() }
+    /// Set for a PC with a new saved address and no connection since. It may still have to allow this Mac.
+    private static func unpairedKey(_ host: String) -> String { "tailcatUnpaired." + host.lowercased() }
 
     private var usingTailcat: Bool { route.selectedSegment == 1 }
     private var usingEntra: Bool { usingTailcat && entraBox.state == .on }
@@ -995,10 +995,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             if defaults.bool(forKey: routeKey) { defaults.set(false, forKey: routeKey) }
             return nil
         }
-        let tunnel = try tailcat.tunnel(host: host, address: address, isUnpaired: unpaired.contains(host.lowercased()),
+        let tunnel = try tailcat.tunnel(host: host, address: address, isUnpaired: defaults.bool(forKey: Self.unpairedKey(host)),
                                         useEntra: usingEntra, savedSetup: defaults.string(forKey: setupKey),
                                         confirmReplacement: confirmReplacement)
-        if tunnel.macNumber != nil { unpaired.insert(host.lowercased()) }
+        // An Entra pairing is only saved once it works, so a retry without it is for the old one.
+        if tunnel.macNumber != nil, tunnel.pendingPairing == nil { defaults.set(true, forKey: Self.unpairedKey(host)) }
         defaults.set(true, forKey: routeKey)
         addressField.stringValue = ""
         // A blank retry after failed Entra enrollment goes back to the saved peer.
