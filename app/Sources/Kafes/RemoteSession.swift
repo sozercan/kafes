@@ -306,6 +306,8 @@ final class RemoteSession: RemoteControl {
     private var handle: OpaquePointer?
     private var clipboardTimer: Timer?
     private var isPollingClipboard = false
+    /// Another poll was due during one.
+    private var pollsClipboardAgain = false
     private let relay = Relay()
     let keyboardSource = KeyboardLayout.currentSourceID
 
@@ -369,12 +371,20 @@ final class RemoteSession: RemoteControl {
 
     private func pollClipboard() {
         // Reading the pasteboard can run the main run loop, and with it another poll or `close`.
-        guard let handle, !isPollingClipboard else { return }
+        guard let handle else { return }
+        guard !isPollingClipboard else {
+            pollsClipboardAgain = true
+            return
+        }
         isPollingClipboard = true
+        pollsClipboardAgain = false
         kafes_poll_clipboard(handle)
         isPollingClipboard = false
         if self.handle == nil {
             kafes_session_free(handle)
+        } else if pollsClipboardAgain {
+            // The core does not ask again until it is polled.
+            DispatchQueue.main.async { [weak self] in self?.pollClipboard() }
         }
     }
 
