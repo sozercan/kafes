@@ -447,19 +447,24 @@ impl Service {
     }
 
     fn stop(&self) -> Result<()> {
-        if self.state()?.dwCurrentState == SERVICE_RUNNING {
-            // SAFETY: The handle is open.
-            unsafe {
-                ControlService(self.0, SERVICE_CONTROL_STOP, &mut SERVICE_STATUS::default())
-            }?;
-        }
         let deadline = Instant::now() + Duration::from_secs(20);
-        while self.state()?.dwCurrentState != SERVICE_STOPPED {
+        let mut asked = false;
+        loop {
+            match self.state()?.dwCurrentState {
+                SERVICE_STOPPED => return Ok(()),
+                // Windows refuses this while the service still starts.
+                SERVICE_RUNNING if !asked => {
+                    let mut status = SERVICE_STATUS::default();
+                    // SAFETY: The handle is open.
+                    asked = unsafe { ControlService(self.0, SERVICE_CONTROL_STOP, &mut status) }
+                        .is_ok();
+                }
+                _ => {}
+            }
             if Instant::now() > deadline {
                 return Err("The tunnel does not stop. Restart the PC and try again.".into());
             }
             thread::sleep(Duration::from_millis(200));
         }
-        Ok(())
     }
 }
