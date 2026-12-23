@@ -1274,6 +1274,26 @@ final class DockRouterTests: XCTestCase {
         }
     }
 
+    func testAPinchPressesNoKeyThatATextShortcutLetGo() throws {
+        let view = try showWindow().remoteView
+        let press = typist(view)
+        let command: UInt16 = 0x37, left: UInt16 = 0x7B
+        func pinch() {
+            control.calls.removeAll()
+            for gesture in [Gesture.of(0, .began), .of(0.1), .of(0, .ended)] { view.magnify(with: gesture) }
+        }
+        let zoom: [RemoteInput] = [.down(0x3B), .mouseWheel(vertical: true, units: 120), .up(0x3B)]
+        press(command, true, 0x100008)
+        press(left, true, 0xB00008)
+        XCTAssertTrue(control.calls.contains(.up(command)), "Home goes without Ctrl")
+        press(left, false, 0xB00008)
+        pinch()
+        XCTAssertEqual(keysAndWheel, zoom)
+        press(command, false, 0)
+        pinch()
+        XCTAssertEqual(keysAndWheel, zoom)
+    }
+
     func testAnInterruptedPinchLeavesNoKeyDown() throws {
         let view = try showWindow().remoteView
         view.magnify(with: Gesture.of(0, .began))

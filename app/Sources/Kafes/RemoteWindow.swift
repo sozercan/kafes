@@ -701,7 +701,7 @@ final class RemoteContentView: NSView {
         guard pinchHoldsControl else { return }
         pinchHoldsControl = false
         target?.send(.key(code: UInt16(kVK_Control), pressed: false))
-        for code in controlKeys { target?.send(.key(code: code, pressed: true)) }
+        for code in controlKeys.subtracting(suppressedModifiers) { target?.send(.key(code: code, pressed: true)) }
     }
 
     /// Swiping between pages with three fingers. macOS reports a swipe with two as scrolling,
@@ -900,6 +900,7 @@ final class RemoteContentView: NSView {
             if inputPaused { deferredModifiers.insert(event.keyCode) } else { pressModifier(event.keyCode) }
             return
         }
+        let sharedControl = controlKeys.remove(event.keyCode) != nil
         if deferredModifiers.remove(event.keyCode) != nil || suppressedModifiers.remove(event.keyCode) != nil { return }
         if event.keyCode == 0x3D, let use = rightOption {
             rightOption = nil
@@ -911,7 +912,7 @@ final class RemoteContentView: NSView {
             }
         }
         target?.send(.key(code: event.keyCode, pressed: false))
-        if controlKeys.remove(event.keyCode) != nil, pinchHoldsControl {
+        if sharedControl, pinchHoldsControl {
             target?.send(.key(code: UInt16(kVK_Control), pressed: true))
         }
     }
