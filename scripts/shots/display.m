@@ -16,10 +16,10 @@
 - (instancetype)initWithDescriptor:(id)d; - (BOOL)applySettings:(id)s; @property(readonly) unsigned int displayID;
 @end
 int main(int argc, char **argv) { @autoreleasepool {
-    unsigned w = 1600, h = 1000;
+    unsigned w = 1280, h = 800;
     CGVirtualDisplayDescriptor *d = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
     d.queue = dispatch_get_main_queue(); d.name = @"Shots"; d.maxPixelsWide = w * 2; d.maxPixelsHigh = h * 2;
-    d.sizeInMillimeters = CGSizeMake(345, 215); d.vendorID = 0x1234; d.productID = 0x5678; d.serialNum = 1;
+    d.sizeInMillimeters = CGSizeMake(286, 179); d.vendorID = 0x1234; d.productID = 0x5678; d.serialNum = 1;
     d.redPrimary = CGPointMake(.680, .320); d.greenPrimary = CGPointMake(.265, .690);
     d.bluePrimary = CGPointMake(.150, .060); d.whitePoint = CGPointMake(.3127, .3290);
     CGVirtualDisplay *v = [[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:d];

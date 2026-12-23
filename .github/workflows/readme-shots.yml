@@ -4,30 +4,162 @@ on:
     branches: [ci/readme-screenshots]
 permissions:
   contents: read
+  actions: read
+concurrency:
+  group: readme-shots
+  cancel-in-progress: true
+env:
+  GH_TOKEN: ${{ github.token }}
 jobs:
-  probe:
+  shots:
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: |
-          mkdir -p shots; sw_vers; xcodebuild -version
-          system_profiler SPDisplaysDataType
-          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" 'select service,client,auth_value from access' || true
-          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" 'select service,client,auth_value from access' || true
-          screencapture -x shots/before.png; sips -g pixelWidth -g pixelHeight shots/before.png
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build
+        run: |
+          KAFES_TAILCAT=1 scripts/build.sh
+          ditto build/Kafes.app /Applications/Kafes.app
           clang -fobjc-arc -framework AppKit -undefined dynamic_lookup scripts/shots/display.m -o "$RUNNER_TEMP/display"
-          "$RUNNER_TEMP/display" & sleep 10
-          system_profiler SPDisplaysDataType
-          open -a TextEdit; sleep 4
-          screencapture -x shots/after.png; sips -g pixelWidth -g pixelHeight shots/after.png
-          osascript -e 'tell application "System Events" to get name of every process whose background only is false' || true
-          cat > "$RUNNER_TEMP/p.swift" <<'S'
-          import ApplicationServices
-          print("AX", AXIsProcessTrusted(), "post", CGPreflightPostEventAccess(), "screen", CGPreflightScreenCaptureAccess())
-          S
-          swift "$RUNNER_TEMP/p.swift"
-          ls /System/Library/Desktop\ Pictures | head -60
+          swiftc scripts/shots/drive.swift -o "$RUNNER_TEMP/drive"
+      - name: Set the desk
+        run: |
+          mkdir -p shots; cp -R scripts/shots/trip "$HOME/Trip"
+          hour=$(date -u +%-H); off=$((10 - hour)); [ $off -lt -11 ] && off=$((off + 24))
+          sign=-; [ $off -lt 0 ] && sign=+
+          sudo ln -sf "/var/db/timezone/zoneinfo/Etc/GMT$sign${off#-}" /etc/localtime; date
+          app() { printf '<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>%s</string><key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>' "$1"; }
+          defaults write com.apple.dock persistent-apps -array "$(app /System/Applications/Mail.app)" "$(app /System/Applications/Calendar.app)" "$(app /System/Applications/Notes.app)" "$(app /System/Applications/Music.app)" "$(app /Applications/Kafes.app)"
+          defaults write com.apple.dock persistent-others -array
+          defaults write com.apple.dock show-recents -bool false
+          defaults write com.apple.dock tilesize -int 54
+          killall Dock; killall ControlCenter || true
+          "$RUNNER_TEMP/display" > "$RUNNER_TEMP/display.log" 2>&1 &
+          sleep 10; cat "$RUNNER_TEMP/display.log"
+          "$RUNNER_TEMP/drive" desk
+      - name: Get the Mac key from Kafes
+        run: |
+          d=dev.kafes.Kafes
+          defaults write $d host Studio-PC; defaults write $d username alex
+          defaults write $d savedPCs -array '{host="Studio-PC";username=alex;domain="";}' '{host="Workshop-PC";username=alex;domain="";}'
+          open /Applications/Kafes.app; sleep 5
+          mkdir -p "$RUNNER_TEMP/mac"; "$RUNNER_TEMP/drive" key > "$RUNNER_TEMP/mac/key"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kafes-mac-key-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mac/key
+          retention-days: 1
+      - run: scripts/await-artifact.sh "kafes-windows-host-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/host" windows-host
+      - name: Connect
+        run: |
+          h="$RUNNER_TEMP/host"; echo "::add-mask::$(cat "$h/password")"; echo "::add-mask::$(cat "$h/address")"
+          HOST_PASSWORD="$(cat "$h/password")" HOST_ADDRESS="$(cat "$h/address")" "$RUNNER_TEMP/drive" connect
+      - run: '"$RUNNER_TEMP/drive" apps'
+      - run: '"$RUNNER_TEMP/drive" stage'
+      - if: always()
+        run: screencapture -x shots/last.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: shots, path: shots, retention-days: 1 }
+  windows-host:
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    env:
+      TAILCAT_VERSION: v0.8.0
+      TAILCAT_SUM: 'h1:GQbVaowfKqUFGteXbZuuDYRFB4SINAw1IJgrmoQj5/Y='
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Build the Tailcat server
+        shell: pwsh
+        run: |
+          $module = go mod download -json "github.com/tailscale/tailcat@$env:TAILCAT_VERSION" | ConvertFrom-Json
+          if ($module.Sum -ne $env:TAILCAT_SUM) { throw "Unexpected Tailcat checksum $($module.Sum)" }
+          Push-Location $module.Dir
+          go build -mod=readonly -tags (Get-Content build-tags.txt -Raw).Trim() -o "$env:RUNNER_TEMP\tailcat.exe" ./cmd/tailcat
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Enable RemoteApp for a test user, reachable only on this machine
+        shell: powershell
+        run: |
+          .\windows\setup.ps1
+          # setup.ps1 opens the firewall for Remote Desktop; the tunnel connects locally.
+          Disable-NetFirewallRule -Group '@FirewallAPI.dll,-28752'
+          Set-Service TermService -StartupType Manual
+          Start-Service TermService
+          # A new user otherwise meets setup questions before the first app.
+          reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE' /v DisablePrivacyExperience /t REG_DWORD /d 1 /f
+          reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' /v DisableWindowsConsumerFeatures /t REG_DWORD /d 1 /f
+          reg add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' /v EnableFirstLogonAnimation /t REG_DWORD /d 0 /f
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          foreach ($n in 'Notepad','Paint','Calculator') { Get-AppxPackage -AllUsers "*$n*" | Format-Table Name, Version, Status }
+          $bytes = New-Object byte[] 18
+          [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+          $password = 'Kf1!' + [Convert]::ToBase64String($bytes).Replace('+', 'a').Replace('/', 'b')
+          net user alex $password /add /y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          net localgroup Administrators alex /add
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\host" | Out-Null
+          Set-Content "$env:RUNNER_TEMP\host\password" $password -NoNewline
+          Set-Content "$env:RUNNER_TEMP\host\name" $env:COMPUTERNAME -NoNewline
+          $listening = Test-NetConnection localhost -Port 3389
+          if (-not $listening.TcpTestSucceeded) { throw 'Remote Desktop is not listening' }
+
+      - name: Wait for the Mac's Tailcat key
+        shell: bash
+        run: scripts/await-artifact.sh "kafes-mac-key-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/mac" shots
+
+      - name: Serve Remote Desktop through Tailcat
+        shell: pwsh
+        run: |
+          $key = (Get-Content "$env:RUNNER_TEMP\mac\key" -Raw).Trim()
+          # The runner ends a step's processes with the step. WMI starts the
+          # server outside it, so it keeps serving during the next steps.
+          $command = "cmd /c `"`"$env:RUNNER_TEMP\tailcat.exe`" --json serve --log --key=new --allow=$key 3389" +
+            " > `"$env:RUNNER_TEMP\tailcat.out`" 2> `"$env:RUNNER_TEMP\tailcat.err`"`""
+          $started = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{ CommandLine = $command }
+          if ($started.ReturnValue) { throw "Could not start Tailcat: $($started.ReturnValue)" }
+          foreach ($attempt in 1..60) {
+            $line = Get-Content "$env:RUNNER_TEMP\tailcat.out" -TotalCount 1 -ErrorAction SilentlyContinue
+            if ($line) {
+              Set-Content "$env:RUNNER_TEMP\host\address" ($line | ConvertFrom-Json).listenAddr -NoNewline
+              exit 0
+            }
+            Start-Sleep 1
+          }
+          Get-Content "$env:RUNNER_TEMP\tailcat.err" -ErrorAction SilentlyContinue
+          throw 'Tailcat did not report its address'
+
+      # Only the Mac key allowed above can use the address, and this machine
+      # goes away with the job.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kafes-windows-host-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host
+          retention-days: 1
+
+      # Fail with the test job, so that re-running failed jobs restarts both.
+      - name: Wait for the test job to finish
+        shell: bash
+        run: |
+          for _ in $(seq 270); do
+            result=$(gh run view "$GITHUB_RUN_ID" --json jobs -q '.jobs[] | select(.name == "shots") | "\(.status) \(.conclusion)"')
+            case $result in
+              "completed success") exit 0 ;;
+              completed*) echo "The test job did not succeed: $result" >&2; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "Timed out waiting for the test job" >&2
+          exit 1
