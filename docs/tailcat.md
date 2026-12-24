@@ -34,6 +34,21 @@ Open **Kafes Helper** from the Windows Start menu to pair another Mac or to remo
 allowed. To update it, open a newer download while you are at the PC; your Macs stay allowed.
 To remove it, use **Settings → Apps → Installed apps**. Remote Desktop stays on.
 
+To pair from a script, run these in PowerShell as an administrator. The Mac key is what **Copy Mac
+key** in Kafes copies. An allowed Mac connects without the question on the PC. The tunnel restarts
+for each new Mac, which ends connections through it.
+
+```powershell
+.\KafesHelperSetup.exe install --quiet | Out-Host
+$helper = "$env:ProgramFiles\Kafes Helper\Kafes Helper.exe"
+& $helper allow nodekey:… | Out-Host
+$code = & $helper pairing-code | Out-String
+```
+
+Keep the pipes: without one, PowerShell does not wait for Kafes Helper or read its answer.
+`$LASTEXITCODE` is 0 after each command that worked. Paste the code into Kafes, and keep it
+private. If a management tool runs the script, the code has no user name, so enter it in Kafes.
+
 Kafes Helper needs Windows 10 or 11 Pro, Enterprise or Education, and an administrator to set it
 up. If your own account is not one, add it to **Remote Desktop Users** on the PC. A PC with
 [Smart App Control](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions),

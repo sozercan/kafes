@@ -177,11 +177,7 @@ fn pair(files: &Files) -> Result<()> {
         }
         .show(Some(window))?;
         if answer == PROCEED || answer == SIGN_OUT {
-            files.change_allowed(|allowed| {
-                if !allowed.contains(&key) {
-                    allowed.push(key);
-                }
-            })?;
+            files.allow(key)?;
             if answer == SIGN_OUT {
                 // Apps with unsaved work can still ask about it.
                 // SAFETY: The call has no other requirements.
@@ -205,9 +201,7 @@ fn pair(files: &Files) -> Result<()> {
             }
             Event::Click(COPY) => {
                 let address = fs::read_to_string(&files.address).unwrap_or_default();
-                let (pc, user, domain) = this_pc();
-                let code = tunnel::pairing_code(&address, &pc, &user, &domain);
-                match copy(window, &code) {
+                match copy(window, &pairing_code(&address)) {
                     Ok(()) => copied.set(true),
                     Err(error) => failed(&error.to_string()),
                 }
@@ -269,8 +263,8 @@ fn status(files: &Files, ready: bool, allowed: usize, copied: bool) -> (String, 
     (format!("{macs} can connect to this PC"), text)
 }
 
-/// The name of the PC, its user and their domain, for the fields of Kafes.
-fn this_pc() -> (String, String, String) {
+/// With the name of the PC, its user and their domain, for the fields of Kafes.
+pub fn pairing_code(address: &str) -> String {
     let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
     // This process may run as another administrator. Windows notes who signed in.
     let mut session = 0;
@@ -286,8 +280,8 @@ fn this_pc() -> (String, String, String) {
     let (user, domain) = tunnel::account(&name, &pc);
     // Kafes asks Tailcat for the port in the name of the PC.
     match service::remote_desktop_port() {
-        3389 => (pc, user, domain),
-        port => (format!("{pc}:{port}"), user, domain),
+        3389 => tunnel::pairing_code(address, &pc, &user, &domain),
+        port => tunnel::pairing_code(address, &format!("{pc}:{port}"), &user, &domain),
     }
 }
 
