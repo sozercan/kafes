@@ -67,6 +67,14 @@ impl Files {
         Self::replace(&self.allowed, &tunnel::list(&allowed))
     }
 
+    pub fn allow(&self, key: MacKey) -> io::Result<()> {
+        self.change_allowed(|allowed| {
+            if !allowed.contains(&key) {
+                allowed.push(key);
+            }
+        })
+    }
+
     /// Nobody reads half of a new file.
     pub fn replace(path: &Path, text: &str) -> io::Result<()> {
         let new = path.with_extension("new");

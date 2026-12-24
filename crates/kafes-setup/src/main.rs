@@ -5,6 +5,8 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(windows)]
+mod commands;
+#[cfg(windows)]
 mod files;
 #[cfg(windows)]
 mod install;
@@ -35,6 +37,8 @@ fn main() -> std::process::ExitCode {
         ["uninstall"] => window::uninstall(),
         ["install", "--quiet"] => install::install(),
         ["uninstall", "--quiet"] => install::uninstall(),
+        ["pairing-code"] => commands::pairing_code(),
+        ["allow", key] => commands::allow(key),
         ["service"] => service::run(),
         _ => Err("Unknown argument.".into()),
     };

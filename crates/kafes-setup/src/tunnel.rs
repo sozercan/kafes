@@ -88,6 +88,8 @@ pub fn account(name: &str, pc: &str) -> (String, String) {
         // The address of a Microsoft account is enough.
         local if local == "microsoftaccount" || local == "." => ("", user),
         local if local == pc.to_lowercase() => ("", user),
+        // Windows itself, as in a script that a management tool runs.
+        _ if user.ends_with('$') => ("", ""),
         _ => (domain, user),
     };
     (user.to_owned(), domain.to_owned())
@@ -179,6 +181,8 @@ mod tests {
             (r"MicrosoftAccount\me@example.com", "me@example.com", ""),
             (r"AzureAD\MeMyself", "", ""),
             (r"CORP\me", "me", "CORP"),
+            ("DESK-42$", "", ""),
+            (r"CORP\DESK-42$", "", ""),
         ] {
             assert_eq!(
                 account(name, "Desk-42"),
