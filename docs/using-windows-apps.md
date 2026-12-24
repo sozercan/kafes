@@ -29,6 +29,14 @@ Kafes reuses your current sign-in when possible. Windows decides whether to
 resume your existing session and may ask you to sign in again. Save your work
 before switching if you need to keep it.
 
+Windows keeps one session for Windows Apps and another for Windows Desktop and the PC's own
+screen, and does not let them share one. Switching or disconnecting leaves both signed in. A
+program that still runs in the other session, such as Microsoft Edge, may then not open in this
+one. When you open a Windows app and another session of yours is there, Kafes offers to sign
+out of it, which closes everything in it. If you keep the session, Kafes does not ask about it
+again until you restart Kafes. This needs **Open Mac files in Windows apps** turned on and a PC
+that allows PowerShell.
+
 To add an app you have open, Control-click its Dock icon and choose **Keep in Start
 Menu**. The same menu removes it again.
 
@@ -191,8 +199,9 @@ Windows Apps mode, **Open Mac files in Windows apps** turned on, and a PC that a
 - **If nothing arrives.** Windows can hide notifications from other apps. On the PC, open
   **Settings → Privacy & security → Notifications** and let apps and desktop apps access them.
   Apps that you turned off in **Settings → System → Notifications** stay quiet. Windows
-  also has no notifications in Kafes while the same account is signed in on the PC itself, so
-  sign out there.
+  also sends them only to the session that you signed in to first, such as Windows Desktop or the
+  PC's own screen. Signing out there is not enough: sign out of Windows Apps too and connect
+  again. Kafes offers both when it notices.
 
 To remove the helper, turn the setting off and delete that folder.
 
