@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         private(set) var activeWindow: UInt32?
         /// Whether files dropped on a window are on their way.
         var isPasting = false
+        var askedForSessions = false
         /// Keeps the Mac awake while it exists.
         private var activity: NSObjectProtocol?
         private var running = RunningApps()
@@ -196,6 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case retrying(ConnectionSettings, DispatchWorkItem)
         case connecting(Connection), connected(Connection), reconnecting(Connection)
     }
+    /// Other sessions the user did not want to sign out of, by account. Kafes asks once for each.
+    private var keptSessions: [String: Set<UInt32>] = [:]
     private var phase = Phase.disconnected {
         didSet { startMenu.invalidate() }
     }
@@ -665,6 +668,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 if !settings.fullDesktop {
                     connection.installed.refresh(with: connection.powerShell)
                     connection.notifications?.start()
+                    lookForSessions(in: connection)
                 }
             }
             if case let .desktopReset(width, height) = event, !settings.fullDesktop {
@@ -674,6 +678,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .tray(event): connection.tray?.handle(event)
         case let .notification(event): connection.notifications?.handle(event)
         case let .displayRequired(required): connection.requireDisplay(required)
+        }
+    }
+
+    /// Looks once per connection.
+    private func lookForSessions(in live: Connection) {
+        guard !live.askedForSessions, !live.settings.insecure, let folder = live.settings.openedFiles else { return }
+        live.askedForSessions = WindowsSessions.look(folder: folder, with: live.powerShell) { [weak self, weak live] result in
+            guard let self, let live, self.connection === live else { return }
+            switch result {
+            case let .success(sessions): self.offerSignOut(sessions, folder: folder, in: live)
+            case let .failure(error):
+                NSLog("Kafes: could not look for other sessions: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    private func offerSignOut(_ sessions: WindowsSessions, folder: URL, in live: Connection) {
+        let account = live.settings.accountKey
+        let others = sessions.others.subtracting(keptSessions[account] ?? [])
+        // A new session would get no notifications either while there is another.
+        let here = sessions.others.isEmpty && !sessions.getsNotifications && live.settings.notifications
+        guard here || !others.isEmpty else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if here {
+            alert.messageText = "Windows sends no notifications to this session on “\(live.settings.host)”."
+            alert.informativeText = """
+            You were signed in to another session first, and Windows does not pass its notifications on. \
+            To get them here, sign out of Windows Apps and connect again.
+
+            Signing out closes all Windows apps. Work that you did not save is lost.
+            """
+        } else {
+            alert.messageText = "You are still signed in to another Windows session on “\(live.settings.host)”."
+            alert.informativeText = """
+            Windows has a separate session for Windows Desktop and the PC’s own screen. While it is \
+            there, some apps may not open here, such as Microsoft Edge, and notifications may not arrive.
+
+            Signing out closes everything in the other session. Work that you did not save there is lost.
+            """
+        }
+        alert.addButton(withTitle: here ? "Not Now" : "Keep Session")
+        alert.addButton(withTitle: here ? "Sign Out of Windows Apps" : "Sign Out of Other Session").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else {
+            keptSessions[account, default: []].formUnion(others)
+            return
+        }
+        let done: WindowsSessions.Completion = { [weak self, weak live] result in
+            guard let self, let live, self.connection === live else { return }
+            switch result {
+            case let .success(sessions): if !here { self.offerSignOut(sessions, folder: folder, in: live) }
+            case let .failure(error): self.alert("Couldn’t sign out of the Windows session.", error.localizedDescription)
+            }
+        }
+        let asked = connection === live && (here
+            ? WindowsSessions.signOutHere(folder: folder, with: live.powerShell, completion: done)
+            : WindowsSessions.signOut(of: others, folder: folder, with: live.powerShell, completion: done))
+        if !asked {
+            self.alert("Couldn’t sign out of the Windows session.", "Check that Kafes is connected and try again.")
         }
     }
 
