@@ -140,7 +140,13 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
                 content.addSublayer(presenter.layer)
             }
             presenter.surface = window.surface
-            presenter.layer.frame = window.info.frame.cgRect
+            // The bitmap covers the whole window. Windows does not vouch for what it does not show.
+            let (frame, visible) = (window.info.frame.cgRect, window.info.visible?.cgRect ?? .zero)
+            presenter.layer.frame = visible
+            presenter.layer.contentsRect = frame.isEmpty ? .zero : CGRect(
+                x: (visible.minX - frame.minX) / frame.width, y: (visible.minY - frame.minY) / frame.height,
+                width: visible.width / frame.width, height: visible.height / frame.height
+            )
             presenter.layer.zPosition = CGFloat(index)
         }
         accessibilityLabel = connection.isDesktop ? "Windows desktop" : picture.windows.first?.info.title
@@ -239,6 +245,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         position.x = min(max(position.x + offset.x * gain, limits.minX), limits.maxX - 1)
         position.y = min(max(position.y + offset.y * gain, limits.minY), limits.maxY - 1)
         connection.mouseMove(to: position, in: appWindow)
+        placePointer()
         reveal(CGRect(origin: position, size: .zero))
     }
 
@@ -412,6 +419,13 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         }
         scroll(by: gesture.translation(in: self))
         gesture.setTranslation(.zero, in: self)
+    }
+
+    /// For the trackpad below the fold: Windows scrolls what is under the pointer.
+    func startScrolling() {
+        momentum = .zero
+        (scrollX, scrollY) = (ScrollDelta(), ScrollDelta())
+        if showPointer() { connection.mouseMove(to: position, in: appWindow) }
     }
 
     /// Scrolls about as far as the finger moved.

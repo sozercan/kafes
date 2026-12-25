@@ -70,7 +70,7 @@ struct RootView: View {
         }
         .onDisappear { connection.remove(appWindow) }
         .alert(item: $connection.problem) { problem in
-            guard let certificate = problem.certificate, let settings = connection.lastRefused else {
+            guard let certificate = problem.certificate, let settings = problem.retry else {
                 return Alert(title: Text(problem.title), message: Text(problem.message))
             }
             return Alert(

@@ -20,7 +20,7 @@ final class ConnectionTests: XCTestCase {
         MainActor.assumeIsolated { closePrograms() }
     }
 
-    /// The mock host keeps them for the next connection.
+    /// One of the mock hosts keeps them for the next connection.
     private func closePrograms() {
         for app in connection.apps {
             let window = AppWindow()
@@ -43,8 +43,8 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(condition(), "Timed out waiting for \(what()). \(connection.problem?.message ?? "")", file: file, line: line)
     }
 
-    private func connect(_ mode: ConnectionSettings.Mode, graphics: Bool = false, opening program: String = "", _ window: AppWindow) throws {
-        let variable = graphics ? "KAFES_TEST_GRAPHICS_HOST" : "KAFES_TEST_HOST"
+    private func connect(_ mode: ConnectionSettings.Mode, graphics: Bool = false, keeping: Bool = false, opening program: String = "", _ window: AppWindow) throws {
+        let variable = graphics ? "KAFES_TEST_GRAPHICS_HOST" : keeping ? "KAFES_TEST_KEEPING_HOST" : "KAFES_TEST_HOST"
         guard let host = ProcessInfo.processInfo.environment[variable] else {
             throw XCTSkip("Set \(variable) to the address of a mock host.")
         }
@@ -137,16 +137,18 @@ final class ConnectionTests: XCTestCase {
 
     func testAnAppCanOpenByItselfAndFillTheScreen() throws {
         let window = appWindow(1000, 800)
-        try connect(.apps, opening: "explorer.exe", window)
+        try connect(.apps, keeping: true, opening: "explorer.exe", window)
         XCTAssertTrue(window.isLaunching)
         wait(for: "the app") { window.windowID.flatMap { self.connection.windows[$0]?.surface }?.width == 1000 }
         XCTAssertEqual(connection.picture(for: window).source, CGRect(x: 0, y: 0, width: 1000, height: 800))
         wait(for: "the end of the launch") { !window.isLaunching }
 
         // What is still open the next time is shown instead of opened twice.
+        let first = window.windowID
         connection.disconnect()
-        try connect(.apps, opening: "explorer.exe", window)
+        try connect(.apps, keeping: true, opening: "explorer.exe", window)
         wait(for: "the same app") { window.windowID != nil && !window.isLaunching }
+        XCTAssertEqual(window.windowID, first)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
         XCTAssertEqual(connection.apps.count, 1)
     }
@@ -161,6 +163,27 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(first.windowID)
         let second = appWindow(1000, 800)
         XCTAssertEqual(second.windowID, notepad)
+    }
+
+    /// The Windows app of one app window can be behind the margin of another one.
+    func testTheMarginOfASmallAppBelongsToNoOther() throws {
+        let (small, other) = (appWindow(1600, 900), appWindow(1000, 800))
+        try connect(.apps, small)
+        connection.launch("notepad.exe", in: small)
+        wait(for: "the small app") { small.windowID != nil }
+        connection.launch("explorer.exe", in: other)
+        wait(for: "the other app") {
+            other.windowID.flatMap { self.connection.windows[$0] }?.info.frame.cgRect == self.connection.slot(of: other)
+        }
+        let app = try XCTUnwrap(other.windowID)
+        let slot = connection.slot(of: other)
+        // The close box of the other app.
+        click(slot.maxX - 10, slot.minY + 10, in: small)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+        XCTAssertEqual(other.windowID, app)
+        XCTAssertTrue(connection.focused === other)
+        click(slot.maxX - 10, slot.minY + 10, in: other)
+        wait(for: "the other app to close") { self.connection.windows[app] == nil }
     }
 
     func testTheDesktopFollowsTheScreen() throws {
