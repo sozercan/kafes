@@ -149,15 +149,6 @@ struct LauncherView: View {
     @AppStorage("recentPrograms") private var recents = ""
     @State private var program = ""
 
-    private static let programs = [
-        (program: "explorer.exe", title: "File Explorer", symbol: "folder.fill", color: Color.blue),
-        (program: "calc.exe", title: "Calculator", symbol: "plus.forwardslash.minus", color: Color.orange),
-        (program: "notepad.exe", title: "Notepad", symbol: "note.text", color: Color.teal),
-        (program: "mspaint.exe", title: "Paint", symbol: "paintpalette.fill", color: Color.purple),
-    ]
-
-    private var recentPrograms: [String] { recents.split(separator: "\n").map(String.init) }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -174,11 +165,9 @@ struct LauncherView: View {
                         }
                     }
                 }
-                grid("Open an app", Self.programs.map(\.program) + recentPrograms) { program in
-                    let known = Self.programs.first { $0.program == program }
-                    tile(known?.title ?? name(of: program), known?.symbol ?? "app.fill", known?.color ?? .indigo) {
-                        connection.launch(program, in: appWindow)
-                    }
+                grid("Open an app", (Program.builtIn + Program.recent(recents)).map(\.id)) { id in
+                    let program = Program.named(id)
+                    tile(program.title, program.symbol, program.color) { connection.launch(id, in: appWindow) }
                 }
                 HStack {
                     TextField("Program name or path", text: $program)
@@ -220,16 +209,11 @@ struct LauncherView: View {
         .buttonStyle(.plain)
     }
 
-    private func name(of program: String) -> String {
-        let file = program.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? program
-        return file.lowercased().hasSuffix(".exe") ? String(file.dropLast(4)) : file
-    }
-
     private func run() {
         let program = program.trimmingCharacters(in: .whitespaces)
         guard !program.isEmpty else { return }
-        if !Self.programs.contains(where: { $0.program == program }) {
-            recents = ([program] + recentPrograms.filter { $0 != program }).prefix(8).joined(separator: "\n")
+        if !Program.builtIn.contains(where: { $0.id == program }) {
+            recents = ([program] + Program.recent(recents).map(\.id).filter { $0 != program }).prefix(8).joined(separator: "\n")
         }
         self.program = ""
         connection.launch(program, in: appWindow)

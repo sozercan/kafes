@@ -64,6 +64,8 @@ struct ConnectionSettings {
     var scalePercent = 200
     var audio = true
     var savesPassword = true
+    /// What to open right after connecting, unless something is open already.
+    var startProgram = ""
     /// No Network Level Authentication. Only for the mock host.
     var insecure = false
 
@@ -228,14 +230,11 @@ final class CoreSession {
     // MARK: Windows
 
     @discardableResult
-    func launch(program: String, arguments: String = "") -> Bool {
+    func launch(_ program: String, isAppID: Bool) -> Bool {
         guard let handle else { return false }
-        return program.withCString { program in
-            arguments.withCString { arguments in
-                var request = KafesLaunch(program: program, arguments: arguments, working_directory: nil,
-                                          is_app_user_model_id: false)
-                return kafes_session_launch(handle, &request)
-            }
+        return program.withCString {
+            var request = KafesLaunch(program: $0, arguments: nil, working_directory: nil, is_app_user_model_id: isAppID)
+            return kafes_session_launch(handle, &request)
         }
     }
 
