@@ -208,8 +208,8 @@ static NSData *annexB(CMSampleBufferRef sample) {
 #if TARGET_OS_IOS
     // Keep the picture upright while the device turns. Encoding fits its shape.
     _rotation = [[AVCaptureDeviceRotationCoordinator alloc] initWithDevice:device previewLayer:nil];
-    [_rotation addObserver:self forKeyPath:@"videoRotationAngleForHorizonLevelCapture"
-                   options:NSKeyValueObservingOptionInitial context:NULL];
+    [_rotation addObserver:self forKeyPath:@"videoRotationAngleForHorizonLevelCapture" options:0 context:NULL];
+    [self turn:_rotation.videoRotationAngleForHorizonLevelCapture];
 #endif
     if (self.stopped) return @"stopped";
     NSString *failure = [self prepareEncoder];
@@ -232,11 +232,16 @@ static NSData *annexB(CMSampleBufferRef sample) {
 }
 
 #if TARGET_OS_IOS
-// On any thread, but not after shutdown, which removes the observer.
+// On any thread, and still running while shutdown removes the observer.
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(AVCaptureDeviceRotationCoordinator *)rotation
                         change:(NSDictionary *)change context:(void *)context {
-    AVCaptureConnection *connection = [_output connectionWithMediaType:AVMediaTypeVideo];
     CGFloat angle = rotation.videoRotationAngleForHorizonLevelCapture;
+    dispatch_async(cameraQueue(), ^{ if (!self.stopped) [self turn:angle]; });
+}
+
+// On cameraQueue.
+- (void)turn:(CGFloat)angle {
+    AVCaptureConnection *connection = [_output connectionWithMediaType:AVMediaTypeVideo];
     if ([connection isVideoRotationAngleSupported:angle]) connection.videoRotationAngle = angle;
 }
 #endif
