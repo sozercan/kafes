@@ -1,0 +1,114 @@
+// Runs while the user shares the screen of the device from Kafes. iOS gives it every picture,
+// and little memory. It fits them to what Windows was promised and hands them to the app.
+#import <ReplayKit/ReplayKit.h>
+#import <VideoToolbox/VideoToolbox.h>
+#include "broadcast.h"
+
+@interface SampleHandler : RPBroadcastSampleHandler
+@end
+
+@implementation SampleHandler {
+    Broadcast *_broadcast;
+    int _lock;
+    VTPixelTransferSessionRef _scaler;
+    VTPixelRotationSessionRef _turner;
+    // The size of the last pictures, before and after they were turned upright.
+    CVPixelBufferRef _scaled;
+    CVPixelBufferRef _upright;
+    bool _finished;
+}
+
+- (void)broadcastStartedWithSetupInfo:(NSDictionary<NSString *, NSObject *> *)setupInfo {
+    NSString *group = [NSBundle.mainBundle objectForInfoDictionaryKey:@"KafesAppGroup"];
+    NSURL *folder = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group ?: @""];
+    NSString *path = [folder URLByAppendingPathComponent:@"screen"].path;
+    if (path) _broadcast = broadcast_open(path.fileSystemRepresentation, &_lock);
+    if (!_broadcast || !broadcast_begin(_broadcast, _lock) || VTPixelTransferSessionCreate(NULL, &_scaler)
+        || VTPixelRotationSessionCreate(NULL, &_turner)) [self finish:@"Kafes could not start to share the screen."];
+}
+
+- (void)broadcastFinished {
+    [self end];
+}
+
+- (void)finish:(NSString *)reason {
+    if (_finished) return;
+    _finished = true;
+    [self finishBroadcastWithError:[NSError errorWithDomain:@"dev.kafes" code:1
+                                                   userInfo:@{NSLocalizedDescriptionKey: reason}]];
+}
+
+// iOS ends the process soon after. The app must not find the last picture until then.
+- (void)end {
+    @synchronized(self) {
+        _finished = true;
+        if (!_broadcast) return;
+        broadcast_clear(_broadcast);
+        broadcast_close(_broadcast, _lock);
+        _broadcast = NULL;
+    }
+}
+
+- (void)processSampleBuffer:(CMSampleBufferRef)sample withType:(RPSampleBufferType)type {
+    if (type != RPSampleBufferTypeVideo) return;
+    @synchronized(self) {
+        CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
+        if (!_broadcast || _finished || !image) return;
+        if (atomic_load(&_broadcast->stop)) return [self finish:@"Kafes is no longer connected to that PC."];
+        NSNumber *orientation = (__bridge NSNumber *)CMGetAttachment(
+            sample, (__bridge CFStringRef)RPVideoSampleOrientationKey, NULL);
+        CVPixelBufferRef upright = [self fit:image orientation:orientation.unsignedIntValue];
+        if (upright) [self publish:upright];
+    }
+}
+
+static bool ensure(CVPixelBufferRef *buffer, size_t width, size_t height) {
+    if (*buffer && CVPixelBufferGetWidth(*buffer) == width && CVPixelBufferGetHeight(*buffer) == height) return true;
+    CVPixelBufferRelease(*buffer);
+    *buffer = NULL;
+    NSDictionary *attributes = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+    return !CVPixelBufferCreate(NULL, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                (__bridge CFDictionaryRef)attributes, buffer);
+}
+
+// Pictures always come the way the display is built in, with how to turn them.
+- (CVPixelBufferRef)fit:(CVPixelBufferRef)image orientation:(CGImagePropertyOrientation)orientation {
+    CFStringRef rotation = kVTRotation_0;
+    if (orientation == kCGImagePropertyOrientationRight) rotation = kVTRotation_CW90;
+    if (orientation == kCGImagePropertyOrientationDown) rotation = kVTRotation_180;
+    if (orientation == kCGImagePropertyOrientationLeft) rotation = kVTRotation_CCW90;
+    bool turned = rotation == kVTRotation_CW90 || rotation == kVTRotation_CCW90;
+    double width = CVPixelBufferGetWidth(image), height = CVPixelBufferGetHeight(image);
+    double scale = MIN(1, turned ? MIN(BroadcastWidth / height, BroadcastHeight / width)
+                                 : MIN(BroadcastWidth / width, BroadcastHeight / height));
+    size_t scaledWidth = MAX(2, (size_t)(width * scale) & ~(size_t)1);
+    size_t scaledHeight = MAX(2, (size_t)(height * scale) & ~(size_t)1);
+    if (!ensure(&_scaled, scaledWidth, scaledHeight) || VTPixelTransferSessionTransferImage(_scaler, image, _scaled)) return NULL;
+    if (rotation == kVTRotation_0) return _scaled;
+    if (!ensure(&_upright, turned ? scaledHeight : scaledWidth, turned ? scaledWidth : scaledHeight)
+        || VTSessionSetProperty(_turner, kVTPixelRotationPropertyKey_Rotation, rotation)
+        || VTPixelRotationSessionRotateImage(_turner, _scaled, _upright)) return NULL;
+    return _upright;
+}
+
+- (void)publish:(CVPixelBufferRef)image {
+    size_t width = CVPixelBufferGetWidth(image), height = CVPixelBufferGetHeight(image);
+    uint8_t *target = broadcast_next(_broadcast, (uint32_t)width, (uint32_t)height);
+    if (!target || CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return;
+    for (size_t plane = 0; plane < 2; plane++) {
+        const uint8_t *source = CVPixelBufferGetBaseAddressOfPlane(image, plane);
+        size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
+        for (size_t row = 0; row < height >> plane; row++, target += width) memcpy(target, source + row * stride, width);
+    }
+    CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+    broadcast_publish(_broadcast);
+}
+
+- (void)dealloc {
+    CVPixelBufferRelease(_scaled);
+    CVPixelBufferRelease(_upright);
+    if (_scaler) CFRelease(_scaler);
+    if (_turner) CFRelease(_turner);
+}
+
+@end

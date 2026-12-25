@@ -71,6 +71,7 @@ impl Source {
         let (name, channel) = match self {
             Self::Camera if cfg!(target_os = "ios") => ("Kafes Camera", "RDCamera_Device_0"),
             Self::Camera => ("Mac Camera", "RDCamera_Device_0"),
+            Self::Screen if cfg!(target_os = "ios") => ("Kafes Screen", "RDCamera_Device_1"),
             Self::Screen => ("Mac Screen", "RDCamera_Device_1"),
         };
         DeviceDescriptor::new(name.into(), channel.into()).expect("valid camera descriptor")

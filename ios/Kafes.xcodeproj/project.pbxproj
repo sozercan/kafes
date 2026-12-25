@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		BE6AE5F163D83C035533F0AB /* Broadcast.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7B2D54E1609697C6456C8D2B /* Broadcast.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		5740B56506B2ABF5F2F9C020 /* DeliveryBudget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22E420E888D529F6230C0D38 /* DeliveryBudget.swift */; };
 		2DD59B4EA1CC5814E52B6E10 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6936A56B171316498AB71BB6 /* Keychain.swift */; };
 		CE3395B288A4C5EB87A7F43A /* OpenedFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF9CE72BF961341207B72CD1 /* OpenedFiles.swift */; };
@@ -25,6 +26,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		D333E7667FE800545A60DE32 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1F5FAEF81062233EC24E6BBC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C9906D515008E25996E6FC10;
+			remoteInfo = Broadcast;
+		};
 		BF21D21649F0B47ED5E51B19 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 1F5FAEF81062233EC24E6BBC /* Project object */;
@@ -41,7 +49,24 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		2EE4EFC5EF7B07E0043FC310 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				BE6AE5F163D83C035533F0AB /* Broadcast.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		7B2D54E1609697C6456C8D2B /* Broadcast.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Broadcast.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		4E7714C666994D3E7F9CB18B /* Broadcast-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Broadcast-Info.plist"; sourceTree = "<group>"; };
+		F2C62A7D4C83BDDC06A29BD1 /* AppGroup.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppGroup.entitlements; sourceTree = "<group>"; };
 		22E420E888D529F6230C0D38 /* DeliveryBudget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeliveryBudget.swift; path = ../app/Sources/Kafes/DeliveryBudget.swift; sourceTree = SOURCE_ROOT; };
 		6936A56B171316498AB71BB6 /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Keychain.swift; path = ../app/Sources/Kafes/Keychain.swift; sourceTree = SOURCE_ROOT; };
 		CF9CE72BF961341207B72CD1 /* OpenedFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OpenedFiles.swift; path = ../app/Sources/Kafes/OpenedFiles.swift; sourceTree = SOURCE_ROOT; };
@@ -64,6 +89,7 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		C1ADC71FB4CDAB0CEBD3A57A /* Broadcast */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Broadcast; sourceTree = "<group>"; };
 		1D9D83CDA07E8A998AA8883F /* Kafes */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Kafes; sourceTree = "<group>"; };
 		C14A26CD4CF809A31B32C23E /* KafesTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = KafesTests; sourceTree = "<group>"; };
 		295EF9A50C0B15769282CF30 /* KafesUITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = KafesUITests; sourceTree = "<group>"; };
@@ -91,6 +117,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		3EC33F9A2E2EB4AA7D752305 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -98,10 +131,13 @@
 			isa = PBXGroup;
 			children = (
 				1D9D83CDA07E8A998AA8883F /* Kafes */,
+				C1ADC71FB4CDAB0CEBD3A57A /* Broadcast */,
 				110489ADF85E5EE52656D2FD /* Shared with the Mac app */,
 				C14A26CD4CF809A31B32C23E /* KafesTests */,
 				295EF9A50C0B15769282CF30 /* KafesUITests */,
 				4BB8C001AE81838B032F1BC3 /* Info.plist */,
+				4E7714C666994D3E7F9CB18B /* Broadcast-Info.plist */,
+				F2C62A7D4C83BDDC06A29BD1 /* AppGroup.entitlements */,
 				0A917E137B982622B3F74CC7 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -132,6 +168,7 @@
 			isa = PBXGroup;
 			children = (
 				E6D5E6FD25D984CC3EA7B970 /* Kafes.app */,
+				7B2D54E1609697C6456C8D2B /* Broadcast.appex */,
 				2FC03072F255815771F1CE88 /* KafesTests.xctest */,
 				A53EA1AD23C051D3C47DBBCB /* KafesUITests.xctest */,
 			);
@@ -149,10 +186,12 @@
 				B1FC2924F52D8330728DC77A /* Sources */,
 				7A0BE7D1F22D8813A8E3A48D /* Frameworks */,
 				EB5FAF425206F92910DE6BA7 /* Resources */,
+				2EE4EFC5EF7B07E0043FC310 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				BE7D920B417B0B370AEB1402 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				1D9D83CDA07E8A998AA8883F /* Kafes */,
@@ -204,6 +243,26 @@
 			productReference = A53EA1AD23C051D3C47DBBCB /* KafesUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		C9906D515008E25996E6FC10 /* Broadcast */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3153074D41C766081D9F8BBC /* Build configuration list for PBXNativeTarget "Broadcast" */;
+			buildPhases = (
+				C8B34BC2FB5819C693335EBB /* Sources */,
+				3EC33F9A2E2EB4AA7D752305 /* Frameworks */,
+				A7EE2B06B6E6CED96D99576F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C1ADC71FB4CDAB0CEBD3A57A /* Broadcast */,
+			);
+			name = Broadcast;
+			productName = Broadcast;
+			productReference = 7B2D54E1609697C6456C8D2B /* Broadcast.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -236,6 +295,7 @@
 			projectRoot = "";
 			targets = (
 				1071ACE0FD5E301BF7FBB3D5 /* Kafes */,
+				C9906D515008E25996E6FC10 /* Broadcast */,
 				1728606B5B88781E8092A4FF /* KafesTests */,
 				AAAB96ED3745DEE4C635A903 /* KafesUITests */,
 			);
@@ -258,6 +318,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		1D6236BFF548333A98353B14 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A7EE2B06B6E6CED96D99576F /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -322,6 +389,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C8B34BC2FB5819C693335EBB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -334,6 +408,11 @@
 			isa = PBXTargetDependency;
 			target = 1071ACE0FD5E301BF7FBB3D5 /* Kafes */;
 			targetProxy = FBC1805E705D98A2E4DF8175 /* PBXContainerItemProxy */;
+		};
+		BE7D920B417B0B370AEB1402 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C9906D515008E25996E6FC10 /* Broadcast */;
+			targetProxy = D333E7667FE800545A60DE32 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -353,7 +432,10 @@
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_OPTIMIZATION_LEVEL = 0;
 				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/../crates/kafes-core/src";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				KAFES_APP_GROUP = "group.$(KAFES_BUNDLE_ID)";
+				KAFES_BUNDLE_ID = dev.kafes.Kafes;
 				KAFES_TAILCAT_DIR = "$(SRCROOT)/../build/tailcat-$(PLATFORM_NAME)";
 				LIBRARY_SEARCH_PATHS = "$(KAFES_TAILCAT_DIR)";
 				MARKETING_VERSION = 0.0.1;
@@ -386,7 +468,10 @@
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/../crates/kafes-core/src";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				KAFES_APP_GROUP = "group.$(KAFES_BUNDLE_ID)";
+				KAFES_BUNDLE_ID = dev.kafes.Kafes;
 				KAFES_TAILCAT_DIR = "$(SRCROOT)/../build/tailcat-$(PLATFORM_NAME)";
 				LIBRARY_SEARCH_PATHS = "$(KAFES_TAILCAT_DIR)";
 				MARKETING_VERSION = 0.0.1;
@@ -409,6 +494,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = AppGroup.entitlements;
 				INFOPLIST_FILE = Info.plist;
 				"KAFES_CORE_LIB_DIR[sdk=iphoneos*]" = "$(SRCROOT)/../target/aarch64-apple-ios/release";
 				"KAFES_CORE_LIB_DIR[sdk=iphonesimulator*]" = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release";
@@ -433,7 +519,11 @@
 					"-framework",
 					"CoreFoundation",
 					"-framework",
+					"CoreGraphics",
+					"-framework",
 					"CoreMedia",
+					"-framework",
+					"CoreText",
 					"-framework",
 					"CoreVideo",
 					"-framework",
@@ -445,7 +535,7 @@
 					"-framework",
 					"VideoToolbox",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.kafes.Kafes;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(KAFES_BUNDLE_ID)";
 			};
 			name = Debug;
 		};
@@ -454,6 +544,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = AppGroup.entitlements;
 				INFOPLIST_FILE = Info.plist;
 				"KAFES_CORE_LIB_DIR[sdk=iphoneos*]" = "$(SRCROOT)/../target/aarch64-apple-ios/release";
 				"KAFES_CORE_LIB_DIR[sdk=iphonesimulator*]" = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release";
@@ -478,7 +569,11 @@
 					"-framework",
 					"CoreFoundation",
 					"-framework",
+					"CoreGraphics",
+					"-framework",
 					"CoreMedia",
+					"-framework",
+					"CoreText",
 					"-framework",
 					"CoreVideo",
 					"-framework",
@@ -490,7 +585,7 @@
 					"-framework",
 					"VideoToolbox",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.kafes.Kafes;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(KAFES_BUNDLE_ID)";
 			};
 			name = Release;
 		};
@@ -525,6 +620,30 @@
 			buildSettings = {
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kafes.KafesUITests;
 				TEST_TARGET_NAME = Kafes;
+			};
+			name = Release;
+		};
+		1FBA885FE9C3B5F9B90E7991 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = AppGroup.entitlements;
+				INFOPLIST_FILE = "Broadcast-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(KAFES_BUNDLE_ID).Broadcast";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		1B04B06BEC1F327EC4916C5D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = AppGroup.entitlements;
+				INFOPLIST_FILE = "Broadcast-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(KAFES_BUNDLE_ID).Broadcast";
+				SKIP_INSTALL = YES;
 			};
 			name = Release;
 		};
@@ -563,6 +682,15 @@
 			buildConfigurations = (
 				6181EC00B40B78C15F7CA147 /* Debug */,
 				8FF14266B5741C803C00FEA5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3153074D41C766081D9F8BBC /* Build configuration list for PBXNativeTarget "Broadcast" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1FBA885FE9C3B5F9B90E7991 /* Debug */,
+				1B04B06BEC1F327EC4916C5D /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

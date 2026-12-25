@@ -20,6 +20,7 @@ struct ConnectView: View {
     /// Only for this connection, as on the Mac.
     @State private var folder: URL?
     @State private var printer = false
+    @State private var screen = false
     @State private var choosesFolder = false
     /// The PC that the folder is being chosen for.
     @State private var folderDestination: Captured?
@@ -191,6 +192,7 @@ struct ConnectView: View {
                     Toggle("Microphone", isOn: $capture.microphone)
                     if capture.microphone { Toggle("Remove echo", isOn: $removesEcho) }
                     Toggle("Camera", isOn: $capture.camera)
+                    if ScreenShare.isAvailable { Toggle("Screen as a camera", isOn: $screen) }
                     LabeledContent("Folder") {
                         Button(folder?.lastPathComponent ?? "Choose…") { (folderDestination, choosesFolder) = (destination, true) }
                         if folder != nil {
@@ -429,7 +431,7 @@ struct ConnectView: View {
         var settings = ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: signsIn ? "" : password, domain: signsIn ? "" : domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
-            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer,
+            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer, screen: screen,
             notifications: notifications && mode == .apps, savesPassword: savesPassword, startProgram: startProgram
         )
         let (signsIn, staysSignedIn) = (signsIn, staysSignedIn)
