@@ -82,7 +82,13 @@ enum TailcatTunnel {
             }
         }
 
-        /// Ends a `read` that is waiting on another thread.
+        /// Whether the core has closed its end, even if there is something left to read.
+        var isHungUp: Bool {
+            var state = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            return poll(&state, 1, 0) > 0 && state.revents & Int16(POLLHUP) != 0
+        }
+
+        /// Ends a `read` or `write` that is waiting on another thread.
         func shutDown() { shutdown(descriptor, SHUT_RDWR) }
     }
 
@@ -108,7 +114,7 @@ enum TailcatTunnel {
         }
         while true {
             let data = socket.read()
-            if data.isEmpty || !outgoing.send(data) { break }
+            if data.isEmpty || !outgoing.send(data, unless: { socket.isHungUp }) { break }
         }
         // The core gave up, or the connection is over.
         outgoing.finish()
@@ -143,10 +149,14 @@ enum TailcatTunnel {
             group.addTask {
                 for try await data in connection.incoming { try await socket.write(data) }
             }
-            // Either direction ends the other.
-            _ = try await group.next()
+            // Either direction ends the other, also when it fails. The group waits for both, and
+            // cancelling does not end a write to the core that is waiting.
+            let first = await group.nextResult()
+            outgoing.finish()
+            socket.shutDown()
             group.cancelAll()
             await connection.close()
+            try first?.get()
         }
     }
 
@@ -160,9 +170,12 @@ enum TailcatTunnel {
 
         init() { (stream, continuation) = AsyncStream.makeStream() }
 
-        /// Waits while the connection is behind. `false` once it is over.
-        func send(_ data: Data) -> Bool {
-            room.wait()
+        /// Waits while the connection is behind. `false` once it is over, or the core gave up:
+        /// a connection that lost its network can stay behind forever.
+        func send(_ data: Data, unless isOver: () -> Bool) -> Bool {
+            while room.wait(timeout: .now() + .seconds(1)) == .timedOut {
+                if isOver() { return false }
+            }
             guard !lock.withLock({ isFinished }) else { return false }
             continuation.yield(data)
             return true

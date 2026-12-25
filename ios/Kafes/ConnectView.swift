@@ -26,12 +26,23 @@ struct ConnectView: View {
     /// While iOS asks for the microphone or the camera.
     @State private var isPreparing = false
     /// What the choices below `capture` were loaded for.
-    @State private var captured = Captured(host: "", tailcat: false)
+    @State private var captured = Captured(host: "", tailcat: false, address: "")
     @State private var addressHost = ""
 
     private struct Captured: Equatable {
         let host: String
         let tailcat: Bool
+        /// One that was just entered can lead to another PC with the same name.
+        let address: String
+    }
+
+    private var destination: Captured {
+        Captured(host: host.trimmed, tailcat: usesTailcat, address: usesTailcat ? address.trimmed : "")
+    }
+
+    /// What the user shared with the PC before. A new one gets nothing without being asked for.
+    private static func choices(for destination: Captured) -> CaptureChoices {
+        CaptureChoices(host: destination.address.isEmpty ? destination.host : "", tailcat: destination.tailcat)
     }
 
     @State private var password = ""
@@ -180,15 +191,17 @@ struct ConnectView: View {
         }
         .onChange(of: usesTailcat) { loadSharing() }
         .onChange(of: address) { _, address in
-            if let code = Tailcat.PairingCode(address) { fill(code) } else { addressHost = host.trimmed }
+            if let code = Tailcat.PairingCode(address) { return fill(code) }
+            addressHost = host.trimmed
+            if captured != destination { loadSharing() }
         }
     }
 
     private func loadSharing() {
-        capture = CaptureChoices(host: host.trimmed, tailcat: usesTailcat)
+        capture = Self.choices(for: destination)
         clipboard = Self.clipboard(for: host.trimmed)
         (folder, printer) = (nil, false)
-        captured = Captured(host: host.trimmed, tailcat: usesTailcat)
+        captured = destination
     }
 
     private func fill(_ code: Tailcat.PairingCode) {
@@ -256,8 +269,8 @@ struct ConnectView: View {
         guard canConnect else { return }
         UserDefaults.standard.set(savesPassword, forKey: "savesPassword")
         // Of this PC, even if the form did not follow a change of its name yet.
-        let isCurrent = captured == Captured(host: host.trimmed, tailcat: usesTailcat)
-        let capture = isCurrent ? capture : CaptureChoices(host: host.trimmed, tailcat: usesTailcat)
+        let isCurrent = captured == destination
+        let capture = isCurrent ? capture : Self.choices(for: destination)
         let clipboard = isCurrent ? clipboard : Self.clipboard(for: host.trimmed)
         let (folder, printer) = isCurrent ? (folder, printer) : (nil, false)
         let tunnel: Tailcat.Tunnel?
