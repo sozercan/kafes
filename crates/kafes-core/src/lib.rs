@@ -1,7 +1,6 @@
 //! The session core of Kafes: an RDP RemoteApp client that reports individual Windows
 //! windows to the macOS and iOS apps through a C interface (see `include/kafes.h`).
 
-#[cfg(not(target_os = "ios"))]
 mod camera;
 #[cfg(not(target_os = "ios"))]
 mod clipboard;

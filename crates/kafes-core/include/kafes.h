@@ -432,6 +432,12 @@ void kafes_set_work_area(KafesSession *session, KafesRect work_area);
 void kafes_network_changed(KafesSession *session, bool online);
 
 /*
+ * Stops the pictures while nobody can see them, or asks Windows for all of them again. Sound
+ * and shared devices go on. A new connection starts with pictures.
+ */
+void kafes_set_visible(KafesSession *session, bool visible);
+
+/*
  * Exchanges clipboard changes with the Mac pasteboard. Call a few times a second, to notice
  * what is copied on the Mac, and after callbacks.clipboard_ready.
  */
