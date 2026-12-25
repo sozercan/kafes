@@ -137,7 +137,8 @@ extension ConnectionSettings {
     /// What the connection form was last used with, for a PC it was used for. Throws if the user
     /// has to enter something first.
     @MainActor static func saved(for pc: SavedPC, program: String?, defaults: UserDefaults = .standard) throws -> ConnectionSettings {
-        guard let password = Keychain.password(account: pc.account), !password.isEmpty else {
+        guard !Keychain.isPendingAccount(pc.account, defaults: defaults),
+              let password = Keychain.password(account: pc.account), !password.isEmpty else {
             throw SessionError(message: "Kafes has no password for \(pc.host). Connect once in the app, and save it.")
         }
         let tailcat = TailcatRoute.isUsed(host: pc.host, defaults: defaults)
@@ -185,7 +186,8 @@ extension Connection {
     private func untilConnected(to pc: SavedPC) async throws {
         // Somebody may have to allow the device on the PC first.
         let deadline = Date(timeIntervalSinceNow: 180)
-        while phase != .connected {
+        // The user can connect to another PC meanwhile.
+        while phase != .connected || settings?.pc != pc {
             guard phase != .disconnected, settings?.pc == pc else {
                 throw SessionError(message: problem?.message ?? "Kafes did not connect to \(pc.host).")
             }
