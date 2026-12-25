@@ -72,7 +72,11 @@ final class Connection: ObservableObject {
     static let shared = Connection()
 
     @Published private(set) var phase = Phase.disconnected
-    @Published var problem: Problem?
+    @Published var problem: Problem? {
+        didSet { if problem == nil { showNextProblem() } }
+    }
+    /// What happened to files, of which the user has to hear each.
+    private var laterProblems: [Problem] = []
     /// The Windows apps that are open, the most recently used first.
     @Published private(set) var apps: [RemoteWindowInfo] = []
     @Published private(set) var savedPCs: [SavedPC]
@@ -456,22 +460,36 @@ final class Connection: ObservableObject {
     }
 
     private func report(_ problem: OpenedFiles.Problem) {
+        func later(_ problem: Problem) {
+            laterProblems.append(problem)
+            showNextProblem()
+        }
         switch problem {
         case let .conflict(name, copy):
-            self.problem = Problem(
+            later(Problem(
                 title: "“\(name)” also changed on this device",
                 message: "Kafes saved the Windows version as “\(copy.lastPathComponent)” in its folder in the Files app. Further changes go there."
-            )
+            ))
         case let .notSaved(name, _, reason):
-            self.problem = Problem(
+            later(Problem(
                 title: "Could not save the changes from Windows to “\(name)”",
                 message: "\(reason) Kafes keeps the Windows version until the next change saves."
-            )
+            ))
         case let .unfinished(name, _):
-            self.problem = Problem(
+            later(Problem(
                 title: "Windows did not finish saving “\(name)”",
                 message: "The connection ended first. The file is as it was before, and Kafes keeps what Windows had written."
-            )
+            ))
+        }
+    }
+
+    private func showNextProblem() {
+        guard problem == nil, !laterProblems.isEmpty else { return }
+        Task { [weak self] in
+            // SwiftUI shows no alert while it takes another one away.
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard let self, problem == nil, !laterProblems.isEmpty else { return }
+            problem = laterProblems.removeFirst()
         }
     }
 

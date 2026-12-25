@@ -41,6 +41,30 @@ final class PrintedDocuments {
         try? FileManager.default.removeItem(at: document)
     }
 
+    /// Another window of the app can be out of sight.
+    private static var window: UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first { $0.activationState == .foregroundActive && $0.keyWindow != nil }?.keyWindow
+    }
+
+    /// Windows cannot print it again, so it stays until the user has decided.
+    private func failed(_ document: URL, _ error: Error) {
+        guard var top = Self.window?.rootViewController else { return }
+        while let shown = top.presentedViewController, !shown.isBeingDismissed { top = shown }
+        isShown = true
+        let question = UIAlertController(title: "Could not print the document", message: error.localizedDescription, preferredStyle: .alert)
+        question.addAction(UIAlertAction(title: "Try Again", style: .default) { [weak self] _ in
+            self?.isShown = false
+            self?.showNext()
+        })
+        question.addAction(UIAlertAction(title: "Discard", style: .destructive) { [weak self] _ in
+            self?.isShown = false
+            self?.remove(document)
+            self?.showNext()
+        })
+        top.present(question, animated: true)
+    }
+
     /// iOS can show the sheet only while the app is in front.
     func showNext() {
         guard !isShown, let document = waiting.first, UIApplication.shared.applicationState == .active else { return }
@@ -49,16 +73,15 @@ final class PrintedDocuments {
         info.jobName = "Windows document"
         sheet.printInfo = info
         sheet.printingItem = document
-        let done: UIPrintInteractionController.CompletionHandler = { [weak self] _, _, _ in
+        let done: UIPrintInteractionController.CompletionHandler = { [weak self] _, _, error in
             MainActor.assumeIsolated {
                 self?.isShown = false
+                if let error { return self?.failed(document, error) ?? () }
                 self?.remove(document)
                 self?.showNext()
             }
         }
-        // Another window of the app can be out of sight.
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let window = scenes.first { $0.activationState == .foregroundActive && $0.keyWindow != nil }?.keyWindow
+        let window = Self.window
         // If iOS does not show it, the document waits for the next time the app comes to the front.
         if UIDevice.current.userInterfaceIdiom == .pad {
             guard let window else { return }
