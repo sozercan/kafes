@@ -25,4 +25,10 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(Program.named("Contoso.Notes_1abc!Main").title, "Notes")
         XCTAssertEqual(Program.recent("a.exe\nb.exe").map(\.title), ["a", "b"])
     }
+
+    func testRecentProgramsAreListedOnce() {
+        XCTAssertEqual(Program.recents("a.exe\nb.exe", adding: "B.EXE"), "B.EXE\na.exe")
+        XCTAssertEqual(Program.recents("a.exe", adding: "EXPLORER.EXE"), "a.exe")
+        XCTAssertEqual(Program.recents("a.exe", adding: "MSTeams_8wekyb3d8bbwe!MSTeams"), "a.exe")
+    }
 }

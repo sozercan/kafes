@@ -35,7 +35,13 @@ struct Program: Identifiable {
         return (id, id.contains("_") && id.contains("!") && !id.contains(where: { "\\/ ".contains($0) }))
     }
 
+    /// Without those that are offered anyway, and each once however it was entered.
     static func recent(_ stored: String) -> [Program] {
-        stored.split(separator: "\n").map { named(String($0)) }
+        var seen = Set(builtIn.map { $0.id.lowercased() })
+        return stored.split(separator: "\n").map { named(String($0)) }.filter { seen.insert($0.id.lowercased()).inserted }
+    }
+
+    static func recents(_ stored: String, adding id: String) -> String {
+        recent(id + "\n" + stored).prefix(8).map(\.id).joined(separator: "\n")
     }
 }

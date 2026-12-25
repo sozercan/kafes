@@ -12,9 +12,11 @@ case ${PLATFORM_NAME:-iphonesimulator} in
 esac
 
 # Xcode does not look where rustup and Homebrew install, and exports settings for the app
-# that would also reach the build scripts, which run on the Mac.
+# that would also reach the build scripts, which run on the Mac. Cargo can have another target
+# folder in its settings, but the project links what is in this one.
 clean() {
     env -i HOME="$HOME" PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+        CARGO_TARGET_DIR="$root/target" \
         ${DEVELOPER_DIR:+DEVELOPER_DIR="$DEVELOPER_DIR"} "$@"
 }
 clean rustup target add "$target"

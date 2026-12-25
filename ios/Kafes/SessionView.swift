@@ -212,9 +212,7 @@ struct LauncherView: View {
     private func run() {
         let program = program.trimmingCharacters(in: .whitespaces)
         guard !program.isEmpty else { return }
-        if !Program.builtIn.contains(where: { $0.id == program }) {
-            recents = ([program] + Program.recent(recents).map(\.id).filter { $0 != program }).prefix(8).joined(separator: "\n")
-        }
+        recents = Program.recents(recents, adding: program)
         self.program = ""
         connection.launch(program, in: appWindow)
     }
@@ -288,6 +286,7 @@ private struct TrackpadView: UIViewRepresentable {
         }
 
         @objc private func scrolled(_ gesture: UIPanGestureRecognizer) {
+            if gesture.state == .began { reference.canvas?.startScrolling() }
             reference.canvas?.scroll(by: gesture.translation(in: self))
             gesture.setTranslation(.zero, in: self)
         }

@@ -145,6 +145,8 @@ struct Desk {
     graphics_resize: bool,
     announced: bool,
     full_desktop: bool,
+    /// Whether programs stay open for the next connection, as in a Windows session.
+    keeps_windows: bool,
     events: mpsc::UnboundedSender<ServerEvent>,
 }
 
@@ -167,6 +169,7 @@ impl Desk {
             graphics_resize: false,
             announced: false,
             full_desktop: false,
+            keeps_windows: false,
             events,
         }
     }
@@ -756,7 +759,7 @@ impl ConnectionHandler for Display {
             windows = desk.windows.len(),
             "Mock connection"
         );
-        if !info.auto_reconnect {
+        if !info.auto_reconnect && !desk.keeps_windows {
             desk.windows.clear();
             desk.active = None;
             desk.tray = None;
@@ -1093,7 +1096,9 @@ fn build_server(port: u16, graphics: bool) -> anyhow::Result<RdpServer> {
     let wake = Arc::new(Notify::new());
     // The desk needs the server's event sender, which exists only once the server is built.
     let (placeholder, _) = mpsc::unbounded_channel();
-    let desk: SharedDesk = Arc::new(Mutex::new(Desk::new(wake.clone(), placeholder)));
+    let mut desk = Desk::new(wake.clone(), placeholder);
+    desk.keeps_windows = std::env::var("KAFES_MOCK_KEEP").as_deref() == Ok("1");
+    let desk: SharedDesk = Arc::new(Mutex::new(desk));
 
     let server = RdpServer::builder()
         .with_addr(([127, 0, 0, 1], port))

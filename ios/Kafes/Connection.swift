@@ -64,6 +64,9 @@ final class Connection: ObservableObject {
         let message: String
         /// Set when the PC presented another certificate than before.
         var certificate: String?
+        /// What to connect with again if the user accepts it. This has the password, so it goes
+        /// away with the question.
+        var retry: ConnectionSettings?
     }
 
     static let shared = Connection()
@@ -126,6 +129,8 @@ final class Connection: ObservableObject {
     // MARK: Connecting
 
     func connect(_ settings: ConnectionSettings, from window: AppWindow) {
+        // The question about another certificate was for the last one.
+        if problem?.retry != nil { problem = nil }
         disconnect()
         focused = window
         if settings.audio, !settings.insecure {
@@ -179,6 +184,7 @@ final class Connection: ObservableObject {
         launches.removeAll()
         apps.removeAll()
         (active, moving, textArea, cursor) = (nil, nil, nil, .standard)
+        held.removeAll()
         for window in appWindows {
             window.windowID = nil
             window.isLaunching = false
@@ -213,6 +219,7 @@ final class Connection: ObservableObject {
     func enteredBackground() {
         guard session != nil else { return }
         session?.releaseAll()
+        held.removeAll()
         guard background == .invalid else { return }
         background = UIApplication.shared.beginBackgroundTask(withName: "Windows connection") { [weak self] in
             MainActor.assumeIsolated {
@@ -329,9 +336,11 @@ final class Connection: ObservableObject {
         settings?.startProgram = ""
         window.isLaunching = true
         // Windows may still be listing what is open from before.
-        Task { [weak self] in
+        Task { [weak self, weak session] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard let self, phase == .connected else { return }
+            // Another connection, maybe to another PC, has a program of its own.
+            guard let self, let session, self.session === session, phase == .connected,
+                  appWindows.contains(where: { $0 === window }) else { return }
             if apps.isEmpty { launch(program, in: window) } else { window.isLaunching = false }
         }
     }
@@ -535,6 +544,7 @@ final class Connection: ObservableObject {
             // What is let go meanwhile must not stay held in Windows.
             for canvas in canvases.allObjects { canvas.releaseInput() }
             session?.releaseAll()
+            held.removeAll()
             for window in windows.values {
                 window.forgetPlace()
                 window.isStale = true
@@ -558,11 +568,11 @@ final class Connection: ObservableObject {
                 finish(Problem(title: "Could not connect to \(settings?.host ?? "the PC")", message: message))
             }
         case let .certificateRefused(certificate):
-            lastRefused = settings
+            let settings = settings
             finish(Problem(
                 title: "The PC’s certificate changed",
                 message: "This happens when Windows is installed again. It could also mean that someone is intercepting the connection. Your password was not sent.\n\nNew fingerprint:\n\(ServerTrust.readable(certificate))",
-                certificate: certificate
+                certificate: certificate, retry: settings
             ))
         case let .serverTrusted(trust):
             if let settings, !settings.insecure { ServerTrustStore(defaults: defaults).remember(trust, host: settings.host) }
@@ -633,9 +643,6 @@ final class Connection: ObservableObject {
         }
     }
 
-    /// The settings to connect with again once the user accepts a changed certificate.
-    private(set) var lastRefused: ConnectionSettings?
-
     private func painted(_ id: UInt32, _ region: KafesRect, isNew: Bool) {
         for canvas in canvases.allObjects {
             if isNew { canvas.windowsChanged() }
@@ -680,15 +687,27 @@ final class Connection: ObservableObject {
         return DesktopPoint(x: clamp(position.x, desktop.width), y: clamp(position.y, desktop.height))
     }
 
+    /// Whether `window` shows something of Windows at `position`. The margin around a small
+    /// window can be where another app window has its Windows app.
+    private func shows(_ window: AppWindow, at position: CGPoint) -> Bool {
+        isDesktop || picture(for: window).windows.contains { $0.info.visible?.cgRect.contains(position) == true }
+    }
+
     func mouseMove(to position: CGPoint, in window: AppWindow) {
-        session(for: window)?.mouseMove(point(position))
+        guard let session = session(for: window) else { return }
+        // A drag goes on wherever the pointer is.
+        guard !held.isEmpty || shows(window, at: position) else { return pointed = nil }
+        pointed = window
+        session.mouseMove(point(position))
     }
 
     func mouseButton(_ button: MouseButton, pressed: Bool, at position: CGPoint, in window: AppWindow) {
         guard let session = pressed ? session(for: window) : session else { return }
         if pressed {
+            guard !held.isEmpty || shows(window, at: position) else { return }
+            held.insert(button)
             focus(window)
-        } else if let moving, let info = windows[moving]?.info {
+        } else if held.contains(button), let moving, let info = windows[moving]?.info {
             // Windows takes the frame from here. The Windows app of this app window stays where
             // it is, and so does the size of everything. Its dialogs can be moved.
             var frame = info.frame
@@ -698,16 +717,22 @@ final class Connection: ObservableObject {
             }
             session.move(moving, to: frame)
         }
+        if !pressed, held.remove(button) == nil { return }
         let point = self.point(position)
         grabbed = pressed ? point : nil
         session.mouseButton(button, pressed: pressed, at: point)
     }
 
+    /// The buttons that are down in Windows.
+    private var held: Set<MouseButton> = []
+    /// The app window that the pointer of Windows is in.
+    private weak var pointed: AppWindow?
     /// Where the button went down.
     private var grabbed: DesktopPoint?
 
     func wheel(vertical: Bool, units: Int16, in window: AppWindow) {
-        session(for: window)?.wheel(vertical: vertical, units: units)
+        // Windows scrolls what is under its pointer.
+        if pointed === window { session(for: window)?.wheel(vertical: vertical, units: units) }
     }
 
     func key(_ code: UInt16, pressed: Bool, in window: AppWindow) {
