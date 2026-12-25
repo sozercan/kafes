@@ -116,6 +116,8 @@ final class Connection: ObservableObject {
     /// Files to open in Windows once there is a connection.
     @Published private(set) var waitingFiles: [URL] = []
     private var sharedFolder: URL?
+    /// Keeps a broadcast of the screen going while there is a connection.
+    private var sharing: Timer?
     /// The apps on the connected PC.
     @Published private(set) var installed: InstalledApps?
     private var powerShell: PowerShell?
@@ -198,6 +200,9 @@ final class Connection: ObservableObject {
         // Also if the connection fails.
         if !settings.savesPassword, !settings.insecure, settings.entraSetup == nil {
             Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: settings.pc.account)
+        }
+        if settings.screen {
+            sharing = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in kafes_screen_connected() }
         }
         self.settings = settings
         // Access lasts until the connection ends.
@@ -318,6 +323,8 @@ final class Connection: ObservableObject {
         phase = .disconnected
         UIApplication.shared.isIdleTimerDisabled = false
         if hadSession {
+            sharing?.invalidate()
+            sharing = nil
             // Whether or not the next connection shares the screen.
             kafes_screen_clear(true)
             AudioSession.stop()
@@ -970,6 +977,7 @@ final class Connection: ObservableObject {
             // Every attempt reports this. Launches made in between are still to come.
             if phase != .interrupted { unanswered.removeAll() }
             phase = .interrupted
+            kafes_screen_invite(false)
             files.connectionLost()
             powerShell?.connectionLost()
             notifications?.connectionLost()

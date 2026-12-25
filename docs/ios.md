@@ -61,7 +61,7 @@ Kafes button and start the broadcast. Then choose **Share → Content from camer
 select **Kafes Screen**. iOS shares everything on the screen, also from other apps, until you stop
 it in the status bar. Kafes ends it when the connection ends. Others see up to 1080p, without sound.
 Without **Play sound** or **Microphone**, iOS suspends Kafes soon after you leave it. The picture that
-others see then stands still, while iOS goes on capturing.
+others see then stands still, and the broadcast ends after a minute.
 
 ## Copy and paste
 

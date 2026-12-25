@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 // No picture is larger than Windows was promised.
@@ -18,6 +19,10 @@ typedef struct {
     _Atomic uint64_t sequence;
     // Which connection may have a broadcast now, or 0, and which one the running broadcast is for.
     _Atomic uint32_t permit, permits, holder;
+    // The permit that the user is about to use, from the sheet in the app, or 0.
+    _Atomic uint32_t invited;
+    // When the app last said that its connection goes on, in seconds of `broadcast_clock`.
+    _Atomic uint64_t alive;
     // Whether there may be pictures, and whether they are being erased.
     _Atomic uint32_t used, clearing;
     struct {
@@ -27,6 +32,17 @@ typedef struct {
         uint8_t pixels[BroadcastWidth * BroadcastHeight * 3 / 2];
     } slots[2];
 } Broadcast;
+
+// How long a broadcast goes on without a word from the app: iOS ended or suspended it, and nobody
+// sees the pictures. A lock would tell sooner, but iOS ends an app that is suspended with one.
+enum { BroadcastPatience = 60 };
+
+// The same for both processes.
+static inline uint64_t broadcast_clock(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec;
+}
 
 // Returns NULL if it fails. The descriptor is for the lock.
 static inline Broadcast *broadcast_open(const char *path, int *descriptor) {
@@ -62,25 +78,27 @@ static inline void broadcast_clear(Broadcast *broadcast) {
 
 // MARK: The extension
 
-// Starts a broadcast for the connection that wants one now. False if there is none. The lock
-// says that it runs, and goes away with the process whatever happens.
-static inline bool broadcast_begin(Broadcast *broadcast, int descriptor) {
+// Whether the connection that the broadcast is for goes on.
+static inline bool broadcast_is_permitted(Broadcast *broadcast, uint64_t now) {
+    uint32_t permit = atomic_load(&broadcast->permit);
+    uint64_t alive = atomic_load(&broadcast->alive);
+    // A word from the future is from before a restart, unless it has just come.
+    return permit && permit == atomic_load(&broadcast->holder) && alive <= now + 5 && now < alive + BroadcastPatience;
+}
+
+// Starts the broadcast that the user chose in the app, for the connection of then. False if there
+// is none, or if it is over. The lock says that it runs, and goes away with the process whatever
+// happens.
+static inline bool broadcast_begin(Broadcast *broadcast, int descriptor, uint64_t now) {
     if (flock(descriptor, LOCK_EX)) return false;
     broadcast_clear(broadcast);
-    uint32_t permit = atomic_load(&broadcast->permit);
-    atomic_store(&broadcast->holder, permit);
-    if (!permit) {
+    atomic_store(&broadcast->holder, atomic_exchange(&broadcast->invited, 0));
+    if (!broadcast_is_permitted(broadcast, now)) {
         flock(descriptor, LOCK_UN);
         return false;
     }
     atomic_store(&broadcast->used, 1);
     return true;
-}
-
-// Whether the connection that the broadcast is for goes on.
-static inline bool broadcast_is_permitted(Broadcast *broadcast) {
-    uint32_t permit = atomic_load(&broadcast->permit);
-    return permit && permit == atomic_load(&broadcast->holder);
 }
 
 // Where the next picture goes. The app does not read there until `broadcast_publish`.
@@ -100,18 +118,30 @@ static inline void broadcast_publish(Broadcast *broadcast) {
 
 // MARK: The app
 
+// Call every few seconds while the connection goes on.
+static inline void broadcast_beat(Broadcast *broadcast, uint64_t now) { atomic_store(&broadcast->alive, now); }
+
 // Lets a broadcast begin for a connection. One that was for an earlier connection does not count.
-static inline void broadcast_permit(Broadcast *broadcast) {
+static inline void broadcast_permit(Broadcast *broadcast, uint64_t now) {
+    broadcast_beat(broadcast, now);
     if (atomic_load(&broadcast->permit)) return;
     uint32_t next = atomic_fetch_add(&broadcast->permits, 1) + 1;
     atomic_store(&broadcast->permit, next ? next : 1);
 }
 
 // For when the connection is over. The extension notices within a second, and the app at once.
-static inline void broadcast_revoke(Broadcast *broadcast) { atomic_store(&broadcast->permit, 0); }
+static inline void broadcast_revoke(Broadcast *broadcast) {
+    atomic_store(&broadcast->invited, 0);
+    atomic_store(&broadcast->permit, 0);
+}
 
-static inline bool broadcast_is_live(Broadcast *broadcast, int descriptor) {
-    if (flock(descriptor, LOCK_SH | LOCK_NB)) return errno == EWOULDBLOCK && broadcast_is_permitted(broadcast);
+// Whether the next broadcast is one that the user is about to start in the app.
+static inline void broadcast_invite(Broadcast *broadcast, bool invited) {
+    atomic_store(&broadcast->invited, invited ? atomic_load(&broadcast->permit) : 0);
+}
+
+static inline bool broadcast_is_live(Broadcast *broadcast, int descriptor, uint64_t now) {
+    if (flock(descriptor, LOCK_SH | LOCK_NB)) return errno == EWOULDBLOCK && broadcast_is_permitted(broadcast, now);
     flock(descriptor, LOCK_UN);
     return false;
 }

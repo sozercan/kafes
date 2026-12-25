@@ -11,40 +11,73 @@
     int _appLock, _extensionLock;
 }
 
-- (void)setUp {
+- (BOOL)setUpWithError:(NSError **)error {
     _path = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     _app = broadcast_open(_path.fileSystemRepresentation, &_appLock);
     _extension = broadcast_open(_path.fileSystemRepresentation, &_extensionLock);
-    XCTAssert(_app && _extension);
+    if (_app && _extension) return YES;
+    if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+    return NO;
 }
 
 - (void)tearDown {
-    broadcast_close(_app, _appLock);
+    if (_app) broadcast_close(_app, _appLock);
     if (_extension) broadcast_close(_extension, _extensionLock);
     unlink(_path.fileSystemRepresentation);
 }
 
-- (void)testABroadcastNeedsAConnectionAndEndsWithIt {
-    XCTAssertFalse(broadcast_begin(_extension, _extensionLock));
-    broadcast_permit(_app);
-    XCTAssertFalse(broadcast_is_live(_app, _appLock));
-    XCTAssertTrue(broadcast_begin(_extension, _extensionLock));
-    XCTAssertTrue(broadcast_is_live(_app, _appLock));
-    // The same connection comes back after an interruption.
-    broadcast_permit(_app);
-    XCTAssertTrue(broadcast_is_live(_app, _appLock));
+// As the user does in the sheet of the app.
+- (bool)start {
+    broadcast_permit(_app, 100);
+    broadcast_invite(_app, true);
+    return broadcast_begin(_extension, _extensionLock, 100);
+}
 
-    // The next connection does not get what was started for this one.
+- (void)testABroadcastNeedsAnInvitation {
+    XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100));
+    broadcast_permit(_app, 100);
+    // From Control Center.
+    XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100));
+    broadcast_invite(_app, true);
+    XCTAssertFalse(broadcast_is_live(_app, _appLock, 100));
+    XCTAssertTrue(broadcast_begin(_extension, _extensionLock, 100));
+    XCTAssertTrue(broadcast_is_live(_app, _appLock, 100));
+    // It is good for one.
+    XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100));
+}
+
+- (void)testABroadcastEndsWithItsConnection {
+    XCTAssertTrue([self start]);
+    // The same connection comes back after an interruption.
+    broadcast_permit(_app, 100);
+    XCTAssertTrue(broadcast_is_live(_app, _appLock, 100));
     broadcast_revoke(_app);
-    XCTAssertFalse(broadcast_is_live(_app, _appLock));
-    broadcast_permit(_app);
-    XCTAssertFalse(broadcast_is_live(_app, _appLock));
-    XCTAssertFalse(broadcast_is_permitted(_extension));
+    XCTAssertFalse(broadcast_is_live(_app, _appLock, 100));
+    broadcast_permit(_app, 100);
+    XCTAssertFalse(broadcast_is_live(_app, _appLock, 100));
+    XCTAssertFalse(broadcast_is_permitted(_extension, 100));
+}
+
+- (void)testACountdownForTheLastConnectionStartsNothing {
+    broadcast_permit(_app, 100);
+    broadcast_invite(_app, true);
+    broadcast_revoke(_app);
+    broadcast_permit(_app, 100);
+    XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100));
+}
+
+- (void)testABroadcastEndsWithoutTheApp {
+    XCTAssertTrue([self start]);
+    XCTAssertTrue(broadcast_is_permitted(_extension, 100 + BroadcastPatience - 1));
+    XCTAssertFalse(broadcast_is_permitted(_extension, 100 + BroadcastPatience));
+    // The clock starts over with the device.
+    XCTAssertFalse(broadcast_is_permitted(_extension, 10));
+    broadcast_beat(_app, 100 + BroadcastPatience);
+    XCTAssertTrue(broadcast_is_permitted(_extension, 100 + BroadcastPatience));
 }
 
 - (void)testNothingStaysOfABroadcastThatWasKilled {
-    broadcast_permit(_app);
-    broadcast_begin(_extension, _extensionLock);
+    XCTAssertTrue([self start]);
     memset(broadcast_next(_extension, 4, 2), 7, 12);
     broadcast_publish(_extension);
     uint64_t sequence;
@@ -55,7 +88,7 @@
     XCTAssertEqual(pixels[0], 7);
     broadcast_close(_extension, _extensionLock);
     _extension = NULL;
-    XCTAssertFalse(broadcast_is_live(_app, _appLock));
+    XCTAssertFalse(broadcast_is_live(_app, _appLock, 100));
     // As if it was killed while it erased them.
     _app->slots[0].width = _app->slots[1].width = 0;
     broadcast_sweep(_app, _appLock);
@@ -65,8 +98,7 @@
 }
 
 - (void)testTheAppReadsOnlyWholePictures {
-    broadcast_permit(_app);
-    broadcast_begin(_extension, _extensionLock);
+    XCTAssertTrue([self start]);
     uint64_t sequence;
     uint32_t width, height;
     XCTAssert(!broadcast_last(_app, &sequence, &width, &height));
@@ -94,11 +126,10 @@
 }
 
 - (void)testANewBroadcastStartsEmpty {
-    broadcast_permit(_app);
-    broadcast_begin(_extension, _extensionLock);
+    XCTAssertTrue([self start]);
     broadcast_next(_extension, 4, 2);
     broadcast_publish(_extension);
-    broadcast_begin(_extension, _extensionLock);
+    XCTAssertTrue([self start]);
     uint64_t sequence;
     uint32_t width, height;
     XCTAssert(!broadcast_last(_app, &sequence, &width, &height));

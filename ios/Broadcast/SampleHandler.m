@@ -25,8 +25,8 @@
     NSString *path = broadcast_path();
     if (path) _broadcast = broadcast_open(path.fileSystemRepresentation, &_lock);
     if (!_broadcast) return [self finish:@"Kafes could not start to share the screen."];
-    _begun = broadcast_begin(_broadcast, _lock);
-    if (!_begun) return [self finish:@"Connect to a PC in Kafes first, with “Screen as a camera” turned on."];
+    _begun = broadcast_begin(_broadcast, _lock, broadcast_clock());
+    if (!_begun) return [self finish:@"Choose Share Screen in Kafes while it is connected, and start from there."];
     if (VTPixelTransferSessionCreate(NULL, &_scaler) || VTPixelRotationSessionCreate(NULL, &_turner))
         return [self finish:@"Kafes could not start to share the screen."];
     // There can be no pictures for a while, such as when nothing on the screen changes.
@@ -39,7 +39,7 @@
 
 - (void)check {
     @synchronized(self) {
-        if (_broadcast && !broadcast_is_permitted(_broadcast)) [self finish:@"Kafes is no longer connected to that PC."];
+        if (_broadcast && !broadcast_is_permitted(_broadcast, broadcast_clock())) [self finish:@"Kafes is no longer connected to that PC."];
     }
 }
 
@@ -75,7 +75,7 @@
     @synchronized(self) {
         CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
         if (!_broadcast || _finished || !image) return;
-        if (!broadcast_is_permitted(_broadcast)) return [self finish:@"Kafes is no longer connected to that PC."];
+        if (!broadcast_is_permitted(_broadcast, broadcast_clock())) return [self finish:@"Kafes is no longer connected to that PC."];
         NSNumber *orientation = (__bridge NSNumber *)CMGetAttachment(
             sample, (__bridge CFStringRef)RPVideoSampleOrientationKey, NULL);
         CVPixelBufferRef upright = [self fit:image orientation:orientation.unsignedIntValue];
