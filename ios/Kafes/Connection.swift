@@ -743,20 +743,30 @@ final class Connection: ObservableObject {
         arrange()
     }
 
-    /// Windows says which app a window belongs to only once the window is there. If another
-    /// launch was for this app, the one that the window was taken for waits on for its own.
+    /// Windows says which app a window belongs to only once the window is there. If it was for
+    /// another launch than the one it was taken for, they change places, whether the other one
+    /// still waits or got the wrong window as well.
     private func settle(_ window: RemoteWindow) {
-        guard let taken = window.launch, !taken.isFor(window),
-              let index = launches.firstIndex(where: { $0.isFor(window) }), let target = launches[index].window else { return }
-        let right = launches[index]
-        launches[index] = taken
-        window.launch = right
-        if let other = taken.window {
-            if other.windowID == window.info.id { other.windowID = nil }
-            other.isLaunching = true
+        guard let taken = window.launch, !taken.isFor(window) else { return }
+        let id = window.info.id
+        if let index = launches.firstIndex(where: { $0.isFor(window) }), let target = launches[index].window {
+            let right = launches[index]
+            launches[index] = taken
+            window.launch = right
+            if let other = taken.window {
+                if other.windowID == id { other.windowID = nil }
+                other.isLaunching = true
+            }
+            target.windowID = id
+            end(right)
+        } else if let other = windows.values.first(where: { $0 !== window && $0.launch?.isFor(window) == true && $0.launch?.isFor($0) == false }) {
+            (window.launch, other.launch) = (other.launch, taken)
+            // The user can have moved on to something else in one of them.
+            let (first, second) = (appWindows.first { $0.windowID == id }, appWindows.first { $0.windowID == other.info.id })
+            if let first, let second { (first.windowID, second.windowID) = (other.info.id, id) }
+        } else {
+            return
         }
-        target.windowID = window.info.id
-        end(right)
         arrange()
     }
 
