@@ -215,7 +215,8 @@ final class Connection: ObservableObject {
             MainActor.assumeIsolated { self?.session?.launch(program, arguments: arguments) ?? false }
         }
         self.powerShell = powerShell
-        if installed == nil { installed = InstalledApps(for: settings, defaults: defaults) }
+        // A new one asks this connection for the list, and starts with the last one.
+        installed = InstalledApps(for: settings, defaults: defaults)
         guard settings.notifications else { return }
         notifications = WindowsNotifications(
             folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(),
@@ -234,7 +235,7 @@ final class Connection: ObservableObject {
         if let open = apps.first(where: { windows[$0.id]?.appID?.caseInsensitiveCompare(id) == .orderedSame }) {
             let shown = appWindows.first { $0.windowID == open.id }
             show(open.id, in: shown ?? window)
-        } else if InstalledApp.isPackaged(id) {
+        } else if InstalledApp.isPackaged(id) || installed?.apps.contains(where: { $0.id.lowercased() == id.lowercased() }) == true {
             launch(InstalledApp.program(forAppID: id), in: window)
         }
     }
@@ -446,13 +447,13 @@ final class Connection: ObservableObject {
     func launch(_ program: String, in window: AppWindow) {
         guard let session, phase == .connected, !isDesktop else { return }
         focus(window)
-        let target = Program.target(of: program)
-        guard session.launch(target.name, isAppID: target.isAppID) else {
+        let target = Program.launch(of: program)
+        guard session.launch(target.program, arguments: target.arguments, isAppID: target.isAppID) else {
             problem = Problem(title: "Could not open \(Program.named(program).title)", message: "The connection is busy. Try again.")
             return
         }
-        powerShell?.userLaunched(target.name)
-        track(Launch(target.name, window))
+        powerShell?.userLaunched(target.program)
+        track(Launch(target.program, window))
     }
 
     /// Goes straight to the app that the user connects for. Only once, but an interruption
@@ -470,7 +471,7 @@ final class Connection: ObservableObject {
             guard phase == .connected, settings?.startProgram == program,
                   let target = appWindows.contains(where: { $0 === window }) ? window : focused else { return }
             settings?.startProgram = ""
-            if apps.isEmpty { launch(program, in: target) }
+            if settings?.alwaysOpensStartProgram == true || apps.isEmpty { launch(program, in: target) }
         }
     }
 
@@ -774,7 +775,7 @@ final class Connection: ObservableObject {
         var order: [UInt32: Int] = [:]
         for (index, id) in stacking.enumerated() { order[id] = index }
         let shown = windows.values.filter { window in
-            guard let visible = window.info.visible, window.surface != nil else { return false }
+            guard let visible = window.info.visible, window.surface != nil, !window.isHeld else { return false }
             // Windows closes menus and tooltips when it loses the connection.
             if window.isStale, window.info.isTransient { return false }
             if root(of: window.info.id) == id { return true }
