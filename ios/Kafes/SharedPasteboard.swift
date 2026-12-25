@@ -39,6 +39,8 @@ final class SharedPasteboard {
 
     /// Does what the core asks for.
     func update() {
+        // The core drops what is older than the last copy, so it has to know of that one.
+        offer()
         while let event = session.nextClipboardEvent() {
             switch event {
             case .textWanted: session.answerClipboard(current { pasteboard.string ?? pasteboard.url?.absoluteString }.map { Data($0.utf8) })
