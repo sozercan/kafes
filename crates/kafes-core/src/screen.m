@@ -1,15 +1,20 @@
 // A window or screen of the Mac, as a camera that Windows apps can show in a
 // call. Nothing leaves the Mac until the user picks it in the picker of macOS,
-// which is also what permits the capture.
+// which is also what permits the capture. On iOS it is the whole screen, once
+// the user starts a broadcast with the button of iOS.
 #import "camera.h"
 #import <CoreText/CoreText.h>
+#if TARGET_OS_OSX
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#else
+#include "broadcast.h"
+#endif
 #include <stdatomic.h>
+
+#if TARGET_OS_OSX
 
 // Apps restart a camera to go from their preview to the call. Do not ask again for that.
 static const CFTimeInterval RestartTime = 5;
-// A still window makes no new pictures, but an app that waits for one takes the camera for broken.
-static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 
 bool kafes_screen_available(void) {
     if (@available(macOS 14.0, *)) return true;
@@ -100,16 +105,63 @@ static __weak KafesScreen *sharing;
 
 @end
 
+#else
+
+static NSString *const StartNote = @"Choose Share Screen in Kafes on the iPhone or iPad";
+static NSString *const EndNote = @"The iPhone or iPad stopped sharing";
+
+// In the folder that the app shares with its broadcast extension. An app that was signed without
+// their app group has none.
+static NSString *broadcastPath(void) {
+    NSString *group = [NSBundle.mainBundle objectForInfoDictionaryKey:@"KafesAppGroup"];
+    if (!group.length) return nil;
+    NSURL *folder = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
+    return [folder URLByAppendingPathComponent:@"screen"].path;
+}
+
+bool kafes_screen_available(void) {
+    @autoreleasepool { return broadcastPath() != nil; }
+}
+
+// A broadcast that the user started for one connection is not for the next one.
+void kafes_screen_forget(void) {
+    dispatch_async(cameraQueue(), ^{
+        NSString *path = broadcastPath();
+        int lock;
+        Broadcast *broadcast = path ? broadcast_open(path.fileSystemRepresentation, &lock) : NULL;
+        if (!broadcast) return;
+        // Clears what an extension left that iOS ended.
+        if (broadcast_is_live(lock)) atomic_store(&broadcast->stop, 1);
+        else broadcast_clear(broadcast);
+        broadcast_close(broadcast, lock);
+    });
+}
+
+#endif
+
+// A still window makes no new pictures, but an app that waits for one takes the camera for broken.
+static const int64_t RepeatTime = NSEC_PER_SEC / 10;
+
 @implementation KafesScreen {
+#if TARGET_OS_OSX
     SCStream *_stream;
     SCContentFilter *_filter;
     uint64_t _connection;
-    bool _sent;
     bool _blank;
+#else
+    Broadcast *_broadcast;
+    int _lock;
+    dispatch_source_t _timer;
+    uint64_t _seen;
+    bool _live;
+#endif
+    bool _sent;
     // Requests of Windows without a picture. Briefly -1 when the picture comes first.
     int _wanted;
     bool _repeating;
 }
+
+#if TARGET_OS_OSX
 
 - (NSString *)start {
     if (self.stopped) return @"stopped";
@@ -258,6 +310,72 @@ static __weak KafesScreen *sharing;
     [self took:CMSampleBufferGetImageBuffer(sample)];
 }
 
+#else
+
+- (NSString *)start {
+    if (self.stopped) return @"stopped";
+    NSString *failure = [self prepareEncoder];
+    if (failure) return failure;
+    NSString *path = broadcastPath();
+    if (path) _broadcast = broadcast_open(path.fileSystemRepresentation, &_lock);
+    if (!_broadcast) return @"cannot share memory with the broadcast extension";
+    [self show:StartNote];
+    _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _frames);
+    dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / FPS, NSEC_PER_MSEC);
+    __weak KafesScreen *weak = self;
+    dispatch_source_set_event_handler(_timer, ^{ [weak look]; });
+    dispatch_resume(_timer);
+    return nil;
+}
+
+- (void)shutdown {
+    self.stopped = YES;
+    if (_timer) dispatch_source_cancel(_timer);
+    _timer = nil;
+    // Waits for the last look at the memory.
+    [super shutdown];
+    if (_broadcast) broadcast_close(_broadcast, _lock);
+    _broadcast = NULL;
+}
+
+// On _frames.
+- (void)look {
+    if (self.stopped) return;
+    bool live = broadcast_is_live(_lock);
+    if (live != _live) {
+        _live = live;
+        if (!live) {
+            CVPixelBufferRef note = [self draw:EndNote];
+            [self took:note];
+            CVPixelBufferRelease(note);
+        }
+    }
+    if (!live) return;
+    uint64_t sequence;
+    uint32_t width, height;
+    const uint8_t *pixels = broadcast_last(_broadcast, &sequence, &width, &height);
+    if (!pixels || sequence == _seen) return;
+    NSDictionary *attributes = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+    CVPixelBufferRef image = NULL;
+    if (CVPixelBufferCreate(NULL, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            (__bridge CFDictionaryRef)attributes, &image)) return;
+    CVPixelBufferLockBaseAddress(image, 0);
+    for (size_t plane = 0; plane < 2; plane++) {
+        uint8_t *target = CVPixelBufferGetBaseAddressOfPlane(image, plane);
+        size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
+        for (uint32_t row = 0; row < height >> plane; row++, pixels += width) memcpy(target + row * stride, pixels, width);
+    }
+    CVPixelBufferUnlockBaseAddress(image, 0);
+    // The next look gets the picture that replaced this one meanwhile.
+    if (broadcast_is_intact(_broadcast, sequence)) {
+        _seen = sequence;
+        [self took:image];
+    }
+    CVPixelBufferRelease(image);
+}
+
+#endif
+
 - (void)took:(CVPixelBufferRef)image {
     if (!image || self.stopped) return;
     CVPixelBufferRetain(image);
@@ -353,6 +471,8 @@ static __weak KafesScreen *sharing;
 
 @end
 
+#if TARGET_OS_OSX
+
 // Drive what an app sees before the user picks anything: a picture at once,
 // and the same one again for the next request.
 int kafes_screen_test_repeat(void *context, Pending pending, Deliver deliver, int width, int height) {
@@ -377,3 +497,5 @@ int kafes_screen_test_repeat(void *context, Pending pending, Deliver deliver, in
     }
     return 1;
 }
+
+#endif

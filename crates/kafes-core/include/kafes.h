@@ -90,7 +90,10 @@ typedef struct {
     /* Keep the sound of the default output device out of the microphone. */
     bool remove_echo;
     bool camera;
-    /* A window or screen that the user picks on the Mac, as another camera. Needs macOS 14. */
+    /*
+     * A window or screen that the user picks on the Mac, as another camera. Needs macOS 14. On iOS,
+     * what the broadcast extension of the app puts in the app group that Info.plist names.
+     */
     bool screen;
     /* Absolute path to one read/write directory, or NULL/empty to disable. */
     const char *shared_folder;

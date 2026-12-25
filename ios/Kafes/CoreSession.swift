@@ -88,6 +88,8 @@ struct ConnectionSettings {
     /// Windows can read and change everything in it while connected.
     var folder: URL?
     var printer = false
+    /// The whole screen of this device as another camera, once the user starts a broadcast.
+    var screen = false
     /// The notifications of all Windows apps, with a helper that runs on the PC.
     var notifications = false
     /// The copies of files that Windows apps work on. Set while connected.
@@ -187,6 +189,7 @@ final class CoreSession {
             config.tailcat_input = tunnel
             config.tailcat_pairing = settings.tunnel?.macNumber != nil
             config.entra = authorization?.handle
+            config.screen = settings.screen && !settings.insecure
             config.printer = settings.printer && !settings.insecure
             config.notifications = settings.notifications
             // The core offers a camera only when iOS allows it, and a microphone always.

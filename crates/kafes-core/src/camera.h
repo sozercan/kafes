@@ -40,8 +40,6 @@ dispatch_queue_t cameraQueue(void);
 - (void)request;
 @end
 
-#if TARGET_OS_OSX
 API_AVAILABLE(macos(14.0))
 @interface KafesScreen : KafesCamera
 @end
-#endif

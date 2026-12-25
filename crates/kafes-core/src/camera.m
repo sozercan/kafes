@@ -506,9 +506,7 @@ void *kafes_camera_start(void *context, Pending pending, Deliver deliver, Releas
     @autoreleasepool {
         KafesCamera *camera = nil;
         if (!screen) camera = [KafesCamera new];
-#if TARGET_OS_OSX
         else if (@available(macOS 14.0, *)) camera = [KafesScreen new];
-#endif
         if (!camera) {
             release(context);
             return NULL;
@@ -544,9 +542,3 @@ void kafes_camera_stop(void *handle) {
     camera.stopped = YES;
     dispatch_async(cameraQueue(), ^{ [camera shutdown]; });
 }
-
-#if !TARGET_OS_OSX
-// There is no screen to share yet.
-bool kafes_screen_available(void) { return false; }
-void kafes_screen_forget(void) {}
-#endif
