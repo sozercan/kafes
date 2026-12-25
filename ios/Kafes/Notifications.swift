@@ -49,6 +49,8 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     func remove(windowsID id: UInt32) {
         wanted.remove(id)
+        // iOS can still be about to show it.
+        center.removePendingNotificationRequests(withIdentifiers: [identifier(id)])
         center.removeDeliveredNotifications(withIdentifiers: [identifier(id)])
     }
 

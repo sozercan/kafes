@@ -236,6 +236,7 @@ struct LauncherView: View {
 
     private func open(_ program: String) {
         recents = Program.recents(recents, adding: program)
+        KafesShortcuts.updateAppShortcutParameters()
         connection.launch(program, in: appWindow)
     }
 }
