@@ -121,13 +121,23 @@ struct State {
     /// What the pasteboard of iOS has.
     text: bool,
     image: bool,
-    /// What Windows wants and did not get yet, in order.
-    wanted: VecDeque<ClipboardFormatId>,
+    /// What Windows gets next, in the order of its requests: answers do not say what they are for.
+    replies: VecDeque<Reply>,
+    /// The number of the last request, and those that the app took and has yet to answer. Some
+    /// can be refused by then.
+    requests: u64,
+    taken: VecDeque<u64>,
     /// What Windows was asked for. Only one at a time, as answers do not say what they are for.
     awaited: Option<Awaited>,
     /// What to ask Windows for next: it was copied while an answer was awaited.
     next: Option<ClipboardFormatId>,
     events: VecDeque<Event>,
+}
+
+enum Reply {
+    /// From the app, for the request with this number.
+    Wanted(u64, ClipboardFormatId),
+    Known(Option<Vec<u8>>),
 }
 
 struct Awaited {
@@ -184,14 +194,31 @@ impl Shared {
         (self.send)(ClipboardMessage::SendInitiateCopy(state.formats()));
     }
 
-    /// Refuses everything that waits, in order. Call with the state locked.
+    /// Refuses everything that waits for the app. Call with the state locked.
     fn refuse(&self, state: &mut State) {
         state
             .events
             .retain(|event| !matches!(event, Event::Wanted(_)));
-        for _ in state.wanted.drain(..) {
-            self.respond(None);
+        for reply in &mut state.replies {
+            if matches!(reply, Reply::Wanted(..)) {
+                *reply = Reply::Known(None);
+            }
         }
+        self.send_replies(state);
+    }
+
+    /// Sends what is known up to the next request that waits for the app.
+    fn send_replies(&self, state: &mut State) {
+        while let Some(Reply::Known(_)) = state.replies.front() {
+            if let Some(Reply::Known(data)) = state.replies.pop_front() {
+                self.respond(data);
+            }
+        }
+    }
+
+    fn reply(&self, state: &mut State, data: Option<Vec<u8>>) {
+        state.replies.push_back(Reply::Known(data));
+        self.send_replies(state);
     }
 
     /// Call with the state locked, as for `request`.
@@ -264,6 +291,13 @@ impl Pasteboard {
             state.text = *kind == Kind::Text;
             state.image = *kind == Kind::Image;
         }
+        if let Some(Event::Wanted(_)) = &event {
+            let next = state.replies.iter().find_map(|reply| match reply {
+                Reply::Wanted(number, _) if !state.taken.contains(number) => Some(*number),
+                _ => None,
+            });
+            state.taken.extend(next);
+        }
         event
     }
 
@@ -287,14 +321,33 @@ impl Pasteboard {
         }
     }
 
-    /// Answers the first `Event::Wanted` without an answer. `None` if the user refused, or
+    /// Answers the first `Event::Wanted` that `next` gave and that has no answer. `None` if the user refused, or
     /// something else was copied since.
     pub(crate) fn answer(&mut self, data: Option<&[u8]>) {
-        let Some(format) = self.0.state().wanted.pop_front() else {
-            return;
+        let (number, format) = {
+            let mut state = self.0.state();
+            let Some(number) = state.taken.pop_front() else {
+                return;
+            };
+            let format = state.replies.iter().find_map(|reply| match reply {
+                Reply::Wanted(found, format) if *found == number => Some(*format),
+                _ => None,
+            });
+            // It was refused meanwhile.
+            let Some(format) = format else {
+                return;
+            };
+            (number, format)
         };
-        self.0
-            .respond(data.and_then(|data| Kind::encode(format, data)));
+        // Without the lock, as a large picture takes a moment.
+        let mut data = Some(data.and_then(|data| Kind::encode(format, data)));
+        let mut state = self.0.state();
+        for reply in &mut state.replies {
+            if matches!(reply, Reply::Wanted(found, _) if *found == number) {
+                *reply = Reply::Known(data.take().flatten());
+            }
+        }
+        self.0.send_replies(&mut state);
     }
 }
 
@@ -307,6 +360,8 @@ impl CliprdrBackendFactory for Factory {
         *state = State {
             text: state.text,
             image: state.image,
+            requests: state.requests,
+            taken: std::mem::take(&mut state.taken),
             ..State::default()
         };
         Box::new(Backend(self.0.clone()))
@@ -371,12 +426,11 @@ impl CliprdrBackend for Backend {
         let images = self.0.mode == ClipboardMode::Full;
         let format = if has(ClipboardFormatId::CF_UNICODETEXT) {
             Some(ClipboardFormatId::CF_UNICODETEXT)
-        } else if images && has(ClipboardFormatId::CF_DIBV5) {
-            Some(ClipboardFormatId::CF_DIBV5)
-        } else if images && has(ClipboardFormatId::CF_DIB) {
-            Some(ClipboardFormatId::CF_DIB)
         } else {
-            None
+            // The first one is what the program copied. Windows makes the other one from it, and
+            // can damage the picture.
+            let mut offered = formats.iter().map(|format| format.id);
+            offered.find(|&id| images && Kind::of(id) == Some(Kind::Image))
         };
         let mut state = self.0.state();
         state.supersede();
@@ -389,24 +443,25 @@ impl CliprdrBackend for Backend {
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
         let format = request.format;
-        if format == EXCLUDE {
-            // Only the presence of this format counts.
-            return self.0.respond(Some(vec![0; 4]));
-        }
         // Locked until both queues have it, so that a new copy refuses it as a whole.
         let mut state = self.0.state();
+        if state.replies.len() >= REQUESTS {
+            self.0.refuse(&mut state);
+        }
+        if format == EXCLUDE {
+            // Only the presence of this format counts.
+            return self.0.reply(&mut state, Some(vec![0; 4]));
+        }
         match Kind::of(format).filter(|&kind| state.has(kind)) {
-            Some(_) if state.wanted.len() >= REQUESTS => {
-                self.0.refuse(&mut state);
-                self.0.respond(None);
-            }
             Some(kind) => {
-                state.wanted.push_back(format);
+                state.requests += 1;
+                let number = state.requests;
+                state.replies.push_back(Reply::Wanted(number, format));
                 state.events.push_back(Event::Wanted(kind));
                 drop(state);
                 self.0.waker.wake();
             }
-            None => self.0.respond(None),
+            None => self.0.reply(&mut state, None),
         }
     }
 
@@ -510,6 +565,7 @@ mod tests {
         assert_eq!(answered(&sent), Some(expected));
         // The user can refuse, and Windows still gets an answer.
         backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
         pasteboard.answer(None);
         assert_eq!(answered(&sent), None);
         // Nothing was asked, so nothing is sent.
@@ -604,6 +660,59 @@ mod tests {
         assert_eq!(pasteboard.next(), None);
         pasteboard.answer(Some(b"new"));
         assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn answers_keep_the_order_of_the_requests() {
+        let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
+        pasteboard.offer(true, false);
+        sent.try_iter().for_each(drop);
+        for format in [TEXT, EXCLUDE, DIB, TEXT] {
+            backend.on_format_data_request(FormatDataRequest { format });
+        }
+        assert!(sent.try_recv().is_err());
+        assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
+        pasteboard.answer(Some(b"a"));
+        assert_eq!(answered(&sent), Some(encode_text("a")));
+        assert_eq!(answered(&sent), Some(vec![0; 4]));
+        assert_eq!(answered(&sent), None);
+        assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
+        pasteboard.answer(Some(b"b"));
+        assert_eq!(answered(&sent), Some(encode_text("b")));
+    }
+
+    #[test]
+    fn a_late_answer_is_not_for_a_newer_request() {
+        let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
+        pasteboard.offer(true, false);
+        backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
+        // While the app reads the pasteboard, too many others come.
+        for _ in 0..REQUESTS {
+            backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        }
+        sent.try_iter().for_each(drop);
+        pasteboard.answer(Some(b"late"));
+        assert!(sent.try_recv().is_err());
+        assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
+        // The same with another connection.
+        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        pasteboard.answer(Some(b"for the last connection"));
+        assert!(sent.try_recv().is_err());
+        assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
+        pasteboard.answer(Some(b"new"));
+        assert_eq!(answered(&sent), Some(encode_text("new")));
+    }
+
+    #[test]
+    fn a_picture_comes_in_the_format_it_was_copied_in() {
+        const DIBV5: ClipboardFormatId = ClipboardFormatId::CF_DIBV5;
+        for (offered, expected) in [([DIB, DIBV5], DIB), ([DIBV5, DIB], DIBV5)] {
+            let (_, mut backend, sent) = connected(ClipboardMode::Full);
+            backend.on_remote_copy(&offered.map(ClipboardFormat::new));
+            assert_eq!(asked(&sent), expected);
+        }
     }
 
     #[test]
