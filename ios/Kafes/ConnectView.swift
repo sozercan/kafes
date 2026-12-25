@@ -228,6 +228,8 @@ struct ConnectView: View {
         let tunnel = try Tailcat().tunnel(host: host, address: address.trimmed, isUnpaired: TailcatRoute.isUnpaired(host: host))
         if tunnel.macNumber != nil { TailcatRoute.setUnpaired(true, host: host) }
         TailcatRoute.setUsed(true, host: host)
+        // The address is saved now, and what the last PC with this name got is not for this one.
+        if !address.trimmed.isEmpty { CaptureChoices(host: "").save(host: host, tailcat: true) }
         address = ""
         return tunnel
     }

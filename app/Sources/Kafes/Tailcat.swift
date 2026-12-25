@@ -129,7 +129,11 @@ struct Tailcat {
         return (json, key)
     }
 
+    #if os(iOS)
+    private static let unavailable = SessionError(message: "This copy of Kafes was built without Tailcat. Install Go on the Mac and build it again.")
+    #else
     private static let unavailable = SessionError(message: "This build needs the Tailcat helper and macOS 14 or later.")
+    #endif
     private static let invalidAddress = SessionError(message: "Enter the complete Tailcat address starting with tc.")
 
     /// Only local operations run here. Network I/O runs on the session thread.
