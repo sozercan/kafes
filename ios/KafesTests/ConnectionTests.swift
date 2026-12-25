@@ -34,7 +34,9 @@ final class ConnectionTests: XCTestCase {
         connection.disconnect()
     }
 
-    private func wait(for what: @autoclosure () -> String, timeout: TimeInterval = 20, _ condition: () -> Bool,
+    /// The runner for iPhone Duo can take seconds for each picture, where others take a fraction
+    /// of one.
+    private func wait(for what: @autoclosure () -> String, timeout: TimeInterval = 90, _ condition: () -> Bool,
                       file: StaticString = #filePath, line: UInt = #line) {
         let deadline = Date(timeIntervalSinceNow: timeout)
         while !condition(), Date() < deadline {
