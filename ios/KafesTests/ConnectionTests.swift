@@ -43,12 +43,12 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(condition(), "Timed out waiting for \(what). \(connection.problem?.message ?? "")", file: file, line: line)
     }
 
-    private func connect(_ mode: ConnectionSettings.Mode, graphics: Bool = false, _ window: AppWindow) throws {
+    private func connect(_ mode: ConnectionSettings.Mode, graphics: Bool = false, opening program: String = "", _ window: AppWindow) throws {
         let variable = graphics ? "KAFES_TEST_GRAPHICS_HOST" : "KAFES_TEST_HOST"
         guard let host = ProcessInfo.processInfo.environment[variable] else {
             throw XCTSkip("Set \(variable) to the address of a mock host.")
         }
-        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", mode: mode, insecure: true), from: window)
+        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", mode: mode, startProgram: program, insecure: true), from: window)
         wait(for: "the connection") { self.connection.phase == .connected }
     }
 
@@ -130,6 +130,22 @@ final class ConnectionTests: XCTestCase {
         connection.closeApp(in: left)
         wait(for: "the app to close") { left.windowID == nil }
         XCTAssertEqual(right.windowID, explorer.info.id)
+    }
+
+    func testAnAppCanOpenByItselfAndFillTheScreen() throws {
+        let window = appWindow(1000, 800)
+        try connect(.apps, opening: "explorer.exe", window)
+        XCTAssertTrue(window.isLaunching)
+        wait(for: "the app") { window.windowID.flatMap { self.connection.windows[$0]?.surface }?.width == 1000 }
+        XCTAssertEqual(connection.picture(for: window).source, CGRect(x: 0, y: 0, width: 1000, height: 800))
+        wait(for: "the end of the launch") { !window.isLaunching }
+
+        // What is still open the next time is shown instead of opened twice.
+        connection.disconnect()
+        try connect(.apps, opening: "explorer.exe", window)
+        wait(for: "the same app") { window.windowID != nil && !window.isLaunching }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
+        XCTAssertEqual(connection.apps.count, 1)
     }
 
     func testANewWindowTakesAnAppThatNoneShows() throws {

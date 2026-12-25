@@ -22,7 +22,12 @@ Xcode builds the Rust core by itself. With a free Apple account the app stops op
 Choose **Windows apps** or **Windows desktop** before you connect, or switch later from the
 Kafes button. Switching reconnects.
 
-Each Kafes window shows one Windows app at the size of that window. To see two side by side:
+Each Kafes window shows one Windows app, which fills it. To go straight to an app such as Teams
+when you connect, choose it under **Open** before you connect. If apps are still open from last
+time, Kafes shows those instead. A program that is not listed can be entered on the list of
+apps: a name, a path, or the app ID of a packaged app, such as `MSTeams_8wekyb3d8bbwe!MSTeams`.
+
+To see two side by side:
 
 - **iPad:** choose **New Window** from the Kafes button.
 - **iPhone Duo:** open it in landscape and put Kafes in Split View twice.
@@ -49,7 +54,8 @@ keyboard has Ctrl, Alt, Shift and Win for the next key you type.
 
 ## What is missing
 
-- The clipboard, files, printer, camera and microphone.
+- The microphone and camera, so you can follow a Teams meeting but not take part in it.
+- The clipboard, files and the printer.
 - [Tailcat](tailcat.md) and [Microsoft Entra sign-in](entra.md).
 - Input methods that compose text, such as for Chinese or Japanese.
 - Multi-touch in Windows. Touches work as a mouse.

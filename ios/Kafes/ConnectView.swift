@@ -11,6 +11,8 @@ struct ConnectView: View {
     @AppStorage("audio") private var audio = true
     @AppStorage("savesPassword") private var savesPassword = true
     @AppStorage("scalePercent") private var scalePercent = ConnectView.defaultScale
+    @AppStorage("startProgram") private var startProgram = ""
+    @AppStorage("recentPrograms") private var recents = ""
     @State private var password = ""
     @FocusState private var focus: Field?
 
@@ -79,6 +81,12 @@ struct ConnectView: View {
                         Text("Windows apps").tag(ConnectionSettings.Mode.apps)
                         Text("Windows desktop").tag(ConnectionSettings.Mode.desktop)
                     }
+                    if mode == .apps {
+                        Picker("Open", selection: $startProgram) {
+                            Text("Choose later").tag("")
+                            ForEach(startPrograms) { Text($0.title).tag($0.id) }
+                        }
+                    }
                     Picker("Size of text and buttons", selection: $scalePercent) {
                         ForEach([150, 200, 250, 300], id: \.self) { Text("\($0)%").tag($0) }
                     }
@@ -94,6 +102,12 @@ struct ConnectView: View {
         }
         // A password must never go to another PC or account than the one it was entered for.
         .onChange(of: entered, initial: true) { password = savedPassword(for: entered) }
+    }
+
+    private var startPrograms: [Program] {
+        let offered = Program.builtIn + Program.recent(recents)
+        let isOffered = startProgram.isEmpty || offered.contains { $0.id == startProgram }
+        return isOffered ? offered : offered + [Program.named(startProgram)]
     }
 
     private var entered: SavedPC {
@@ -114,7 +128,8 @@ struct ConnectView: View {
         guard canConnect else { return }
         connection.connect(ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
-            mode: mode, scalePercent: scalePercent, audio: audio, savesPassword: savesPassword
+            mode: mode, scalePercent: scalePercent, audio: audio, savesPassword: savesPassword,
+            startProgram: startProgram
         ), from: appWindow)
     }
 }

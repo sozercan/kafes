@@ -308,16 +308,31 @@ final class Connection: ObservableObject {
     func launch(_ program: String, in window: AppWindow) {
         guard let session, phase == .connected, !isDesktop else { return }
         focus(window)
-        guard session.launch(program: program) else {
-            problem = Problem(title: "Could not open \(program)", message: "The connection is busy. Try again.")
+        let target = Program.target(of: program)
+        guard session.launch(target.name, isAppID: target.isAppID) else {
+            problem = Problem(title: "Could not open \(Program.named(program).title)", message: "The connection is busy. Try again.")
             return
         }
-        let launch = Launch(program, window)
+        let launch = Launch(target.name, window)
         launches.append(launch)
         window.isLaunching = true
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
             self?.end(launch)
+        }
+    }
+
+    /// Goes straight to the app that the user connects for. Only once, not after an interruption.
+    private func openStartProgram() {
+        guard let program = settings?.startProgram, !program.isEmpty, !isDesktop,
+              let window = focused ?? appWindows.first else { return }
+        settings?.startProgram = ""
+        window.isLaunching = true
+        // Windows may still be listing what is open from before.
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, phase == .connected else { return }
+            if apps.isEmpty { launch(program, in: window) } else { window.isLaunching = false }
         }
     }
 
@@ -514,6 +529,7 @@ final class Connection: ObservableObject {
             remember()
             followSizes()
             arrange()
+            openStartProgram()
         case .reconnecting:
             phase = .interrupted
             // What is let go meanwhile must not stay held in Windows.
@@ -555,7 +571,7 @@ final class Connection: ObservableObject {
             if let launch = launches.first(where: { $0.program.caseInsensitiveCompare(program) == .orderedSame }) ?? launches.first {
                 end(launch)
             }
-            problem = Problem(title: "Could not open \(program)", message: failure)
+            problem = Problem(title: "Could not open \(Program.named(program).title)", message: failure)
         case let .displayRequired(required):
             UIApplication.shared.isIdleTimerDisabled = required
         case let .desktopReset(width, height):
