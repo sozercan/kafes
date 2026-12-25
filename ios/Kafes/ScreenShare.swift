@@ -1,3 +1,4 @@
+import CKafes
 import ReplayKit
 import SwiftUI
 
@@ -20,7 +21,7 @@ struct ScreenShare: View {
                         .background(.tint, in: Circle())
                         .accessibilityLabel("Start or stop sharing")
                     Text("Tap the button and start the broadcast. Then choose **Kafes Screen** as the camera in the call.")
-                    Text("Others can see everything on this screen, including notifications, until you stop it here or in the status bar. Without sound or the microphone in Kafes, their picture stands still while Kafes is in the background, but iOS goes on capturing.")
+                    Text("Others can see everything on this screen, including notifications, until you stop it here or in the status bar. Without sound or the microphone in Kafes, sharing ends a minute after you leave Kafes.")
                         .foregroundStyle(.secondary)
                 }
                 .multilineTextAlignment(.center)
@@ -31,6 +32,15 @@ struct ScreenShare: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
+        .task {
+            // Each start uses up one, and the user can stop and start again from here.
+            while !Task.isCancelled {
+                kafes_screen_invite(true)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        // iOS counts down before it starts.
+        .onDisappear { DispatchQueue.main.asyncAfter(deadline: .now() + 10) { kafes_screen_invite(false) } }
     }
 
     private struct BroadcastButton: UIViewRepresentable {

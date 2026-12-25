@@ -487,6 +487,13 @@ void kafes_set_tunnel_handler(void (*connect)(int descriptor, uint16_t port, uin
  * runs goes on, unless `end` is set: it was for a connection that is over.
  */
 void kafes_screen_clear(bool end);
+/* Only on iOS. Call every few seconds while a connection shares the screen, or its broadcast ends. */
+void kafes_screen_connected(void);
+/*
+ * Only on iOS. Whether the user is about to start a broadcast for this connection. It is good for
+ * one, and any other start is refused.
+ */
+void kafes_screen_invite(bool invited);
 
 /* Sends log lines at `level` ("error", "warn", "info", "debug", "trace") to stderr. Call once. */
 void kafes_init_logging(const char *level);

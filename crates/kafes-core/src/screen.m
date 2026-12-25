@@ -135,7 +135,15 @@ void kafes_screen_clear(bool end) {
 // A connection that shares the screen begins. One that comes back after an interruption keeps its
 // broadcast: the app calls `kafes_screen_clear` when a connection ends.
 void kafes_screen_forget(void) {
-    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_permit(broadcast); });
+    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_permit(broadcast, broadcast_clock()); });
+}
+
+void kafes_screen_connected(void) {
+    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_beat(broadcast, broadcast_clock()); });
+}
+
+void kafes_screen_invite(bool invited) {
+    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_invite(broadcast, invited); });
 }
 
 #endif
@@ -342,7 +350,7 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 // On _frames.
 - (void)look {
     if (self.stopped) return;
-    bool live = broadcast_is_live(_broadcast, _lock);
+    bool live = broadcast_is_live(_broadcast, _lock, broadcast_clock());
     if (live != _live) {
         _live = live;
         if (!live) {
