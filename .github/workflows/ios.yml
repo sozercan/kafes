@@ -11,7 +11,7 @@ on:
       - 'ios/**'
       - 'rust-toolchain.toml'
       - 'scripts/*ios*'
-      - 'scripts/build-tailcat.sh'
+      - 'scripts/build-tailcat*.sh'
   push:
     branches: [main]
     paths: *paths
@@ -53,7 +53,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.4'
-          cache-dependency-path: scripts/build-tailcat.sh
+          cache-dependency-path: scripts/build-tailcat*.sh
 
       - name: Clippy for iOS
         run: |
