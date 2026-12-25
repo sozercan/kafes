@@ -13,22 +13,24 @@ struct ScreenShare: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
-                BroadcastButton()
-                    .frame(width: 72, height: 72)
-                    .background(.tint, in: Circle())
-                    .accessibilityLabel("Start or stop sharing")
-                Text("Tap the button and start the broadcast. Then choose **Kafes Screen** as the camera in the call.")
-                Text("Others see everything on this screen, including notifications, until you stop it here or in the status bar.")
-                    .foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 20) {
+                    BroadcastButton()
+                        .frame(width: 72, height: 72)
+                        .background(.tint, in: Circle())
+                        .accessibilityLabel("Start or stop sharing")
+                    Text("Tap the button and start the broadcast. Then choose **Kafes Screen** as the camera in the call.")
+                    Text("Others can see everything on this screen, including notifications, until you stop it here or in the status bar. Without sound or the microphone in Kafes, their picture stands still while Kafes is in the background, but iOS goes on capturing.")
+                        .foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
+                .padding(24)
             }
-            .multilineTextAlignment(.center)
-            .padding(24)
             .navigationTitle("Share Screen")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 
     private struct BroadcastButton: UIViewRepresentable {
