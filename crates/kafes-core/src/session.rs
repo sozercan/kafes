@@ -202,16 +202,6 @@ pub struct Sharing {
 }
 
 impl Sharing {
-    #[cfg(target_os = "ios")]
-    fn backend(&self) -> anyhow::Result<Option<Devices>> {
-        anyhow::ensure!(
-            self.folder.is_none() && self.files.is_none() && !self.printer,
-            "folders and printers cannot be shared from iOS yet"
-        );
-        Ok(None)
-    }
-
-    #[cfg(not(target_os = "ios"))]
     fn backend(&self) -> anyhow::Result<Option<Devices>> {
         use ironrdp_rdpdr_native::printer::PrintTarget;
 
@@ -220,13 +210,21 @@ impl Sharing {
         }
         let mut devices = Devices::new(self.folder.as_deref(), self.files.as_deref())?;
         if self.printer {
-            let report = self.print_failed;
-            let target = PrintTarget::DefaultPdfPrinter(Arc::new(move || {
-                if let Some(report) = report {
-                    report();
-                }
-            }));
-            devices = devices.with_printer("Mac Printer", target);
+            #[cfg(target_os = "ios")]
+            {
+                let target = PrintTarget::PdfHandler(Arc::new(crate::ffi::print));
+                devices = devices.with_printer("Kafes Printer", target);
+            }
+            #[cfg(not(target_os = "ios"))]
+            {
+                let report = self.print_failed;
+                let target = PrintTarget::DefaultPdfPrinter(Arc::new(move || {
+                    if let Some(report) = report {
+                        report();
+                    }
+                }));
+                devices = devices.with_printer("Mac Printer", target);
+            }
         }
         Ok(Some(devices))
     }

@@ -54,6 +54,19 @@ iOS asks before Kafes may read what another app copied. Kafes reads it only when
 Windows. To stop the question, choose **Settings → Apps → Kafes → Paste from Other Apps → Allow**.
 What you copy on the iPhone or iPad stays out of the clipboard history of Windows.
 
+## Files and printing
+
+- **Open a file in Windows:** choose **Open Files…** on the list of apps, or share or open a file
+  with Kafes in another app. What Windows saves goes back to the original. If the original changed
+  as well, the Windows version goes to **On My iPhone → Kafes** (or **On My iPad**) in the Files app.
+- **Share a folder:** choose it under **Share with this PC** before you connect. Windows finds it as
+  `\\tsclient\Files`, and can read, change and delete what is in it.
+- **Print:** turn on **Printer**, and choose **Kafes Printer** in Windows. The print sheet of iOS
+  then opens, where you can also save the document as a PDF.
+
+A folder and the printer are shared for one connection only. Opening files needs a PC that allows
+drive redirection, and Windows apps rather than the desktop.
+
 ## Touch, trackpad and keyboard
 
 | To | Touch directly | Use as trackpad |
@@ -74,7 +87,6 @@ keyboard has Ctrl, Alt, Shift and Win for the next key you type.
 ## What is missing
 
 - Sharing the screen of the iPhone or iPad in a call.
-- Files and the printer.
 - [Tailcat](tailcat.md) and [Microsoft Entra sign-in](entra.md).
 - Input methods that compose text, such as for Chinese or Japanese.
 - Multi-touch in Windows. Touches work as a mouse.

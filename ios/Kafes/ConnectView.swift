@@ -15,6 +15,10 @@ struct ConnectView: View {
     @AppStorage("recentPrograms") private var recents = ""
     @AppStorage("removesEcho") private var removesEcho = true
     @State private var clipboard = ClipboardMode.text
+    /// Only for this connection, as on the Mac.
+    @State private var folder: URL?
+    @State private var printer = false
+    @State private var choosesFolder = false
     @State private var capture = CaptureChoices(host: "")
     @State private var capturedHost = ""
     /// While iOS asks for the microphone or the camera.
@@ -32,6 +36,9 @@ struct ConnectView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !connection.waitingFiles.isEmpty {
+                    Label("Connect to open \(connection.waitingFiles.map(\.lastPathComponent).formatted()).", systemImage: "doc")
+                }
                 if !connection.savedPCs.isEmpty {
                     Section("Saved PCs") {
                         ForEach(connection.savedPCs, id: \.self) { pc in
@@ -105,6 +112,14 @@ struct ConnectView: View {
                     Toggle("Microphone", isOn: $capture.microphone)
                     if capture.microphone { Toggle("Remove echo", isOn: $removesEcho) }
                     Toggle("Camera", isOn: $capture.camera)
+                    LabeledContent("Folder") {
+                        Button(folder?.lastPathComponent ?? "Choose…") { choosesFolder = true }
+                        if folder != nil {
+                            Button("Remove Folder", systemImage: "xmark.circle.fill") { folder = nil }
+                                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle("Printer", isOn: $printer)
                 } header: {
                     Text("Share with this PC")
                 } footer: {
@@ -112,6 +127,7 @@ struct ConnectView: View {
                 }
             }
             .navigationTitle("Kafes")
+            .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { folder = try? $0.get() }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Connect", systemImage: "play.fill", action: connect).disabled(!canConnect)
@@ -172,7 +188,8 @@ struct ConnectView: View {
         let settings = ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
-            removesEcho: removesEcho, clipboard: clipboard, savesPassword: savesPassword, startProgram: startProgram
+            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer,
+            savesPassword: savesPassword, startProgram: startProgram
         )
         isPreparing = true
         Task {

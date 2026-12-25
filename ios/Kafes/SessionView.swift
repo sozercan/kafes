@@ -149,6 +149,7 @@ struct LauncherView: View {
     @EnvironmentObject private var connection: Connection
     @AppStorage("recentPrograms") private var recents = ""
     @State private var program = ""
+    @State private var choosesFiles = false
 
     var body: some View {
         ScrollView {
@@ -170,6 +171,11 @@ struct LauncherView: View {
                     let program = Program.named(id)
                     tile(program.title, program.symbol, program.color) { connection.launch(id, in: appWindow) }
                 }
+                Button("Open Files…", systemImage: "doc") { choosesFiles = true }
+                    .buttonStyle(.bordered)
+                    .fileImporter(isPresented: $choosesFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) {
+                        connection.open((try? $0.get()) ?? [], in: appWindow)
+                    }
                 HStack {
                     TextField("Program name or path", text: $program)
                         .textFieldStyle(.roundedBorder)

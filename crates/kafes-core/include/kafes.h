@@ -463,6 +463,13 @@ void kafes_clipboard_answer(KafesSession *session, const uint8_t *data, size_t l
 /* Something was copied on iOS. Windows reads it only when a program there pastes it. */
 void kafes_clipboard_offer(KafesSession *session, bool text, bool image);
 
+/*
+ * Only on iOS, which has no print queue that the core could use. `print` gets the path of each
+ * PDF document that Windows prints, on a worker thread and possibly after disconnect. The file is
+ * gone once it returns. Call before the first session.
+ */
+void kafes_set_print_handler(void (*print)(const char *path));
+
 /* Sends log lines at `level` ("error", "warn", "info", "debug", "trace") to stderr. Call once. */
 void kafes_init_logging(const char *level);
 

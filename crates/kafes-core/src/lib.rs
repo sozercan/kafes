@@ -4,13 +4,10 @@
 mod camera;
 mod clipboard;
 mod device_thread;
-#[cfg(not(target_os = "ios"))]
 mod drives;
 pub mod entra;
 mod ffi;
 mod input;
-#[cfg(target_os = "ios")]
-mod ios;
 pub mod keymap;
 pub mod notifications;
 pub mod session;
@@ -18,6 +15,3 @@ pub mod tailcat;
 pub mod trust;
 mod video;
 pub mod windows;
-
-#[cfg(target_os = "ios")]
-use ios::drives;

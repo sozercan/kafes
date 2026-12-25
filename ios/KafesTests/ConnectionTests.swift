@@ -12,7 +12,8 @@ final class ConnectionTests: XCTestCase {
         MainActor.assumeIsolated {
             let suite = "ConnectionTests"
             UserDefaults().removePersistentDomain(forName: suite)
-            connection = Connection(defaults: UserDefaults(suiteName: suite)!)
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            connection = Connection(defaults: UserDefaults(suiteName: suite)!, files: OpenedFiles(root: folder))
         }
     }
 
