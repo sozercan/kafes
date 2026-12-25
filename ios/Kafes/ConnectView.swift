@@ -28,11 +28,21 @@ struct ConnectView: View {
     /// The pairing code or address of a Tailcat server. Empty to use the saved one.
     @State private var address = ""
     @State private var capture = CaptureChoices(host: "")
-    /// While iOS asks for the microphone or the camera.
-    @State private var isPreparing = false
     /// What the choices below `capture` were loaded for.
     @State private var captured = Captured(host: "", tailcat: false, address: "", replacements: 0)
     @State private var addressHost = ""
+    @State private var usesWorkAccount = false
+    @State private var staysSignedIn = true
+    /// While Kafes prepares a connection, and the sign-in that is a part of it.
+    @State private var isPreparing = false
+    @State private var signIn: WorkAccount?
+    @State private var replacement: Replacement?
+
+    /// Another PC than before answers for a name. The user decides.
+    private struct Replacement {
+        let identity: EntraEnrollment
+        let answer: CheckedContinuation<Bool, Never>
+    }
 
     private struct Captured: Equatable {
         let host: String
@@ -61,7 +71,11 @@ struct ConnectView: View {
     /// Text on an iPhone is read from closer than on an iPad, but its pixels are also smaller.
     static let defaultScale = UIDevice.current.userInterfaceIdiom == .pad ? 200 : 250
 
-    private var canConnect: Bool { !isPreparing && !host.trimmed.isEmpty && !username.trimmed.isEmpty && !password.isEmpty }
+    private var canConnect: Bool {
+        !isPreparing && !host.trimmed.isEmpty && !username.trimmed.isEmpty && (signsIn || !password.isEmpty)
+    }
+    /// With a work account, which only works through Tailcat.
+    private var signsIn: Bool { usesTailcat && usesWorkAccount }
 
     var body: some View {
         NavigationStack {
@@ -99,19 +113,23 @@ struct ConnectView: View {
                         .focused($focus, equals: .host)
                         .onSubmit { focus = .username }
                         .submitLabel(.next)
-                    TextField("User name", text: $username)
+                    TextField(signsIn ? "Work email" : "User name", text: $username)
                         .textContentType(.username)
                         .focused($focus, equals: .username)
-                        .onSubmit { focus = .password }
-                        .submitLabel(.next)
-                    SecureField("Password", text: $password)
-                        .textContentType(.password)
-                        .focused($focus, equals: .password)
-                        .onSubmit(connect)
-                        .submitLabel(.go)
-                    TextField("Domain (optional)", text: $domain)
-                        .focused($focus, equals: .domain)
-                    Toggle("Save password in Keychain", isOn: $savesPassword)
+                        .onSubmit { if signsIn { connect() } else { focus = .password } }
+                        .submitLabel(signsIn ? .go : .next)
+                    if signsIn {
+                        Toggle("Keep me signed in", isOn: $staysSignedIn)
+                    } else {
+                        SecureField("Password", text: $password)
+                            .textContentType(.password)
+                            .focused($focus, equals: .password)
+                            .onSubmit(connect)
+                            .submitLabel(.go)
+                        TextField("Domain (optional)", text: $domain)
+                            .focused($focus, equals: .domain)
+                        Toggle("Save password in Keychain", isOn: $savesPassword)
+                    }
                     if TailcatTunnel.isAvailable || usesTailcat {
                         Picker("Connect", selection: $usesTailcat) {
                             Text("Directly").tag(false)
@@ -121,6 +139,7 @@ struct ConnectView: View {
                     if usesTailcat {
                         TextField("Pairing code", text: $address, prompt: Text("Pairing code, or empty if saved"))
                         Button("Copy Key of This Device", systemImage: "doc.on.doc", action: copyKey)
+                        Toggle("Sign in with Microsoft Entra", isOn: $usesWorkAccount)
                     }
                 } header: {
                     Text("Windows PC")
@@ -181,12 +200,39 @@ struct ConnectView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Connect", systemImage: "play.fill", action: connect).disabled(!canConnect)
+                    if isPreparing {
+                        ProgressView()
+                    } else {
+                        Button("Connect", systemImage: "play.fill", action: connect).disabled(!canConnect)
+                    }
                 }
+                if let signIn {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: signIn.cancel) }
+                    ToolbarItem(placement: .bottomBar) { Text(signIn.status).font(.footnote).foregroundStyle(.secondary) }
+                }
+            }
+            .alert(
+                "Replace the pairing for “\(replacement?.identity.pc ?? "")”?",
+                isPresented: Binding(get: { replacement != nil }, set: { _ in }), presenting: replacement
+            ) { replacement in
+                Button("Use New Pairing", role: .destructive) { answer(replacement, true) }
+                Button("Cancel", role: .cancel) { answer(replacement, false) }
+            } message: { replacement in
+                Text("""
+                The Tailcat server key, device, tenant or signing certificate changed. Verify the change with your \
+                administrator before continuing. Kafes saves it after a successful connection.
+
+                Tenant: \(replacement.identity.tenant.uuidString)
+                Device: \(replacement.identity.device.uuidString)
+                """)
             }
         }
         // A password must never go to another PC or account than the one it was entered for.
-        .onChange(of: entered, initial: true) { fillPassword(for: entered) }
+        .onChange(of: entered, initial: true) {
+            fillPassword(for: entered)
+            staysSignedIn = WorkAccount.staysSignedIn(entered)
+            if WorkAccount.isUsed(for: entered) { usesWorkAccount = true }
+        }
         // Another window of this app can remove the PC.
         .onChange(of: connection.savedPCs) { before, now in
             if before.contains(entered), !now.contains(entered) { password = "" }
@@ -218,12 +264,13 @@ struct ConnectView: View {
 
     private func fill(_ code: Tailcat.PairingCode) {
         host = code.pc
-        if !code.user.isEmpty { username = code.user }
-        domain = code.domain
+        // The PC names its Windows account, not the work account.
+        if !code.user.isEmpty, !signsIn || username.trimmed.isEmpty { username = code.user }
+        domain = signsIn ? "" : code.domain
         usesTailcat = true
         addressHost = code.pc
         address = code.address
-        focus = .password
+        focus = signsIn ? nil : .password
     }
 
     private func copyKey() {
@@ -232,13 +279,27 @@ struct ConnectView: View {
     }
 
     /// `nil` to connect directly.
-    private func tunnel(to host: String) throws -> Tailcat.Tunnel? {
+    private func tunnel(to host: String) async throws -> Tailcat.Tunnel? {
         guard usesTailcat else {
             if TailcatRoute.isUsed(host: host) { TailcatRoute.setUsed(false, host: host) }
             return nil
         }
-        let tunnel = try Tailcat().tunnel(host: host, address: address.trimmed, isUnpaired: TailcatRoute.isUnpaired(host: host))
-        if tunnel.macNumber != nil { TailcatRoute.setUnpaired(true, host: host) }
+        func make(_ confirm: (EntraEnrollment) -> Bool) throws -> Tailcat.Tunnel {
+            try Tailcat().tunnel(
+                host: host, address: address.trimmed, isUnpaired: TailcatRoute.isUnpaired(host: host), useEntra: usesWorkAccount,
+                savedSetup: WorkAccount.setup(host: host), confirmReplacement: confirm
+            )
+        }
+        var changed: EntraEnrollment?
+        let tunnel: Tailcat.Tunnel
+        do {
+            tunnel = try make { changed = $0; return false }
+        } catch {
+            guard let changed, await confirm(changed) else { throw error }
+            tunnel = try make { _ in true }
+        }
+        // The pairing of a work account is saved only once it works.
+        if tunnel.macNumber != nil, tunnel.pendingPairing == nil { TailcatRoute.setUnpaired(true, host: host) }
         TailcatRoute.setUsed(true, host: host)
         // The address is saved now, and what the last PC with this name got is not for this one.
         if !address.trimmed.isEmpty {
@@ -247,6 +308,15 @@ struct ConnectView: View {
         }
         address = ""
         return tunnel
+    }
+
+    private func confirm(_ identity: EntraEnrollment) async -> Bool {
+        await withCheckedContinuation { replacement = Replacement(identity: identity, answer: $0) }
+    }
+
+    private func answer(_ replacement: Replacement, _ accepted: Bool) {
+        self.replacement = nil
+        replacement.answer.resume(returning: accepted)
     }
 
     private static func clipboard(for host: String) -> ClipboardMode {
@@ -278,8 +348,10 @@ struct ConnectView: View {
         (host, username, domain) = (pc.host, pc.username, pc.domain)
         address = ""
         usesTailcat = TailcatRoute.isUsed(host: pc.host)
+        usesWorkAccount = WorkAccount.isUsed(for: pc)
+        staysSignedIn = WorkAccount.staysSignedIn(pc)
         fillPassword(for: pc)
-        if password.isEmpty { focus = .password } else { connect() }
+        if password.isEmpty, !signsIn { focus = .password } else { connect() }
     }
 
     private func connect() {
@@ -300,23 +372,22 @@ struct ConnectView: View {
         let capture = isCurrent ? capture : Self.choices(for: destination)
         let clipboard = isCurrent ? clipboard : Self.clipboard(for: host.trimmed)
         let (folder, printer) = isCurrent ? (folder, printer) : (nil, false)
-        let tunnel: Tailcat.Tunnel?
-        do { tunnel = try self.tunnel(to: host.trimmed) } catch {
-            connection.problem = .init(title: "Could not connect through Tailcat", message: error.localizedDescription)
-            return
-        }
-        let settings = ConnectionSettings(
-            host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
+        var settings = ConnectionSettings(
+            host: host.trimmed, username: username.trimmed, password: signsIn ? "" : password, domain: signsIn ? "" : domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
             removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer,
-            notifications: notifications && mode == .apps, tunnel: tunnel,
-            savesPassword: savesPassword, startProgram: startProgram
+            notifications: notifications && mode == .apps, savesPassword: savesPassword, startProgram: startProgram
         )
-        // Also counts the address that was just saved here.
-        let replacements = destination.replacements
+        let (signsIn, staysSignedIn) = (signsIn, staysSignedIn)
         isPreparing = true
         Task {
-            defer { isPreparing = false }
+            defer { (isPreparing, signIn) = (false, nil) }
+            do { settings.tunnel = try await tunnel(to: settings.host) } catch {
+                connection.problem = .init(title: "Could not connect through Tailcat", message: error.localizedDescription)
+                return
+            }
+            // Also counts the address that was just saved here.
+            let replacements = connection.replacements[settings.host.lowercased()] ?? 0
             if let refused = await capture.request() {
                 connection.problem = .init(
                     title: "Kafes cannot use the \(refused)",
@@ -334,9 +405,19 @@ struct ConnectView: View {
                 )
                 return
             }
-            capture.save(host: settings.host, tailcat: tunnel != nil)
+            // What a PC with a new pairing gets is saved with the pairing.
+            if settings.tunnel?.pendingPairing == nil { capture.save(host: settings.host, tailcat: settings.tunnel != nil) }
             UserDefaults.standard.set(settings.clipboard.rawValue, forKey: "clipboardMode." + settings.host.lowercased())
-            connection.connect(settings, from: appWindow)
+            guard signsIn else { return connection.connect(settings, from: appWindow) }
+            let signIn = WorkAccount(settings: settings, staysSignedIn: staysSignedIn)
+            self.signIn = signIn
+            do {
+                let request = try await signIn.start(confirm: confirm)
+                connection.connect(signIn.settings, authorization: request, from: appWindow)
+            } catch is CancellationError {
+            } catch {
+                connection.problem = .init(title: "Could not sign in", message: error.localizedDescription)
+            }
         }
     }
 }

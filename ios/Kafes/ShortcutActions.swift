@@ -137,6 +137,9 @@ extension ConnectionSettings {
     /// What the connection form was last used with, for a PC it was used for. Throws if the user
     /// has to enter something first.
     @MainActor static func saved(for pc: SavedPC, program: String?, defaults: UserDefaults = .standard) throws -> ConnectionSettings {
+        guard !WorkAccount.isUsed(for: pc, defaults: defaults) else {
+            throw SessionError(message: "Connect to \(pc.host) in Kafes first, as its work account has to sign in there.")
+        }
         guard !Keychain.isPendingAccount(pc.account, defaults: defaults),
               let password = Keychain.password(account: pc.account), !password.isEmpty else {
             throw SessionError(message: "Kafes has no password for \(pc.host). Connect once in the app, and save it.")
