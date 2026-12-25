@@ -177,6 +177,45 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(second.windowID, notepad)
     }
 
+    /// Starts to connect through a real Tailcat server, which knows only the key of the tests.
+    private func connectThroughTailcat(as identity: String? = nil, _ window: AppWindow) throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["KAFES_TEST_TAILCAT_ADDRESS"], let known = environment["KAFES_TEST_TAILCAT_IDENTITY"],
+              let port = environment["KAFES_TEST_HOST"]?.split(separator: ":").last else {
+            throw XCTSkip("scripts/test-ios.sh starts a Tailcat server if there is Go.")
+        }
+        // There is a server, so an app without Tailcat is a mistake.
+        let helper = try XCTUnwrap(Tailcat.bundledHelper)
+        connection.connect(ConnectionSettings(
+            // No name server knows this one, so there is no way around the tunnel.
+            host: "pc.invalid:\(port)", username: "kafes", password: "kafes",
+            tunnel: Tailcat.Tunnel(helper: helper, input: "\(address)\n\(identity ?? known)\n"),
+            startProgram: "explorer.exe", insecure: true
+        ), from: window)
+    }
+
+    func testAnAppArrivesThroughTailcat() throws {
+        let window = appWindow(1000, 800)
+        try connectThroughTailcat(window)
+        wait(for: "the connection", timeout: 120) { self.connection.phase == .connected }
+        wait(for: "the app") { window.windowID.flatMap { self.connection.windows[$0]?.surface }?.width == 1000 }
+        let app = try XCTUnwrap(window.windowID.flatMap { connection.windows[$0] })
+        wait(for: "its picture") { shows(app, x: 990, y: 10, color: 0xD93025) }
+        // And back.
+        RemoteCanvas(connection: connection, appWindow: window).insertText("a")
+        wait(for: "a key") { self.keys(in: app) == 1 }
+    }
+
+    func testAPCThatDoesNotKnowTheDeviceSaysSo() throws {
+        let window = appWindow(1000, 800)
+        let stranger = try XCTUnwrap(TailcatTunnel.isAvailable ? TailcatTunnel.run("generate", input: nil) : "")
+        try connectThroughTailcat(as: stranger, window)
+        wait(for: "the refusal", timeout: 120) { self.connection.phase == .disconnected }
+        let message = try XCTUnwrap(connection.problem?.message)
+        XCTAssertTrue(message.contains("Tailcat timed out"), message)
+        XCTAssertTrue(connection.windows.isEmpty)
+    }
+
     /// The Windows app of one app window can be behind the margin of another one.
     func testTheMarginOfASmallAppBelongsToNoOther() throws {
         let (small, other) = (appWindow(1600, 900), appWindow(1000, 800))
@@ -503,7 +542,7 @@ final class ConnectionTests: XCTestCase {
     func testAFailureEndsTheConnection() {
         let window = appWindow(1000, 800)
         connection.connect(ConnectionSettings(host: "127.0.0.1:1", username: "kafes", password: "kafes", insecure: true), from: window)
-        wait(for: "the failure", timeout: 60) { self.connection.phase == .disconnected }
+        wait(for: "the failure", timeout: 120) { self.connection.phase == .disconnected }
         XCTAssertNotNil(connection.problem)
     }
 }

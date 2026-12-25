@@ -130,7 +130,7 @@ jobs:
           # These scripts pin the Tailcat client and test server in lieu of a root go.mod.
           cache-dependency-path: |
             scripts/build-tailcat.sh
-            scripts/test-tailcat.sh
+            scripts/build-tailcat-server.sh
 
       # The windows-host job serves Remote Desktop only to this key. Share it
       # first so Windows is ready by the time the tests below finish.
