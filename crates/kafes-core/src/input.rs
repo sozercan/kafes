@@ -36,6 +36,9 @@ struct State {
     held: Vec<Scancode>,
     /// Whether input was dropped, which leaves Windows without the modifiers in `held`.
     dropped: bool,
+    /// Whether Windows should send pictures, until that was sent. Never dropped with input, or
+    /// they could stay away.
+    visible: Option<bool>,
 }
 
 impl State {
@@ -83,6 +86,7 @@ impl InputQueue {
                 pending: VecDeque::new(),
                 held: Vec::new(),
                 dropped: false,
+                visible: None,
             }),
             retry: Notify::new(),
         }
@@ -135,17 +139,30 @@ impl InputQueue {
         }
     }
 
+    /// Only the last call counts.
+    pub(crate) fn set_visible(&self, visible: bool) {
+        let mut state = self.state.lock().expect("input lock");
+        state.visible = Some(visible);
+        if let Err(TrySendError::Full(_)) = self.flush(&mut state, None) {
+            self.retry.notify_one();
+        }
+    }
+
     // Only advance Database once there is a guaranteed place for the resulting events.
     fn flush(
         &self,
         state: &mut State,
         mut reserved: Option<Permit<'_, RdpInputEvent>>,
     ) -> Result<(), TrySendError<()>> {
-        while !state.pending.is_empty() {
+        while state.visible.is_some() || !state.pending.is_empty() {
             let permit = match reserved.take() {
                 Some(permit) => permit,
                 None => self.sender.try_reserve()?,
             };
+            if let Some(enabled) = state.visible.take() {
+                permit.send(RdpInputEvent::DisplayUpdates { enabled });
+                continue;
+            }
             let events = match state.pending.pop_front().unwrap() {
                 Input::Event(event) => {
                     permit.send(event);
@@ -255,6 +272,26 @@ mod tests {
         assert!(
             matches!(&events[0], FastPathInputEvent::MouseEvent(mouse) if mouse.number_of_wheel_rotation_units == -120)
         );
+    }
+
+    #[tokio::test]
+    async fn pictures_resume_even_if_input_was_dropped() {
+        let (tx, mut rx) = RdpInputSender::channel(1);
+        let input = InputQueue::new(tx);
+        input.set_visible(false);
+        // The transport is stuck with that one until long after the user came back.
+        while input.push(Input::Event(RdpInputEvent::Close)) {}
+        input.set_visible(true);
+        input.set_visible(false);
+        input.set_visible(true);
+        let mut seen = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let RdpInputEvent::DisplayUpdates { enabled } = event {
+                seen.push(enabled);
+            }
+            let _ = input.flush(&mut input.state.lock().unwrap(), None);
+        }
+        assert_eq!(seen, [false, true]);
     }
 
     #[tokio::test]
