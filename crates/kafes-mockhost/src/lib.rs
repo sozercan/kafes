@@ -40,7 +40,7 @@ use ironrdp_server::{
 };
 use ironrdp_svc::{SvcMessage, SvcProcessor, SvcServerProcessor};
 use kafes_helper::protocol::{CHANNEL, Message, Notification};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tracing::{debug, info};
 
 const TITLE_BAR_HEIGHT: i32 = 28;
@@ -136,7 +136,10 @@ struct Desk {
     pointer: (i32, i32),
     /// The window being dragged and where the pointer grabbed it.
     drag: Option<(u32, i32, i32)>,
-    display: Option<mpsc::UnboundedSender<DisplayUpdate>>,
+    display: Option<mpsc::UnboundedSender<(DisplayUpdate, u64)>>,
+    /// How many batches of window orders were sent, and how many of them are on the wire.
+    ordered: u64,
+    written: watch::Sender<u64>,
     graphics: Arc<Notify>,
     desktop_damage: Option<ExclusiveRectangle>,
     graphics_resize: bool,
@@ -146,6 +149,28 @@ struct Desk {
 }
 
 impl Desk {
+    fn new(graphics: Arc<Notify>, events: mpsc::UnboundedSender<ServerEvent>) -> Self {
+        Self {
+            size: (1280, 720),
+            work_area: None,
+            windows: Vec::new(),
+            next_id: 0x1_0000,
+            active: None,
+            tray: None,
+            pointer: (0, 0),
+            drag: None,
+            display: None,
+            ordered: 0,
+            written: watch::Sender::new(0),
+            graphics,
+            desktop_damage: None,
+            graphics_resize: false,
+            announced: false,
+            full_desktop: false,
+            events,
+        }
+    }
+
     fn start_desktop(&mut self) {
         // Provide an interactive desktop even without a RemoteApp launch.
         if self.windows.is_empty() {
@@ -158,10 +183,12 @@ impl Desk {
         self.windows.iter_mut().find(|window| window.id == id)
     }
 
-    fn send_orders(&self, orders: Vec<WindowingOrder>) {
+    fn send_orders(&mut self, orders: Vec<WindowingOrder>) {
         if self.full_desktop {
             return;
         }
+        self.ordered += 1;
+        let written = self.written.clone();
         let (request, completion) = WindowingOrders::new(orders);
         let _ = self.events.send(ServerEvent::WindowingOrders(request));
         // The server cancels a batch whose completion receiver is gone, so keep it until
@@ -170,6 +197,7 @@ impl Desk {
             if let Ok(Err(error)) = completion.await {
                 tracing::warn!(?error, "Failed to send window orders");
             }
+            written.send_modify(|count| *count += 1);
         });
     }
 
@@ -585,7 +613,7 @@ impl Desk {
             return;
         };
         let stride = usize::from(update_width.get()) * 4;
-        let _ = display.send(DisplayUpdate::Bitmap(BitmapUpdate {
+        let update = DisplayUpdate::Bitmap(BitmapUpdate {
             x: left as u16,
             y: top as u16,
             width: update_width,
@@ -593,7 +621,8 @@ impl Desk {
             format: PixelFormat::BgrX32,
             data: self.pixels(&region).into(),
             stride: NonZeroUsize::new(stride).expect("the update is not empty"),
-        }));
+        });
+        let _ = display.send((update, self.ordered));
     }
 
     fn pixels(&self, region: &ExclusiveRectangle) -> Vec<u8> {
@@ -757,7 +786,8 @@ impl RdpServerDisplay for Display {
         let mut desk = self.0.lock().expect("desk lock");
         desk.size = (width, height);
         if let Some(display) = &desk.display {
-            let _ = display.send(DisplayUpdate::Resize(DesktopSize { width, height }));
+            let update = DisplayUpdate::Resize(DesktopSize { width, height });
+            let _ = display.send((update, desk.ordered));
         } else {
             desk.graphics_resize = true;
             desk.graphics.notify_one();
@@ -791,16 +821,35 @@ impl RdpServerDisplay for Display {
             let (width, height) = desk.size;
             desk.repaint((0, 0, width.into(), height.into()));
         }
-        Ok(Box::new(Updates(receiver)))
+        Ok(Box::new(Updates {
+            receiver,
+            next: None,
+            written: desk.written.subscribe(),
+        }))
     }
 }
 
-struct Updates(mpsc::UnboundedReceiver<DisplayUpdate>);
+/// Sends each picture after the window orders from before it, as Windows does. The server takes
+/// the two from different queues in any order. A client would lose the picture of a window that
+/// it does not know the place of yet.
+struct Updates {
+    receiver: mpsc::UnboundedReceiver<(DisplayUpdate, u64)>,
+    /// Kept here while it waits, as the server can drop the future of `next_update`.
+    next: Option<(DisplayUpdate, u64)>,
+    written: watch::Receiver<u64>,
+}
 
 #[async_trait::async_trait]
 impl RdpServerDisplayUpdates for Updates {
     async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
-        Ok(self.0.recv().await)
+        if self.next.is_none() {
+            self.next = self.receiver.recv().await;
+        }
+        if let Some((_, ordered)) = &self.next {
+            // An error means that the mock host is gone.
+            let _ = self.written.wait_for(|written| written >= ordered).await;
+        }
+        Ok(self.next.take().map(|(update, _)| update))
     }
 }
 
@@ -1044,23 +1093,7 @@ fn build_server(port: u16, graphics: bool) -> anyhow::Result<RdpServer> {
     let wake = Arc::new(Notify::new());
     // The desk needs the server's event sender, which exists only once the server is built.
     let (placeholder, _) = mpsc::unbounded_channel();
-    let desk: SharedDesk = Arc::new(Mutex::new(Desk {
-        size: (1280, 720),
-        work_area: None,
-        windows: Vec::new(),
-        next_id: 0x1_0000,
-        active: None,
-        tray: None,
-        pointer: (0, 0),
-        drag: None,
-        display: None,
-        graphics: wake.clone(),
-        desktop_damage: None,
-        graphics_resize: false,
-        announced: false,
-        full_desktop: false,
-        events: placeholder,
-    }));
+    let desk: SharedDesk = Arc::new(Mutex::new(Desk::new(wake.clone(), placeholder)));
 
     let server = RdpServer::builder()
         .with_addr(([127, 0, 0, 1], port))
@@ -1103,4 +1136,42 @@ pub mod layout {
     pub const ACTIVE_TITLE_BAR: u32 = super::ACTIVE_TITLE_BAR;
     pub const CLOSE_BOX: u32 = super::CLOSE_BOX;
     pub const KEY_SQUARE: u32 = super::KEY_SQUARE;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_picture_comes_after_the_order_that_moves_its_window() {
+        let (events, mut orders) = mpsc::unbounded_channel();
+        let mut desk = Desk::new(Arc::new(Notify::new()), events);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        desk.display = Some(sender);
+        let mut updates = Updates {
+            receiver,
+            next: None,
+            written: desk.written.subscribe(),
+        };
+
+        let id = desk.open("notepad.exe".to_owned(), None, None);
+        desk.move_to(id, 500, 200);
+        let mut places = Vec::new();
+        for pictures in [1, 2] {
+            // The server drops the future whenever something else is ready first.
+            let early = tokio::time::timeout(Duration::from_millis(20), updates.next_update());
+            assert!(early.await.is_err(), "the order is not on the wire yet");
+            // Dropping a batch ends the wait for it too.
+            drop(orders.recv().await);
+            for _ in 0..pictures {
+                match updates.next_update().await.unwrap() {
+                    Some(DisplayUpdate::Bitmap(picture)) => places.push((picture.x, picture.y)),
+                    other => panic!("unexpected update: {other:?}"),
+                }
+            }
+        }
+        assert_eq!(places, [(120, 120), (120, 120), (500, 200)]);
+    }
 }

@@ -34,13 +34,13 @@ final class ConnectionTests: XCTestCase {
         connection.disconnect()
     }
 
-    private func wait(for what: String, timeout: TimeInterval = 20, _ condition: () -> Bool,
+    private func wait(for what: @autoclosure () -> String, timeout: TimeInterval = 20, _ condition: () -> Bool,
                       file: StaticString = #filePath, line: UInt = #line) {
         let deadline = Date(timeIntervalSinceNow: timeout)
         while !condition(), Date() < deadline {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
         }
-        XCTAssertTrue(condition(), "Timed out waiting for \(what). \(connection.problem?.message ?? "")", file: file, line: line)
+        XCTAssertTrue(condition(), "Timed out waiting for \(what()). \(connection.problem?.message ?? "")", file: file, line: line)
     }
 
     private func connect(_ mode: ConnectionSettings.Mode, graphics: Bool = false, opening program: String = "", _ window: AppWindow) throws {
@@ -87,7 +87,10 @@ final class ConnectionTests: XCTestCase {
                 && notepad.info.frame.cgRect.midX == self.connection.slot(of: right).midX
         }
         XCTAssertEqual(notepad.info.frame.width, 640)
-        wait(for: "the pictures") {
+        wait(for: """
+            the pictures: \(explorer.surface?.width ?? 0) wide, \(String(notepad.surface?.pixel(x: 630, y: 10) ?? 0, radix: 16)) \
+            in \(notepad.info.frame)
+            """) {
             explorer.surface?.width == 1200
                 && shows(notepad, x: 630, y: 10, color: 0xD93025)
         }
