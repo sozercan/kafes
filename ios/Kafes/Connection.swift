@@ -25,6 +25,8 @@ final class RemoteWindow {
     var appID: String?
     /// Whether this waits for the ID: it can be the console of a command that Kafes runs.
     var isHeld = false
+    /// The launch that this was taken for.
+    fileprivate var launch: Connection.Launch?
 
     /// Ask again, in the same column or another one.
     func forgetPlace() {
@@ -132,15 +134,27 @@ final class Connection: ObservableObject {
     private var wasSuspended = false
     private var isHidden = false
 
-    private final class Launch {
+    fileprivate final class Launch {
+        /// What Windows was asked to start, which it names if that fails.
         let program: String
+        /// What the user asked for, if its window can be told by that.
+        let app: String?
         weak var window: AppWindow?
         /// The name of the file that it opens.
         var file: String?
         /// Windows that had this name before, for another file.
         var others: Set<UInt32> = []
-        init(_ program: String, _ window: AppWindow) { (self.program, self.window) = (program, window) }
+
+        init(_ program: String, app: String? = nil, _ window: AppWindow) {
+            (self.program, self.app, self.window) = (program, app, window)
+        }
+
+        func isFor(_ window: RemoteWindow) -> Bool {
+            guard let app, let id = window.appID, !id.isEmpty else { return false }
+            return Program.isSame(app, as: id)
+        }
     }
+
 
     init(defaults: UserDefaults = .standard, files: OpenedFiles = OpenedFiles()) {
         self.defaults = defaults
@@ -453,7 +467,7 @@ final class Connection: ObservableObject {
             return
         }
         powerShell?.userLaunched(target.program)
-        track(Launch(target.program, window))
+        track(Launch(target.program, app: program, window))
     }
 
     /// Goes straight to the app that the user connects for. Only once, but an interruption
@@ -703,8 +717,28 @@ final class Connection: ObservableObject {
             let launch = launches.first { $0.window != nil }
             let target = launch?.window ?? appWindows.first { $0.windowID == nil } ?? focused ?? appWindows.first
             target?.windowID = app.id
-            if let launch { end(launch) }
+            if let launch {
+                windows[app.id]?.launch = launch
+                end(launch)
+            }
         }
+        arrange()
+    }
+
+    /// Windows says which app a window belongs to only once the window is there. If another
+    /// launch was for this app, the one that the window was taken for waits on for its own.
+    private func settle(_ window: RemoteWindow) {
+        guard let taken = window.launch, !taken.isFor(window),
+              let index = launches.firstIndex(where: { $0.isFor(window) }), let target = launches[index].window else { return }
+        let right = launches[index]
+        launches[index] = taken
+        window.launch = right
+        if let other = taken.window {
+            if other.windowID == window.info.id { other.windowID = nil }
+            other.isLaunching = true
+        }
+        target.windowID = window.info.id
+        end(right)
         arrange()
     }
 
@@ -954,6 +988,7 @@ final class Connection: ObservableObject {
             guard let window = windows[id] else { break }
             window.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
             if window.isHeld, powerShell?.isConsole(appID: appID) != true { release(window) }
+            settle(window)
         case let .notification(event):
             notifications?.handle(event)
         }

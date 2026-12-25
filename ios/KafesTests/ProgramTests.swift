@@ -30,6 +30,14 @@ final class ProgramTests: XCTestCase {
         XCTAssertFalse(paint.isAppID)
     }
 
+    func testWindowsAreToldByTheirApp() {
+        XCTAssertTrue(Program.isSame("notepad.exe", as: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"))
+        XCTAssertTrue(Program.isSame("notepad", as: #"C:\Windows\System32\Notepad.exe"#))
+        XCTAssertTrue(Program.isSame(#"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#, as: "msteams_8wekyb3d8bbwe!MSTeams"))
+        XCTAssertFalse(Program.isSame("notepad.exe", as: "Microsoft.Windows.Explorer"))
+        XCTAssertFalse(Program.isSame("explorer.exe", as: "Microsoft.Office.WINWORD.EXE.15"))
+    }
+
     func testNames() {
         XCTAssertEqual(Program.named(#"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#).title, "Teams")
         XCTAssertEqual(Program.named(#"C:\Tools\Editor.exe"#).title, "Editor")
