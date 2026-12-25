@@ -20,6 +20,10 @@ use super::{ClipboardMode, ClipboardWaker};
 /// The most that crosses at once, in bytes.
 const LIMIT: usize = 64 << 20;
 
+/// How often a list that Windows refused is sent again. It can refuse one while its own
+/// clipboard is in use.
+const RETRIES: u8 = 3;
+
 /// Keeps the clipboard history of Windows from reading everything that is copied, which would
 /// make iOS ask each time. It also keeps passwords out of there.
 const EXCLUDE: ClipboardFormatId = ClipboardFormatId(0xC0FC);
@@ -105,6 +109,8 @@ struct State {
     ready: bool,
     /// Whether something was copied on iOS since Windows got its first list.
     unsent: bool,
+    /// How many lists in a row Windows refused.
+    refused: u8,
     /// Counts what was copied on both sides.
     copies: u64,
     /// What the pasteboard of iOS has.
@@ -167,6 +173,12 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The first list, which Windows waits for even if it is empty. Call with the state locked.
+    fn announce(&self, state: &mut State) {
+        state.unsent = false;
+        (self.send)(ClipboardMessage::SendInitiateCopy(state.formats()));
+    }
+
     /// Call with the state locked, as for `request`.
     fn offer(&self, state: &State) {
         let formats = state.formats();
@@ -192,11 +204,6 @@ impl Shared {
         });
         // Not only when it is pasted: iOS may have suspended the app by then.
         (self.send)(ClipboardMessage::SendInitiatePaste(format));
-    }
-
-    fn notify(&self, event: Event) {
-        self.state().events.push_back(event);
-        self.waker.wake();
     }
 }
 
@@ -258,11 +265,15 @@ impl Pasteboard {
         for _ in state.wanted.drain(..) {
             self.0.respond(None);
         }
-        if !state.ready {
+        if state.ready {
+            self.0.offer(&state);
+        } else if state.refused > RETRIES {
+            // Nothing else is on its way.
+            state.refused = 0;
+            self.0.announce(&mut state);
+        } else {
             state.unsent = true;
-            return;
         }
-        self.0.offer(&state);
     }
 
     /// Answers the first `Event::Wanted` without an answer. `None` if the user refused, or
@@ -307,6 +318,11 @@ impl CliprdrBackend for Backend {
         ".cliprdr"
     }
 
+    fn max_message_size(&self) -> Option<usize> {
+        // Before a message is put together, and with its header.
+        Some(LIMIT + 8)
+    }
+
     fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
         ClipboardGeneralCapabilityFlags::empty()
     }
@@ -322,10 +338,19 @@ impl CliprdrBackend for Backend {
     }
 
     fn on_request_format_list(&mut self) {
-        // Windows waits for this list, even if it is empty.
+        self.0.announce(&mut self.0.state());
+    }
+
+    fn on_format_list_response(&mut self, ok: bool) {
         let mut state = self.0.state();
-        state.unsent = false;
-        (self.0.send)(ClipboardMessage::SendInitiateCopy(state.formats()));
+        if ok {
+            state.refused = 0;
+            return;
+        }
+        state.refused = state.refused.saturating_add(1);
+        if state.refused <= RETRIES {
+            self.0.announce(&mut state);
+        }
     }
 
     fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
@@ -355,11 +380,14 @@ impl CliprdrBackend for Backend {
             // Only the presence of this format counts.
             return self.0.respond(Some(vec![0; 4]));
         }
-        let kind = Kind::of(format).filter(|&kind| self.0.state().has(kind));
-        match kind {
+        // Locked until both queues have it, so that a new copy refuses it as a whole.
+        let mut state = self.0.state();
+        match Kind::of(format).filter(|&kind| state.has(kind)) {
             Some(kind) => {
-                self.0.state().wanted.push_back(format);
-                self.0.notify(Event::Wanted(kind));
+                state.wanted.push_back(format);
+                state.events.push_back(Event::Wanted(kind));
+                drop(state);
+                self.0.waker.wake();
             }
             None => self.0.respond(None),
         }
@@ -586,6 +614,28 @@ mod tests {
         pasteboard.offer(true, false);
         assert!(sent.try_recv().is_err());
         backend.on_ready();
+        assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
+    }
+
+    #[test]
+    fn a_refused_list_is_sent_again_but_not_forever() {
+        let (mut pasteboard, _, sent) = connected(ClipboardMode::Full);
+        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        backend.on_request_format_list();
+        pasteboard.offer(true, false);
+        for _ in 0..10 {
+            backend.on_format_list_response(false);
+        }
+        let lists: Vec<_> = sent.try_iter().map(ids).collect();
+        assert_eq!(lists.len(), 1 + usize::from(RETRIES));
+        assert_eq!(lists[1], [TEXT, EXCLUDE], "the latest one");
+        // The next copy is another chance.
+        pasteboard.offer(true, false);
+        assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
+        backend.on_ready();
+        backend.on_format_list_response(true);
+        assert!(sent.try_recv().is_err());
+        pasteboard.offer(true, false);
         assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
     }
 
