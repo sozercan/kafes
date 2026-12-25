@@ -902,6 +902,8 @@ final class Connection: ObservableObject {
 
     private func remember() {
         guard let settings, !settings.insecure else { return }
+        // A direct connection says nothing about the pairing.
+        if settings.tunnel != nil { TailcatRoute.setUnpaired(false, host: settings.host, defaults: defaults) }
         settings.pc.save(in: defaults)
         savedPCs = SavedPC.all(in: defaults)
         if settings.savesPassword {

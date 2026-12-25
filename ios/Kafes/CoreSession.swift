@@ -84,6 +84,8 @@ struct ConnectionSettings {
     /// Windows can read and change everything in it while connected.
     var folder: URL?
     var printer = false
+    /// `nil` to connect directly.
+    var tunnel: Tailcat.Tunnel?
     var savesPassword = true
     /// What to open right after connecting, unless something is open already.
     var startProgram = ""
@@ -91,6 +93,7 @@ struct ConnectionSettings {
     var insecure = false
 
     var pc: SavedPC { SavedPC(host: host, username: username, domain: domain) }
+    var entraSetup: String? { tunnel?.entraSetup }
     /// Whose files Windows gets.
     var accountKey: String { pc.account.lowercased() }
 }
@@ -139,7 +142,8 @@ final class CoreSession {
         // Swift keeps each converted string alive for this call, and the core copies them.
         func create(host: UnsafePointer<CChar>, username: UnsafePointer<CChar>, password: UnsafePointer<CChar>,
                     domain: UnsafePointer<CChar>, sha256: UnsafePointer<CChar>?,
-                    folder: UnsafePointer<CChar>?, files: UnsafePointer<CChar>?) -> OpaquePointer? {
+                    folder: UnsafePointer<CChar>?, files: UnsafePointer<CChar>?,
+                    helper: UnsafePointer<CChar>?, tunnel: UnsafePointer<CChar>?) -> OpaquePointer? {
             var config = KafesConfig()
             config.host = host
             config.username = username
@@ -156,6 +160,9 @@ final class CoreSession {
             config.video = true
             config.shared_folder = folder
             config.opened_files = files
+            config.tailcat_helper = helper
+            config.tailcat_input = tunnel
+            config.tailcat_pairing = settings.tunnel?.macNumber != nil
             config.printer = settings.printer && !settings.insecure
             // The core offers a camera only when iOS allows it, and a microphone always.
             config.microphone = settings.microphone && !settings.insecure
@@ -169,7 +176,8 @@ final class CoreSession {
         }
         handle = create(host: settings.host, username: settings.username, password: settings.password,
                         domain: settings.domain, sha256: trust.sha256,
-                        folder: settings.folder?.path, files: openedFiles?.path)
+                        folder: settings.folder?.path, files: openedFiles?.path,
+                        helper: settings.tunnel?.helper.path, tunnel: settings.tunnel?.input)
         guard handle != nil else {
             relay.handler = nil
             throw SessionError(message: String(cString: message))

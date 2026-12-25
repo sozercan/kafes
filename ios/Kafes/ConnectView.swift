@@ -19,10 +19,21 @@ struct ConnectView: View {
     @State private var folder: URL?
     @State private var printer = false
     @State private var choosesFolder = false
+    @State private var usesTailcat = false
+    /// The pairing code or address of a Tailcat server. Empty to use the saved one.
+    @State private var address = ""
     @State private var capture = CaptureChoices(host: "")
-    @State private var capturedHost = ""
     /// While iOS asks for the microphone or the camera.
     @State private var isPreparing = false
+    /// What the choices below `capture` were loaded for.
+    @State private var captured = Captured(host: "", tailcat: false)
+    @State private var addressHost = ""
+
+    private struct Captured: Equatable {
+        let host: String
+        let tailcat: Bool
+    }
+
     @State private var password = ""
     @FocusState private var focus: Field?
 
@@ -82,10 +93,22 @@ struct ConnectView: View {
                     TextField("Domain (optional)", text: $domain)
                         .focused($focus, equals: .domain)
                     Toggle("Save password in Keychain", isOn: $savesPassword)
+                    if TailcatTunnel.isAvailable || usesTailcat {
+                        Picker("Connect", selection: $usesTailcat) {
+                            Text("Directly").tag(false)
+                            Text("Through Tailcat").tag(true)
+                        }
+                    }
+                    if usesTailcat {
+                        TextField("Pairing code", text: $address, prompt: Text("Pairing code, or empty if saved"))
+                        Button("Copy Key of This Device", systemImage: "doc.on.doc", action: copyKey)
+                    }
                 } header: {
                     Text("Windows PC")
                 } footer: {
-                    Text("Set up the PC with setup.ps1 from the Kafes repository first, and sign out of it.")
+                    Text(usesTailcat
+                        ? "Paste the pairing code from Kafes Helper on the PC. A Tailcat server needs the key of this device instead."
+                        : "Set up the PC with Kafes Helper or setup.ps1 from the Kafes repository first, and sign out of it.")
                 }
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -148,11 +171,52 @@ struct ConnectView: View {
         }
         // Nor may what was shared with one PC go to another.
         .onChange(of: host.trimmed, initial: true) { _, host in
-            capture = CaptureChoices(host: host)
-            capturedHost = host
-            (folder, printer) = (nil, false)
-            clipboard = Self.clipboard(for: host)
+            if let code = Tailcat.PairingCode(host) { return fill(code) }
+            // An address belongs to the PC it was entered for.
+            if addressHost.lowercased() != host.lowercased() { address = "" }
+            // Never silently switch from a tunnel to a direct connection.
+            if TailcatRoute.isUsed(host: host) { usesTailcat = true }
+            loadSharing()
         }
+        .onChange(of: usesTailcat) { loadSharing() }
+        .onChange(of: address) { _, address in
+            if let code = Tailcat.PairingCode(address) { fill(code) } else { addressHost = host.trimmed }
+        }
+    }
+
+    private func loadSharing() {
+        capture = CaptureChoices(host: host.trimmed, tailcat: usesTailcat)
+        clipboard = Self.clipboard(for: host.trimmed)
+        (folder, printer) = (nil, false)
+        captured = Captured(host: host.trimmed, tailcat: usesTailcat)
+    }
+
+    private func fill(_ code: Tailcat.PairingCode) {
+        host = code.pc
+        if !code.user.isEmpty { username = code.user }
+        domain = code.domain
+        usesTailcat = true
+        addressHost = code.pc
+        address = code.address
+        focus = .password
+    }
+
+    private func copyKey() {
+        do { UIPasteboard.general.string = try Tailcat().publicKey() }
+        catch { connection.problem = .init(title: "Could not copy the key", message: error.localizedDescription) }
+    }
+
+    /// `nil` to connect directly.
+    private func tunnel(to host: String) throws -> Tailcat.Tunnel? {
+        guard usesTailcat else {
+            if TailcatRoute.isUsed(host: host) { TailcatRoute.setUsed(false, host: host) }
+            return nil
+        }
+        let tunnel = try Tailcat().tunnel(host: host, address: address.trimmed, isUnpaired: TailcatRoute.isUnpaired(host: host))
+        if tunnel.macNumber != nil { TailcatRoute.setUnpaired(true, host: host) }
+        TailcatRoute.setUsed(true, host: host)
+        address = ""
+        return tunnel
     }
 
     private static func clipboard(for host: String) -> ClipboardMode {
@@ -182,7 +246,9 @@ struct ConnectView: View {
 
     private func connect(to pc: SavedPC) {
         (host, username, domain) = (pc.host, pc.username, pc.domain)
-        fillPassword(for: pc)
+        address = ""
+        usesTailcat = TailcatRoute.isUsed(host: pc.host)
+        password = savedPassword(for: pc)
         if password.isEmpty { focus = .password } else { connect() }
     }
 
@@ -190,13 +256,19 @@ struct ConnectView: View {
         guard canConnect else { return }
         UserDefaults.standard.set(savesPassword, forKey: "savesPassword")
         // Of this PC, even if the form did not follow a change of its name yet.
-        let capture = capturedHost == host.trimmed ? capture : CaptureChoices(host: host.trimmed)
-        let clipboard = capturedHost == host.trimmed ? clipboard : Self.clipboard(for: host.trimmed)
-        let (folder, printer) = capturedHost == host.trimmed ? (folder, printer) : (nil, false)
+        let isCurrent = captured == Captured(host: host.trimmed, tailcat: usesTailcat)
+        let capture = isCurrent ? capture : CaptureChoices(host: host.trimmed, tailcat: usesTailcat)
+        let clipboard = isCurrent ? clipboard : Self.clipboard(for: host.trimmed)
+        let (folder, printer) = isCurrent ? (folder, printer) : (nil, false)
+        let tunnel: Tailcat.Tunnel?
+        do { tunnel = try self.tunnel(to: host.trimmed) } catch {
+            connection.problem = .init(title: "Could not connect through Tailcat", message: error.localizedDescription)
+            return
+        }
         let settings = ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
-            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer,
+            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer, tunnel: tunnel,
             savesPassword: savesPassword, startProgram: startProgram
         )
         isPreparing = true
@@ -211,7 +283,7 @@ struct ConnectView: View {
             }
             // Another window of this app can have connected meanwhile.
             guard connection.phase == .disconnected else { return }
-            capture.save(host: settings.host)
+            capture.save(host: settings.host, tailcat: tunnel != nil)
             UserDefaults.standard.set(settings.clipboard.rawValue, forKey: "clipboardMode." + settings.host.lowercased())
             connection.connect(settings, from: appWindow)
         }
