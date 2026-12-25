@@ -6,12 +6,7 @@ import Foundation
 struct ProgramLaunchers {
     // Windows reports these application IDs instead of the requested executable.
     // Match only the exact built-in command, never a similarly named path.
-    static let programsByAppID = [
-        "microsoft.windows.explorer": "explorer.exe",
-        "microsoft.windowscalculator_8wekyb3d8bbwe!app": "calc.exe",
-        "microsoft.windowsnotepad_8wekyb3d8bbwe!app": "notepad.exe",
-        "microsoft.paint_8wekyb3d8bbwe!app": "mspaint.exe",
-    ]
+    static let programsByAppID = InstalledApp.builtInPrograms
 
     struct Target: Codable, Equatable {
         let host: String
