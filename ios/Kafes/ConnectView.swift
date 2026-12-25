@@ -35,6 +35,7 @@ struct ConnectView: View {
     @State private var staysSignedIn = true
     /// While Kafes prepares a connection, and the sign-in that is a part of it.
     @State private var isPreparing = false
+    @State private var preparation: Task<Void, Never>?
     @State private var signIn: WorkAccount?
     @State private var replacement: Replacement?
 
@@ -241,7 +242,10 @@ struct ConnectView: View {
         .onChange(of: host.trimmed, initial: true) { _, host in
             if let code = Tailcat.PairingCode(host) { return fill(code) }
             // An address belongs to the PC it was entered for.
-            if addressHost.lowercased() != host.lowercased() { address = "" }
+            if addressHost.lowercased() != host.lowercased() {
+                address = connection.unsavedPairing(for: host) ?? ""
+                if !address.isEmpty { (usesTailcat, usesWorkAccount) = (true, true) }
+            }
             // Never silently switch from a tunnel to a direct connection.
             if TailcatRoute.isUsed(host: host) { usesTailcat = true }
             loadSharing()
@@ -253,6 +257,14 @@ struct ConnectView: View {
             if captured != destination { loadSharing() }
         }
         .onChange(of: connection.replacements) { if captured != destination { loadSharing() } }
+        // A work account has no domain here, and is looked up without one.
+        .onChange(of: signsIn, initial: true) { _, signsIn in if signsIn { domain = "" } }
+        // Another window of this app connected, which this must not replace.
+        .onDisappear {
+            preparation?.cancel()
+            signIn?.cancel()
+            if let replacement { answer(replacement, false) }
+        }
     }
 
     private func loadSharing() {
@@ -301,12 +313,15 @@ struct ConnectView: View {
         // The pairing of a work account is saved only once it works.
         if tunnel.macNumber != nil, tunnel.pendingPairing == nil { TailcatRoute.setUnpaired(true, host: host) }
         TailcatRoute.setUsed(true, host: host)
-        // The address is saved now, and what the last PC with this name got is not for this one.
-        if !address.trimmed.isEmpty {
-            CaptureChoices(host: "").save(host: host, tailcat: true)
-            connection.replacements[host.lowercased(), default: 0] += 1
+        // Until then, it stays here for another try.
+        if tunnel.pendingPairing == nil {
+            // What the last PC with this name got is not for a new one.
+            if !address.trimmed.isEmpty {
+                CaptureChoices(host: "").save(host: host, tailcat: true)
+                connection.replacements[host.lowercased(), default: 0] += 1
+            }
+            address = ""
         }
-        address = ""
         return tunnel
     }
 
@@ -380,7 +395,7 @@ struct ConnectView: View {
         )
         let (signsIn, staysSignedIn) = (signsIn, staysSignedIn)
         isPreparing = true
-        Task {
+        preparation = Task {
             defer { (isPreparing, signIn) = (false, nil) }
             do { settings.tunnel = try await tunnel(to: settings.host) } catch {
                 connection.problem = .init(title: "Could not connect through Tailcat", message: error.localizedDescription)
@@ -396,7 +411,7 @@ struct ConnectView: View {
                 return
             }
             // Another window of this app can have connected meanwhile.
-            guard connection.phase == .disconnected else { return }
+            guard connection.phase == .disconnected, !Task.isCancelled else { return }
             // Or have got another PC for this name, which gets nothing that was chosen for this one.
             guard replacements == connection.replacements[settings.host.lowercased()] ?? 0 else {
                 connection.problem = .init(
@@ -413,6 +428,7 @@ struct ConnectView: View {
             self.signIn = signIn
             do {
                 let request = try await signIn.start(confirm: confirm)
+                guard connection.phase == .disconnected, !Task.isCancelled else { return }
                 connection.connect(signIn.settings, authorization: request, from: appWindow)
             } catch is CancellationError {
             } catch {
