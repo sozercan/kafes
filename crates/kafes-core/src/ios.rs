@@ -1,5 +1,4 @@
-//! What the iOS app does not share with Windows yet: the clipboard, the camera, and drives
-//! and printers. The session refuses these settings, so nothing here can be constructed.
+//! What the iOS app does not share with Windows yet: the clipboard, and drives and printers. The session refuses these settings, so nothing here can be constructed.
 
 pub(crate) mod clipboard {
     use ironrdp::client::rdp::RdpInputSender;

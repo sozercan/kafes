@@ -4,13 +4,15 @@ fn main() {
     for file in ["src/camera.h", "src/camera.m", "src/screen.m"] {
         println!("cargo:rerun-if-changed={file}");
     }
+    let mut camera = cc::Build::new();
+    camera.file("src/camera.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
-        cc::Build::new()
-            .files(["src/camera.m", "src/screen.m"])
-            .flag("-fobjc-arc")
-            .flag("-fblocks")
-            .compile("kafes_camera");
+        camera.file("src/screen.m");
     }
+    camera
+        .flag("-fobjc-arc")
+        .flag("-fblocks")
+        .compile("kafes_camera");
     println!("cargo:rustc-link-lib=objc");
     for name in [
         "VideoToolbox",

@@ -1,4 +1,4 @@
-// One redirected device, the Mac's default camera. Discovery, startup and
+// One redirected device: the Mac's default camera, or the front one of an iPhone or iPad. Discovery, startup and
 // shutdown run serially away from RDP. AVFoundation may wait for its delegate
 // during these operations, so frame delivery uses a separate serial queue.
 #import "camera.h"
@@ -17,6 +17,17 @@ dispatch_queue_t cameraQueue(void) {
         queue = dispatch_queue_create("dev.kafes.camera", attr);
     });
     return queue;
+}
+
+static AVCaptureDevice *defaultCamera(void) {
+#if TARGET_OS_IOS
+    // On an iPhone Duo this one follows the app from display to display.
+    AVCaptureDevice *front = [AVCaptureDevice defaultDeviceWithDeviceType:AVCaptureDeviceTypeBuiltInWideAngleCamera
+                                                                mediaType:AVMediaTypeVideo
+                                                                 position:AVCaptureDevicePositionFront];
+    if (front) return front;
+#endif
+    return [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
 }
 
 // VideoToolbox produces length-prefixed NAL units. Windows wants Annex B,
@@ -74,6 +85,9 @@ static NSData *annexB(CMSampleBufferRef sample) {
     VTPixelTransferSessionRef _scaler;
     int64_t _frameIndex;
     bool _forceKey;
+#if TARGET_OS_IOS
+    AVCaptureDeviceRotationCoordinator *_rotation;
+#endif
 }
 
 - (instancetype)init {
@@ -93,6 +107,10 @@ static NSData *annexB(CMSampleBufferRef sample) {
 - (void)shutdown {
     self.stopped = YES;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+#if TARGET_OS_IOS
+    [_rotation removeObserver:self forKeyPath:@"videoRotationAngleForHorizonLevelCapture"];
+    _rotation = nil;
+#endif
     [_output setSampleBufferDelegate:nil queue:NULL];
     [_session stopRunning];
     _output = nil;
@@ -135,10 +153,11 @@ static NSData *annexB(CMSampleBufferRef sample) {
 - (NSString *)prepareEncoder {
     // Teams compresses the picture again, so leave it more detail than it sends.
     int bitRate = _height > 720 ? 6000000 : 3000000;
-    NSDictionary *spec = @{
-        (__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES,
-        (__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl: @YES,
-    };
+    NSMutableDictionary *spec = [NSMutableDictionary dictionaryWithObject:@YES
+        forKey:(__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl];
+    // Before iOS 17.4 there is no choice: devices always encode in hardware.
+    if (@available(iOS 17.4, *))
+        spec[(__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder] = @YES;
     NSDictionary *pixels = @{
         (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
     };
@@ -159,7 +178,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
 - (NSString *)start {
     if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] != AVAuthorizationStatusAuthorized)
         return @"camera access is not granted";
-    AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+    AVCaptureDevice *device = defaultCamera();
     if (!device) return @"no camera found";
     if (self.stopped) return @"stopped";
     NSError *error;
@@ -169,6 +188,10 @@ static NSData *annexB(CMSampleBufferRef sample) {
         return [NSString stringWithFormat:@"cannot open %@ (%@)", device.localizedName,
                                           error.localizedDescription ?: @"the capture session refused it"];
     [_session addInput:input];
+#if TARGET_OS_IOS
+    // For an iPad that shows Kafes beside another app.
+    if (_session.multitaskingCameraAccessSupported) _session.multitaskingCameraAccessEnabled = YES;
+#endif
     // The preset is a request. The camera may still deliver another size, which encoding fits.
     NSString *preset = _height > 720 ? AVCaptureSessionPreset1920x1080 : AVCaptureSessionPreset1280x720;
     if ([_session canSetSessionPreset:preset]) _session.sessionPreset = preset;
@@ -182,6 +205,12 @@ static NSData *annexB(CMSampleBufferRef sample) {
     AVCaptureConnection *connection = [_output connectionWithMediaType:AVMediaTypeVideo];
     if (connection.supportsVideoMinFrameDuration) connection.videoMinFrameDuration = CMTimeMake(1, FPS);
     if (!connection) return @"camera has no video connection";
+#if TARGET_OS_IOS
+    // Keep the picture upright while the device turns. Encoding fits its shape.
+    _rotation = [[AVCaptureDeviceRotationCoordinator alloc] initWithDevice:device previewLayer:nil];
+    [_rotation addObserver:self forKeyPath:@"videoRotationAngleForHorizonLevelCapture"
+                   options:NSKeyValueObservingOptionInitial context:NULL];
+#endif
     if (self.stopped) return @"stopped";
     NSString *failure = [self prepareEncoder];
     if (failure) return failure;
@@ -190,14 +219,27 @@ static NSData *annexB(CMSampleBufferRef sample) {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(captureFailed:)
                    name:AVCaptureSessionRuntimeErrorNotification object:_session];
+#if !TARGET_OS_IOS
+    // iOS interrupts the camera whenever the app leaves the screen, and resumes it afterwards.
     [center addObserver:self selector:@selector(captureFailed:)
                    name:AVCaptureSessionWasInterruptedNotification object:_session];
+#endif
     [center addObserver:self selector:@selector(captureFailed:)
                    name:AVCaptureDeviceWasDisconnectedNotification object:device];
     if (self.stopped) return @"stopped";
     [_session startRunning];
     return _session.running ? nil : @"capture session did not start";
 }
+
+#if TARGET_OS_IOS
+// On any thread, but not after shutdown, which removes the observer.
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(AVCaptureDeviceRotationCoordinator *)rotation
+                        change:(NSDictionary *)change context:(void *)context {
+    AVCaptureConnection *connection = [_output connectionWithMediaType:AVMediaTypeVideo];
+    CGFloat angle = rotation.videoRotationAngleForHorizonLevelCapture;
+    if ([connection isVideoRotationAngleSupported:angle]) connection.videoRotationAngle = angle;
+}
+#endif
 
 // Windows was promised one size, and the encoder one pixel format. Convert
 // any other to them, with black bars when the shape differs. Returns NULL
@@ -425,7 +467,7 @@ static dispatch_group_t cameraLooks(void) {
 // Finding the camera can take a while.
 void kafes_camera_look(void) {
     dispatch_group_async(cameraLooks(), cameraQueue(), ^{
-        AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+        AVCaptureDevice *device = defaultCamera();
         atomic_store(&fullHD, [device supportsAVCaptureSessionPreset:AVCaptureSessionPreset1920x1080]);
         atomic_store(&looked, true);
     });
@@ -449,7 +491,9 @@ void *kafes_camera_start(void *context, Pending pending, Deliver deliver, Releas
     @autoreleasepool {
         KafesCamera *camera = nil;
         if (!screen) camera = [KafesCamera new];
+#if TARGET_OS_OSX
         else if (@available(macOS 14.0, *)) camera = [KafesScreen new];
+#endif
         if (!camera) {
             release(context);
             return NULL;
@@ -485,3 +529,9 @@ void kafes_camera_stop(void *handle) {
     camera.stopped = YES;
     dispatch_async(cameraQueue(), ^{ [camera shutdown]; });
 }
+
+#if !TARGET_OS_OSX
+// There is no screen to share yet.
+bool kafes_screen_available(void) { return false; }
+void kafes_screen_forget(void) {}
+#endif

@@ -69,6 +69,7 @@ enum Source {
 impl Source {
     fn descriptor(self) -> DeviceDescriptor {
         let (name, channel) = match self {
+            Self::Camera if cfg!(target_os = "ios") => ("Kafes Camera", "RDCamera_Device_0"),
             Self::Camera => ("Mac Camera", "RDCamera_Device_0"),
             Self::Screen => ("Mac Screen", "RDCamera_Device_1"),
         };

@@ -18,11 +18,15 @@ bool kafes_video_available(void) {
     return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
 }
 
+static void closeSession(Decoder *decoder) {
+    if (!decoder->session) return;
+    VTDecompressionSessionInvalidate(decoder->session);
+    CFRelease(decoder->session);
+    decoder->session = NULL;
+}
+
 void kafes_video_destroy(Decoder *decoder) {
-    if (decoder->session) {
-        VTDecompressionSessionInvalidate(decoder->session);
-        CFRelease(decoder->session);
-    }
+    closeSession(decoder);
     if (decoder->format) CFRelease(decoder->format);
     free(decoder);
 }
@@ -70,6 +74,12 @@ static void output(void *context, void *frame, OSStatus status, VTDecodeInfoFlag
     CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
 }
 
+static OSStatus openSession(Decoder *decoder) {
+    // By default VideoToolbox prefers hardware and can fall back to software.
+    const VTDecompressionOutputCallbackRecord callback = {output, decoder};
+    return VTDecompressionSessionCreate(NULL, decoder->format, NULL, NULL, &callback, &decoder->session);
+}
+
 Decoder *kafes_video_create(const uint8_t *sps, size_t spsLen, const uint8_t *pps, size_t ppsLen,
                             uint16_t *width, uint16_t *height) {
     Decoder *decoder = calloc(1, sizeof(*decoder));
@@ -81,10 +91,7 @@ Decoder *kafes_video_create(const uint8_t *sps, size_t spsLen, const uint8_t *pp
     const CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(decoder->format);
     // Bound the allocation to the largest RDP desktop Kafes requests.
     if (size.width <= 0 || size.height <= 0 || size.width > 8192 || size.height > 8192) goto fail;
-    // By default VideoToolbox prefers hardware and can fall back to software.
-    const VTDecompressionOutputCallbackRecord callback = {output, decoder};
-    if (VTDecompressionSessionCreate(NULL, decoder->format, NULL, NULL, &callback,
-                                     &decoder->session)) goto fail;
+    if (openSession(decoder)) goto fail;
     *width = decoder->width = size.width;
     *height = decoder->height = size.height;
     return decoder;
@@ -111,7 +118,15 @@ OSStatus kafes_video_decode(Decoder *decoder, const uint8_t *data, size_t length
     DecodedPlanes picture = {y, u, v, kVTVideoDecoderBadDataErr};
     // No asynchronous or temporal processing. The callback finishes before return,
     // so its output belongs to this sample, even for paired AVC444 frames.
-    status = VTDecompressionSessionDecodeFrame(decoder->session, sample, 0, &picture, NULL);
+    status = decoder->session ? VTDecompressionSessionDecodeFrame(decoder->session, sample, 0, &picture, NULL)
+                              : kVTInvalidSessionErr;
+    if (status == kVTInvalidSessionErr) {
+        // iOS takes the decoder away while the app is off the screen. A new one starts with
+        // the next picture that needs no other, which Windows sends once it may send again.
+        closeSession(decoder);
+        status = openSession(decoder);
+        if (!status) status = VTDecompressionSessionDecodeFrame(decoder->session, sample, 0, &picture, NULL);
+    }
     CFRelease(sample);
     return status ? status : picture.status;
 }

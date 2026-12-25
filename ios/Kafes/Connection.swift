@@ -107,6 +107,7 @@ final class Connection: ObservableObject {
     private var workArea: CGRect?
     private var background = UIBackgroundTaskIdentifier.invalid
     private var wasSuspended = false
+    private var isHidden = false
 
     private final class Launch {
         let program: String
@@ -133,10 +134,8 @@ final class Connection: ObservableObject {
         if problem?.retry != nil { problem = nil }
         disconnect()
         focused = window
-        if settings.audio, !settings.insecure {
-            let audio = AVAudioSession.sharedInstance()
-            try? audio.setCategory(.playback, options: .mixWithOthers)
-            try? audio.setActive(true)
+        if !settings.insecure {
+            AudioSession.start(playback: settings.audio, microphone: settings.microphone, removesEcho: settings.removesEcho)
         }
         // Also if the connection fails.
         if !settings.savesPassword, !settings.insecure {
@@ -172,12 +171,14 @@ final class Connection: ObservableObject {
     }
 
     private func finish(_ problem: Problem?) {
+        let hadSession = session != nil
         session?.close()
         session = nil
         settings = nil
         reset()
         phase = .disconnected
         UIApplication.shared.isIdleTimerDisabled = false
+        if hadSession { AudioSession.stop() }
         if let problem { self.problem = problem }
     }
 
@@ -221,12 +222,14 @@ final class Connection: ObservableObject {
 
     // MARK: Background
 
-    /// iOS suspends the app soon after it leaves the screen. Ask for the time it takes to
-    /// look something up in another app and come back.
+    /// iOS suspends the app soon after it leaves the screen, except during a call or other
+    /// sound. Ask for the time it takes to look something up in another app and come back.
     func enteredBackground() {
         guard session != nil else { return }
         session?.releaseAll()
         held.removeAll()
+        session?.setVisible(false)
+        isHidden = true
         guard background == .invalid else { return }
         background = UIApplication.shared.beginBackgroundTask(withName: "Windows connection") { [weak self] in
             MainActor.assumeIsolated {
@@ -239,6 +242,8 @@ final class Connection: ObservableObject {
     func becameActive() {
         Keychain.reconcileSavedAccounts(defaults: defaults)
         endBackgroundTask()
+        if isHidden { session?.setVisible(true) }
+        isHidden = false
         // The network can look the same after a suspension that the connection did not survive.
         session?.networkChanged(online: network.currentPath.status != .unsatisfied)
     }
@@ -568,6 +573,8 @@ final class Connection: ObservableObject {
         case .connected:
             phase = .connected
             wasSuspended = false
+            // A new connection sends pictures, also when it was made in the background.
+            if isHidden { session?.setVisible(false) }
             remember()
             followSizes()
             arrange()
