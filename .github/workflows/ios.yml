@@ -12,7 +12,7 @@ on:
       - 'rust-toolchain.toml'
       - 'scripts/*ios*'
   push:
-    branches: [main, feat/ios-app]
+    branches: [main]
     paths: *paths
 
 permissions:
