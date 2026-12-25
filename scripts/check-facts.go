@@ -49,6 +49,7 @@ var facts = []struct {
 	{"Go", []place{
 		{".github/workflows/ci.yml", `GO_VERSION: '1\.(\d+)\.(\d+)'`},
 		{".github/workflows/release.yml", `GO_VERSION: '1\.(\d+)\.(\d+)'`},
+		{".github/workflows/ios.yml", `go-version: '1\.(\d+)\.(\d+)'`},
 		{"scripts/build.sh", `\(\$2 == (\d+) && \$3 \+ 0 >= (\d+)\)`},
 		{"docs/building.md", `Go 1\.(\d+)\.(\d+) or later`},
 	}},

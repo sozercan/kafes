@@ -10,6 +10,7 @@ struct KafesApp: App {
         kafes_init_logging(ProcessInfo.processInfo.environment["KAFES_LOG"] ?? "warn")
         kafes_prepare_connection()
         PrintedDocuments.register()
+        TailcatTunnel.register()
     }
 
     var body: some Scene {

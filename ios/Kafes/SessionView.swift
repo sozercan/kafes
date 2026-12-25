@@ -30,7 +30,8 @@ struct SessionView: View {
             }
             Group {
                 if connection.phase != .connected {
-                    ProgressPanel(text: connection.phase == .interrupted ? "Reconnecting…" : "Connecting…") {
+                    ProgressPanel(text: connection.phase == .interrupted ? "Reconnecting…" : "Connecting…",
+                                  note: connection.settings?.tunnel?.allowNote) {
                         connection.disconnect()
                     }
                 } else if connection.isDesktop, connection.desktopWindow !== appWindow {
@@ -127,6 +128,7 @@ struct SessionView: View {
 
 private struct ProgressPanel: View {
     let text: String
+    var note: String?
     let cancel: () -> Void
 
     var body: some View {
@@ -135,6 +137,7 @@ private struct ProgressPanel: View {
             VStack(spacing: 16) {
                 ProgressView()
                 Text(text)
+                if let note { Text(note).font(.footnote).multilineTextAlignment(.center) }
                 Button("Cancel", role: .cancel, action: cancel).buttonStyle(.bordered)
             }
             .padding(24)

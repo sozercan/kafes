@@ -15,6 +15,27 @@ final class CaptureTests: XCTestCase {
         XCTAssertFalse(CaptureChoices(host: "office2", defaults: defaults).microphone)
     }
 
+    func testTailcatPairing() throws {
+        try XCTSkipUnless(TailcatTunnel.isAvailable, "Built without Go")
+        var secrets: [String: String] = [:]
+        let tailcat = Tailcat(read: { secrets[$0] }, save: { secrets[$0] = $1 })
+        let key = try tailcat.publicKey()
+        XCTAssertTrue(key.hasPrefix("nodekey:"))
+        XCTAssertEqual(try tailcat.publicKey(), key, "the identity stays")
+        XCTAssertThrowsError(try tailcat.tunnel(host: "pc", address: "tcnonsense"))
+        XCTAssertThrowsError(try tailcat.tunnel(host: "pc", address: ""), "there is no saved address")
+    }
+
+    func testChoicesForTailcatAreSeparate() {
+        let suite = "CaptureTests"
+        UserDefaults().removePersistentDomain(forName: suite)
+        let defaults = UserDefaults(suiteName: suite)!
+        var choices = CaptureChoices(host: "pc", defaults: defaults)
+        choices.camera = true
+        choices.save(host: "pc", defaults: defaults)
+        XCTAssertFalse(CaptureChoices(host: "pc", tailcat: true, defaults: defaults).camera)
+    }
+
     func testNothingIsAskedForWithoutSharing() async {
         let refused = await CaptureChoices(host: "").request()
         XCTAssertNil(refused)

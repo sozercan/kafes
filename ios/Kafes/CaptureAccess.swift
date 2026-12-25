@@ -8,17 +8,20 @@ struct CaptureChoices: Equatable {
     var camera = false
 
     /// As the user left them for this PC. A new one starts without.
-    init(host: String, defaults: UserDefaults = .standard) {
-        let host = host.lowercased()
+    init(host: String, tailcat: Bool = false, defaults: UserDefaults = .standard) {
         guard !host.isEmpty else { return }
-        microphone = defaults.bool(forKey: "microphone." + host)
-        camera = defaults.bool(forKey: "camera." + host)
+        microphone = defaults.bool(forKey: Self.key("microphone", host, tailcat))
+        camera = defaults.bool(forKey: Self.key("camera", host, tailcat))
     }
 
-    func save(host: String, defaults: UserDefaults = .standard) {
-        let host = host.lowercased()
-        defaults.set(microphone, forKey: "microphone." + host)
-        defaults.set(camera, forKey: "camera." + host)
+    func save(host: String, tailcat: Bool = false, defaults: UserDefaults = .standard) {
+        defaults.set(microphone, forKey: Self.key("microphone", host, tailcat))
+        defaults.set(camera, forKey: Self.key("camera", host, tailcat))
+    }
+
+    /// The same name can lead to another PC through Tailcat.
+    private static func key(_ device: String, _ host: String, _ tailcat: Bool) -> String {
+        (tailcat ? "tailcatCapture." : "") + device + "." + host.lowercased()
     }
 
     /// Asks for what iOS was not asked for before. Returns what it refuses, if anything.
@@ -26,6 +29,26 @@ struct CaptureChoices: Equatable {
         if microphone, await !AVAudioApplication.requestRecordPermission() { return "microphone" }
         if camera, await !AVCaptureDevice.requestAccess(for: .video) { return "camera" }
         return nil
+    }
+}
+
+/// How to reach a PC, remembered for each.
+enum TailcatRoute {
+    static func isUsed(host: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: "tailcat." + host.lowercased())
+    }
+
+    static func setUsed(_ used: Bool, host: String, defaults: UserDefaults = .standard) {
+        defaults.set(used, forKey: "tailcat." + host.lowercased())
+    }
+
+    /// Whether the PC has a new address and no connection since. It may still have to allow this device.
+    static func isUnpaired(host: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: "tailcatUnpaired." + host.lowercased())
+    }
+
+    static func setUnpaired(_ unpaired: Bool, host: String, defaults: UserDefaults = .standard) {
+        defaults.set(unpaired, forKey: "tailcatUnpaired." + host.lowercased())
     }
 }
 
