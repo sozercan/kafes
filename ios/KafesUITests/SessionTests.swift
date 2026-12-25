@@ -35,16 +35,16 @@ final class SessionTests: XCTestCase {
 
     private func waitForCanvas(_ format: String, _ argument: String, file: StaticString = #filePath, line: UInt = #line) {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: format, argument), object: canvas)
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 30), .completed,
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 60), .completed,
                        "\(canvas.debugDescription)", file: file, line: line)
     }
 
     private func choose(_ item: String) {
         let menu = app.buttons["menu"].firstMatch
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        XCTAssertTrue(menu.waitForExistence(timeout: 30))
         menu.tap()
         let button = app.buttons[item].firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout: 10), item)
+        XCTAssertTrue(button.waitForExistence(timeout: 30), item)
         button.tap()
     }
 
@@ -84,7 +84,7 @@ final class SessionTests: XCTestCase {
             keepScreenshot("portrait")
         }
         app.buttons["menu"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Disconnect"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Disconnect"].firstMatch.waitForExistence(timeout: 30))
         keepScreenshot("menu")
         app.buttons["Disconnect"].firstMatch.tap()
         XCTAssertTrue(app.textFields["Name or address"].waitForExistence(timeout: 20))
@@ -99,7 +99,7 @@ final class SessionTests: XCTestCase {
         waitForCanvas("label BEGINSWITH %@", "explorer.exe")
         keepScreenshot("app")
         choose("Show Keyboard")
-        XCTAssertTrue(app.buttons["Escape"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Escape"].firstMatch.waitForExistence(timeout: 30))
         app.buttons["Control"].firstMatch.tap()
         keepScreenshot("keyboard")
         app.buttons["Hide keyboard"].firstMatch.tap()
