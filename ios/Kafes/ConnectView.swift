@@ -305,7 +305,7 @@ struct ConnectView: View {
     private func loadSharing() {
         capture = Self.choices(for: destination)
         clipboard = Self.clipboard(for: host.trimmed)
-        (folder, printer) = (nil, false)
+        (folder, printer, screen) = (nil, false, false)
         captured = destination
     }
 
@@ -434,7 +434,7 @@ struct ConnectView: View {
         let isCurrent = captured == destination
         let capture = isCurrent ? capture : Self.choices(for: destination)
         let clipboard = isCurrent ? clipboard : Self.clipboard(for: host.trimmed)
-        let (folder, printer) = isCurrent ? (folder, printer) : (nil, false)
+        let (folder, printer, screen) = isCurrent ? (folder, printer, screen) : (nil, false, false)
         var settings = ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: signsIn ? "" : password, domain: signsIn ? "" : domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
