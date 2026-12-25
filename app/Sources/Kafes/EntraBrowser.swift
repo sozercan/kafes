@@ -4,7 +4,7 @@ import WebKit
 /// Handle callbacks only inside the sign-in sheet, without registering a
 /// system-wide URL scheme or claiming Microsoft's associated domain.
 final class EntraBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
-    static let nativeRedirect = "https://login.microsoftonline.com/common/oauth2/nativeclient"
+    static let nativeRedirect = EntraRequest.nativeRedirect
 
     private let redirect: String
     private let sheet = NSPanel(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)

@@ -86,6 +86,12 @@ drive redirection, and Windows apps rather than the desktop.
 - **Shortcuts and Siri:** **Connect to PC** and **Open Windows App** work for PCs whose password is
   saved.
 
+## Work accounts
+
+**Sign in with Microsoft Entra** in the Tailcat options works as [on the Mac](entra.md), with
+Microsoft's page in the browser sheet of iOS. Company Portal is not supported. A shortcut cannot
+connect with a work account, but can open apps once Kafes is connected.
+
 ## Touch, trackpad and keyboard
 
 | To | Touch directly | Use as trackpad |
@@ -106,7 +112,6 @@ keyboard has Ctrl, Alt, Shift and Win for the next key you type.
 ## What is missing
 
 - Sharing the screen of the iPhone or iPad in a call.
-- [Microsoft Entra sign-in](entra.md).
 - Input methods that compose text, such as for Chinese or Japanese.
 - Multi-touch in Windows. Touches work as a mouse.
 - iOS stops Kafes soon after you leave it. It reconnects when you return.
