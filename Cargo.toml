@@ -18,6 +18,7 @@ ironrdp-rdpdr-native = { git = "https://github.com/sozercan/IronRDP", branch = "
 ironrdp-client = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main", default-features = false, features = ["text-input", "parallel-graphics"] }
 ironrdp-egfx = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-cliprdr-native = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
+ironrdp-cliprdr-format = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-server = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main", default-features = false, features = ["rayon", "egfx", "rustls-aws-lc-rs"] }
 ironrdp-acceptor = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }
 ironrdp-svc = { git = "https://github.com/sozercan/IronRDP", branch = "kafes/main" }

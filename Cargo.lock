@@ -2323,6 +2323,7 @@ dependencies = [
  "cc",
  "ironrdp",
  "ironrdp-client",
+ "ironrdp-cliprdr-format",
  "ironrdp-cliprdr-native",
  "ironrdp-core",
  "ironrdp-dvc",

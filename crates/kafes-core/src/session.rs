@@ -706,6 +706,12 @@ impl Session {
         }
     }
 
+    /// The app reads and writes the pasteboard of iOS itself. Call after `poll_clipboard`.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn pasteboard(&mut self) -> Option<&mut NativeClipboard> {
+        self.clipboard.as_mut()
+    }
+
     fn rail(&self, event: RailInputEvent) {
         self.remote_app(RdpInputEvent::Rail(event));
     }
@@ -876,10 +882,7 @@ pub(crate) fn build_config(
     }
     let (camera, screen) = (sharing.camera, sharing.screen);
     #[cfg(target_os = "ios")]
-    anyhow::ensure!(
-        !screen && settings.clipboard == ClipboardMode::Off,
-        "the screen and clipboard cannot be shared from iOS yet"
-    );
+    anyhow::ensure!(!screen, "the screen cannot be shared from iOS yet");
     if camera || screen {
         builder = builder.with_dvc_setup(move |channels, sender| {
             crate::camera::attach(channels, sender, camera, screen);

@@ -1,0 +1,85 @@
+import CKafes
+import UIKit
+import UniformTypeIdentifiers
+
+/// Shares what is copied with Windows. iOS asks the user before an app may read what another
+/// one copied, so this reads it only when a program in Windows pastes it.
+@MainActor
+final class SharedPasteboard {
+    private let session: CoreSession
+    private let pasteboard: UIPasteboard
+    private let sharesImages: Bool
+    /// The pasteboard as Windows last heard of it, or as it was filled from there.
+    private var seen = -1
+    private var observers: [NSObjectProtocol] = []
+
+    init(session: CoreSession, sharesImages: Bool, pasteboard: UIPasteboard = .general) {
+        self.session = session
+        self.sharesImages = sharesImages
+        self.pasteboard = pasteboard
+        // iOS reports changes only while the app is in front, so also look when it comes back.
+        for name in [UIPasteboard.changedNotification, UIApplication.didBecomeActiveNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.offer() }
+            })
+        }
+        offer()
+    }
+
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    /// Tells Windows what kind of thing there is. This does not read it, so iOS does not ask.
+    func offer() {
+        guard pasteboard.changeCount != seen else { return }
+        seen = pasteboard.changeCount
+        session.offerClipboard(text: pasteboard.hasStrings || pasteboard.hasURLs, image: sharesImages && pasteboard.hasImages)
+    }
+
+    /// Does what the core asks for.
+    func update() {
+        while let event = session.nextClipboardEvent() {
+            switch event {
+            case .textWanted: session.answerClipboard(current { pasteboard.string ?? pasteboard.url?.absoluteString }.map { Data($0.utf8) })
+            case .imageWanted: session.answerClipboard(current { pasteboard.image?.pngData() })
+            case let .text(data):
+                guard let text = String(data: data, encoding: .utf8) else { break }
+                pasteboard.string = text
+                seen = pasteboard.changeCount
+            case let .image(png):
+                pasteboard.setData(png, forPasteboardType: UTType.png.identifier)
+                seen = pasteboard.changeCount
+            }
+        }
+    }
+
+    /// Windows must not get something newer than it was told about.
+    private func current<Value>(_ read: () -> Value?) -> Value? {
+        pasteboard.changeCount == seen ? read() : nil
+    }
+}
+
+enum ClipboardEvent {
+    case textWanted, imageWanted
+    case text(Data), image(Data)
+}
+
+extension CoreSession {
+    func nextClipboardEvent() -> ClipboardEvent? {
+        var body = Data()
+        let kind = withUnsafeMutablePointer(to: &body) { body in
+            nextClipboardEvent(into: body) { context, bytes, count in
+                guard let context, let bytes else { return }
+                context.assumingMemoryBound(to: Data.self).pointee = Data(bytes: bytes, count: count)
+            }
+        }
+        switch Int(kind) {
+        case KAFES_CLIPBOARD_TEXT_WANTED: return .textWanted
+        case KAFES_CLIPBOARD_IMAGE_WANTED: return .imageWanted
+        case KAFES_CLIPBOARD_TEXT_COPIED: return .text(body)
+        case KAFES_CLIPBOARD_IMAGE_COPIED: return .image(body)
+        default: return nil
+        }
+    }
+}
