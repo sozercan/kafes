@@ -14,6 +14,7 @@ final class WorkAccount: NSObject {
     private var browser: ASWebAuthenticationSession?
     private var response: CheckedContinuation<URL, Error>?
     private var isCancelled = false
+    private var stopWaiting: (() -> Void)?
 
     init(settings: ConnectionSettings, staysSignedIn: Bool, defaults: UserDefaults = .standard) {
         (self.settings, self.staysSignedIn, self.defaults) = (settings, staysSignedIn, defaults)
@@ -37,10 +38,10 @@ final class WorkAccount: NSObject {
         let saved = try staysSignedIn ? EntraProfiles.load(for: settings, defaults: defaults) : nil
         let profile = tunnel.entraSetup.flatMap(EntraEnrollment.renewalClient).flatMap { saved?.subjects[$0.uuidString] }
         // This asks the PC for its identity, and can take a while.
-        let request = try await Task.detached(priority: .userInitiated) {
+        let request = try await work {
             try EntraRequest(host: settings.host, username: settings.username, tunnel: tunnel, remember: remember,
                              savedProfile: profile, redirect: redirect)
-        }.value
+        }
         try checkCancelled()
         var changed: EntraEnrollment?
         do {
@@ -53,7 +54,7 @@ final class WorkAccount: NSObject {
         if request.profileID == nil {
             guard let url = request.url else { throw SessionError(message: "Could not prepare Microsoft sign-in.") }
             let callback = try await browse(url)
-            try await Task.detached(priority: .userInitiated) { try request.complete(callback) }.value
+            try await work { try request.complete(callback) }
             try checkCancelled()
         }
         self.settings.tunnel?.entraSetup = request.setup
@@ -64,8 +65,35 @@ final class WorkAccount: NSObject {
 
     func cancel() {
         isCancelled = true
+        stopWaiting?()
         browser?.cancel()
         respond(.failure(CancellationError()))
+    }
+
+    /// Runs what blocks elsewhere. Nothing can stop the core, which may wait for minutes until
+    /// somebody allows the device. After `cancel`, this leaves it to end by itself, and what it
+    /// used goes away then.
+    private func work<Value: Sendable>(_ body: @escaping @Sendable () throws -> Value) async throws -> Value {
+        try checkCancelled()
+        let task = Task.detached(priority: .userInitiated) { try body() }
+        defer { stopWaiting = nil }
+        return try await withCheckedThrowingContinuation { continuation in
+            let answer = Answer(continuation)
+            stopWaiting = { answer.give(.failure(CancellationError())) }
+            Task { answer.give(await task.result) }
+        }
+    }
+
+    /// Takes the first of two results.
+    @MainActor
+    private final class Answer<Value: Sendable> {
+        private var continuation: CheckedContinuation<Value, Error>?
+        init(_ continuation: CheckedContinuation<Value, Error>) { self.continuation = continuation }
+
+        func give(_ result: Result<Value, Error>) {
+            continuation?.resume(with: result)
+            continuation = nil
+        }
     }
 
     private func checkCancelled() throws {

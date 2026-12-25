@@ -196,7 +196,7 @@ final class Connection: ObservableObject {
             AudioSession.start(playback: settings.audio, microphone: settings.microphone, removesEcho: settings.removesEcho)
         }
         // Also if the connection fails.
-        if !settings.savesPassword, !settings.insecure {
+        if !settings.savesPassword, !settings.insecure, settings.entraSetup == nil {
             Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: settings.pc.account)
         }
         self.settings = settings
