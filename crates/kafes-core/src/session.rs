@@ -688,9 +688,7 @@ impl Session {
     /// Stops the pictures while nobody can see them, or asks for all of them again. Sound and
     /// shared devices go on.
     pub fn set_visible(&self, visible: bool) {
-        self.input.push(Input::Event(RdpInputEvent::DisplayUpdates {
-            enabled: visible,
-        }));
+        self.input.set_visible(visible);
     }
 
     /// The Mac went online or offline, moved to another network, or woke up. An interrupted
