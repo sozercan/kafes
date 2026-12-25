@@ -44,6 +44,17 @@ struct Program: Identifiable {
         return ("explorer.exe", "\"" + id.replacingOccurrences(of: "\"", with: "") + "\"", false)
     }
 
+    /// Whether a window of the app with this ID can come from starting `program`. Windows has an
+    /// ID or a path for each, and other IDs for some of its own programs.
+    static func isSame(_ program: String, as appID: String) -> Bool {
+        func name(_ path: String) -> String {
+            let file = path.split(whereSeparator: { "\\/".contains($0) }).last.map(String.init) ?? path
+            return file.hasSuffix(".exe") ? String(file.dropLast(4)) : file
+        }
+        let (program, id) = (target(of: program).name.lowercased(), appID.lowercased())
+        return program == id || name(program) == name(InstalledApp.builtInPrograms[id] ?? id)
+    }
+
     /// Without those that are offered anyway, and each once however it was entered.
     static func recent(_ stored: String) -> [Program] {
         var seen = Set(builtIn.map { $0.id.lowercased() })
