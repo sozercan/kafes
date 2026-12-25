@@ -107,6 +107,8 @@ final class Connection: ObservableObject {
     private var session: CoreSession?
     /// The sign-in with a work account, which a new connection to the same PC can use too.
     private var authorization: EntraRequest?
+    /// The pairing code of a connection that did not succeed, for another try.
+    private var unsaved: (host: String, pairing: String)?
     private var pasteboard: SharedPasteboard?
     private let files: OpenedFiles
     /// The copies that Windows was asked to open, of which some still are.
@@ -303,6 +305,7 @@ final class Connection: ObservableObject {
     private func finish(_ problem: Problem?) {
         // Also one that could not start, as its sound did before it.
         let hadSession = settings != nil
+        if let settings { unsaved = settings.tunnel?.pendingPairing.map { (settings.host, $0) } }
         pasteboard = nil
         endCommands()
         installed = nil
@@ -354,6 +357,12 @@ final class Connection: ObservableObject {
     /// Windows cannot change this while connected.
     func switchMode() {
         guard var settings, let window = focused ?? appWindows.first else { return }
+        // Keep the connection, as another one could not start.
+        guard authorization?.isCurrent != false else {
+            problem = Problem(title: "Sign in again to switch",
+                              message: "The sign-in to \(settings.host) expired. Disconnect, then connect again.")
+            return
+        }
         settings.mode = isDesktop ? .apps : .desktop
         // The desktop shows its own.
         settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
@@ -364,6 +373,10 @@ final class Connection: ObservableObject {
     func trust(_ certificate: String, settings: ConnectionSettings, from window: AppWindow) {
         ServerTrustStore(defaults: defaults).remember(.fingerprint(certificate), host: settings.host)
         connect(settings, from: window)
+    }
+
+    func unsavedPairing(for host: String) -> String? {
+        unsaved?.host.lowercased() == host.lowercased() ? unsaved?.pairing : nil
     }
 
     func forget(_ pc: SavedPC) {
@@ -988,6 +1001,11 @@ final class Connection: ObservableObject {
             // The attempts to reconnect can run out while iOS keeps the app from running.
             if wasSuspended, phase == .interrupted {
                 wasSuspended = false
+                guard authorization?.isCurrent != false else {
+                    finish(Problem(title: "Sign in again",
+                                   message: "The sign-in to \(settings?.host ?? "the PC") expired while Kafes was not on the screen."))
+                    break
+                }
                 pasteboard = nil
                 // The commands go on with the next one, which has to know what notifications
                 // are there from this one.
