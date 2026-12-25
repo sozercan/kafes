@@ -24,6 +24,9 @@ const LIMIT: usize = 64 << 20;
 /// clipboard is in use.
 const RETRIES: u8 = 3;
 
+/// The most requests that wait for the app. Windows makes one at a time.
+const REQUESTS: usize = 16;
+
 /// Keeps the clipboard history of Windows from reading everything that is copied, which would
 /// make iOS ask each time. It also keeps passwords out of there.
 const EXCLUDE: ClipboardFormatId = ClipboardFormatId(0xC0FC);
@@ -109,6 +112,8 @@ struct State {
     ready: bool,
     /// Whether something was copied on iOS since Windows got its first list.
     unsent: bool,
+    /// Whether the last copy was on iOS, so that Windows should have its list.
+    offered: bool,
     /// How many lists in a row Windows refused.
     refused: u8,
     /// Counts what was copied on both sides.
@@ -177,6 +182,16 @@ impl Shared {
     fn announce(&self, state: &mut State) {
         state.unsent = false;
         (self.send)(ClipboardMessage::SendInitiateCopy(state.formats()));
+    }
+
+    /// Refuses everything that waits, in order. Call with the state locked.
+    fn refuse(&self, state: &mut State) {
+        state
+            .events
+            .retain(|event| !matches!(event, Event::Wanted(_)));
+        for _ in state.wanted.drain(..) {
+            self.respond(None);
+        }
     }
 
     /// Call with the state locked, as for `request`.
@@ -258,13 +273,9 @@ impl Pasteboard {
         state.text = text;
         state.image = image && self.0.mode == ClipboardMode::Full;
         state.supersede();
+        state.offered = true;
         // What Windows wanted is gone, and it must not get this instead.
-        state
-            .events
-            .retain(|event| !matches!(event, Event::Wanted(_)));
-        for _ in state.wanted.drain(..) {
-            self.0.respond(None);
-        }
+        self.0.refuse(&mut state);
         if state.ready {
             self.0.offer(&state);
         } else if state.refused > RETRIES {
@@ -348,7 +359,8 @@ impl CliprdrBackend for Backend {
             return;
         }
         state.refused = state.refused.saturating_add(1);
-        if state.refused <= RETRIES {
+        // Once connected, a list that was refused must not replace a later copy in Windows.
+        if state.refused <= RETRIES && (state.offered || !state.ready) {
             self.0.announce(&mut state);
         }
     }
@@ -368,6 +380,7 @@ impl CliprdrBackend for Backend {
         };
         let mut state = self.0.state();
         state.supersede();
+        state.offered = false;
         match format {
             Some(format) if state.awaited.is_none() => self.0.request(&mut state, format),
             format => state.next = format,
@@ -383,6 +396,10 @@ impl CliprdrBackend for Backend {
         // Locked until both queues have it, so that a new copy refuses it as a whole.
         let mut state = self.0.state();
         match Kind::of(format).filter(|&kind| state.has(kind)) {
+            Some(_) if state.wanted.len() >= REQUESTS => {
+                self.0.refuse(&mut state);
+                self.0.respond(None);
+            }
             Some(kind) => {
                 state.wanted.push_back(format);
                 state.events.push_back(Event::Wanted(kind));
@@ -590,6 +607,23 @@ mod tests {
     }
 
     #[test]
+    fn requests_do_not_pile_up() {
+        let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
+        pasteboard.offer(true, false);
+        sent.try_iter().for_each(drop);
+        for _ in 0..1000 {
+            backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        }
+        let waiting = std::iter::from_fn(|| pasteboard.next()).count();
+        assert!(waiting <= REQUESTS);
+        assert_eq!(
+            sent.try_iter().count() + waiting,
+            1000,
+            "each gets an answer"
+        );
+    }
+
+    #[test]
     fn a_new_connection_offers_what_came_from_windows() {
         let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
         pasteboard.offer(false, true);
@@ -634,6 +668,11 @@ mod tests {
         assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
         backend.on_ready();
         backend.on_format_list_response(true);
+        assert!(sent.try_recv().is_err());
+        // Windows has something newer by the time it refuses.
+        backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        assert_eq!(asked(&sent), TEXT);
+        backend.on_format_list_response(false);
         assert!(sent.try_recv().is_err());
         pasteboard.offer(true, false);
         assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
