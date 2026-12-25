@@ -35,6 +35,7 @@ ironrdp-rdpdr-native.workspace = true
 ironrdp-core.workspace = true
 ironrdp-pdu.workspace = true
 ironrdp-cliprdr-native.workspace = true
+ironrdp-cliprdr-format.workspace = true
 
 base64 = "0.23"
 libc = "0.2"

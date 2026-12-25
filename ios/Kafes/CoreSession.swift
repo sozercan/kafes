@@ -52,6 +52,19 @@ enum CoreEvent {
     }
 }
 
+/// Raw values are those of `clipboard_mode` in the core.
+enum ClipboardMode: Int, CaseIterable {
+    case off, text, textAndImages
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .text: return "Text only"
+        case .textAndImages: return "Text and images"
+        }
+    }
+}
+
 struct ConnectionSettings {
     enum Mode: String, CaseIterable {
         case apps, desktop
@@ -67,6 +80,7 @@ struct ConnectionSettings {
     var microphone = false
     var camera = false
     var removesEcho = true
+    var clipboard = ClipboardMode.text
     var savesPassword = true
     /// What to open right after connecting, unless something is open already.
     var startProgram = ""
@@ -90,6 +104,8 @@ final class CoreSession {
     private final class Relay: @unchecked Sendable {
         /// Read and written on the main thread only.
         var handler: Handler?
+        /// Read and written on the main thread only.
+        var clipboardReady: (@MainActor () -> Void)?
         let budget = DeliveryBudget()
 
         func post(_ event: CoreEvent) {
@@ -101,6 +117,12 @@ final class CoreSession {
 
     private var handle: OpaquePointer?
     private let relay = Relay()
+
+    /// Called when `nextClipboardEvent` has something.
+    var onClipboardReady: (() -> Void)? {
+        get { relay.clipboardReady }
+        set { relay.clipboardReady = newValue }
+    }
 
     init(settings: ConnectionSettings, trust: ServerTrust, desktop: PixelSize, workArea: KafesRect,
          handler: @escaping Handler) throws {
@@ -128,6 +150,7 @@ final class CoreSession {
             // The core offers a camera only when iOS allows it, and a microphone always.
             config.microphone = settings.microphone && !settings.insecure
             config.remove_echo = settings.removesEcho
+            config.clipboard_mode = settings.insecure ? 0 : UInt32(settings.clipboard.rawValue)
             config.camera = settings.camera && !settings.insecure
             config.insecure = settings.insecure
             config.server_trust = trust.kind
@@ -217,6 +240,10 @@ final class CoreSession {
         callbacks.move_size = { context, id, kind, _, _, _, _, _, _ in
             CoreSession.relay(context).post(.moveSize(id: id, kind: Int(kind)))
         }
+        callbacks.clipboard_ready = { context in
+            let relay = CoreSession.relay(context)
+            DispatchQueue.main.async { MainActor.assumeIsolated { relay.clipboardReady?() } }
+        }
         callbacks.server_trusted = { context, kind, sha256 in
             guard let trust = ServerTrust(kind: kind, sha256: sha256.map { String(cString: $0) }) else { return }
             CoreSession.relay(context).post(.serverTrusted(trust))
@@ -227,6 +254,7 @@ final class CoreSession {
     /// Ends the session. No event is delivered afterwards. Every session must be closed.
     func close() {
         relay.handler = nil
+        relay.clipboardReady = nil
         // Wake a producer that waits for the main thread before joining its thread.
         relay.budget.cancel()
         if let handle {
@@ -274,6 +302,32 @@ final class CoreSession {
 
     func networkChanged(online: Bool) {
         if let handle { kafes_network_changed(handle, online) }
+    }
+
+    // MARK: Clipboard
+
+    func offerClipboard(text: Bool, image: Bool) {
+        if let handle { kafes_clipboard_offer(handle, text, image) }
+    }
+
+    func answerClipboard(_ data: Data?) {
+        guard let handle else { return }
+        guard let data else { return kafes_clipboard_answer(handle, nil, 0) }
+        data.withUnsafeBytes { bytes in
+            // An empty answer is not a refusal.
+            var none: UInt8 = 0
+            let start = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self)
+            withUnsafePointer(to: &none) { kafes_clipboard_answer(handle, start ?? $0, bytes.count) }
+        }
+    }
+
+    /// Returns a KAFES_CLIPBOARD_* value. `body` gets what was copied before this returns.
+    func nextClipboardEvent(into context: UnsafeMutableRawPointer,
+                            body: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>?, Int) -> Void) -> UInt32 {
+        guard let handle else { return UInt32(KAFES_CLIPBOARD_NONE) }
+        // From here on, the core asks again when there is more.
+        kafes_poll_clipboard(handle)
+        return kafes_clipboard_next(handle, context, body)
     }
 
     // MARK: Input
