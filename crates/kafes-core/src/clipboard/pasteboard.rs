@@ -99,16 +99,30 @@ struct Shared {
     state: Mutex<State>,
 }
 
+/// The last copy counts, on whichever side it was. Everything else is out of date.
 #[derive(Default)]
 struct State {
     ready: bool,
+    /// Whether something was copied on iOS since Windows got its first list.
+    unsent: bool,
+    /// Counts what was copied on both sides.
+    copies: u64,
+    /// What the pasteboard of iOS has.
     text: bool,
     image: bool,
     /// What Windows wants and did not get yet, in order.
     wanted: VecDeque<ClipboardFormatId>,
-    /// What Windows was asked for.
-    awaited: VecDeque<ClipboardFormatId>,
+    /// What Windows was asked for. Only one at a time, as answers do not say what they are for.
+    awaited: Option<Awaited>,
+    /// What to ask Windows for next: it was copied while an answer was awaited.
+    next: Option<ClipboardFormatId>,
     events: VecDeque<Event>,
+}
+
+struct Awaited {
+    format: ClipboardFormatId,
+    /// Whether something else was copied since. The answer still has to come.
+    stale: bool,
 }
 
 impl State {
@@ -129,6 +143,17 @@ impl State {
         formats
     }
 
+    /// Something was copied on either side, so nothing from before may replace it.
+    fn supersede(&mut self) {
+        self.copies += 1;
+        if let Some(awaited) = &mut self.awaited {
+            awaited.stale = true;
+        }
+        self.next = None;
+        self.events
+            .retain(|event| !matches!(event, Event::Copied(..)));
+    }
+
     fn has(&self, kind: Kind) -> bool {
         match kind {
             Kind::Text => self.text,
@@ -142,12 +167,31 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Call with the state locked, as for `request`.
+    fn offer(&self, state: &State) {
+        let formats = state.formats();
+        // Windows keeps its own clipboard when there is nothing it could take.
+        if !formats.is_empty() {
+            (self.send)(ClipboardMessage::SendInitiateCopy(formats));
+        }
+    }
+
     fn respond(&self, data: Option<Vec<u8>>) {
         let response = match data {
             Some(data) if data.len() <= LIMIT => FormatDataResponse::new_data(data),
             _ => FormatDataResponse::new_error(),
         };
         (self.send)(ClipboardMessage::SendFormatData(response.into_owned()));
+    }
+
+    /// Call with the state locked, so that the messages keep the order of the copies.
+    fn request(&self, state: &mut State, format: ClipboardFormatId) {
+        state.awaited = Some(Awaited {
+            format,
+            stale: false,
+        });
+        // Not only when it is pasted: iOS may have suspended the app by then.
+        (self.send)(ClipboardMessage::SendInitiatePaste(format));
     }
 
     fn notify(&self, event: Event) {
@@ -191,24 +235,34 @@ impl Pasteboard {
     pub(crate) fn poll(&mut self) {}
 
     pub(crate) fn next(&mut self) -> Option<Event> {
-        self.0.state().events.pop_front()
+        let mut state = self.0.state();
+        let event = state.events.pop_front();
+        if let Some(Event::Copied(kind, _)) = &event {
+            // The app puts it on the pasteboard, which a new connection offers.
+            state.text = *kind == Kind::Text;
+            state.image = *kind == Kind::Image;
+        }
+        event
     }
 
     /// Something else was copied on iOS.
     pub(crate) fn offer(&mut self, text: bool, image: bool) {
-        let formats = {
-            let mut state = self.0.state();
-            state.text = text;
-            state.image = image && self.0.mode == ClipboardMode::Full;
-            if !state.ready {
-                return;
-            }
-            state.formats()
-        };
-        // Windows keeps its own clipboard when there is nothing it could take.
-        if !formats.is_empty() {
-            (self.0.send)(ClipboardMessage::SendInitiateCopy(formats));
+        let mut state = self.0.state();
+        state.text = text;
+        state.image = image && self.0.mode == ClipboardMode::Full;
+        state.supersede();
+        // What Windows wanted is gone, and it must not get this instead.
+        state
+            .events
+            .retain(|event| !matches!(event, Event::Wanted(_)));
+        for _ in state.wanted.drain(..) {
+            self.0.respond(None);
         }
+        if !state.ready {
+            state.unsent = true;
+            return;
+        }
+        self.0.offer(&state);
     }
 
     /// Answers the first `Event::Wanted` without an answer. `None` if the user refused, or
@@ -260,32 +314,39 @@ impl CliprdrBackend for Backend {
     fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
 
     fn on_ready(&mut self) {
-        self.0.state().ready = true;
+        let mut state = self.0.state();
+        state.ready = true;
+        if std::mem::take(&mut state.unsent) {
+            self.0.offer(&state);
+        }
     }
 
     fn on_request_format_list(&mut self) {
         // Windows waits for this list, even if it is empty.
-        let formats = self.0.state().formats();
-        (self.0.send)(ClipboardMessage::SendInitiateCopy(formats));
+        let mut state = self.0.state();
+        state.unsent = false;
+        (self.0.send)(ClipboardMessage::SendInitiateCopy(state.formats()));
     }
 
     fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
         let has = |id| formats.iter().any(|format| format.id == id);
         // Pictures of text, as spreadsheets offer them too, are of less use than the text.
+        let images = self.0.mode == ClipboardMode::Full;
         let format = if has(ClipboardFormatId::CF_UNICODETEXT) {
-            ClipboardFormatId::CF_UNICODETEXT
-        } else if self.0.mode != ClipboardMode::Full {
-            return;
-        } else if has(ClipboardFormatId::CF_DIBV5) {
-            ClipboardFormatId::CF_DIBV5
-        } else if has(ClipboardFormatId::CF_DIB) {
-            ClipboardFormatId::CF_DIB
+            Some(ClipboardFormatId::CF_UNICODETEXT)
+        } else if images && has(ClipboardFormatId::CF_DIBV5) {
+            Some(ClipboardFormatId::CF_DIBV5)
+        } else if images && has(ClipboardFormatId::CF_DIB) {
+            Some(ClipboardFormatId::CF_DIB)
         } else {
-            return;
+            None
         };
-        self.0.state().awaited.push_back(format);
-        // Not only when it is pasted: iOS may have suspended the app by then.
-        (self.0.send)(ClipboardMessage::SendInitiatePaste(format));
+        let mut state = self.0.state();
+        state.supersede();
+        match format {
+            Some(format) if state.awaited.is_none() => self.0.request(&mut state, format),
+            format => state.next = format,
+        }
     }
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
@@ -305,15 +366,32 @@ impl CliprdrBackend for Backend {
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
-        let Some(format) = self.0.state().awaited.pop_front() else {
-            return;
+        let (format, copies) = {
+            let mut state = self.0.state();
+            let Some(Awaited { format, stale }) = state.awaited.take() else {
+                return;
+            };
+            if let Some(next) = state.next.take() {
+                self.0.request(&mut state, next);
+            }
+            if stale {
+                return;
+            }
+            (format, state.copies)
         };
         if response.is_error() || response.data().len() > LIMIT {
             return;
         }
         if let (Some(kind), Some(data)) = (Kind::of(format), Kind::decode(format, response.data()))
         {
-            self.0.notify(Event::Copied(kind, data));
+            // It takes a moment to decode a large picture.
+            let mut state = self.0.state();
+            if state.copies != copies {
+                return;
+            }
+            state.events.push_back(Event::Copied(kind, data));
+            drop(state);
+            self.0.waker.wake();
         }
     }
 
@@ -415,6 +493,100 @@ mod tests {
         backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
         backend.on_format_data_response(FormatDataResponse::new_error());
         assert_eq!(pasteboard.next(), None);
+    }
+
+    fn asked(sent: &Receiver<ClipboardMessage>) -> ClipboardFormatId {
+        match sent.try_recv().unwrap() {
+            ClipboardMessage::SendInitiatePaste(format) => format,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn windows_is_asked_for_one_thing_at_a_time_and_only_the_last_one_arrives() {
+        let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
+        backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        assert_eq!(asked(&sent), TEXT);
+        // Any number of copies while Windows does not answer.
+        for _ in 0..100 {
+            backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+            backend.on_remote_copy(&[ClipboardFormat::new(DIB)]);
+        }
+        assert!(sent.try_recv().is_err());
+        backend.on_format_data_response(FormatDataResponse::new_data(encode_text("old")));
+        assert_eq!(pasteboard.next(), None);
+        assert_eq!(asked(&sent), DIB);
+        backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        backend.on_format_data_response(FormatDataResponse::new_error());
+        assert_eq!(asked(&sent), TEXT);
+        backend.on_format_data_response(FormatDataResponse::new_data(encode_text("new")));
+        assert_eq!(
+            pasteboard.next(),
+            Some(Event::Copied(Kind::Text, b"new".to_vec()))
+        );
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_copy_on_ios_is_not_replaced_by_an_older_one_from_windows() {
+        let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
+        // Before Windows answers.
+        backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        pasteboard.offer(true, false);
+        backend.on_format_data_response(FormatDataResponse::new_data(encode_text("old")));
+        assert_eq!(pasteboard.next(), None);
+        // Before the app takes the answer.
+        backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        backend.on_format_data_response(FormatDataResponse::new_data(encode_text("old")));
+        pasteboard.offer(true, false);
+        assert_eq!(pasteboard.next(), None);
+        // The next one from Windows arrives again.
+        backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        backend.on_format_data_response(FormatDataResponse::new_data(encode_text("new")));
+        assert!(matches!(pasteboard.next(), Some(Event::Copied(..))));
+        drop(sent);
+    }
+
+    #[test]
+    fn a_request_does_not_get_what_was_copied_after_it() {
+        let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
+        pasteboard.offer(true, false);
+        sent.try_iter().for_each(drop);
+        backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        pasteboard.offer(true, false);
+        assert_eq!(answered(&sent), None);
+        assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
+        assert_eq!(pasteboard.next(), None);
+        pasteboard.answer(Some(b"new"));
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_new_connection_offers_what_came_from_windows() {
+        let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
+        pasteboard.offer(false, true);
+        backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        backend.on_format_data_response(FormatDataResponse::new_data(encode_text("x")));
+        assert!(matches!(
+            pasteboard.next(),
+            Some(Event::Copied(Kind::Text, _))
+        ));
+        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        sent.try_iter().for_each(drop);
+        backend.on_request_format_list();
+        assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
+    }
+
+    #[test]
+    fn what_is_copied_while_connecting_is_offered_once_ready() {
+        let (mut pasteboard, _, sent) = connected(ClipboardMode::Full);
+        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        backend.on_request_format_list();
+        assert!(ids(sent.try_recv().unwrap()).is_empty());
+        pasteboard.offer(true, false);
+        assert!(sent.try_recv().is_err());
+        backend.on_ready();
+        assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
     }
 
     #[test]
