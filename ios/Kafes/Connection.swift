@@ -424,20 +424,28 @@ final class Connection: ObservableObject {
     }
 
     private func openWaitingFiles() {
-        guard let settings, let window = focused ?? appWindows.first, !isDesktop else { return }
+        guard let settings, let session, let window = focused ?? appWindows.first, !isDesktop else { return }
         let urls = waitingFiles
         waitingFiles = []
         guard !urls.isEmpty else { return }
         window.isLaunching = true
-        files.open(urls, account: settings.accountKey) { [weak self] paths in
+        files.open(urls, account: settings.accountKey) { [weak self, weak session] paths in
             MainActor.assumeIsolated {
-                guard let self, let session = self.session, self.settings?.accountKey == settings.accountKey else { return }
+                guard let self else { return }
+                guard let session, self.session === session else {
+                    let names = urls.map(\.lastPathComponent).formatted()
+                    self.problem = Problem(title: "Could not open “\(names)”", message: "The connection ended first. Open it again.")
+                    return
+                }
                 window.isLaunching = false
                 for (url, path) in zip(urls, paths) {
                     switch path {
                     case let .success(path):
                         // Explorer hands the file to its program. The path cannot hold a quote.
-                        guard session.launch("explorer.exe", arguments: "\"\(path)\"") else { continue }
+                        guard session.launch("explorer.exe", arguments: "\"\(path)\"") else {
+                            self.problem = Problem(title: "Could not open “\(url.lastPathComponent)”", message: "The connection is busy. Try again.")
+                            continue
+                        }
                         self.track(Launch("explorer.exe", window))
                     case let .failure(error):
                         self.problem = Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription)
@@ -673,7 +681,16 @@ final class Connection: ObservableObject {
             followSizes()
             arrange()
             if !isDesktop { files.watch(true) }
-            if waitingFiles.isEmpty { openStartProgram() } else { openWaitingFiles() }
+            if waitingFiles.isEmpty {
+                openStartProgram()
+            } else if isDesktop {
+                // They stay for the next connection.
+                problem = Problem(title: "Files open in Windows apps", message: "Switch to Windows apps to open what is waiting.")
+            } else {
+                // They are what the user connected for, also after an interruption.
+                self.settings?.startProgram = ""
+                openWaitingFiles()
+            }
         case .reconnecting:
             phase = .interrupted
             files.connectionLost()

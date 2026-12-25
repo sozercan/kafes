@@ -144,6 +144,7 @@ struct ConnectView: View {
         .onChange(of: host.trimmed, initial: true) { _, host in
             capture = CaptureChoices(host: host)
             capturedHost = host
+            (folder, printer) = (nil, false)
             clipboard = Self.clipboard(for: host)
         }
     }
@@ -185,6 +186,7 @@ struct ConnectView: View {
         // Of this PC, even if the form did not follow a change of its name yet.
         let capture = capturedHost == host.trimmed ? capture : CaptureChoices(host: host.trimmed)
         let clipboard = capturedHost == host.trimmed ? clipboard : Self.clipboard(for: host.trimmed)
+        let (folder, printer) = capturedHost == host.trimmed ? (folder, printer) : (nil, false)
         let settings = ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
