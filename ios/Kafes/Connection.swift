@@ -114,6 +114,8 @@ final class Connection: ObservableObject {
     @Published private(set) var installed: InstalledApps?
     private var powerShell: PowerShell?
     private var notifications: WindowsNotifications?
+    /// The app of a notification that the user tapped while the connection was interrupted.
+    private var pendingApp: String?
     private var columns = Columns(side: 0)
     /// The first one shows the full desktop.
     @Published private(set) var appWindows: [AppWindow] = []
@@ -230,7 +232,10 @@ final class Connection: ObservableObject {
         }
         self.powerShell = powerShell
         // A new one asks this connection for the list, and starts with the last one.
-        installed = InstalledApps(for: settings, defaults: defaults)
+        let installed = InstalledApps(for: settings, defaults: defaults)
+        // Siri knows the apps by name.
+        installed.onChange = { KafesShortcuts.updateAppShortcutParameters() }
+        self.installed = installed
         guard settings.notifications else { return }
         notifications = WindowsNotifications(
             folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(),
@@ -243,9 +248,21 @@ final class Connection: ObservableObject {
         )
     }
 
+    private func openPendingApp() {
+        guard let id = pendingApp else { return }
+        pendingApp = nil
+        Task { [weak self, weak session] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, let session, self.session === session else { return }
+            openApp(id: id)
+        }
+    }
+
     /// Shows the app of a notification, or starts it.
     private func openApp(id: String) {
         guard let window = focused ?? appWindows.first, !id.isEmpty else { return }
+        // Not before Windows is back and has listed what is open.
+        guard phase == .connected else { return pendingApp = id }
         if let open = apps.first(where: { windows[$0.id]?.appID?.caseInsensitiveCompare(id) == .orderedSame }) {
             let shown = appWindows.first { $0.windowID == open.id }
             show(open.id, in: shown ?? window)
@@ -265,6 +282,7 @@ final class Connection: ObservableObject {
         pasteboard = nil
         endCommands()
         installed = nil
+        pendingApp = nil
         session?.close()
         session = nil
         settings = nil
@@ -856,6 +874,7 @@ final class Connection: ObservableObject {
             followSizes()
             arrange()
             if !isDesktop { files.watch(true) }
+            openPendingApp()
             if waitingFiles.isEmpty {
                 openStartProgram()
             } else if isDesktop {
@@ -926,6 +945,8 @@ final class Connection: ObservableObject {
         case let .windowUpserted(info):
             if let window = windows[info.id] {
                 guard window.info != info || window.isStale else { break }
+                // The answer can have been lost with the connection.
+                if window.isStale, window.appID == nil, !isDesktop { session?.requestApplicationID(info.id) }
                 window.isStale = false
                 // A window that comes back is placed again.
                 if window.info.visible == nil { window.forgetPlace() }
