@@ -442,17 +442,19 @@ final class Connection: ObservableObject {
                     return
                 }
                 window.isLaunching = false
+                // The app window can be closed by now.
+                guard let window = self.appWindows.contains(where: { $0 === window }) ? window : self.focused else { return }
                 for (url, path) in zip(urls, paths) {
                     switch path {
                     case let .success(path):
                         // Explorer hands the file to its program. The path cannot hold a quote.
                         guard session.launch("explorer.exe", arguments: "\"\(path)\"") else {
-                            self.problem = Problem(title: "Could not open “\(url.lastPathComponent)”", message: "The connection is busy. Try again.")
+                            self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: "The connection is busy. Try again."))
                             continue
                         }
                         self.track(Launch("explorer.exe", window))
                     case let .failure(error):
-                        self.problem = Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription)
+                        self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription))
                     }
                 }
             }
@@ -460,10 +462,6 @@ final class Connection: ObservableObject {
     }
 
     private func report(_ problem: OpenedFiles.Problem) {
-        func later(_ problem: Problem) {
-            laterProblems.append(problem)
-            showNextProblem()
-        }
         switch problem {
         case let .conflict(name, copy):
             later(Problem(
@@ -481,6 +479,11 @@ final class Connection: ObservableObject {
                 message: "The connection ended first. The file is as it was before, and Kafes keeps what Windows had written."
             ))
         }
+    }
+
+    private func later(_ problem: Problem) {
+        laterProblems.append(problem)
+        showNextProblem()
     }
 
     private func showNextProblem() {
