@@ -226,11 +226,12 @@ final class Connection: ObservableObject {
     /// iOS suspends the app soon after it leaves the screen, except during a call or other
     /// sound. Ask for the time it takes to look something up in another app and come back.
     func enteredBackground() {
+        // Also for a connection that starts while iOS asks for the microphone.
+        isHidden = true
         guard session != nil else { return }
         session?.releaseAll()
         held.removeAll()
         session?.setVisible(false)
-        isHidden = true
         guard background == .invalid else { return }
         background = UIApplication.shared.beginBackgroundTask(withName: "Windows connection") { [weak self] in
             MainActor.assumeIsolated {
