@@ -21,6 +21,12 @@ final class KeyCodeTests: XCTestCase {
         }
     }
 
+    func testTheMenuKeyIsSentAsAKey() {
+        XCTAssertTrue(KeyCode.isNamed(.keyboardApplication))
+        XCTAssertNotNil(KeyCode.place(.keyboardApplication))
+        XCTAssertFalse(KeyCode.isNamed(.keyboardA))
+    }
+
     func testModifiers() {
         XCTAssertEqual(KeyCode.modifiers(.command), [.control])
         XCTAssertEqual(KeyCode.modifiers([.command, .shift]), [.control, .shift])
