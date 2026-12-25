@@ -110,32 +110,23 @@ static __weak KafesScreen *sharing;
 static NSString *const StartNote = @"Choose Share Screen in Kafes on the iPhone or iPad";
 static NSString *const EndNote = @"The iPhone or iPad stopped sharing";
 
-// In the folder that the app shares with its broadcast extension. An app that was signed without
-// their app group has none.
-static NSString *broadcastPath(void) {
-    NSString *group = [NSBundle.mainBundle objectForInfoDictionaryKey:@"KafesAppGroup"];
-    if (!group.length) return nil;
-    NSURL *folder = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
-    return [folder URLByAppendingPathComponent:@"screen"].path;
-}
-
 bool kafes_screen_available(void) {
-    @autoreleasepool { return broadcastPath() != nil; }
+    @autoreleasepool { return broadcast_path() != nil; }
 }
 
-// A broadcast that the user started for one connection is not for the next one.
-void kafes_screen_forget(void) {
+void kafes_screen_clear(bool end) {
     dispatch_async(cameraQueue(), ^{
-        NSString *path = broadcastPath();
+        NSString *path = broadcast_path();
         int lock;
         Broadcast *broadcast = path ? broadcast_open(path.fileSystemRepresentation, &lock) : NULL;
         if (!broadcast) return;
-        // Clears what an extension left that iOS ended.
-        if (broadcast_is_live(lock)) atomic_store(&broadcast->stop, 1);
-        else broadcast_clear(broadcast);
+        broadcast_retire(broadcast, lock, end);
         broadcast_close(broadcast, lock);
     });
 }
+
+// A broadcast that the user started for one connection is not for the next one.
+void kafes_screen_forget(void) { kafes_screen_clear(true); }
 
 #endif
 
@@ -316,7 +307,7 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     if (self.stopped) return @"stopped";
     NSString *failure = [self prepareEncoder];
     if (failure) return failure;
-    NSString *path = broadcastPath();
+    NSString *path = broadcast_path();
     if (path) _broadcast = broadcast_open(path.fileSystemRepresentation, &_lock);
     if (!_broadcast) return @"cannot share memory with the broadcast extension";
     [self show:StartNote];
@@ -341,10 +332,11 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 // On _frames.
 - (void)look {
     if (self.stopped) return;
-    bool live = broadcast_is_live(_lock);
+    bool live = broadcast_is_live(_broadcast, _lock);
     if (live != _live) {
         _live = live;
         if (!live) {
+            broadcast_retire(_broadcast, _lock, false);
             CVPixelBufferRef note = [self draw:EndNote];
             [self took:note];
             CVPixelBufferRelease(note);
@@ -359,7 +351,10 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     CVPixelBufferRef image = NULL;
     if (CVPixelBufferCreate(NULL, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             (__bridge CFDictionaryRef)attributes, &image)) return;
-    CVPixelBufferLockBaseAddress(image, 0);
+    if (CVPixelBufferLockBaseAddress(image, 0)) {
+        CVPixelBufferRelease(image);
+        return;
+    }
     for (size_t plane = 0; plane < 2; plane++) {
         uint8_t *target = CVPixelBufferGetBaseAddressOfPlane(image, plane);
         size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
