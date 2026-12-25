@@ -115,6 +115,9 @@ final class PowerShell {
             && (id == "microsoft.windowsterminal_8wekyb3d8bbwe!app" || id.hasSuffix("\\" + Self.program))
     }
 
+    /// Whether a console window may come up now.
+    var isRunning: Bool { !running.isEmpty }
+
     func userLaunched(_ program: String) {
         if program == Self.program { launches.append(nil) }
     }

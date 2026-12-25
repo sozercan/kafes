@@ -153,6 +153,7 @@ struct LauncherView: View {
     @AppStorage("recentPrograms") private var recents = ""
     @State private var program = ""
     @State private var choosesFiles = false
+    @State private var search = ""
 
     var body: some View {
         ScrollView {
@@ -173,6 +174,9 @@ struct LauncherView: View {
                 grid("Open an app", (Program.builtIn + Program.recent(recents)).map(\.id)) { id in
                     let program = Program.named(id)
                     tile(program.title, program.symbol, program.color) { connection.launch(id, in: appWindow) }
+                }
+                if let installed = connection.installed {
+                    InstalledAppsView(installed: installed, search: $search) { open($0) }
                 }
                 Button("Open Files…", systemImage: "doc") { choosesFiles = true }
                     .buttonStyle(.bordered)
@@ -226,9 +230,60 @@ struct LauncherView: View {
     private func run() {
         let program = program.trimmingCharacters(in: .whitespaces)
         guard !program.isEmpty else { return }
-        recents = Program.recents(recents, adding: program)
         self.program = ""
+        open(program)
+    }
+
+    private func open(_ program: String) {
+        recents = Program.recents(recents, adding: program)
         connection.launch(program, in: appWindow)
+    }
+}
+
+/// Every app in the Start menu of the PC, once Windows listed them.
+private struct InstalledAppsView: View {
+    @ObservedObject var installed: InstalledApps
+    @Binding var search: String
+    let open: (String) -> Void
+
+    private var found: [InstalledApp] {
+        let text = search.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? installed.apps : installed.apps.filter { $0.name.localizedStandardContains(text) }
+    }
+
+    var body: some View {
+        if !installed.apps.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("All apps").font(.headline)
+                TextField("Search", text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .onSubmit { if let first = found.first { open(first.program) } }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(found, id: \.id) { app in
+                        Button { open(app.program) } label: {
+                            HStack(spacing: 12) {
+                                icon(app).frame(width: 24, height: 24)
+                                Text(app.name).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(10)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func icon(_ app: InstalledApp) -> some View {
+        if let image = app.icon.flatMap(UIImage.init(data:)) {
+            Image(uiImage: image).resizable().scaledToFit()
+        } else {
+            Image(systemName: "app").foregroundStyle(.secondary)
+        }
     }
 }
 

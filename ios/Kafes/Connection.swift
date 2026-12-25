@@ -21,6 +21,10 @@ final class RemoteWindow {
     /// Whether this is from before the connection was lost. Windows may have closed or changed
     /// it since, so it takes no input until Windows lists or paints it again.
     var isStale = false
+    /// An app user model ID or a path, once Windows told it.
+    var appID: String?
+    /// Whether this waits for the ID: it can be the console of a command that Kafes runs.
+    var isHeld = false
 
     /// Ask again, in the same column or another one.
     func forgetPlace() {
@@ -104,6 +108,10 @@ final class Connection: ObservableObject {
     /// Files to open in Windows once there is a connection.
     @Published private(set) var waitingFiles: [URL] = []
     private var sharedFolder: URL?
+    /// The apps on the connected PC.
+    @Published private(set) var installed: InstalledApps?
+    private var powerShell: PowerShell?
+    private var notifications: WindowsNotifications?
     private var columns = Columns(side: 0)
     /// The first one shows the full desktop.
     @Published private(set) var appWindows: [AppWindow] = []
@@ -171,7 +179,7 @@ final class Connection: ObservableObject {
     }
 
     private func start() {
-        guard let settings, let window = isDesktop ? desktopWindow : focused ?? appWindows.first else { return }
+        guard var settings, let window = isDesktop ? desktopWindow : focused ?? appWindows.first else { return }
         columns = Columns(side: 0)
         for size in appWindows.map(\.size) { _ = columns.fit(size) }
         let screen = UIScreen.main.nativeBounds.size
@@ -180,17 +188,17 @@ final class Connection: ObservableObject {
         requestedDesktop = desktop
         phase = .connecting
         workArea = slot(of: window)
-        var openedFiles: URL?
+        settings.openedFiles = nil
         if !isDesktop, !settings.insecure {
-            do { openedFiles = try files.folder(for: settings.filesKey) }
+            do { settings.openedFiles = try files.folder(for: settings.filesKey) }
             catch { NSLog("Kafes could not share opened files: \(error.localizedDescription)") }
         }
         do {
             session = try CoreSession(
                 settings: settings, trust: settings.insecure ? .firstUse : ServerTrustStore(defaults: defaults).trust(host: settings.host),
-                desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(slot(of: window)),
-                openedFiles: openedFiles
+                desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(slot(of: window))
             ) { [weak self] in self?.handle($0) }
+            if !isDesktop { startCommands(settings) }
             if let session, settings.clipboard != .off, !settings.insecure {
                 let pasteboard = SharedPasteboard(session: session, sharesImages: settings.clipboard == .textAndImages)
                 session.onClipboardReady = { [weak pasteboard] in pasteboard?.update() }
@@ -198,6 +206,36 @@ final class Connection: ObservableObject {
             }
         } catch {
             finish(Problem(title: "Could not connect to \(settings.host)", message: error.localizedDescription))
+        }
+    }
+
+    /// What Kafes runs on the PC by itself, once a Windows app is open.
+    private func startCommands(_ settings: ConnectionSettings) {
+        let powerShell = PowerShell { [weak self] program, arguments in
+            MainActor.assumeIsolated { self?.session?.launch(program, arguments: arguments) ?? false }
+        }
+        self.powerShell = powerShell
+        if installed == nil { installed = InstalledApps(for: settings, defaults: defaults) }
+        guard settings.notifications else { return }
+        notifications = WindowsNotifications(
+            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(),
+            onOpen: { [weak self] id in MainActor.assumeIsolated { self?.openApp(id: id) } },
+            onFailure: { [weak self] reason in
+                MainActor.assumeIsolated {
+                    self?.problem = Problem(title: "Windows notifications are not available", message: reason)
+                }
+            }
+        )
+    }
+
+    /// Shows the app of a notification, or starts it.
+    private func openApp(id: String) {
+        guard let window = focused ?? appWindows.first, !id.isEmpty else { return }
+        if let open = apps.first(where: { windows[$0.id]?.appID?.caseInsensitiveCompare(id) == .orderedSame }) {
+            let shown = appWindows.first { $0.windowID == open.id }
+            show(open.id, in: shown ?? window)
+        } else if InstalledApp.isPackaged(id) {
+            launch(InstalledApp.program(forAppID: id), in: window)
         }
     }
 
@@ -210,6 +248,8 @@ final class Connection: ObservableObject {
         // Also one that could not start, as its sound did before it.
         let hadSession = settings != nil
         pasteboard = nil
+        endCommands()
+        installed = nil
         session?.close()
         session = nil
         settings = nil
@@ -224,6 +264,12 @@ final class Connection: ObservableObject {
         sharedFolder?.stopAccessingSecurityScopedResource()
         sharedFolder = nil
         if let problem { self.problem = problem }
+    }
+
+    private func endCommands() {
+        notifications?.close()
+        notifications = nil
+        powerShell = nil
     }
 
     private func reset() {
@@ -405,6 +451,7 @@ final class Connection: ObservableObject {
             problem = Problem(title: "Could not open \(Program.named(program).title)", message: "The connection is busy. Try again.")
             return
         }
+        powerShell?.userLaunched(target.name)
         track(Launch(target.name, window))
     }
 
@@ -602,7 +649,7 @@ final class Connection: ObservableObject {
 
     private func isApp(_ window: RemoteWindow) -> Bool {
         let info = window.info
-        return !info.isTransient && (info.visible != nil || info.isMinimized) && !info.title.isEmpty && root(of: info.id) == info.id
+        return !window.isHeld && !info.isTransient && (info.visible != nil || info.isMinimized) && !info.title.isEmpty && root(of: info.id) == info.id
     }
 
     private func nextApp() -> UInt32? {
@@ -787,6 +834,8 @@ final class Connection: ObservableObject {
             if phase != .interrupted { unanswered.removeAll() }
             phase = .interrupted
             files.connectionLost()
+            powerShell?.connectionLost()
+            notifications?.connectionLost()
             // What is let go meanwhile must not stay held in Windows.
             for canvas in canvases.allObjects { canvas.releaseInput() }
             session?.releaseAll()
@@ -807,6 +856,7 @@ final class Connection: ObservableObject {
             if wasSuspended, phase == .interrupted {
                 wasSuspended = false
                 pasteboard = nil
+                endCommands()
                 session?.close()
                 session = nil
                 reset()
@@ -824,6 +874,7 @@ final class Connection: ObservableObject {
         case let .serverTrusted(trust):
             if let settings, !settings.insecure { ServerTrustStore(defaults: defaults).remember(trust, host: settings.host) }
         case let .launchResult(program, failure):
+            if powerShell?.completed(program, failure: failure) == true { break }
             let index = unanswered.firstIndex { $0.program.caseInsensitiveCompare(program) == .orderedSame }
             let launch = unanswered.isEmpty ? nil : unanswered.remove(at: index ?? 0)
             guard let failure else { break }
@@ -845,9 +896,15 @@ final class Connection: ObservableObject {
                 if window.info.visible == nil { window.forgetPlace() }
                 window.info = info
             } else {
-                windows[info.id] = RemoteWindow(info)
+                let window = RemoteWindow(info)
+                windows[info.id] = window
+                identify(window)
             }
             windowsChanged()
+            if info.visible != nil, !info.isTransient, !isDesktop, let powerShell {
+                installed?.refresh(with: powerShell)
+                notifications?.start()
+            }
         case let .windowDeleted(id):
             windows[id] = nil
             stacking.removeAll { $0 == id }
@@ -892,7 +949,31 @@ final class Connection: ObservableObject {
             moving = kind == KAFES_MOVE_SIZE_ENDED ? nil : id
             isMove = kind == KAFES_MOVE_SIZE_MOVE
             if moving == nil { arrange() }
+        case let .applicationID(id, appID):
+            guard let window = windows[id] else { break }
+            window.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if window.isHeld, powerShell?.isConsole(appID: appID) != true { release(window) }
+        case let .notification(event):
+            notifications?.handle(event)
         }
+    }
+
+    private func identify(_ window: RemoteWindow) {
+        guard !isDesktop, !window.info.isTransient, window.info.ownerID == 0 else { return }
+        session?.requestApplicationID(window.info.id)
+        // PowerShell opens a console for a moment, which must not take over the screen.
+        guard powerShell?.isRunning == true else { return }
+        window.isHeld = true
+        Task { [weak self, weak window] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            // Without an answer, or if the console stayed, the user can deal with it.
+            if let window, window.isHeld { self?.release(window) }
+        }
+    }
+
+    private func release(_ window: RemoteWindow) {
+        window.isHeld = false
+        if windows[window.info.id] === window { windowsChanged() }
     }
 
     private func painted(_ id: UInt32, _ region: KafesRect, isNew: Bool) {
@@ -908,6 +989,7 @@ final class Connection: ObservableObject {
         if settings.tunnel != nil { TailcatRoute.setUnpaired(false, host: settings.host, defaults: defaults) }
         settings.pc.save(in: defaults)
         savedPCs = SavedPC.all(in: defaults)
+        KafesShortcuts.updateAppShortcutParameters()
         if settings.savesPassword {
             // What was to be deleted goes first, or it would take this one with it later.
             Keychain.reconcileSavedAccounts(defaults: defaults)

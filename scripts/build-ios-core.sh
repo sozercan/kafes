@@ -23,6 +23,13 @@ clean rustup target add "$target"
 # Always optimized: a debug build of the graphics decoders is too slow to use.
 clean cargo build --release --locked -p kafes-core --lib --target "$target"
 
+# The program that tells of the notifications of Windows apps, which Kafes runs on the PC.
+clean scripts/build-windows.sh kafes-helper KafesHelper build/helper
+if [ -n "${TARGET_BUILD_DIR:-}" ]; then
+    mkdir -p "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+    cp build/helper/KafesHelper.exe "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/"
+fi
+
 if clean sh -c 'command -v go' > /dev/null; then
     clean scripts/build-tailcat.sh "${PLATFORM_NAME:-iphonesimulator}"
 else

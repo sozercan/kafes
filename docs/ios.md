@@ -76,6 +76,16 @@ What you copy on the iPhone or iPad stays out of the clipboard history of Window
 A folder and the printer are shared for one connection only. Opening files needs a PC that allows
 drive redirection, and Windows apps rather than the desktop.
 
+## All apps, notifications and Shortcuts
+
+- **All apps:** the list of apps includes everything in the Start menu of the PC, a moment after the
+  first Windows app is open. It needs a PC that allows PowerShell and drive redirection.
+- **Notifications:** with **Show Windows notifications**, Kafes shows those of all Windows apps, as
+  [on the Mac](using-windows-apps.md#notifications-of-all-windows-apps). They arrive while Kafes is
+  connected, which ends soon after you leave the app unless a call or other sound goes on.
+- **Shortcuts and Siri:** **Connect to PC** and **Open Windows App** work for PCs whose password is
+  saved.
+
 ## Touch, trackpad and keyboard
 
 | To | Touch directly | Use as trackpad |
