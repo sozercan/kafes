@@ -24,41 +24,48 @@
     unlink(_path.fileSystemRepresentation);
 }
 
-- (void)testTheAppSeesWhetherABroadcastRuns {
+- (void)testABroadcastNeedsAConnectionAndEndsWithIt {
+    XCTAssertFalse(broadcast_begin(_extension, _extensionLock));
+    broadcast_permit(_app);
     XCTAssertFalse(broadcast_is_live(_app, _appLock));
     XCTAssertTrue(broadcast_begin(_extension, _extensionLock));
     XCTAssertTrue(broadcast_is_live(_app, _appLock));
-    broadcast_close(_extension, _extensionLock);
-    _extension = NULL;
-    XCTAssertFalse(broadcast_is_live(_app, _appLock));
-}
-
-- (void)testABroadcastForTheLastConnectionIsNotRead {
-    broadcast_begin(_extension, _extensionLock);
-    broadcast_retire(_app, _appLock, false);
+    // The same connection comes back after an interruption.
+    broadcast_permit(_app);
     XCTAssertTrue(broadcast_is_live(_app, _appLock));
-    broadcast_retire(_app, _appLock, true);
+
+    // The next connection does not get what was started for this one.
+    broadcast_revoke(_app);
     XCTAssertFalse(broadcast_is_live(_app, _appLock));
-    XCTAssertEqual(atomic_load(&_extension->stop), 1u);
+    broadcast_permit(_app);
+    XCTAssertFalse(broadcast_is_live(_app, _appLock));
+    XCTAssertFalse(broadcast_is_permitted(_extension));
 }
 
 - (void)testNothingStaysOfABroadcastThatWasKilled {
+    broadcast_permit(_app);
     broadcast_begin(_extension, _extensionLock);
     memset(broadcast_next(_extension, 4, 2), 7, 12);
     broadcast_publish(_extension);
     uint64_t sequence;
     uint32_t width, height;
     const uint8_t *pixels = broadcast_last(_app, &sequence, &width, &height);
+    // Not while it runs.
+    broadcast_sweep(_app, _appLock);
+    XCTAssertEqual(pixels[0], 7);
     broadcast_close(_extension, _extensionLock);
     _extension = NULL;
-    broadcast_retire(_app, _appLock, false);
+    XCTAssertFalse(broadcast_is_live(_app, _appLock));
+    // As if it was killed while it erased them.
+    _app->slots[0].width = _app->slots[1].width = 0;
+    broadcast_sweep(_app, _appLock);
     XCTAssertEqual(pixels[0], 0);
     // Whoever was copying it notices.
     XCTAssertFalse(broadcast_is_intact(_app, sequence));
-    XCTAssert(!broadcast_last(_app, &sequence, &width, &height));
 }
 
 - (void)testTheAppReadsOnlyWholePictures {
+    broadcast_permit(_app);
     broadcast_begin(_extension, _extensionLock);
     uint64_t sequence;
     uint32_t width, height;
@@ -87,14 +94,14 @@
 }
 
 - (void)testANewBroadcastStartsEmpty {
+    broadcast_permit(_app);
+    broadcast_begin(_extension, _extensionLock);
     broadcast_next(_extension, 4, 2);
     broadcast_publish(_extension);
-    atomic_store(&_app->stop, 1);
     broadcast_begin(_extension, _extensionLock);
     uint64_t sequence;
     uint32_t width, height;
     XCTAssert(!broadcast_last(_app, &sequence, &width, &height));
-    XCTAssertEqual(atomic_load(&_extension->stop), 0u);
 }
 
 @end

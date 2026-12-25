@@ -114,19 +114,29 @@ bool kafes_screen_available(void) {
     @autoreleasepool { return broadcast_path() != nil; }
 }
 
-void kafes_screen_clear(bool end) {
+static void withBroadcast(void (^body)(Broadcast *, int)) {
     dispatch_async(cameraQueue(), ^{
         NSString *path = broadcast_path();
         int lock;
         Broadcast *broadcast = path ? broadcast_open(path.fileSystemRepresentation, &lock) : NULL;
         if (!broadcast) return;
-        broadcast_retire(broadcast, lock, end);
+        body(broadcast, lock);
         broadcast_close(broadcast, lock);
     });
 }
 
-// A broadcast that the user started for one connection is not for the next one.
-void kafes_screen_forget(void) { kafes_screen_clear(true); }
+void kafes_screen_clear(bool end) {
+    withBroadcast(^(Broadcast *broadcast, int lock) {
+        if (end) broadcast_revoke(broadcast);
+        broadcast_sweep(broadcast, lock);
+    });
+}
+
+// A connection that shares the screen begins. One that comes back after an interruption keeps its
+// broadcast: the app calls `kafes_screen_clear` when a connection ends.
+void kafes_screen_forget(void) {
+    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_permit(broadcast); });
+}
 
 #endif
 
@@ -336,7 +346,10 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     if (live != _live) {
         _live = live;
         if (!live) {
-            broadcast_retire(_broadcast, _lock, false);
+            // Also if there is no memory for the note.
+            CVPixelBufferRelease(_latest);
+            _latest = NULL;
+            broadcast_sweep(_broadcast, _lock);
             CVPixelBufferRef note = [self draw:EndNote];
             [self took:note];
             CVPixelBufferRelease(note);

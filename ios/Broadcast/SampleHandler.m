@@ -16,13 +16,31 @@
     CVPixelBufferRef _scaled;
     CVPixelBufferRef _upright;
     bool _finished;
+    // Whether this has the lock, and with it the file.
+    bool _begun;
+    dispatch_source_t _timer;
 }
 
 - (void)broadcastStartedWithSetupInfo:(NSDictionary<NSString *, NSObject *> *)setupInfo {
     NSString *path = broadcast_path();
     if (path) _broadcast = broadcast_open(path.fileSystemRepresentation, &_lock);
-    if (!_broadcast || !broadcast_begin(_broadcast, _lock) || VTPixelTransferSessionCreate(NULL, &_scaler)
-        || VTPixelRotationSessionCreate(NULL, &_turner)) [self finish:@"Kafes could not start to share the screen."];
+    if (!_broadcast) return [self finish:@"Kafes could not start to share the screen."];
+    _begun = broadcast_begin(_broadcast, _lock);
+    if (!_begun) return [self finish:@"Connect to a PC in Kafes first, with “Screen as a camera” turned on."];
+    if (VTPixelTransferSessionCreate(NULL, &_scaler) || VTPixelRotationSessionCreate(NULL, &_turner))
+        return [self finish:@"Kafes could not start to share the screen."];
+    // There can be no pictures for a while, such as when nothing on the screen changes.
+    _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC, NSEC_PER_SEC / 10);
+    __weak SampleHandler *weak = self;
+    dispatch_source_set_event_handler(_timer, ^{ [weak check]; });
+    dispatch_resume(_timer);
+}
+
+- (void)check {
+    @synchronized(self) {
+        if (_broadcast && !broadcast_is_permitted(_broadcast)) [self finish:@"Kafes is no longer connected to that PC."];
+    }
 }
 
 - (void)broadcastFinished {
@@ -30,8 +48,11 @@
 }
 
 - (void)finish:(NSString *)reason {
-    if (_finished) return;
-    _finished = true;
+    @synchronized(self) {
+        if (_finished) return;
+        // iOS may not call `broadcastFinished` after this.
+        [self end];
+    }
     [self finishBroadcastWithError:[NSError errorWithDomain:@"dev.kafes" code:1
                                                    userInfo:@{NSLocalizedDescriptionKey: reason}]];
 }
@@ -40,8 +61,10 @@
 - (void)end {
     @synchronized(self) {
         _finished = true;
+        if (_timer) dispatch_source_cancel(_timer);
+        _timer = nil;
         if (!_broadcast) return;
-        broadcast_clear(_broadcast);
+        if (_begun) broadcast_clear(_broadcast);
         broadcast_close(_broadcast, _lock);
         _broadcast = NULL;
     }
@@ -52,7 +75,7 @@
     @synchronized(self) {
         CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
         if (!_broadcast || _finished || !image) return;
-        if (atomic_load(&_broadcast->stop)) return [self finish:@"Kafes is no longer connected to that PC."];
+        if (!broadcast_is_permitted(_broadcast)) return [self finish:@"Kafes is no longer connected to that PC."];
         NSNumber *orientation = (__bridge NSNumber *)CMGetAttachment(
             sample, (__bridge CFStringRef)RPVideoSampleOrientationKey, NULL);
         CVPixelBufferRef upright = [self fit:image orientation:orientation.unsignedIntValue];

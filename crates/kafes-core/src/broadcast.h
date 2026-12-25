@@ -16,8 +16,10 @@ enum { BroadcastWidth = 1920, BroadcastHeight = 1080 };
 typedef struct {
     // The number of the last complete picture, which is in slot `sequence % 2`.
     _Atomic uint64_t sequence;
-    // Set by the app when the connection that this was started for is over.
-    _Atomic uint32_t stop;
+    // Which connection may have a broadcast now, or 0, and which one the running broadcast is for.
+    _Atomic uint32_t permit, permits, holder;
+    // Whether there may be pictures, and whether they are being erased.
+    _Atomic uint32_t used, clearing;
     struct {
         // Zero without a picture. Both are even.
         uint32_t width, height;
@@ -45,29 +47,48 @@ static inline void broadcast_close(Broadcast *broadcast, int descriptor) {
     close(descriptor);
 }
 
-// Leaves nothing of the screen in the file. Only with a lock. The number changes before and
-// after, so that whoever copies a picture meanwhile finds that it did not stay whole.
+// Leaves nothing of the screen in the file. Only with the exclusive lock.
 static inline void broadcast_clear(Broadcast *broadcast) {
-    if (!broadcast->slots[0].width && !broadcast->slots[1].width) return;
-    atomic_fetch_add(&broadcast->sequence, 1);
+    if (!atomic_load(&broadcast->used)) return;
+    atomic_store(&broadcast->clearing, 1);
+    // Nobody may see an erased pixel without this.
+    atomic_thread_fence(memory_order_seq_cst);
     memset(broadcast->slots, 0, sizeof(broadcast->slots));
     atomic_fetch_add(&broadcast->sequence, 1);
+    atomic_store(&broadcast->clearing, 0);
+    // Only now: a process that ends before this leaves the rest to the next one.
+    atomic_store(&broadcast->used, 0);
 }
 
 // MARK: The extension
 
-// The lock says that a broadcast runs, and goes away with the process whatever happens.
+// Starts a broadcast for the connection that wants one now. False if there is none. The lock
+// says that it runs, and goes away with the process whatever happens.
 static inline bool broadcast_begin(Broadcast *broadcast, int descriptor) {
     if (flock(descriptor, LOCK_EX)) return false;
     broadcast_clear(broadcast);
-    atomic_store(&broadcast->stop, 0);
+    uint32_t permit = atomic_load(&broadcast->permit);
+    atomic_store(&broadcast->holder, permit);
+    if (!permit) {
+        flock(descriptor, LOCK_UN);
+        return false;
+    }
+    atomic_store(&broadcast->used, 1);
     return true;
+}
+
+// Whether the connection that the broadcast is for goes on.
+static inline bool broadcast_is_permitted(Broadcast *broadcast) {
+    uint32_t permit = atomic_load(&broadcast->permit);
+    return permit && permit == atomic_load(&broadcast->holder);
 }
 
 // Where the next picture goes. The app does not read there until `broadcast_publish`.
 static inline uint8_t *broadcast_next(Broadcast *broadcast, uint32_t width, uint32_t height) {
     if (!width || !height || width > BroadcastWidth || height > BroadcastHeight || width % 2 || height % 2) return NULL;
     unsigned slot = (atomic_load(&broadcast->sequence) + 1) % 2;
+    // Whoever still copies the picture that was here sees that there is a newer one.
+    atomic_thread_fence(memory_order_seq_cst);
     broadcast->slots[slot].width = width;
     broadcast->slots[slot].height = height;
     return broadcast->slots[slot].pixels;
@@ -79,21 +100,25 @@ static inline void broadcast_publish(Broadcast *broadcast) {
 
 // MARK: The app
 
-// Whether a broadcast runs that the app did not tell to stop. iOS asks the extension for that
-// only with the next picture, and until then it was still for the last connection.
+// Lets a broadcast begin for a connection. One that was for an earlier connection does not count.
+static inline void broadcast_permit(Broadcast *broadcast) {
+    if (atomic_load(&broadcast->permit)) return;
+    uint32_t next = atomic_fetch_add(&broadcast->permits, 1) + 1;
+    atomic_store(&broadcast->permit, next ? next : 1);
+}
+
+// For when the connection is over. The extension notices within a second, and the app at once.
+static inline void broadcast_revoke(Broadcast *broadcast) { atomic_store(&broadcast->permit, 0); }
+
 static inline bool broadcast_is_live(Broadcast *broadcast, int descriptor) {
-    if (flock(descriptor, LOCK_SH | LOCK_NB)) return errno == EWOULDBLOCK && !atomic_load(&broadcast->stop);
+    if (flock(descriptor, LOCK_SH | LOCK_NB)) return errno == EWOULDBLOCK && broadcast_is_permitted(broadcast);
     flock(descriptor, LOCK_UN);
     return false;
 }
 
-// Clears what is left of a broadcast that iOS ended. One that runs goes on, unless `end` is set.
-static inline void broadcast_retire(Broadcast *broadcast, int descriptor, bool end) {
-    // While this has the lock, no other broadcast can begin.
-    if (flock(descriptor, LOCK_SH | LOCK_NB)) {
-        if (end && errno == EWOULDBLOCK) atomic_store(&broadcast->stop, 1);
-        return;
-    }
+// Clears what is left of a broadcast that iOS ended. One that runs clears it itself.
+static inline void broadcast_sweep(Broadcast *broadcast, int descriptor) {
+    if (flock(descriptor, LOCK_EX | LOCK_NB)) return;
     broadcast_clear(broadcast);
     flock(descriptor, LOCK_UN);
 }
@@ -101,6 +126,7 @@ static inline void broadcast_retire(Broadcast *broadcast, int descriptor, bool e
 // The last picture, or NULL. Copy it, and then ask `broadcast_is_intact` whether it stayed whole.
 static inline const uint8_t *broadcast_last(Broadcast *broadcast, uint64_t *sequence, uint32_t *width, uint32_t *height) {
     *sequence = atomic_load(&broadcast->sequence);
+    if (atomic_load(&broadcast->clearing)) return NULL;
     unsigned slot = *sequence % 2;
     *width = broadcast->slots[slot].width;
     *height = broadcast->slots[slot].height;
@@ -110,7 +136,7 @@ static inline const uint8_t *broadcast_last(Broadcast *broadcast, uint64_t *sequ
 
 static inline bool broadcast_is_intact(Broadcast *broadcast, uint64_t sequence) {
     atomic_thread_fence(memory_order_acquire);
-    return atomic_load(&broadcast->sequence) == sequence;
+    return !atomic_load(&broadcast->clearing) && atomic_load(&broadcast->sequence) == sequence;
 }
 
 #ifdef __OBJC__
