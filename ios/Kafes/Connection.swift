@@ -318,6 +318,8 @@ final class Connection: ObservableObject {
         phase = .disconnected
         UIApplication.shared.isIdleTimerDisabled = false
         if hadSession {
+            // Whether or not the next connection shares the screen.
+            kafes_screen_clear(true)
             AudioSession.stop()
             files.connectionLost()
             files.watch(false)
@@ -416,6 +418,7 @@ final class Connection: ObservableObject {
 
     func becameActive() {
         Keychain.reconcileSavedAccounts(defaults: defaults)
+        kafes_screen_clear(false)
         endBackgroundTask()
         if isHidden { session?.setVisible(true) }
         isHidden = false

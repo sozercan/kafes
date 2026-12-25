@@ -12,6 +12,7 @@ struct KafesApp: App {
         PrintedDocuments.register()
         TailcatTunnel.register()
         NotificationTaps.register()
+        kafes_screen_clear(true)
     }
 
     var body: some Scene {

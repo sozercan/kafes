@@ -25,12 +25,37 @@
 }
 
 - (void)testTheAppSeesWhetherABroadcastRuns {
-    XCTAssertFalse(broadcast_is_live(_appLock));
+    XCTAssertFalse(broadcast_is_live(_app, _appLock));
     XCTAssertTrue(broadcast_begin(_extension, _extensionLock));
-    XCTAssertTrue(broadcast_is_live(_appLock));
+    XCTAssertTrue(broadcast_is_live(_app, _appLock));
     broadcast_close(_extension, _extensionLock);
     _extension = NULL;
-    XCTAssertFalse(broadcast_is_live(_appLock));
+    XCTAssertFalse(broadcast_is_live(_app, _appLock));
+}
+
+- (void)testABroadcastForTheLastConnectionIsNotRead {
+    broadcast_begin(_extension, _extensionLock);
+    broadcast_retire(_app, _appLock, false);
+    XCTAssertTrue(broadcast_is_live(_app, _appLock));
+    broadcast_retire(_app, _appLock, true);
+    XCTAssertFalse(broadcast_is_live(_app, _appLock));
+    XCTAssertEqual(atomic_load(&_extension->stop), 1u);
+}
+
+- (void)testNothingStaysOfABroadcastThatWasKilled {
+    broadcast_begin(_extension, _extensionLock);
+    memset(broadcast_next(_extension, 4, 2), 7, 12);
+    broadcast_publish(_extension);
+    uint64_t sequence;
+    uint32_t width, height;
+    const uint8_t *pixels = broadcast_last(_app, &sequence, &width, &height);
+    broadcast_close(_extension, _extensionLock);
+    _extension = NULL;
+    broadcast_retire(_app, _appLock, false);
+    XCTAssertEqual(pixels[0], 0);
+    // Whoever was copying it notices.
+    XCTAssertFalse(broadcast_is_intact(_app, sequence));
+    XCTAssert(!broadcast_last(_app, &sequence, &width, &height));
 }
 
 - (void)testTheAppReadsOnlyWholePictures {

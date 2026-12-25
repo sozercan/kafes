@@ -59,7 +59,7 @@ remembers them for each PC, and iOS asks once. In Teams on the PC, choose **Kafe
 Turn on **Screen as a camera** before you connect. In a call, choose **Share Screen…** from the
 Kafes button and start the broadcast. Then choose **Share → Content from camera** in Teams and
 select **Kafes Screen**. iOS shares everything on the screen, also from other apps, until you stop
-it in the status bar. Kafes ends it when it connects again. Others see up to 1080p, without sound.
+it in the status bar. Kafes ends it when the connection ends. Others see up to 1080p, without sound.
 
 ## Copy and paste
 

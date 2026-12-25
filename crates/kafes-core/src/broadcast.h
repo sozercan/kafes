@@ -45,9 +45,13 @@ static inline void broadcast_close(Broadcast *broadcast, int descriptor) {
     close(descriptor);
 }
 
-// Leaves nothing of the screen in the file.
+// Leaves nothing of the screen in the file. Only with a lock. The number changes before and
+// after, so that whoever copies a picture meanwhile finds that it did not stay whole.
 static inline void broadcast_clear(Broadcast *broadcast) {
+    if (!broadcast->slots[0].width && !broadcast->slots[1].width) return;
+    atomic_fetch_add(&broadcast->sequence, 1);
     memset(broadcast->slots, 0, sizeof(broadcast->slots));
+    atomic_fetch_add(&broadcast->sequence, 1);
 }
 
 // MARK: The extension
@@ -75,10 +79,23 @@ static inline void broadcast_publish(Broadcast *broadcast) {
 
 // MARK: The app
 
-static inline bool broadcast_is_live(int descriptor) {
-    if (flock(descriptor, LOCK_SH | LOCK_NB)) return errno == EWOULDBLOCK;
+// Whether a broadcast runs that the app did not tell to stop. iOS asks the extension for that
+// only with the next picture, and until then it was still for the last connection.
+static inline bool broadcast_is_live(Broadcast *broadcast, int descriptor) {
+    if (flock(descriptor, LOCK_SH | LOCK_NB)) return errno == EWOULDBLOCK && !atomic_load(&broadcast->stop);
     flock(descriptor, LOCK_UN);
     return false;
+}
+
+// Clears what is left of a broadcast that iOS ended. One that runs goes on, unless `end` is set.
+static inline void broadcast_retire(Broadcast *broadcast, int descriptor, bool end) {
+    // While this has the lock, no other broadcast can begin.
+    if (flock(descriptor, LOCK_SH | LOCK_NB)) {
+        if (end && errno == EWOULDBLOCK) atomic_store(&broadcast->stop, 1);
+        return;
+    }
+    broadcast_clear(broadcast);
+    flock(descriptor, LOCK_UN);
 }
 
 // The last picture, or NULL. Copy it, and then ask `broadcast_is_intact` whether it stayed whole.
@@ -95,3 +112,19 @@ static inline bool broadcast_is_intact(Broadcast *broadcast, uint64_t sequence) 
     atomic_thread_fence(memory_order_acquire);
     return atomic_load(&broadcast->sequence) == sequence;
 }
+
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+
+// In the folder that the two share, or nil in an app that was signed without their app group.
+// iOS keeps caches out of backups.
+static inline NSString *broadcast_path(void) {
+    NSString *group = [NSBundle.mainBundle objectForInfoDictionaryKey:@"KafesAppGroup"];
+    if (!group.length) return nil;
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *caches = [[files containerURLForSecurityApplicationGroupIdentifier:group]
+        URLByAppendingPathComponent:@"Library/Caches"];
+    if (!caches || ![files createDirectoryAtURL:caches withIntermediateDirectories:YES attributes:nil error:NULL]) return nil;
+    return [caches URLByAppendingPathComponent:@"screen"].path;
+}
+#endif

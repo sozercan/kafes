@@ -482,6 +482,12 @@ void kafes_set_print_handler(void (*print)(const char *path));
  */
 void kafes_set_tunnel_handler(void (*connect)(int descriptor, uint16_t port, uint32_t seconds));
 
+/*
+ * Only on iOS. Clears the pictures that the broadcast extension left when iOS ended it. One that
+ * runs goes on, unless `end` is set: it was for a connection that is over.
+ */
+void kafes_screen_clear(bool end);
+
 /* Sends log lines at `level` ("error", "warn", "info", "debug", "trace") to stderr. Call once. */
 void kafes_init_logging(const char *level);
 

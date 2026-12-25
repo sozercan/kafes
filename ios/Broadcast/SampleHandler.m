@@ -19,9 +19,7 @@
 }
 
 - (void)broadcastStartedWithSetupInfo:(NSDictionary<NSString *, NSObject *> *)setupInfo {
-    NSString *group = [NSBundle.mainBundle objectForInfoDictionaryKey:@"KafesAppGroup"];
-    NSURL *folder = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group ?: @""];
-    NSString *path = [folder URLByAppendingPathComponent:@"screen"].path;
+    NSString *path = broadcast_path();
     if (path) _broadcast = broadcast_open(path.fileSystemRepresentation, &_lock);
     if (!_broadcast || !broadcast_begin(_broadcast, _lock) || VTPixelTransferSessionCreate(NULL, &_scaler)
         || VTPixelRotationSessionCreate(NULL, &_turner)) [self finish:@"Kafes could not start to share the screen."];
