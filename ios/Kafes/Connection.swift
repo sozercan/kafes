@@ -136,6 +136,7 @@ final class Connection: ObservableObject {
     private var wasSuspended = false
     private var isHidden = false
 
+    @MainActor
     fileprivate final class Launch {
         /// What Windows was asked to start, which it names if that fails.
         let program: String
@@ -730,16 +731,20 @@ final class Connection: ObservableObject {
             // Also if another app window shows it: the user is looking at this one.
             if window.windowID != app.id { show(app.id, in: window) }
         }
+        var taken: [RemoteWindow] = []
         for app in open where !app.isMinimized && !known.contains(app.id)
             && !appWindows.contains(where: { $0.windowID == app.id }) {
             let launch = launches.first { $0.window != nil }
             let target = launch?.window ?? appWindows.first { $0.windowID == nil } ?? focused ?? appWindows.first
             target?.windowID = app.id
-            if let launch {
-                windows[app.id]?.launch = launch
+            if let launch, let window = windows[app.id] {
+                window.launch = launch
                 end(launch)
+                taken.append(window)
             }
         }
+        // The ID can have come before the title.
+        taken.forEach(settle)
         arrange()
     }
 
