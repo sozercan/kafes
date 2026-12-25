@@ -138,6 +138,10 @@ final class Connection: ObservableObject {
             try? audio.setCategory(.playback, options: .mixWithOthers)
             try? audio.setActive(true)
         }
+        // Also if the connection fails.
+        if !settings.savesPassword, !settings.insecure {
+            Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: settings.pc.account)
+        }
         self.settings = settings
         start()
     }
@@ -208,7 +212,8 @@ final class Connection: ObservableObject {
 
     func forget(_ pc: SavedPC) {
         pc.remove(from: defaults)
-        Keychain.delete(account: pc.account)
+        // Tries again later if the Keychain is locked. Until then, the password is not used.
+        Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: pc.account)
         savedPCs = SavedPC.all(in: defaults)
     }
 
@@ -230,6 +235,7 @@ final class Connection: ObservableObject {
     }
 
     func becameActive() {
+        Keychain.reconcileSavedAccounts(defaults: defaults)
         endBackgroundTask()
         // The network can look the same after a suspension that the connection did not survive.
         session?.networkChanged(online: network.currentPath.status != .unsatisfied)
@@ -253,6 +259,13 @@ final class Connection: ObservableObject {
 
     func remove(_ window: AppWindow) {
         appWindows.removeAll { $0 === window }
+        // SwiftUI can keep it for a while.
+        if focused === window { focused = appWindows.first }
+        if holder === window, !held.isEmpty {
+            session?.releaseAll()
+            held.removeAll()
+        }
+        for launch in launches where launch.window === window { launch.window = focused }
         // Another one may show the desktop now.
         followSizes()
         arrange()
@@ -329,19 +342,22 @@ final class Connection: ObservableObject {
         }
     }
 
-    /// Goes straight to the app that the user connects for. Only once, not after an interruption.
+    /// Goes straight to the app that the user connects for. Only once, but an interruption
+    /// before that does not count.
     private func openStartProgram() {
         guard let program = settings?.startProgram, !program.isEmpty, !isDesktop,
               let window = focused ?? appWindows.first else { return }
-        settings?.startProgram = ""
         window.isLaunching = true
         // Windows may still be listing what is open from before.
         Task { [weak self, weak session] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             // Another connection, maybe to another PC, has a program of its own.
-            guard let self, let session, self.session === session, phase == .connected,
-                  appWindows.contains(where: { $0 === window }) else { return }
-            if apps.isEmpty { launch(program, in: window) } else { window.isLaunching = false }
+            guard let self, let session, self.session === session else { return }
+            window.isLaunching = launches.contains { $0.window === window }
+            guard phase == .connected, settings?.startProgram == program,
+                  let target = appWindows.contains(where: { $0 === window }) ? window : focused else { return }
+            settings?.startProgram = ""
+            if apps.isEmpty { launch(program, in: target) }
         }
     }
 
@@ -655,9 +671,11 @@ final class Connection: ObservableObject {
         settings.pc.save(in: defaults)
         savedPCs = SavedPC.all(in: defaults)
         if settings.savesPassword {
-            Keychain.save(password: settings.password, account: settings.pc.account)
-        } else {
-            Keychain.delete(account: settings.pc.account)
+            // What was to be deleted goes first, or it would take this one with it later.
+            Keychain.reconcileSavedAccounts(defaults: defaults)
+            if !Keychain.isPendingAccount(settings.pc.account, defaults: defaults) {
+                Keychain.save(password: settings.password, account: settings.pc.account)
+            }
         }
     }
 
@@ -696,7 +714,10 @@ final class Connection: ObservableObject {
     func mouseMove(to position: CGPoint, in window: AppWindow) {
         guard let session = session(for: window) else { return }
         // A drag goes on wherever the pointer is.
-        guard !held.isEmpty || shows(window, at: position) else { return pointed = nil }
+        guard held.isEmpty ? shows(window, at: position) : holder === window else {
+            if pointed === window { pointed = nil }
+            return
+        }
         pointed = window
         session.mouseMove(point(position))
     }
@@ -704,10 +725,13 @@ final class Connection: ObservableObject {
     func mouseButton(_ button: MouseButton, pressed: Bool, at position: CGPoint, in window: AppWindow) {
         guard let session = pressed ? session(for: window) : session else { return }
         if pressed {
-            guard !held.isEmpty || shows(window, at: position) else { return }
+            guard held.isEmpty ? shows(window, at: position) : holder === window else { return }
             held.insert(button)
+            holder = window
             focus(window)
-        } else if held.contains(button), let moving, let info = windows[moving]?.info {
+        } else if holder !== window || !held.contains(button) {
+            return
+        } else if let moving, let info = windows[moving]?.info {
             // Windows takes the frame from here. The Windows app of this app window stays where
             // it is, and so does the size of everything. Its dialogs can be moved.
             var frame = info.frame
@@ -717,7 +741,7 @@ final class Connection: ObservableObject {
             }
             session.move(moving, to: frame)
         }
-        if !pressed, held.remove(button) == nil { return }
+        if !pressed { held.remove(button) }
         let point = self.point(position)
         grabbed = pressed ? point : nil
         session.mouseButton(button, pressed: pressed, at: point)
@@ -725,6 +749,8 @@ final class Connection: ObservableObject {
 
     /// The buttons that are down in Windows.
     private var held: Set<MouseButton> = []
+    /// The app window that holds them. Fingers can be on two at once.
+    private weak var holder: AppWindow?
     /// The app window that the pointer of Windows is in.
     private weak var pointed: AppWindow?
     /// Where the button went down.

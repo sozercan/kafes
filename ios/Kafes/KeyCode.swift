@@ -45,7 +45,8 @@ enum KeyCode {
     /// Keys that type nothing, so that Windows needs the key itself.
     static func isNamed(_ usage: UIKeyboardHIDUsage) -> Bool {
         switch usage {
-        case .keyboardReturnOrEnter, .keyboardEscape, .keyboardDeleteOrBackspace, .keyboardTab, .keypadEnter: return true
+        case .keyboardReturnOrEnter, .keyboardEscape, .keyboardDeleteOrBackspace, .keyboardTab, .keypadEnter,
+             .keyboardApplication: return true
         default: return (UIKeyboardHIDUsage.keyboardF1.rawValue...UIKeyboardHIDUsage.keyboardUpArrow.rawValue).contains(usage.rawValue)
         }
     }

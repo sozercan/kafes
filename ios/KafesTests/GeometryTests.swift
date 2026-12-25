@@ -45,6 +45,18 @@ final class GeometryTests: XCTestCase {
         XCTAssertEqual(view.origin, CGPoint(x: 250, y: 0))
     }
 
+    func testAnotherAppIsShownWhole() {
+        var viewport = Viewport()
+        viewport.size = CGSize(width: 500, height: 400)
+        viewport.source = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        viewport.reach = viewport.source
+        let whole = viewport
+        viewport.zoom(by: 3, around: CGPoint(x: 400, y: 300))
+        XCTAssertNotEqual(viewport, whole)
+        viewport.fit()
+        XCTAssertEqual(viewport, whole)
+    }
+
     func testZoomKeepsThePointUnderTheFingers() {
         var view = Viewport()
         view.screenScale = 2

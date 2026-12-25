@@ -105,6 +105,12 @@ struct Viewport: Equatable {
         content.width * factor > size.width + 1 || content.height * factor > size.height - covered + 1
     }
 
+    /// Shows the whole of `source` again.
+    mutating func fit() {
+        zoom = 1
+        clamp()
+    }
+
     /// Zooms while `anchor`, a point of the view, stays on the same desktop pixel.
     mutating func zoom(by scale: CGFloat, around anchor: CGPoint) {
         guard scale.isFinite, scale > 0 else { return }

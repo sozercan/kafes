@@ -20,6 +20,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     private var viewport = Viewport()
     private var link: CADisplayLink?
     private var needsArranging = false
+    /// The Windows app that the zoom is for.
+    private var shown: UInt32?
     var onKeyboardHidden: () -> Void = {}
 
     init(connection: Connection, appWindow: AppWindow) {
@@ -116,6 +118,10 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     private func arrange() {
         let picture = connection.picture(for: appWindow)
+        if shown != appWindow.windowID {
+            shown = appWindow.windowID
+            viewport.fit()
+        }
         viewport.source = picture.source
         viewport.reach = picture.reach
         // Another app, or another place for this one: do not leave the pointer in the old one.
@@ -128,8 +134,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         content.position = viewport.view(CGPoint.zero)
         // Take hardware keys back from the launcher.
         if presenters.isEmpty, !picture.windows.isEmpty { becomeFirstResponder() }
-        let shown = Set(picture.windows.map(\.info.id))
-        for (id, presenter) in presenters where !shown.contains(id) {
+        let ids = Set(picture.windows.map(\.info.id))
+        for (id, presenter) in presenters where !ids.contains(id) {
             presenter.layer.removeFromSuperlayer()
             presenters[id] = nil
         }
@@ -609,7 +615,9 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     @objc private func keyboardMoved(_ notification: Notification) {
         guard let window, let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
         let keyboard = convert(window.convert(frame, from: window.screen.coordinateSpace), from: window)
-        viewport.covered = showsKeyboard ? max(0, min(bounds.height, bounds.maxY - keyboard.minY)) : 0
+        // A floating keyboard leaves room beside it, and can be moved out of the way.
+        let isDocked = keyboard.minX <= bounds.minX + 1 && keyboard.maxX >= bounds.maxX - 1
+        viewport.covered = showsKeyboard && isDocked ? max(0, min(bounds.height, bounds.maxY - keyboard.minY)) : 0
         setNeedsFrame()
         textAreaChanged()
     }

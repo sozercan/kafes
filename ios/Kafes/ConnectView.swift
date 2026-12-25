@@ -115,7 +115,7 @@ struct ConnectView: View {
     }
 
     private func savedPassword(for pc: SavedPC) -> String {
-        connection.savedPCs.contains(pc) ? Keychain.password(account: pc.account) ?? "" : ""
+        connection.savedPCs.contains(pc) && !Keychain.isPendingAccount(pc.account, defaults: .standard) ? Keychain.password(account: pc.account) ?? "" : ""
     }
 
     private func connect(to pc: SavedPC) {

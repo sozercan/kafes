@@ -1149,6 +1149,11 @@ mod tests {
 
     use super::*;
 
+    async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+        let result = tokio::time::timeout(Duration::from_secs(10), future).await;
+        result.unwrap_or_else(|_| panic!("{what} did not come"))
+    }
+
     #[tokio::test]
     async fn a_picture_comes_after_the_order_that_moves_its_window() {
         let (events, mut orders) = mpsc::unbounded_channel();
@@ -1169,9 +1174,9 @@ mod tests {
             let early = tokio::time::timeout(Duration::from_millis(20), updates.next_update());
             assert!(early.await.is_err(), "the order is not on the wire yet");
             // Dropping a batch ends the wait for it too.
-            drop(orders.recv().await);
+            drop(within("an order", orders.recv()).await);
             for _ in 0..pictures {
-                match updates.next_update().await.unwrap() {
+                match within("a picture", updates.next_update()).await.unwrap() {
                     Some(DisplayUpdate::Bitmap(picture)) => places.push((picture.x, picture.y)),
                     other => panic!("unexpected update: {other:?}"),
                 }

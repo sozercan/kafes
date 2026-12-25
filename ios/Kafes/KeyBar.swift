@@ -68,9 +68,10 @@ final class KeyBar: UIInputView {
             scroller.bottomAnchor.constraint(equalTo: bottomAnchor),
             row.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor, constant: 8),
             row.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor, constant: -8),
-            row.centerYAnchor.constraint(equalTo: scroller.frameLayoutGuide.centerYAnchor),
+            // Only sideways.
+            scroller.contentLayoutGuide.heightAnchor.constraint(equalTo: scroller.frameLayoutGuide.heightAnchor),
+            row.centerYAnchor.constraint(equalTo: scroller.contentLayoutGuide.centerYAnchor),
             row.heightAnchor.constraint(equalToConstant: 36),
-            row.topAnchor.constraint(greaterThanOrEqualTo: scroller.contentLayoutGuide.topAnchor),
         ])
     }
 
