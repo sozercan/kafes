@@ -16,8 +16,11 @@ final class WorkAccount: NSObject {
     private var isCancelled = false
     private var stopWaiting: (() -> Void)?
 
-    init(settings: ConnectionSettings, staysSignedIn: Bool, defaults: UserDefaults = .standard) {
-        (self.settings, self.staysSignedIn, self.defaults) = (settings, staysSignedIn, defaults)
+    /// Where the user signs in. An iPad can show two windows of the app.
+    private weak var window: UIWindow?
+
+    init(settings: ConnectionSettings, staysSignedIn: Bool, window: UIWindow?, defaults: UserDefaults = .standard) {
+        (self.settings, self.staysSignedIn, self.window, self.defaults) = (settings, staysSignedIn, window, defaults)
     }
 
     var status: String {
@@ -47,7 +50,11 @@ final class WorkAccount: NSObject {
         do {
             try tunnel.previousDevice?.verifyDiscovery(request.setup) { changed = $0; return false }
         } catch {
-            guard let changed, await confirm(changed) else { throw error }
+            guard let changed else { throw error }
+            let isAccepted = await confirm(changed)
+            // The question goes away with the form.
+            try checkCancelled()
+            guard isAccepted else { throw error }
         }
         try checkCancelled()
         // A renewed sign-in needs no browser.
@@ -177,6 +184,8 @@ final class WorkAccount: NSObject {
             defaults.removeObject(forKey: loginKey(settings.pc))
             return true
         }
+        // First of all: whatever cannot be saved, this PC must not be used with a password.
+        defaults.set(true, forKey: loginKey(settings.pc))
         try Tailcat().rememberPairing(tunnel, host: settings.host)
         if tunnel.pendingPairing != nil {
             var capture = CaptureChoices(host: "")
@@ -185,7 +194,6 @@ final class WorkAccount: NSObject {
         }
         try profiles.save(for: settings, defaults: defaults)
         defaults.set(setup, forKey: setupKey(settings.host))
-        defaults.set(true, forKey: loginKey(settings.pc))
         return request.remember()
     }
 
@@ -201,6 +209,7 @@ extension WorkAccount: ASWebAuthenticationPresentationContextProviding {
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         // iOS asks for this on the main thread.
         MainActor.assumeIsolated {
+            if let window { return window }
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
             return scene?.keyWindow ?? ASPresentationAnchor()

@@ -37,12 +37,29 @@ struct ConnectView: View {
     @State private var isPreparing = false
     @State private var preparation: Task<Void, Never>?
     @State private var signIn: WorkAccount?
+    @State private var place = Place()
     @State private var replacement: Replacement?
 
     /// Another PC than before answers for a name. The user decides.
     private struct Replacement {
         let identity: EntraEnrollment
         let answer: CheckedContinuation<Bool, Never>
+    }
+
+    /// Tells which window of the app this form is in.
+    private final class Place { weak var view: UIView? }
+
+    private struct PlaceView: UIViewRepresentable {
+        let place: Place
+
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            view.isUserInteractionEnabled = false
+            place.view = view
+            return view
+        }
+
+        func updateUIView(_ view: UIView, context: Context) {}
     }
 
     private struct Captured: Equatable {
@@ -228,6 +245,7 @@ struct ConnectView: View {
                 """)
             }
         }
+        .background(PlaceView(place: place))
         // A password must never go to another PC or account than the one it was entered for.
         .onChange(of: entered, initial: true) {
             fillPassword(for: entered)
@@ -398,6 +416,8 @@ struct ConnectView: View {
         preparation = Task {
             defer { (isPreparing, signIn) = (false, nil) }
             do { settings.tunnel = try await tunnel(to: settings.host) } catch {
+                // Not over the connection of another window.
+                guard !Task.isCancelled else { return }
                 connection.problem = .init(title: "Could not connect through Tailcat", message: error.localizedDescription)
                 return
             }
@@ -424,7 +444,7 @@ struct ConnectView: View {
             if settings.tunnel?.pendingPairing == nil { capture.save(host: settings.host, tailcat: settings.tunnel != nil) }
             UserDefaults.standard.set(settings.clipboard.rawValue, forKey: "clipboardMode." + settings.host.lowercased())
             guard signsIn else { return connection.connect(settings, from: appWindow) }
-            let signIn = WorkAccount(settings: settings, staysSignedIn: staysSignedIn)
+            let signIn = WorkAccount(settings: settings, staysSignedIn: staysSignedIn, window: place.view?.window)
             self.signIn = signIn
             do {
                 let request = try await signIn.start(confirm: confirm)
