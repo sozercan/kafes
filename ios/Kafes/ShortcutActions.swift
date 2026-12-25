@@ -161,7 +161,8 @@ extension ConnectionSettings {
 }
 
 extension Connection {
-    /// For a shortcut, which never ends one connection to make another.
+    /// For a shortcut, which never ends one connection to make another. Returns once connected,
+    /// so that the next action of the shortcut can go on from there.
     func run(on pc: SavedPC, program: String?) async throws {
         // The app may just have been started for this.
         for _ in 0..<50 where appWindows.isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
@@ -170,14 +171,26 @@ extension Connection {
             guard !settings.insecure, settings.pc == pc else {
                 throw SessionError(message: "Kafes is connected to \(settings.host) as \(settings.username). Disconnect from it first.")
             }
-            guard let program else { return }
-            guard settings.mode == .apps else {
+            guard program == nil || settings.mode == .apps else {
                 throw SessionError(message: "Kafes shows the desktop of \(settings.host). Switch to Windows apps first.")
             }
-            guard phase == .connected else { throw SessionError(message: "Kafes is still connecting. Try again in a moment.") }
-            launch(program, in: window)
+            try await untilConnected(to: pc)
+            if let program { launch(program, in: window) }
         } else {
             connect(try .saved(for: pc, program: program), from: window)
+            try await untilConnected(to: pc)
+        }
+    }
+
+    private func untilConnected(to pc: SavedPC) async throws {
+        // Somebody may have to allow the device on the PC first.
+        let deadline = Date(timeIntervalSinceNow: 180)
+        while phase != .connected {
+            guard phase != .disconnected, settings?.pc == pc else {
+                throw SessionError(message: problem?.message ?? "Kafes did not connect to \(pc.host).")
+            }
+            guard Date() < deadline else { throw SessionError(message: "Kafes is still connecting to \(pc.host).") }
+            try await Task.sleep(nanoseconds: 200_000_000)
         }
     }
 }

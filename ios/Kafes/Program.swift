@@ -52,7 +52,11 @@ struct Program: Identifiable {
             return file.hasSuffix(".exe") ? String(file.dropLast(4)) : file
         }
         let (program, id) = (target(of: program).name.lowercased(), appID.lowercased())
-        return program == id || name(program) == name(InstalledApp.builtInPrograms[id] ?? id)
+        if program == id { return true }
+        // Two programs in different folders can have the same name.
+        func isFull(_ path: String) -> Bool { path.hasPrefix(#"\\"#) || path.dropFirst().hasPrefix(#":\"#) }
+        if isFull(program), isFull(id) { return false }
+        return name(program) == name(InstalledApp.builtInPrograms[id] ?? id)
     }
 
     /// Without those that are offered anyway, and each once however it was entered.
