@@ -1,0 +1,110 @@
+import CKafes
+import XCTest
+@testable import Kafes
+
+final class GeometryTests: XCTestCase {
+    func testColumnsKeepAppWindowsApart() {
+        // An iPhone Duo: each half of the inner display, then all of it.
+        let columns = Columns(side: 2670)
+        XCTAssertEqual(columns.desktop, PixelSize(width: 5340, height: 2670))
+        let half = PixelSize(width: 1335, height: 1878)
+        let (left, right) = (columns.slot(0, size: half), columns.slot(1, size: half))
+        XCTAssertEqual(left, CGRect(x: 0, y: 0, width: 1334, height: 1878))
+        XCTAssertFalse(left.intersects(right))
+        // Growing one leaves the other where it is.
+        XCTAssertFalse(columns.slot(0, size: PixelSize(width: 2670, height: 1878)).intersects(right))
+        XCTAssertEqual(columns.slot(2, size: half).minX, 0)
+    }
+
+    func testColumnsGrowForALargerScreenWithinTheLimitsOfRDP() {
+        var columns = Columns(side: 2034)
+        XCTAssertFalse(columns.fit(PixelSize(width: 1398, height: 2034)))
+        XCTAssertTrue(columns.fit(PixelSize(width: 2670, height: 1878)))
+        XCTAssertEqual(columns.side, 2670)
+        XCTAssertTrue(columns.fit(PixelSize(width: 6016, height: 3384)))
+        XCTAssertEqual(columns.desktop, PixelSize(width: 8192, height: 4096))
+    }
+
+    func testAFullPictureKeepsItsPixels() {
+        var view = Viewport()
+        view.screenScale = 3
+        view.size = CGSize(width: 445, height: 626)
+        // RDP has no odd widths, so one column of pixels is missing.
+        view.source = CGRect(x: 2670, y: 0, width: 1334, height: 1878)
+        XCTAssertEqual(view.factor, 1.0 / 3)
+        XCTAssertEqual(view.desktop(view.view(CGPoint(x: 2700, y: 40))).x, 2700, accuracy: 0.001)
+        XCTAssertEqual(view.origin.x * 3, (view.origin.x * 3).rounded(), accuracy: 0.001)
+    }
+
+    func testASmallWindowIsShownWholeAndCentered() {
+        var view = Viewport()
+        view.screenScale = 2
+        view.size = CGSize(width: 1000, height: 500)
+        view.source = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        XCTAssertEqual(view.factor, 0.5)
+        XCTAssertEqual(view.origin, CGPoint(x: 250, y: 0))
+    }
+
+    func testZoomKeepsThePointUnderTheFingers() {
+        var view = Viewport()
+        view.screenScale = 2
+        view.size = CGSize(width: 1000, height: 700)
+        view.source = CGRect(x: 0, y: 0, width: 2000, height: 1400)
+        let fingers = CGPoint(x: 700, y: 300)
+        let before = view.desktop(fingers)
+        view.zoom(by: 2, around: fingers)
+        XCTAssertEqual(view.desktop(fingers).x, before.x, accuracy: 1)
+        XCTAssertEqual(view.desktop(fingers).y, before.y, accuracy: 1)
+        // The picture never leaves the edges of the screen, and never gets smaller than it.
+        view.pan(by: CGPoint(x: 5000, y: 5000))
+        XCTAssertEqual(view.origin, .zero)
+        view.zoom(by: 0.01, around: fingers)
+        XCTAssertEqual(view.zoom, 1)
+        XCTAssertEqual(view.origin, .zero)
+    }
+
+    func testTheCaretStaysAboveTheKeyboard() {
+        var view = Viewport()
+        view.screenScale = 2
+        view.size = CGSize(width: 1000, height: 700)
+        view.source = CGRect(x: 0, y: 0, width: 2000, height: 1400)
+        view.covered = 300
+        XCTAssertEqual(view.origin, .zero, "nothing moves until the caret is covered")
+        let caret = CGRect(x: 100, y: 1200, width: 4, height: 40)
+        view.reveal(caret)
+        XCTAssertLessThanOrEqual(view.view(caret).maxY, 400)
+        XCTAssertGreaterThanOrEqual(view.view(CGPoint(x: 0, y: 1400)).y, 400, "no gap above the keyboard")
+        view.covered = 0
+        XCTAssertEqual(view.origin, .zero)
+    }
+
+    func testAMenuBeyondTheEdgeCanBeReached() {
+        var view = Viewport()
+        view.screenScale = 2
+        view.size = CGSize(width: 500, height: 400)
+        view.source = CGRect(x: 2752, y: 0, width: 1000, height: 800)
+        XCTAssertFalse(view.canPan)
+        let menu = CGRect(x: 3700, y: 700, width: 200, height: 300)
+        view.reach = view.source.union(menu)
+        XCTAssertEqual(view.origin, .zero, "a menu alone moves nothing")
+        XCTAssertEqual(view.factor, 0.5, "and nothing gets smaller")
+        XCTAssertTrue(view.canPan)
+        view.reveal(menu, margin: 0)
+        XCTAssertTrue(CGRect(origin: .zero, size: view.size).contains(view.view(menu)))
+        view.reach = view.source
+        XCTAssertEqual(view.origin, .zero)
+    }
+
+    func testAPartlyFoldedDisplayGetsATrackpad() {
+        let insets: (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
+        let size = CGSize(width: 890, height: 626)
+        let open = SessionLayout(size: size, insets: insets, fold: nil)
+        XCTAssertEqual(open.canvas.size, size)
+        XCTAssertNil(open.trackpad)
+        let laptop = SessionLayout(size: size, insets: insets, fold: CGRect(x: 0, y: 303, width: 890, height: 20))
+        XCTAssertEqual(laptop.canvas, CGRect(x: 0, y: 0, width: 890, height: 303))
+        XCTAssertEqual(laptop.trackpad, CGRect(x: 0, y: 323, width: 890, height: 303))
+        let book = SessionLayout(size: size, insets: insets, fold: CGRect(x: 435, y: 0, width: 20, height: 626))
+        XCTAssertEqual(book, open)
+    }
+}

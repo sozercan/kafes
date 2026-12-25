@@ -1,0 +1,124 @@
+import SwiftUI
+
+struct ConnectView: View {
+    let appWindow: AppWindow
+    @EnvironmentObject private var connection: Connection
+
+    @AppStorage("lastHost") private var host = ""
+    @AppStorage("lastUsername") private var username = ""
+    @AppStorage("lastDomain") private var domain = ""
+    @AppStorage("mode") private var mode = ConnectionSettings.Mode.apps
+    @AppStorage("audio") private var audio = true
+    @AppStorage("savesPassword") private var savesPassword = true
+    @AppStorage("scalePercent") private var scalePercent = ConnectView.defaultScale
+    @State private var password = ""
+    @FocusState private var focus: Field?
+
+    private enum Field { case host, username, password, domain }
+
+    /// Text on an iPhone is read from closer than on an iPad, but its pixels are also smaller.
+    static let defaultScale = UIDevice.current.userInterfaceIdiom == .pad ? 200 : 250
+
+    private var canConnect: Bool { !host.trimmed.isEmpty && !username.trimmed.isEmpty && !password.isEmpty }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !connection.savedPCs.isEmpty {
+                    Section("Saved PCs") {
+                        ForEach(connection.savedPCs, id: \.self) { pc in
+                            Button { connect(to: pc) } label: {
+                                LabeledContent {
+                                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(.tint)
+                                } label: {
+                                    Label {
+                                        Text(pc.host).foregroundStyle(Color.primary)
+                                        Text(pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)")
+                                    } icon: {
+                                        Image(systemName: "pc")
+                                    }
+                                }
+                            }
+                            .swipeActions {
+                                Button("Remove", role: .destructive) {
+                                    connection.forget(pc)
+                                    if pc == entered { password = "" }
+                                }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    TextField("Name or address", text: $host)
+                        .keyboardType(.URL)
+                        .focused($focus, equals: .host)
+                        .onSubmit { focus = .username }
+                        .submitLabel(.next)
+                    TextField("User name", text: $username)
+                        .textContentType(.username)
+                        .focused($focus, equals: .username)
+                        .onSubmit { focus = .password }
+                        .submitLabel(.next)
+                    SecureField("Password", text: $password)
+                        .textContentType(.password)
+                        .focused($focus, equals: .password)
+                        .onSubmit(connect)
+                        .submitLabel(.go)
+                    TextField("Domain (optional)", text: $domain)
+                        .focused($focus, equals: .domain)
+                    Toggle("Save password in Keychain", isOn: $savesPassword)
+                } header: {
+                    Text("Windows PC")
+                } footer: {
+                    Text("Set up the PC with setup.ps1 from the Kafes repository first, and sign out of it.")
+                }
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                Section {
+                    Picker("Show", selection: $mode) {
+                        Text("Windows apps").tag(ConnectionSettings.Mode.apps)
+                        Text("Windows desktop").tag(ConnectionSettings.Mode.desktop)
+                    }
+                    Picker("Size of text and buttons", selection: $scalePercent) {
+                        ForEach([150, 200, 250, 300], id: \.self) { Text("\($0)%").tag($0) }
+                    }
+                    Toggle("Play sound", isOn: $audio)
+                }
+            }
+            .navigationTitle("Kafes")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Connect", systemImage: "play.fill", action: connect).disabled(!canConnect)
+                }
+            }
+        }
+        // A password must never go to another PC or account than the one it was entered for.
+        .onChange(of: entered, initial: true) { password = savedPassword(for: entered) }
+    }
+
+    private var entered: SavedPC {
+        SavedPC(host: host.trimmed, username: username.trimmed, domain: domain.trimmed)
+    }
+
+    private func savedPassword(for pc: SavedPC) -> String {
+        connection.savedPCs.contains(pc) ? Keychain.password(account: pc.account) ?? "" : ""
+    }
+
+    private func connect(to pc: SavedPC) {
+        (host, username, domain) = (pc.host, pc.username, pc.domain)
+        password = savedPassword(for: pc)
+        if password.isEmpty { focus = .password } else { connect() }
+    }
+
+    private func connect() {
+        guard canConnect else { return }
+        connection.connect(ConnectionSettings(
+            host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
+            mode: mode, scalePercent: scalePercent, audio: audio, savesPassword: savesPassword
+        ), from: appWindow)
+    }
+}
+
+private extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}

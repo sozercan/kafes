@@ -1,0 +1,302 @@
+import CKafes
+import Foundation
+
+enum CoreEvent {
+    case connected
+    case reconnecting
+    case ended(String)
+    /// Windows signed the session out, as it does soon after the last program closes.
+    case signedOut
+    case failed(String)
+    /// The PC presented a certificate the connection does not trust, with this SHA-256
+    /// fingerprint, so the session ended before the password was sent.
+    case certificateRefused(String)
+    case serverTrusted(ServerTrust)
+    case launchResult(program: String, failure: String?)
+    /// A program needs the display to stay on, such as for a video or a call, or no longer.
+    case displayRequired(Bool)
+    case desktopReset(width: Int, height: Int)
+    case windowUpserted(RemoteWindowInfo)
+    case windowDeleted(UInt32)
+    /// The full desktop is window 0.
+    case pixels(id: UInt32, width: Int, height: Int, region: KafesRect, bgra: Data)
+    case scroll(id: UInt32, move: WindowScroll, rows: Data)
+    case activeWindow(UInt32?)
+    /// Topmost first.
+    case zOrder([UInt32])
+    case cursor(RemoteCursor)
+    case textInputArea(KafesRect?)
+    /// Windows left a move or resize of this window to the app, or ended it: a
+    /// KAFES_MOVE_SIZE_* value.
+    case moveSize(id: UInt32, kind: Int)
+
+    init(state: UInt32, message: String) {
+        switch Int(state) {
+        case KAFES_STATE_CONNECTED: self = .connected
+        case KAFES_STATE_RECONNECTING, KAFES_STATE_RESIZE_FALLBACK: self = .reconnecting
+        case KAFES_STATE_ENDED: self = .ended(message)
+        case KAFES_STATE_SIGNED_OUT: self = .signedOut
+        case KAFES_STATE_CERTIFICATE_REFUSED: self = .certificateRefused(message)
+        default: self = .failed(message)
+        }
+    }
+
+    /// The memory the event holds until the main thread handles it.
+    var bytes: Int {
+        switch self {
+        case let .pixels(_, _, _, _, bgra): return bgra.count
+        case let .scroll(_, move, rows): return max(rows.count, move.paintBytes)
+        default: return 0
+        }
+    }
+}
+
+struct ConnectionSettings {
+    enum Mode: String, CaseIterable {
+        case apps, desktop
+    }
+
+    var host: String
+    var username: String
+    var password: String
+    var domain = ""
+    var mode = Mode.apps
+    var scalePercent = 200
+    var audio = true
+    var savesPassword = true
+    /// No Network Level Authentication. Only for the mock host.
+    var insecure = false
+
+    var pc: SavedPC { SavedPC(host: host, username: username, domain: domain) }
+}
+
+struct SessionError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// One connection to a PC, through the C interface of the core.
+@MainActor
+final class CoreSession {
+    typealias Handler = @MainActor (CoreEvent) -> Void
+
+    /// Takes the core's callbacks on the session thread and hands them to the main thread.
+    private final class Relay: @unchecked Sendable {
+        /// Read and written on the main thread only.
+        var handler: Handler?
+        let budget = DeliveryBudget()
+
+        func post(_ event: CoreEvent) {
+            budget.deliver(event.bytes) {
+                MainActor.assumeIsolated { self.handler?(event) }
+            }
+        }
+    }
+
+    private var handle: OpaquePointer?
+    private let relay = Relay()
+
+    init(settings: ConnectionSettings, trust: ServerTrust, desktop: PixelSize, workArea: KafesRect,
+         handler: @escaping Handler) throws {
+        relay.handler = handler
+        var callbacks = Self.callbacks(for: relay)
+        var message = [CChar](repeating: 0, count: 512)
+        let capacity = message.count
+        // Swift keeps each converted string alive for this call, and the core copies them.
+        func create(host: UnsafePointer<CChar>, username: UnsafePointer<CChar>, password: UnsafePointer<CChar>,
+                    domain: UnsafePointer<CChar>, sha256: UnsafePointer<CChar>?) -> OpaquePointer? {
+            var config = KafesConfig()
+            config.host = host
+            config.username = username
+            config.password = password
+            config.domain = domain
+            config.desktop_width = UInt16(desktop.width)
+            config.desktop_height = UInt16(desktop.height)
+            config.scale_percent = UInt32(settings.scalePercent)
+            config.work_area = workArea
+            config.full_desktop = settings.mode == .desktop
+            // `KeyCode` already turns Command into Ctrl, so that the Windows key can be typed too.
+            config.command_as_control = false
+            config.audio = settings.audio && !settings.insecure
+            config.video = true
+            config.insecure = settings.insecure
+            config.server_trust = trust.kind
+            config.server_certificate_sha256 = sha256
+            return kafes_session_new(&config, nil, &callbacks, &message, capacity)
+        }
+        handle = create(host: settings.host, username: settings.username, password: settings.password,
+                        domain: settings.domain, sha256: trust.sha256)
+        guard handle != nil else {
+            relay.handler = nil
+            throw SessionError(message: String(cString: message))
+        }
+    }
+
+    private nonisolated static func relay(_ context: UnsafeMutableRawPointer?) -> Relay {
+        // The session owns the relay for as long as the core can call back.
+        Unmanaged<Relay>.fromOpaque(context!).takeUnretainedValue()
+    }
+
+    private nonisolated static func string(_ text: UnsafePointer<CChar>?) -> String {
+        text.map { String(cString: $0) } ?? ""
+    }
+
+    private nonisolated static func callbacks(for relay: Relay) -> KafesCallbacks {
+        var callbacks = KafesCallbacks()
+        callbacks.context = Unmanaged.passUnretained(relay).toOpaque()
+        callbacks.state = { context, state, message in
+            CoreSession.relay(context).post(CoreEvent(state: state, message: CoreSession.string(message)))
+        }
+        callbacks.window_upserted = { context, window in
+            guard let window = window?.pointee else { return }
+            CoreSession.relay(context).post(.windowUpserted(RemoteWindowInfo(
+                id: window.id, ownerID: window.owner_id, style: window.style, extendedStyle: window.extended_style,
+                showState: window.show_state, title: CoreSession.string(window.title),
+                frame: window.frame, visible: window.is_visible ? window.visible : nil
+            )))
+        }
+        callbacks.window_deleted = { context, id in
+            CoreSession.relay(context).post(.windowDeleted(id))
+        }
+        callbacks.desktop_reset = { context, width, height in
+            CoreSession.relay(context).post(.desktopReset(width: Int(width), height: Int(height)))
+        }
+        callbacks.window_pixels = { context, id, width, height, region, bgra, length in
+            guard let bgra else { return }
+            CoreSession.relay(context).post(.pixels(
+                id: id, width: Int(width), height: Int(height), region: region, bgra: Data(bytes: bgra, count: length)
+            ))
+        }
+        callbacks.window_pixels_owned = { context, id, width, height, region, bgra, length in
+            guard let bgra else { return }
+            let pixels = Data(bytesNoCopy: bgra, count: length, deallocator: .custom { pointer, size in
+                kafes_pixels_free(pointer.assumingMemoryBound(to: UInt8.self), size)
+            })
+            CoreSession.relay(context).post(.pixels(
+                id: id, width: Int(width), height: Int(height), region: region, bgra: pixels
+            ))
+        }
+        callbacks.window_scroll = { context, id, width, height, region, rows, count in
+            guard let rows, count == Int(region.height) else { return }
+            CoreSession.relay(context).post(.scroll(
+                id: id, move: WindowScroll(contentWidth: Int(width), contentHeight: Int(height), region: region),
+                rows: Data(bytes: rows, count: count * MemoryLayout<UInt16>.size)
+            ))
+        }
+        callbacks.active_window = { context, id in
+            CoreSession.relay(context).post(.activeWindow(id == 0 ? nil : id))
+        }
+        callbacks.z_order = { context, ids, count in
+            CoreSession.relay(context).post(.zOrder(ids.map { Array(UnsafeBufferPointer(start: $0, count: count)) } ?? []))
+        }
+        callbacks.text_input_area = { context, valid, area in
+            CoreSession.relay(context).post(.textInputArea(valid ? area : nil))
+        }
+        callbacks.cursor = { context, cursor in
+            guard let cursor, let shape = RemoteCursor(cursor.pointee) else { return }
+            CoreSession.relay(context).post(.cursor(shape))
+        }
+        callbacks.launch_result = { context, program, ok, detail in
+            CoreSession.relay(context).post(.launchResult(
+                program: CoreSession.string(program), failure: ok ? nil : CoreSession.string(detail)
+            ))
+        }
+        callbacks.display_required = { context, required in
+            CoreSession.relay(context).post(.displayRequired(required))
+        }
+        callbacks.move_size = { context, id, kind, _, _, _, _, _, _ in
+            CoreSession.relay(context).post(.moveSize(id: id, kind: Int(kind)))
+        }
+        callbacks.server_trusted = { context, kind, sha256 in
+            guard let trust = ServerTrust(kind: kind, sha256: sha256.map { String(cString: $0) }) else { return }
+            CoreSession.relay(context).post(.serverTrusted(trust))
+        }
+        return callbacks
+    }
+
+    /// Ends the session. No event is delivered afterwards. Every session must be closed.
+    func close() {
+        relay.handler = nil
+        // Wake a producer that waits for the main thread before joining its thread.
+        relay.budget.cancel()
+        if let handle {
+            self.handle = nil
+            kafes_session_free(handle)
+        }
+    }
+
+    // MARK: Windows
+
+    @discardableResult
+    func launch(program: String, arguments: String = "") -> Bool {
+        guard let handle else { return false }
+        return program.withCString { program in
+            arguments.withCString { arguments in
+                var request = KafesLaunch(program: program, arguments: arguments, working_directory: nil,
+                                          is_app_user_model_id: false)
+                return kafes_session_launch(handle, &request)
+            }
+        }
+    }
+
+    func activate(_ id: UInt32) {
+        if let handle { kafes_window_activate(handle, id, true) }
+    }
+
+    func command(_ id: UInt32, _ command: Int) {
+        if let handle { kafes_window_command(handle, id, UInt32(command)) }
+    }
+
+    func move(_ id: UInt32, to frame: KafesRect) {
+        if let handle { kafes_window_move(handle, id, frame) }
+    }
+
+    func setWorkArea(_ area: KafesRect) {
+        if let handle { kafes_set_work_area(handle, area) }
+    }
+
+    func resizeDesktop(_ size: PixelSize, scalePercent: Int) -> Bool {
+        guard let handle else { return false }
+        return kafes_resize_desktop(handle, UInt16(size.width), UInt16(size.height), UInt32(scalePercent))
+    }
+
+    func networkChanged(online: Bool) {
+        if let handle { kafes_network_changed(handle, online) }
+    }
+
+    // MARK: Input
+
+    func mouseMove(_ point: DesktopPoint) {
+        if let handle { kafes_mouse_move(handle, point.x, point.y) }
+    }
+
+    func mouseButton(_ button: MouseButton, pressed: Bool, at point: DesktopPoint) {
+        if let handle { kafes_mouse_button(handle, point.x, point.y, button.rawValue, pressed) }
+    }
+
+    func wheel(vertical: Bool, units: Int16) {
+        if let handle, units != 0 { kafes_mouse_wheel(handle, vertical, units) }
+    }
+
+    func key(_ code: UInt16, pressed: Bool) {
+        if let handle { kafes_key(handle, code, pressed) }
+    }
+
+    func text(_ text: String) {
+        if let handle { kafes_text(handle, text) }
+    }
+
+    func releaseAll() {
+        if let handle { kafes_release_all(handle) }
+    }
+}
+
+enum MouseButton: UInt8 {
+    case left, middle, right
+}
+
+/// A pixel of the Windows desktop.
+struct DesktopPoint: Equatable {
+    var x: UInt16
+    var y: UInt16
+}

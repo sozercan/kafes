@@ -1,7 +1,7 @@
 //! One RemoteApp or desktop session. Runs IronRDP and delivers updates to the Mac.
 
 pub use crate::clipboard::ClipboardMode;
-use crate::clipboard::ClipboardWaker;
+use crate::clipboard::{ClipboardWaker, NativeClipboard};
 use crate::input::{Input, InputQueue};
 use core::num::NonZeroU16;
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +21,6 @@ use ironrdp::input::{MouseButton, MousePosition, Operation};
 use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp::session::GracefulDisconnectReason;
-use ironrdp_cliprdr_native::MacClipboard;
 use ironrdp_egfx::compositor::{WindowScrollSubscription, WindowUpdate};
 use ironrdp_rail::pdu::{
     ActivatePdu, ClientStatusPdu, ClientSystemParameter, ExecutePdu, ExecuteResult,
@@ -29,7 +28,6 @@ use ironrdp_rail::pdu::{
     MinMaxInfoPdu, NotifyEventMessage, NotifyEventPdu, RailGuid, Rectangle, SystemCommand,
     SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
 };
-use ironrdp_rdpdr_native::printer::PrintTarget;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
@@ -204,7 +202,19 @@ pub struct Sharing {
 }
 
 impl Sharing {
+    #[cfg(target_os = "ios")]
     fn backend(&self) -> anyhow::Result<Option<Devices>> {
+        anyhow::ensure!(
+            self.folder.is_none() && self.files.is_none() && !self.printer,
+            "folders and printers cannot be shared from iOS yet"
+        );
+        Ok(None)
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn backend(&self) -> anyhow::Result<Option<Devices>> {
+        use ironrdp_rdpdr_native::printer::PrintTarget;
+
         if self.folder.is_none() && self.files.is_none() && !self.printer {
             return Ok(None);
         }
@@ -412,7 +422,7 @@ pub struct Session {
     resize_margins: ResizeMargins,
     work_area: Arc<Mutex<Rect>>,
     command_key: CommandKey,
-    clipboard: Option<MacClipboard>,
+    clipboard: Option<NativeClipboard>,
     clipboard_waker: ClipboardWaker,
     network: watch::Sender<bool>,
     /// Shared with `DeviceThreads`.
@@ -859,6 +869,12 @@ pub(crate) fn build_config(
             );
     }
     let (camera, screen) = (sharing.camera, sharing.screen);
+    #[cfg(target_os = "ios")]
+    anyhow::ensure!(
+        !camera && !screen && settings.clipboard == ClipboardMode::Off,
+        "the camera, screen and clipboard cannot be shared from iOS yet"
+    );
+    #[cfg(not(target_os = "ios"))]
     if camera || screen {
         builder = builder.with_dvc_setup(move |channels, sender| {
             crate::camera::attach(channels, sender, camera, screen);

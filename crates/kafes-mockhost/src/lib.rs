@@ -5,8 +5,9 @@
 //! red box, recolored with a click, and counts key presses. A right click opens a small
 //! owned popup, like a context menu. `tray.exe` puts an icon in the notification area
 //! instead, whose tooltip names the last event it got. `snapbar.exe` draws the bar that
-//! Windows 11 shows while a window is dragged. A client that listens to the helper on the PC
-//! gets a notification, and another one goes away. Nothing here is secure: it accepts any login.
+//! Windows 11 shows while a window is dragged. Only the window of `explorer.exe` says that it
+//! can be resized. A client that listens to the helper on the PC gets a notification, and
+//! another one goes away. Nothing here is secure: it accepts any login.
 
 mod graphics;
 
@@ -63,6 +64,7 @@ const WS_POPUP: u32 = 0x8000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_CAPTION: u32 = 0x00C0_0000;
 const WS_SYSMENU: u32 = 0x0008_0000;
+const WS_THICKFRAME: u32 = 0x0004_0000;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
@@ -177,6 +179,8 @@ impl Desk {
                 WS_POPUP | WS_VISIBLE,
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             )
+        } else if window.title.starts_with("explorer.exe") {
+            (WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE, 0)
         } else {
             (WS_CAPTION | WS_SYSMENU | WS_VISIBLE, 0)
         };
