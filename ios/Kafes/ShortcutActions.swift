@@ -151,6 +151,7 @@ extension ConnectionSettings {
         settings.removesEcho = defaults.object(forKey: "removesEcho") as? Bool ?? true
         settings.clipboard = (defaults.object(forKey: "clipboardMode." + pc.host.lowercased()) as? Int).flatMap(ClipboardMode.init) ?? .text
         settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
+        settings.alwaysOpensStartProgram = program != nil
         settings.startProgram = program ?? defaults.string(forKey: "startProgram") ?? ""
         if tailcat {
             settings.tunnel = try Tailcat().tunnel(host: pc.host, address: "", isUnpaired: TailcatRoute.isUnpaired(host: pc.host, defaults: defaults))

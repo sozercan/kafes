@@ -35,6 +35,15 @@ struct Program: Identifiable {
         return (id, id.contains("_") && id.contains("!") && !id.contains(where: { "\\/ ".contains($0) }))
     }
 
+    /// How RemoteApp starts it. Only packaged apps start by their ID. With another one, such as
+    /// that of Word, Windows gives up after ten seconds. File Explorer can start those.
+    static func launch(of id: String) -> (program: String, arguments: String, isAppID: Bool) {
+        let (name, isAppID) = target(of: id)
+        guard isAppID, !InstalledApp.isPackaged(name) else { return (name, "", isAppID) }
+        // Its command line needs quotes around commas and spaces. No ID can end them early.
+        return ("explorer.exe", "\"" + id.replacingOccurrences(of: "\"", with: "") + "\"", false)
+    }
+
     /// Without those that are offered anyway, and each once however it was entered.
     static func recent(_ stored: String) -> [Program] {
         var seen = Set(builtIn.map { $0.id.lowercased() })

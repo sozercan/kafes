@@ -96,6 +96,8 @@ struct ConnectionSettings {
     var savesPassword = true
     /// What to open right after connecting, unless something is open already.
     var startProgram = ""
+    /// Even if something is open, as for a shortcut that names the program.
+    var alwaysOpensStartProgram = false
     /// No Network Level Authentication. Only for the mock host.
     var insecure = false
 

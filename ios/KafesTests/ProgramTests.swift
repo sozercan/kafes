@@ -17,6 +17,19 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    func testOtherListedAppsStartWithFileExplorer() {
+        let word = Program.launch(of: #"shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15"#)
+        XCTAssertEqual(word.program, "explorer.exe")
+        XCTAssertEqual(word.arguments, #""shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15""#)
+        XCTAssertFalse(word.isAppID)
+        let teams = Program.launch(of: #"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#)
+        XCTAssertEqual(teams.program, "MSTeams_8wekyb3d8bbwe!MSTeams")
+        XCTAssertTrue(teams.isAppID && teams.arguments.isEmpty)
+        let paint = Program.launch(of: "mspaint.exe")
+        XCTAssertEqual(paint.program, "mspaint.exe")
+        XCTAssertFalse(paint.isAppID)
+    }
+
     func testNames() {
         XCTAssertEqual(Program.named(#"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#).title, "Teams")
         XCTAssertEqual(Program.named(#"C:\Tools\Editor.exe"#).title, "Editor")
