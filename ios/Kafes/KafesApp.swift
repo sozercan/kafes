@@ -9,6 +9,7 @@ struct KafesApp: App {
     init() {
         kafes_init_logging(ProcessInfo.processInfo.environment["KAFES_LOG"] ?? "warn")
         kafes_prepare_connection()
+        PrintedDocuments.register()
     }
 
     var body: some Scene {
@@ -28,7 +29,9 @@ struct KafesApp: App {
         .onChange(of: phase) { _, phase in
             switch phase {
             case .background: connection.enteredBackground()
-            case .active: connection.becameActive()
+            case .active:
+                connection.becameActive()
+                PrintedDocuments.shared.showNext()
             default: break
             }
         }
@@ -69,6 +72,7 @@ struct RootView: View {
             #endif
         }
         .onDisappear { connection.remove(appWindow) }
+        .onOpenURL { url in if url.isFileURL { connection.open([url], in: appWindow) } }
         .alert(item: $connection.problem) { problem in
             guard let certificate = problem.certificate, let settings = problem.retry else {
                 return Alert(title: Text(problem.title), message: Text(problem.message))

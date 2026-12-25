@@ -92,6 +92,10 @@ final class Connection: ObservableObject {
 
     private var session: CoreSession?
     private var pasteboard: SharedPasteboard?
+    private let files: OpenedFiles
+    /// Files to open in Windows once there is a connection.
+    @Published private(set) var waitingFiles: [URL] = []
+    private var sharedFolder: URL?
     private var columns = Columns(side: 0)
     /// The first one shows the full desktop.
     @Published private(set) var appWindows: [AppWindow] = []
@@ -116,9 +120,13 @@ final class Connection: ObservableObject {
         init(_ program: String, _ window: AppWindow) { (self.program, self.window) = (program, window) }
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, files: OpenedFiles = OpenedFiles()) {
         self.defaults = defaults
+        self.files = files
         savedPCs = SavedPC.all(in: defaults)
+        files.onProblem = { [weak self] problem in MainActor.assumeIsolated { self?.report(problem) } }
+        // Changes may be left from a session that Kafes did not see end.
+        files.watch(false)
         network.pathUpdateHandler = { [weak self] path in
             let online = path.status != .unsatisfied
             MainActor.assumeIsolated { self?.session?.networkChanged(online: online) }
@@ -143,6 +151,8 @@ final class Connection: ObservableObject {
             Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: settings.pc.account)
         }
         self.settings = settings
+        // Access lasts until the connection ends.
+        if let folder = settings.folder, folder.startAccessingSecurityScopedResource() { sharedFolder = folder }
         start()
     }
 
@@ -156,10 +166,16 @@ final class Connection: ObservableObject {
         requestedDesktop = desktop
         phase = .connecting
         workArea = slot(of: window)
+        var openedFiles: URL?
+        if !isDesktop, !settings.insecure {
+            do { openedFiles = try files.folder(for: settings.accountKey) }
+            catch { NSLog("Kafes could not share opened files: \(error.localizedDescription)") }
+        }
         do {
             session = try CoreSession(
                 settings: settings, trust: settings.insecure ? .firstUse : ServerTrustStore(defaults: defaults).trust(host: settings.host),
-                desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(slot(of: window))
+                desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(slot(of: window)),
+                openedFiles: openedFiles
             ) { [weak self] in self?.handle($0) }
             if let session, settings.clipboard != .off, !settings.insecure {
                 let pasteboard = SharedPasteboard(session: session, sharesImages: settings.clipboard == .textAndImages)
@@ -186,7 +202,13 @@ final class Connection: ObservableObject {
         reset()
         phase = .disconnected
         UIApplication.shared.isIdleTimerDisabled = false
-        if hadSession { AudioSession.stop() }
+        if hadSession {
+            AudioSession.stop()
+            files.connectionLost()
+            files.watch(false)
+        }
+        sharedFolder?.stopAccessingSecurityScopedResource()
+        sharedFolder = nil
         if let problem { self.problem = problem }
     }
 
@@ -365,13 +387,7 @@ final class Connection: ObservableObject {
             problem = Problem(title: "Could not open \(Program.named(program).title)", message: "The connection is busy. Try again.")
             return
         }
-        let launch = Launch(target.name, window)
-        launches.append(launch)
-        window.isLaunching = true
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
-            self?.end(launch)
-        }
+        track(Launch(target.name, window))
     }
 
     /// Goes straight to the app that the user connects for. Only once, but an interruption
@@ -390,6 +406,73 @@ final class Connection: ObservableObject {
                   let target = appWindows.contains(where: { $0 === window }) ? window : focused else { return }
             settings?.startProgram = ""
             if apps.isEmpty { launch(program, in: target) }
+        }
+    }
+
+    // MARK: Files
+
+    /// Opens files with the programs that Windows uses for them, now or once connected.
+    func open(_ urls: [URL], in window: AppWindow) {
+        guard !urls.isEmpty else { return }
+        if isDesktop, phase != .disconnected {
+            problem = Problem(title: "Files open in Windows apps", message: "Switch to Windows apps, then open the file again.")
+            return
+        }
+        waitingFiles += urls
+        focused = window
+        if phase == .connected { openWaitingFiles() }
+    }
+
+    private func openWaitingFiles() {
+        guard let settings, let window = focused ?? appWindows.first, !isDesktop else { return }
+        let urls = waitingFiles
+        waitingFiles = []
+        guard !urls.isEmpty else { return }
+        window.isLaunching = true
+        files.open(urls, account: settings.accountKey) { [weak self] paths in
+            MainActor.assumeIsolated {
+                guard let self, let session = self.session, self.settings?.accountKey == settings.accountKey else { return }
+                window.isLaunching = false
+                for (url, path) in zip(urls, paths) {
+                    switch path {
+                    case let .success(path):
+                        // Explorer hands the file to its program. The path cannot hold a quote.
+                        guard session.launch("explorer.exe", arguments: "\"\(path)\"") else { continue }
+                        self.track(Launch("explorer.exe", window))
+                    case let .failure(error):
+                        self.problem = Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    private func report(_ problem: OpenedFiles.Problem) {
+        switch problem {
+        case let .conflict(name, copy):
+            self.problem = Problem(
+                title: "“\(name)” also changed on this device",
+                message: "Kafes saved the Windows version as “\(copy.lastPathComponent)” in its folder in the Files app. Further changes go there."
+            )
+        case let .notSaved(name, _, reason):
+            self.problem = Problem(
+                title: "Could not save the changes from Windows to “\(name)”",
+                message: "\(reason) Kafes keeps the Windows version until the next change saves."
+            )
+        case let .unfinished(name, _):
+            self.problem = Problem(
+                title: "Windows did not finish saving “\(name)”",
+                message: "The connection ended first. The file is as it was before, and Kafes keeps what Windows had written."
+            )
+        }
+    }
+
+    private func track(_ launch: Launch) {
+        launches.append(launch)
+        launch.window?.isLaunching = true
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            self?.end(launch)
         }
     }
 
@@ -589,9 +672,11 @@ final class Connection: ObservableObject {
             remember()
             followSizes()
             arrange()
-            openStartProgram()
+            if !isDesktop { files.watch(true) }
+            if waitingFiles.isEmpty { openStartProgram() } else { openWaitingFiles() }
         case .reconnecting:
             phase = .interrupted
+            files.connectionLost()
             // What is let go meanwhile must not stay held in Windows.
             for canvas in canvases.allObjects { canvas.releaseInput() }
             session?.releaseAll()

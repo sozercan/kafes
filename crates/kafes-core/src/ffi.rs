@@ -945,6 +945,25 @@ pub unsafe extern "C" fn kafes_clipboard_answer(
 }
 
 #[cfg(target_os = "ios")]
+static PRINT: std::sync::OnceLock<extern "C" fn(*const c_char)> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn kafes_set_print_handler(print: extern "C" fn(*const c_char)) {
+    let _ = PRINT.set(print);
+}
+
+/// Hands a document from Windows to the app, which copies it before this returns.
+#[cfg(target_os = "ios")]
+pub(crate) fn print(document: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = CString::new(document.as_os_str().as_bytes());
+    if let (Some(print), Ok(path)) = (PRINT.get(), path) {
+        print(path.as_ptr());
+    }
+}
+
+#[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
 pub extern "C" fn kafes_clipboard_offer(session: Option<&mut Session>, text: bool, image: bool) {
     if let Some(pasteboard) = session.and_then(Session::pasteboard) {
