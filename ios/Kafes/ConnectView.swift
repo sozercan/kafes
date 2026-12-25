@@ -16,6 +16,8 @@ struct ConnectView: View {
     @AppStorage("removesEcho") private var removesEcho = true
     @State private var capture = CaptureChoices(host: "")
     @State private var capturedHost = ""
+    /// While iOS asks for the microphone or the camera.
+    @State private var isPreparing = false
     @State private var password = ""
     @FocusState private var focus: Field?
 
@@ -24,7 +26,7 @@ struct ConnectView: View {
     /// Text on an iPhone is read from closer than on an iPad, but its pixels are also smaller.
     static let defaultScale = UIDevice.current.userInterfaceIdiom == .pad ? 200 : 250
 
-    private var canConnect: Bool { !host.trimmed.isEmpty && !username.trimmed.isEmpty && !password.isEmpty }
+    private var canConnect: Bool { !isPreparing && !host.trimmed.isEmpty && !username.trimmed.isEmpty && !password.isEmpty }
 
     var body: some View {
         NavigationStack {
@@ -161,7 +163,9 @@ struct ConnectView: View {
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
             removesEcho: removesEcho, savesPassword: savesPassword, startProgram: startProgram
         )
+        isPreparing = true
         Task {
+            defer { isPreparing = false }
             if let refused = await capture.request() {
                 connection.problem = .init(
                     title: "Kafes cannot use the \(refused)",
@@ -169,6 +173,8 @@ struct ConnectView: View {
                 )
                 return
             }
+            // Another window of this app can have connected meanwhile.
+            guard connection.phase == .disconnected else { return }
             capture.save(host: settings.host)
             connection.connect(settings, from: appWindow)
         }

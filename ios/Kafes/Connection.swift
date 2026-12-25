@@ -171,7 +171,8 @@ final class Connection: ObservableObject {
     }
 
     private func finish(_ problem: Problem?) {
-        let hadSession = session != nil
+        // Also one that could not start, as its sound did before it.
+        let hadSession = settings != nil
         session?.close()
         session = nil
         settings = nil
