@@ -49,12 +49,6 @@ enum DockRequest: DockMessage, Equatable {
     case dropped([URL], window: UInt32)
 }
 
-extension KafesRect: @retroactive Equatable {
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.x == rhs.x && lhs.y == rhs.y && lhs.width == rhs.width && lhs.height == rhs.height
-    }
-}
-
 /// The producer and the proxy take turns owning one large paint at a time.
 /// Keep the mapping alive even if a message outlives its socket.
 private final class DockPixels {

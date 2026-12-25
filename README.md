@@ -113,6 +113,7 @@ keep them in the Dock.
   port to the internet.
 - [Microsoft Entra sign-in](docs/entra.md): use a work account.
 - [Build Kafes](docs/building.md): versions, options and signing.
+- [Kafes on iPad and iPhone Duo](docs/ios.md): a prototype to build yourself.
 
 Found something broken? [Open an issue](https://github.com/sozercan/kafes/issues).
 

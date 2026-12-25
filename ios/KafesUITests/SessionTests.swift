@@ -1,0 +1,127 @@
+import XCTest
+
+/// Uses the app against the mock host, as `scripts/test-ios.sh` does, and keeps screenshots.
+final class SessionTests: XCTestCase {
+    private let app = XCUIApplication()
+
+    override func setUp() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+    }
+
+    override func tearDown() {
+        keepScreenshot("end")
+        app.terminate()
+    }
+
+    private func keepScreenshot(_ name: String) {
+        // Let the picture and animations arrive.
+        Thread.sleep(forTimeInterval: 1)
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "\(self.name.split(separator: " ").last?.dropLast() ?? "") \(name)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func launch(_ environment: [String: String] = [:]) throws {
+        guard let host = ProcessInfo.processInfo.environment["KAFES_TEST_HOST"] else {
+            throw XCTSkip("Set KAFES_TEST_HOST to the address of a mock host.")
+        }
+        app.launchEnvironment = environment.merging(["KAFES_MOCK_HOST": host]) { first, _ in first }
+        app.launch()
+    }
+
+    private var canvas: XCUIElement { app.descendants(matching: .any)["canvas"].firstMatch }
+
+    private func waitForCanvas(_ format: String, _ argument: String, file: StaticString = #filePath, line: UInt = #line) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: format, argument), object: canvas)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 30), .completed,
+                       "\(canvas.debugDescription)", file: file, line: line)
+    }
+
+    private func choose(_ item: String) {
+        let menu = app.buttons["menu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let button = app.buttons[item].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10), item)
+        button.tap()
+    }
+
+    func testConnectForm() {
+        app.launchEnvironment = [:]
+        app.launch()
+        XCTAssertTrue(app.textFields["Name or address"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["Connect"].isEnabled)
+        keepScreenshot("form")
+    }
+
+    func testThePasswordStaysWithItsPC() {
+        app.launchEnvironment = [:]
+        app.launch()
+        let host = app.textFields["Name or address"]
+        XCTAssertTrue(host.waitForExistence(timeout: 20))
+        for (field, text) in [(host, "one"), (app.textFields["User name"], "me"), (app.secureTextFields["Password"], "secret")] {
+            field.tap()
+            field.typeText(text)
+        }
+        XCTAssertTrue(app.buttons["Connect"].isEnabled)
+        host.tap()
+        host.typeText("2")
+        XCTAssertFalse(app.buttons["Connect"].isEnabled)
+    }
+
+    func testDesktop() throws {
+        try launch(["KAFES_MOCK_DESKTOP": "1"])
+        waitForCanvas("value CONTAINS %@", "×")
+        keepScreenshot("desktop")
+        // A closed iPhone Duo does not turn.
+        if canvas.frame.width > canvas.frame.height {
+            let landscape = canvas.value as? String
+            XCUIDevice.shared.orientation = .portrait
+            // The desktop is resized to the screen without connecting again.
+            waitForCanvas("value CONTAINS '×' AND value != %@", landscape ?? "")
+            keepScreenshot("portrait")
+        }
+        app.buttons["menu"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Disconnect"].firstMatch.waitForExistence(timeout: 10))
+        keepScreenshot("menu")
+        app.buttons["Disconnect"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["Name or address"].waitForExistence(timeout: 20))
+    }
+
+    func testApps() throws {
+        try launch()
+        let explorer = app.buttons["File Explorer"].firstMatch
+        XCTAssertTrue(explorer.waitForExistence(timeout: 30))
+        keepScreenshot("launcher")
+        explorer.tap()
+        waitForCanvas("label BEGINSWITH %@", "explorer.exe")
+        keepScreenshot("app")
+        choose("Show Keyboard")
+        XCTAssertTrue(app.buttons["Escape"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Control"].firstMatch.tap()
+        keepScreenshot("keyboard")
+        app.buttons["Hide keyboard"].firstMatch.tap()
+        choose("Use as Trackpad")
+        canvas.swipeLeft()
+        canvas.press(forDuration: 1)
+        waitForCanvas("value ENDSWITH %@", "2 shown")
+        keepScreenshot("trackpad and right click")
+        canvas.tap()
+        waitForCanvas("value ENDSWITH %@", "1 shown")
+        choose("Touch Directly")
+        choose("Close This App")
+        XCTAssertTrue(explorer.waitForExistence(timeout: 20))
+    }
+
+    func testPartlyFolded() throws {
+        try launch(["KAFES_MOCK_FOLD": "1", "KAFES_MOCK_DESKTOP": "1"])
+        waitForCanvas("value CONTAINS %@", "×")
+        let trackpad = app.descendants(matching: .any)["trackpad"].firstMatch
+        XCTAssertTrue(trackpad.exists)
+        XCTAssertGreaterThanOrEqual(trackpad.frame.minY, canvas.frame.maxY)
+        trackpad.swipeLeft()
+        keepScreenshot("trackpad")
+    }
+}

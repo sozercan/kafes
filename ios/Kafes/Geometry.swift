@@ -1,0 +1,169 @@
+import CKafes
+import CoreGraphics
+
+/// A size in pixels that RDP accepts for a desktop.
+struct PixelSize: Equatable {
+    static let limits: ClosedRange<CGFloat> = 200...8192
+
+    let width: Int
+    let height: Int
+
+    init(width: CGFloat, height: CGFloat) {
+        func clamp(_ length: CGFloat) -> Int { Int(min(max(length, Self.limits.lowerBound), Self.limits.upperBound)) }
+        // RDP requires an even width.
+        self.width = clamp(width) & ~1
+        self.height = clamp(height)
+    }
+
+    var rect: KafesRect { KafesRect(x: 0, y: 0, width: UInt32(width), height: UInt32(height)) }
+}
+
+extension KafesRect {
+    init(_ rect: CGRect) {
+        let rect = rect.integral
+        self.init(x: Int32(rect.minX), y: Int32(rect.minY), width: UInt32(rect.width), height: UInt32(rect.height))
+    }
+
+    var cgRect: CGRect { CGRect(x: Int(x), y: Int(y), width: Int(width), height: Int(height)) }
+}
+
+/// Where the app windows have their Windows apps on the remote desktop.
+///
+/// iOS does not let an app place its windows, and Windows may draw the parts of overlapping
+/// windows only once. So the desktop is two columns wide, each with room for a full screen
+/// either way up, and each app window gets a column of its own. Resizing one never moves
+/// another. A third app window shares the first column.
+struct Columns: Equatable {
+    static let count = 2
+    /// The width of a column and the height of the desktop.
+    private(set) var side: CGFloat
+
+    init(side: CGFloat) {
+        self.side = min(max(side, PixelSize.limits.lowerBound), PixelSize.limits.upperBound / CGFloat(Self.count))
+    }
+
+    var desktop: PixelSize { PixelSize(width: side * CGFloat(Self.count), height: side) }
+
+    /// The place for the Windows app that the app window at `index` shows in `size` pixels.
+    func slot(_ index: Int, size: PixelSize) -> CGRect {
+        CGRect(x: CGFloat(index % Self.count) * side, y: 0,
+               width: min(CGFloat(size.width), side), height: min(CGFloat(size.height), side))
+    }
+
+    /// Whether the columns had to grow for a screen of this size.
+    mutating func fit(_ size: PixelSize) -> Bool {
+        let larger = Columns(side: max(side, CGFloat(max(size.width, size.height))))
+        defer { self = larger }
+        return larger != self
+    }
+}
+
+/// Maps a part of the remote desktop to a view that can zoom into it.
+struct Viewport: Equatable {
+    static let maxZoom: CGFloat = 5
+
+    /// The part of the desktop to show, in its pixels.
+    var source = CGRect.zero { didSet { if source != oldValue { clamp() } } }
+    /// What panning can bring into view: at least `source`.
+    var reach = CGRect.zero { didSet { if reach != oldValue { clamp() } } }
+    /// The size of the view in points.
+    var size = CGSize.zero { didSet { if size != oldValue { clamp() } } }
+    /// Points at the bottom of the view that the keyboard covers.
+    var covered: CGFloat = 0 { didSet { if covered != oldValue { clamp() } } }
+    /// Pixels per point of the screen.
+    var screenScale: CGFloat = 1
+    private(set) var zoom: CGFloat = 1
+    /// Where the top left corner of `source` is in the view.
+    private(set) var origin = CGPoint.zero
+
+    /// Points per desktop pixel.
+    var factor: CGFloat { fitted * zoom }
+
+    private var fitted: CGFloat {
+        guard source.width > 0, source.height > 0, size.width > 0, size.height > 0 else { return 1 / screenScale }
+        let fit = min(size.width / source.width, size.height / source.height)
+        // RDP rounds widths down to an even number of pixels. Keep those pixels sharp.
+        return abs(fit * screenScale - 1) < 0.01 ? 1 / screenScale : fit
+    }
+
+    func desktop(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: source.minX + (point.x - origin.x) / factor, y: source.minY + (point.y - origin.y) / factor)
+    }
+
+    func view(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: origin.x + (point.x - source.minX) * factor, y: origin.y + (point.y - source.minY) * factor)
+    }
+
+    func view(_ rect: CGRect) -> CGRect {
+        CGRect(origin: view(rect.origin), size: CGSize(width: rect.width * factor, height: rect.height * factor))
+    }
+
+    private var content: CGRect { reach.isEmpty ? source : reach.union(source) }
+
+    /// Whether there is more to see than fits.
+    var canPan: Bool {
+        content.width * factor > size.width + 1 || content.height * factor > size.height - covered + 1
+    }
+
+    /// Zooms while `anchor`, a point of the view, stays on the same desktop pixel.
+    mutating func zoom(by scale: CGFloat, around anchor: CGPoint) {
+        guard scale.isFinite, scale > 0 else { return }
+        let fixed = desktop(anchor)
+        zoom = min(max(zoom * scale, 1), Self.maxZoom)
+        origin.x = anchor.x - (fixed.x - source.minX) * factor
+        origin.y = anchor.y - (fixed.y - source.minY) * factor
+        clamp()
+    }
+
+    mutating func pan(by offset: CGPoint) {
+        origin.x += offset.x
+        origin.y += offset.y
+        clamp()
+    }
+
+    /// Pans as little as possible to show `rect` of the desktop above the keyboard.
+    mutating func reveal(_ rect: CGRect, margin: CGFloat = 24) {
+        let target = view(rect).insetBy(dx: -margin, dy: -margin)
+        func shift(_ low: CGFloat, _ high: CGFloat, _ length: CGFloat) -> CGFloat {
+            if low < 0 || high - low > length { return -low }
+            return high > length ? length - high : 0
+        }
+        pan(by: CGPoint(x: shift(target.minX, target.maxX, size.width),
+                        y: shift(target.minY, target.maxY, size.height - covered)))
+    }
+
+    private mutating func clamp() {
+        func clamped(_ origin: CGFloat, _ content: CGFloat, _ length: CGFloat, _ covered: CGFloat) -> CGFloat {
+            let lowest = length - covered - content
+            let centered = max(0, (length - content) / 2)
+            // What fits stays in the center, or right above the keyboard.
+            return lowest >= 0 ? min(centered, lowest) : min(max(origin, lowest), centered)
+        }
+        let content = content
+        let (left, top) = ((content.minX - source.minX) * factor, (content.minY - source.minY) * factor)
+        origin.x = clamped(origin.x + left, content.width * factor, size.width, 0) - left
+        origin.y = clamped(origin.y + top, content.height * factor, size.height, covered) - top
+        // Whole screen pixels, so that an unscaled picture stays sharp.
+        origin.x = (origin.x * screenScale).rounded() / screenScale
+        origin.y = (origin.y * screenScale).rounded() / screenScale
+    }
+}
+
+/// How a session fills an app window.
+struct SessionLayout: Equatable {
+    /// Where Windows is shown.
+    var canvas: CGRect
+    /// A trackpad below the fold of an iPhone Duo that is partly folded like a laptop.
+    var trackpad: CGRect?
+
+    /// `insets` are the safe area's. The bottom one is ignored: only the Home indicator is
+    /// there, and it hides. `fold` is the crease while the display is partly folded.
+    init(size: CGSize, insets: (top: CGFloat, left: CGFloat, right: CGFloat), fold: CGRect?) {
+        canvas = CGRect(x: insets.left, y: insets.top, width: max(0, size.width - insets.left - insets.right),
+                        height: max(0, size.height - insets.top))
+        // A vertical crease, as in a book, stays in the picture. Windows cannot lay out around it.
+        guard let fold, fold.width > fold.height, fold.minY - insets.top > 100, size.height - fold.maxY > 100 else { return }
+        canvas.size.height = fold.minY - insets.top
+        trackpad = CGRect(x: 0, y: fold.maxY, width: size.width, height: size.height - fold.maxY)
+    }
+}

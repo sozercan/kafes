@@ -1,0 +1,703 @@
+import CKafes
+import UIKit
+
+/// How fingers control Windows.
+enum TouchMode: String {
+    /// They point at what they touch.
+    case direct
+    /// They move a pointer, for targets too small to touch.
+    case trackpad
+}
+
+/// Draws the Windows app or desktop of one app window, and turns touches, pointers and keys
+/// into Windows input.
+final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
+    private let connection: Connection
+    private let appWindow: AppWindow
+    private let content = CALayer()
+    private let pointer = CALayer()
+    private var presenters: [UInt32: SurfacePresenter] = [:]
+    private var viewport = Viewport()
+    private var link: CADisplayLink?
+    private var needsArranging = false
+    var onKeyboardHidden: () -> Void = {}
+
+    init(connection: Connection, appWindow: AppWindow) {
+        self.connection = connection
+        self.appWindow = appWindow
+        super.init(frame: .zero)
+        backgroundColor = .black
+        clipsToBounds = true
+        isMultipleTouchEnabled = true
+        content.anchorPoint = .zero
+        layer.addSublayer(content)
+        pointer.anchorPoint = .zero
+        pointer.zPosition = 1
+        pointer.isHidden = true
+        layer.addSublayer(pointer)
+        isAccessibilityElement = true
+        accessibilityIdentifier = "canvas"
+        accessibilityTraits = .allowsDirectInteraction
+        inputAssistantItem.leadingBarButtonGroups = []
+        inputAssistantItem.trailingBarButtonGroups = []
+        addGestures()
+        addInteraction(UIPointerInteraction(delegate: self))
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardMoved(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(sceneDeactivated(_:)), name: UIScene.willDeactivateNotification, object: nil
+        )
+        connection.register(self)
+        cursorChanged()
+        windowsChanged()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("not used")
+    }
+
+    // MARK: Drawing
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        link?.invalidate()
+        link = nil
+        guard window != nil else { return }
+        // A display link keeps its target alive.
+        let link = CADisplayLink(target: FrameTarget(self), selector: #selector(FrameTarget.frame(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        needsArranging = true
+        becomeFirstResponder()
+    }
+
+    private final class FrameTarget: NSObject {
+        weak var canvas: RemoteCanvas?
+        init(_ canvas: RemoteCanvas) { self.canvas = canvas }
+        @MainActor @objc func frame(_ link: CADisplayLink) { canvas?.drawFrame(link) }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        viewport.screenScale = traitCollection.displayScale
+        viewport.size = bounds.size
+        content.contentsScale = traitCollection.displayScale
+        setNeedsFrame()
+    }
+
+    private func setNeedsFrame() {
+        needsArranging = true
+        link?.isPaused = false
+    }
+
+    func windowsChanged() {
+        setNeedsFrame()
+    }
+
+    func painted(_ id: UInt32, _ region: KafesRect) {
+        guard let presenter = presenters[id] else { return }
+        presenter.invalidate(region)
+        link?.isPaused = false
+    }
+
+    private func drawFrame(_ link: CADisplayLink) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        coast(link.targetTimestamp - link.timestamp)
+        if needsArranging {
+            needsArranging = false
+            arrange()
+        }
+        for presenter in presenters.values { presenter.present() }
+        link.isPaused = !presenters.values.contains(where: \.isDirty) && momentum == .zero
+    }
+
+    private func arrange() {
+        let picture = connection.picture(for: appWindow)
+        viewport.source = picture.source
+        viewport.reach = picture.reach
+        // Another app, or another place for this one: do not leave the pointer in the old one.
+        if isPointerShown, !picture.source.isEmpty, !picture.reach.contains(position) { centerPointer() }
+        for window in picture.windows where window.info.isTransient && presenters[window.info.id] == nil {
+            // A menu near the edge can open out of view.
+            if let menu = window.info.visible?.cgRect { viewport.reveal(menu, margin: 0) }
+        }
+        content.setAffineTransform(CGAffineTransform(scaleX: viewport.factor, y: viewport.factor))
+        content.position = viewport.view(CGPoint.zero)
+        // Take hardware keys back from the launcher.
+        if presenters.isEmpty, !picture.windows.isEmpty { becomeFirstResponder() }
+        let shown = Set(picture.windows.map(\.info.id))
+        for (id, presenter) in presenters where !shown.contains(id) {
+            presenter.layer.removeFromSuperlayer()
+            presenters[id] = nil
+        }
+        for (index, window) in picture.windows.enumerated() {
+            let presenter = presenters[window.info.id] ?? SurfacePresenter()
+            if presenters[window.info.id] == nil {
+                presenters[window.info.id] = presenter
+                content.addSublayer(presenter.layer)
+            }
+            presenter.surface = window.surface
+            presenter.layer.frame = window.info.frame.cgRect
+            presenter.layer.zPosition = CGFloat(index)
+        }
+        accessibilityLabel = connection.isDesktop ? "Windows desktop" : picture.windows.first?.info.title
+        accessibilityValue = picture.windows.isEmpty ? "empty" : "\(Int(picture.source.width))×\(Int(picture.source.height)), \(picture.windows.count) shown"
+        placePointer()
+    }
+
+    // MARK: Pointer
+
+    var touchMode = TouchMode.direct {
+        didSet {
+            guard touchMode != oldValue else { return }
+            if touchMode == .trackpad, !isPointerShown { centerPointer() }
+            isPointerShown = touchMode == .trackpad
+        }
+    }
+
+    /// In desktop pixels.
+    private var position = CGPoint.zero
+    private var hotspot = CGPoint.zero
+    private var pointerSize = CGSize.zero
+
+    private var isPointerShown = false {
+        didSet { placePointer() }
+    }
+
+    func cursorChanged() {
+        switch connection.cursor {
+        case .hidden:
+            pointer.contents = nil
+        case .standard:
+            pointer.contents = Self.arrow.cgImage
+            // Follow the size that Windows draws things in.
+            let scale = CGFloat(connection.settings?.scalePercent ?? 200) / 100
+            pointerSize = CGSize(width: Self.arrow.size.width * scale, height: Self.arrow.size.height * scale)
+            hotspot = .zero
+        case let .bitmap(width, height, x, y, rgba):
+            pointer.contents = Self.image(width: width, height: height, rgba: rgba)
+            pointerSize = CGSize(width: width, height: height)
+            hotspot = CGPoint(x: x, y: y)
+        }
+        placePointer()
+    }
+
+    private func placePointer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pointer.isHidden = !isPointerShown || presenters.isEmpty
+        pointer.frame = viewport.view(CGRect(origin: CGPoint(x: position.x - hotspot.x, y: position.y - hotspot.y), size: pointerSize))
+        CATransaction.commit()
+    }
+
+    private static let arrow: UIImage = {
+        let size = CGSize(width: 13, height: 20)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let path = UIBezierPath()
+            let points: [(CGFloat, CGFloat)] = [(1, 1), (1, 16), (4.5, 12.8), (7, 18.5), (9.5, 17.4), (7, 11.8), (11.8, 11.8)]
+            for (index, point) in points.enumerated() {
+                let point = CGPoint(x: point.0, y: point.1)
+                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            path.close()
+            UIColor.white.setFill()
+            path.fill()
+            UIColor.black.setStroke()
+            path.stroke()
+        }
+    }()
+
+    private static func image(width: Int, height: Int, rgba: Data) -> CGImage? {
+        guard width > 0, height > 0, rgba.count >= width * height * 4, let provider = CGDataProvider(data: rgba as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    private func centerPointer() {
+        position = viewport.desktop(CGPoint(x: bounds.midX, y: (bounds.height - viewport.covered) / 2))
+    }
+
+    /// Whether there is a picture to point at. Puts a pointer that was not in use where it is
+    /// easy to find.
+    private func showPointer() -> Bool {
+        guard !presenters.isEmpty, !viewport.source.isEmpty else { return false }
+        if !isPointerShown { centerPointer() }
+        isPointerShown = true
+        return true
+    }
+
+    /// Moves the pointer of the trackpad mode by a distance on the screen.
+    func movePointer(by offset: CGPoint) {
+        guard showPointer() else { return }
+        // Fast movements go further, so that one swipe crosses the desktop.
+        let gain = min(3, 1 + hypot(offset.x, offset.y) / 12) / viewport.factor
+        let limits = viewport.reach
+        position.x = min(max(position.x + offset.x * gain, limits.minX), limits.maxX - 1)
+        position.y = min(max(position.y + offset.y * gain, limits.minY), limits.maxY - 1)
+        connection.mouseMove(to: position, in: appWindow)
+        reveal(CGRect(origin: position, size: .zero))
+    }
+
+    private func reveal(_ rect: CGRect) {
+        let before = viewport
+        viewport.reveal(rect)
+        if viewport != before { setNeedsFrame() }
+    }
+
+    // MARK: Gestures
+
+    private var scrollX = ScrollDelta()
+    private var scrollY = ScrollDelta()
+    /// Points per second, after the finger left the screen.
+    private var momentum = CGPoint.zero
+    private var lastTap: (time: TimeInterval, position: CGPoint)?
+    private var isDragging = false
+
+    private func addGestures() {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        let rightTap = UITapGestureRecognizer(target: self, action: #selector(rightTapped(_:)))
+        rightTap.numberOfTouchesRequired = 2
+        press.minimumPressDuration = 0.35
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        pan.maximumNumberOfTouches = 1
+        let pan2 = UIPanGestureRecognizer(target: self, action: #selector(pannedWithTwo(_:)))
+        pan2.minimumNumberOfTouches = 2
+        pan2.maximumNumberOfTouches = 2
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+        for gesture in [tap, rightTap, press, pan, pan2, pinch] {
+            // Pointers and the Pencil press buttons themselves.
+            gesture.allowedTouchTypes = [UITouch.TouchType.direct.rawValue as NSNumber]
+            gesture.delegate = self
+            addGestureRecognizer(gesture)
+        }
+        let wheel = UIPanGestureRecognizer(target: self, action: #selector(wheeled(_:)))
+        wheel.allowedScrollTypesMask = .all
+        wheel.allowedTouchTypes = []
+        addGestureRecognizer(wheel)
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
+    }
+
+    func gestureRecognizer(_ first: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith second: UIGestureRecognizer) -> Bool {
+        func isTwoFinger(_ gesture: UIGestureRecognizer) -> Bool {
+            gesture is UIPinchGestureRecognizer || (gesture as? UIPanGestureRecognizer)?.minimumNumberOfTouches == 2
+        }
+        return isTwoFinger(first) && isTwoFinger(second)
+    }
+
+    private func click(_ button: MouseButton, at position: CGPoint) {
+        becomeFirstResponder()
+        withModifiers([]) {
+            connection.mouseMove(to: position, in: appWindow)
+            connection.mouseButton(button, pressed: true, at: position, in: appWindow)
+            connection.mouseButton(button, pressed: false, at: position, in: appWindow)
+        }
+    }
+
+    /// Where a gesture points: at the finger, or at the pointer in trackpad mode.
+    private func target(_ gesture: UIGestureRecognizer) -> CGPoint {
+        touchMode == .trackpad ? position : viewport.desktop(gesture.location(in: self))
+    }
+
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        if touchMode == .trackpad { tapPointer(.left) } else { tap(at: target(gesture)) }
+    }
+
+    /// Also for the trackpad below the fold.
+    func tapPointer(_ button: MouseButton) {
+        guard showPointer() else { return }
+        if button == .left { tap(at: position) } else { click(button, at: position) }
+    }
+
+    private func tap(at position: CGPoint) {
+        momentum = .zero
+        var position = position
+        let now = CACurrentMediaTime()
+        // Windows takes two clicks for a double-click only when they are very close together.
+        if let lastTap, now - lastTap.time < 0.5,
+           hypot(lastTap.position.x - position.x, lastTap.position.y - position.y) * viewport.factor < 24 {
+            position = lastTap.position
+        }
+        lastTap = (now, position)
+        click(.left, at: position)
+    }
+
+    @objc private func rightTapped(_ gesture: UITapGestureRecognizer) {
+        if touchMode == .trackpad { tapPointer(.right) } else { click(.right, at: target(gesture)) }
+    }
+
+    private lazy var press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+    private var pressStart = CGPoint.zero
+    private var pressPosition = CGPoint.zero
+
+    /// Holding and then moving drags. Only holding is a right click.
+    @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
+        let location = gesture.location(in: self)
+        switch gesture.state {
+        case .began:
+            momentum = .zero
+            pressStart = location
+            pressPosition = target(gesture)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .changed:
+            if !isDragging {
+                guard hypot(location.x - pressStart.x, location.y - pressStart.y) > 8 else { return }
+                isDragging = true
+                pressModifiers([])
+                connection.mouseMove(to: pressPosition, in: appWindow)
+                connection.mouseButton(.left, pressed: true, at: pressPosition, in: appWindow)
+            }
+            if touchMode == .trackpad {
+                movePointer(by: CGPoint(x: location.x - pressStart.x, y: location.y - pressStart.y))
+                pressStart = location
+            } else {
+                pressPosition = viewport.desktop(location)
+                connection.mouseMove(to: pressPosition, in: appWindow)
+            }
+        case .ended, .cancelled, .failed:
+            if isDragging {
+                isDragging = false
+                connection.mouseButton(.left, pressed: false, at: target(gesture), in: appWindow)
+                releaseModifiers()
+            } else if gesture.state == .ended {
+                click(.right, at: pressPosition)
+            }
+        default: break
+        }
+    }
+
+    @objc private func panned(_ gesture: UIPanGestureRecognizer) {
+        if touchMode == .trackpad {
+            let offset = gesture.translation(in: self)
+            gesture.setTranslation(.zero, in: self)
+            movePointer(by: offset)
+        } else {
+            scroll(with: gesture)
+        }
+    }
+
+    @objc private func pannedWithTwo(_ gesture: UIPanGestureRecognizer) {
+        if viewport.canPan, touchMode == .direct {
+            viewport.pan(by: gesture.translation(in: self))
+            gesture.setTranslation(.zero, in: self)
+            setNeedsFrame()
+        } else {
+            scroll(with: gesture)
+        }
+    }
+
+    @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+        guard gesture.numberOfTouches > 1 else { return }
+        viewport.zoom(by: gesture.scale, around: gesture.location(in: self))
+        gesture.scale = 1
+        setNeedsFrame()
+    }
+
+    private func scroll(with gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            momentum = .zero
+            scrollX = ScrollDelta()
+            scrollY = ScrollDelta()
+            // Windows scrolls what is under the pointer.
+            connection.mouseMove(to: target(gesture), in: appWindow)
+        case .ended:
+            momentum = gesture.velocity(in: self)
+            if hypot(momentum.x, momentum.y) < 100 { momentum = .zero }
+            link?.isPaused = false
+        default: break
+        }
+        scroll(by: gesture.translation(in: self))
+        gesture.setTranslation(.zero, in: self)
+    }
+
+    /// Scrolls about as far as the finger moved.
+    func scroll(by offset: CGPoint) {
+        let speed: CGFloat = 0.4
+        connection.wheel(vertical: true, units: scrollY.units(offset.y * speed, precise: true), in: appWindow)
+        connection.wheel(vertical: false, units: scrollX.units(-offset.x * speed, precise: true), in: appWindow)
+    }
+
+    private func coast(_ interval: TimeInterval) {
+        guard momentum != .zero else { return }
+        scroll(by: CGPoint(x: momentum.x * interval, y: momentum.y * interval))
+        let slowdown = pow(0.05, interval)
+        momentum.x *= slowdown
+        momentum.y *= slowdown
+        if hypot(momentum.x, momentum.y) < 30 { momentum = .zero }
+    }
+
+    // MARK: Mouse, trackpad and Pencil
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        // Windows chooses the shape, which is drawn here.
+        presenters.isEmpty ? nil : .hidden()
+    }
+
+    @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
+        switch gesture.state {
+        case .began, .changed:
+            position = viewport.desktop(gesture.location(in: self))
+            isPointerShown = true
+            connection.mouseMove(to: position, in: appWindow)
+        default:
+            isPointerShown = touchMode == .trackpad
+        }
+    }
+
+    @objc private func wheeled(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .began {
+            momentum = .zero
+            scrollX = ScrollDelta()
+            scrollY = ScrollDelta()
+        }
+        let offset = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
+        connection.wheel(vertical: true, units: scrollY.units(offset.y, precise: true), in: appWindow)
+        connection.wheel(vertical: false, units: scrollX.units(-offset.x, precise: true), in: appWindow)
+    }
+
+    private var pressing: (touch: UITouch, button: MouseButton)?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        guard pressing == nil, let touch = touches.first(where: { $0.type != .direct }) else { return }
+        let button: MouseButton = touch.type == .indirectPointer && event?.buttonMask.contains(.secondary) == true ? .right : .left
+        becomeFirstResponder()
+        pressing = (touch, button)
+        momentum = .zero
+        position = viewport.desktop(touch.location(in: self))
+        pressModifiers(event?.modifierFlags ?? [])
+        connection.mouseMove(to: position, in: appWindow)
+        connection.mouseButton(button, pressed: true, at: position, in: appWindow)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesMoved(touches, with: event)
+        guard let pressing, touches.contains(pressing.touch) else { return }
+        for touch in event?.coalescedTouches(for: pressing.touch) ?? [pressing.touch] {
+            position = viewport.desktop(touch.preciseLocation(in: self))
+            connection.mouseMove(to: position, in: appWindow)
+        }
+        placePointer()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        endPress(touches)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        endPress(touches)
+    }
+
+    private func endPress(_ touches: Set<UITouch>) {
+        guard let pressing, touches.contains(pressing.touch) else { return }
+        self.pressing = nil
+        position = viewport.desktop(pressing.touch.location(in: self))
+        connection.mouseButton(pressing.button, pressed: false, at: position, in: appWindow)
+        releaseModifiers()
+    }
+
+    // MARK: Modifiers
+
+    /// Those chosen on the bar above the on-screen keyboard, for the next key or click.
+    private(set) var sticky: Set<KeyCode.Modifier> = [] {
+        didSet { keyBar.selected = sticky }
+    }
+    private var pressedModifiers: [KeyCode.Modifier] = []
+
+    private func pressModifiers(_ flags: UIKeyModifierFlags) {
+        letGoOfModifiers()
+        pressedModifiers = KeyCode.Modifier.allCases.filter { sticky.contains($0) || KeyCode.modifiers(flags).contains($0) }
+        for modifier in pressedModifiers { connection.key(modifier.rawValue, pressed: true, in: appWindow) }
+    }
+
+    private func letGoOfModifiers() {
+        for modifier in pressedModifiers.reversed() { connection.key(modifier.rawValue, pressed: false, in: appWindow) }
+        pressedModifiers = []
+    }
+
+    /// Also ends the choice on the bar, which was for this key or click only.
+    private func releaseModifiers() {
+        letGoOfModifiers()
+        if !sticky.isEmpty { sticky = [] }
+    }
+
+    private func withModifiers(_ flags: UIKeyModifierFlags, _ body: () -> Void) {
+        pressModifiers(flags)
+        body()
+        releaseModifiers()
+    }
+
+    // MARK: On-screen keyboard
+
+    var showsKeyboard = false {
+        didSet {
+            guard showsKeyboard != oldValue else { return }
+            if showsKeyboard { becomeFirstResponder() }
+            reloadInputViews()
+        }
+    }
+
+    private lazy var keyBar = KeyBar { [weak self] in self?.perform($0) }
+
+    func perform(_ action: KeyBar.Action) {
+        switch action {
+        case let .modifier(modifier): sticky.formSymmetricDifference([modifier])
+        case let .key(code): tapKey(code)
+        case .hide: onKeyboardHidden()
+        }
+    }
+
+    // A hardware keyboard needs a first responder even while the on-screen one is hidden.
+    private let noKeyboard = UIView()
+
+    override var canBecomeFirstResponder: Bool { true }
+    override var inputView: UIView? { showsKeyboard ? nil : noKeyboard }
+    override var inputAccessoryView: UIView? { showsKeyboard ? keyBar : nil }
+
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
+    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var inlinePredictionType: UITextInlinePredictionType = .no
+
+    /// Lets the delete key repeat.
+    var hasText: Bool { true }
+
+    func insertText(_ text: String) {
+        if text == "\n" { return tapKey(KeyCode.returnKey) }
+        if text == "\t" { return tapKey(KeyCode.tab) }
+        // Shortcuts need the key itself.
+        if !sticky.isEmpty, text.count == 1, let code = text.first.flatMap(KeyCode.key) { return tapKey(code) }
+        connection.text(text, in: appWindow)
+        if !sticky.isEmpty { sticky = [] }
+    }
+
+    func deleteBackward() {
+        tapKey(KeyCode.backspace)
+    }
+
+    private func tapKey(_ code: UInt16) {
+        withModifiers([]) {
+            connection.key(code, pressed: true, in: appWindow)
+            connection.key(code, pressed: false, in: appWindow)
+        }
+    }
+
+    @objc private func keyboardMoved(_ notification: Notification) {
+        guard let window, let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let keyboard = convert(window.convert(frame, from: window.screen.coordinateSpace), from: window)
+        viewport.covered = showsKeyboard ? max(0, min(bounds.height, bounds.maxY - keyboard.minY)) : 0
+        setNeedsFrame()
+        textAreaChanged()
+    }
+
+    func textAreaChanged() {
+        guard viewport.covered > 0, let area = connection.textArea, viewport.source.intersects(area) else { return }
+        reveal(area)
+    }
+
+    // MARK: Hardware keyboard
+
+    private var heldKeys: [UIKeyboardHIDUsage: (code: UInt16, modifiers: [KeyCode.Modifier])] = [:]
+    private var repeating: Timer?
+    private var rightOptionHeld = false
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let others = presses.filter { !($0.key.map(keyDown) ?? false) }
+        if !others.isEmpty { super.pressesBegan(others, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let others = presses.filter { !($0.key.map(keyUp) ?? false) }
+        if !others.isEmpty { super.pressesEnded(others, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let others = presses.filter { !($0.key.map(keyUp) ?? false) }
+        if !others.isEmpty { super.pressesCancelled(others, with: event) }
+    }
+
+    /// Whether Windows gets the key. Others type text through `insertText`, which follows the
+    /// keyboard layout chosen in iOS and repeats.
+    private func keyDown(_ key: UIKey) -> Bool {
+        if key.keyCode == .keyboardRightAlt { rightOptionHeld = true }
+        // As in the Mac app, the right Option key types special characters.
+        let modifiers = KeyCode.modifiers(key.modifierFlags, optionIsAlt: !rightOptionHeld)
+        guard KeyCode.isNamed(key.keyCode) || modifiers.contains(.control) || modifiers.contains(.alt),
+              let code = KeyCode.place(key.keyCode) else { return false }
+        releaseHeldKeys()
+        for modifier in modifiers { connection.key(modifier.rawValue, pressed: true, in: appWindow) }
+        connection.key(code, pressed: true, in: appWindow)
+        heldKeys[key.keyCode] = (code, modifiers)
+        // Windows expects the client to repeat keys.
+        repeating = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.startRepeating(code) }
+        }
+        return true
+    }
+
+    private func startRepeating(_ code: UInt16) {
+        repeating = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.connection.key(code, pressed: true, in: self.appWindow)
+            }
+        }
+    }
+
+    private func keyUp(_ key: UIKey) -> Bool {
+        if key.keyCode == .keyboardRightAlt { rightOptionHeld = false }
+        guard heldKeys[key.keyCode] != nil else { return false }
+        releaseHeldKeys()
+        return true
+    }
+
+    private func releaseHeldKeys() {
+        repeating?.invalidate()
+        repeating = nil
+        for (code, modifiers) in heldKeys.values {
+            connection.key(code, pressed: false, in: appWindow)
+            for modifier in modifiers.reversed() { connection.key(modifier.rawValue, pressed: false, in: appWindow) }
+        }
+        heldKeys = [:]
+    }
+
+    override func resignFirstResponder() -> Bool {
+        releaseInput()
+        // The on-screen keyboard has a key of its own to hide it.
+        if showsKeyboard { DispatchQueue.main.async { [weak self] in self?.onKeyboardHidden() } }
+        return super.resignFirstResponder()
+    }
+
+    /// iOS does not say that a key came up while another app was in front.
+    @objc private func sceneDeactivated(_ notification: Notification) {
+        if notification.object as? UIScene === window?.windowScene { releaseInput() }
+    }
+
+    func releaseInput() {
+        if let pressing {
+            self.pressing = nil
+            connection.mouseButton(pressing.button, pressed: false, at: position, in: appWindow)
+        }
+        if isDragging {
+            isDragging = false
+            connection.mouseButton(.left, pressed: false, at: touchMode == .trackpad ? position : pressPosition, in: appWindow)
+        }
+        // Ends the gesture as well, or it would start another drag.
+        press.isEnabled = false
+        press.isEnabled = true
+        releaseModifiers()
+        releaseHeldKeys()
+        rightOptionHeld = false
+        momentum = .zero
+    }
+}
