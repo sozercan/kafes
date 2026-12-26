@@ -98,13 +98,17 @@ pub fn install() -> Result<()> {
     for (path, content) in [(&files.tailcat, tailcat), (&files.program, program)] {
         fs::write(path.with_extension("new"), content)?;
     }
-    if let Some(service) = services.find()? {
+    let existing = services.find()?;
+    let mut restart = false;
+    if let Some(service) = &existing {
+        restart = service.state()?.dwCurrentState != SERVICE_STOPPED;
         service.stop()?;
     }
     let result = set_up(&files, &services);
     // After a failed update, the PC may only be in reach through this tunnel.
     if result.is_err()
-        && let Ok(Some(service)) = services.find()
+        && restart
+        && let Some(service) = existing
     {
         let _ = service.start();
     }
@@ -136,12 +140,22 @@ fn set_up(files: &Files, services: &Services) -> Result<()> {
     entry.set_u32("NoModify", 1)?;
     entry.set_u32("NoRepair", 1)?;
 
-    let service = services.create(&files.program)?;
-    fs::create_dir_all(&files.tunnel)?;
-    protect(&files.tunnel)?;
-    allow_single_programs(&entry)?;
-    shortcut(&files.program)?;
-    service.start()
+    let (service, created) = services.create(&files.program)?;
+    let start = || {
+        service.configure()?;
+        fs::create_dir_all(&files.tunnel)?;
+        protect(&files.tunnel)?;
+        allow_single_programs(&entry)?;
+        shortcut(&files.program)?;
+        service.start()
+    };
+    start().inspect_err(|_| {
+        if created {
+            // Do not start an incomplete installation at the next boot.
+            // SAFETY: The handle is open.
+            let _ = unsafe { DeleteService(service.0) };
+        }
+    })
 }
 
 /// Removes everything but Remote Desktop itself, which something else may need by now.
@@ -364,9 +378,11 @@ impl Services {
         }
     }
 
-    fn create(&self, program: &Path) -> Result<Service> {
+    fn create(&self, program: &Path) -> Result<(Service, bool)> {
         let command = HSTRING::from(format!("\"{}\" service", program.display()));
-        let service = match self.find()? {
+        let existing = self.find()?;
+        let created = existing.is_none();
+        let service = match existing {
             Some(service) => {
                 // SAFETY: The handle is open and the strings outlive the call.
                 unsafe {
@@ -405,8 +421,7 @@ impl Services {
                 )
             }?),
         };
-        service.configure()?;
-        Ok(service)
+        Ok((service, created))
     }
 }
 
