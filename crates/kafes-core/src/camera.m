@@ -410,6 +410,20 @@ static NSData *annexB(CMSampleBufferRef sample) {
 
 @end
 
+// What the user shares ends while the encoder has the second picture.
+@interface KafesEndingCamera : KafesCamera
+@end
+
+@implementation KafesEndingCamera {
+    int _asked;
+}
+
+- (bool)isCurrent {
+    return ++_asked != 2;
+}
+
+@end
+
 static bool testPending(void *context) { return *(bool *)context; }
 
 // Drive the same selection logic without a camera, encoder or wall-clock sleeps.
@@ -462,9 +476,9 @@ bool kafes_camera_test_recent_frame(void) {
 }
 
 int kafes_camera_test_encode(void *context, Deliver deliver, size_t width, size_t height,
-                             int outputWidth, int outputHeight) {
+                             int outputWidth, int outputHeight, bool ends) {
     @autoreleasepool {
-        KafesCamera *camera = [KafesCamera new];
+        KafesCamera *camera = ends ? [KafesEndingCamera new] : [KafesCamera new];
         camera.context = context;
         camera.deliver = deliver;
         camera.width = outputWidth;

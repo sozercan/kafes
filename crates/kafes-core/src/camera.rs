@@ -501,6 +501,7 @@ mod tests {
             height: usize,
             output_width: i32,
             output_height: i32,
+            ends: bool,
         ) -> i32;
     }
 
@@ -521,6 +522,37 @@ mod tests {
     fn camera_recovers_with_a_decodable_keyframe_after_a_dropped_sample() {
         assert_decodable(1280, 720, HD);
         assert_decodable(1920, 1080, FULL_HD);
+    }
+
+    #[test]
+    fn screen_that_ended_during_encoding_is_not_sent() {
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        // SAFETY: The probe uses synthetic NV12 frames and does not retain the pointer.
+        let status = unsafe {
+            kafes_camera_test_encode(
+                (&raw mut frames).cast(),
+                collect,
+                1280,
+                720,
+                HD.width as i32,
+                HD.height as i32,
+                true,
+            )
+        };
+        if status == 1 {
+            return; // No hardware encoder on this Mac.
+        }
+        assert_eq!(status, 0);
+        assert_eq!(frames.len(), 2, "the second of three is missing");
+        // The next one needs no other: it has its parameter sets, and is a keyframe.
+        for nal in [7, 8, 5] {
+            assert!(
+                frames[1]
+                    .windows(5)
+                    .any(|part| part[..4] == [0, 0, 0, 1] && part[4] & 31 == nal),
+                "missing NAL {nal}"
+            );
+        }
     }
 
     // The built-in camera of a MacBook Pro delivered 1920x1080 under the 720p preset.
@@ -587,6 +619,7 @@ mod tests {
                 height,
                 requested.width as i32,
                 requested.height as i32,
+                false,
             )
         };
         if status == 1 {
