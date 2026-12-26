@@ -155,6 +155,15 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(connection.apps.count, 1)
     }
 
+    func testTheStartProgramWaitsForAReplacementWindow() throws {
+        let first = appWindow(1000, 800)
+        try connect(.apps, opening: "explorer.exe", first)
+        connection.remove(first)
+        let replacement = appWindow(1000, 800)
+        wait(for: "the program in the new window") { replacement.windowID != nil }
+        XCTAssertEqual(connection.apps.count, 1)
+    }
+
     func testANewWindowTakesAnAppThatNoneShows() throws {
         let first = appWindow(1000, 800)
         try connect(.apps, first)
