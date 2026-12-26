@@ -22,7 +22,11 @@ struct ScreenShare: View {
                         .frame(width: 72, height: 72)
                         .background(.tint, in: Circle())
                         .accessibilityLabel("Start or stop sharing")
-                    Text("Tap the button and start the broadcast. Then choose **Kafes Screen** as the camera in the call.")
+                    if connection.phase == .connected {
+                        Text("Tap the button and start the broadcast. Then choose **Kafes Screen** as the camera in the call.")
+                    } else {
+                        Text("Kafes is reconnecting. You can stop sharing now, and start again once it is back.")
+                    }
                     Text("Others can see everything on this screen, including notifications, until you stop it here or in the status bar. Without sound or the microphone in Kafes, iOS pauses Kafes some time after you leave it, and sharing ends a minute later.")
                         .foregroundStyle(.secondary)
                 }
