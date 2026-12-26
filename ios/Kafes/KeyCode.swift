@@ -66,6 +66,16 @@ enum KeyCode {
         return places[usage]
     }
 
+    /// What a modifier key itself is in Windows.
+    static func modifier(_ usage: UIKeyboardHIDUsage) -> Modifier? {
+        switch usage {
+        case .keyboardLeftControl, .keyboardRightControl, .keyboardLeftGUI, .keyboardRightGUI: return .control
+        case .keyboardLeftAlt, .keyboardRightAlt: return .alt
+        case .keyboardLeftShift, .keyboardRightShift: return .shift
+        default: return nil
+        }
+    }
+
     /// The Windows modifiers for those held on a hardware keyboard. Command is Ctrl, as in
     /// the Mac app. Option is Alt unless it types special characters.
     static func modifiers(_ flags: UIKeyModifierFlags, optionIsAlt: Bool = true) -> [Modifier] {
