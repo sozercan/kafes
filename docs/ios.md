@@ -61,7 +61,8 @@ Kafes button and start the broadcast. Then choose **Share → Content from camer
 select **Kafes Screen**. iOS shares everything on the screen, also from other apps, until you stop
 it in the status bar or the connection ends. Others see up to 1080p, without sound.
 
-- A broadcast starts only while the **Share Screen** sheet is open, or up to ten seconds after.
+- A broadcast starts only while the **Share Screen** sheet is open, or up to ten seconds after. In
+  that time, one from Control Center counts too, as iOS does not tell them apart.
 - Without **Play sound** or **Microphone**, iOS suspends Kafes soon after you leave it. The picture
   that others see then stands still, and the broadcast ends after a minute.
 
