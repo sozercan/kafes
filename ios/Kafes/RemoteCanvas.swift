@@ -662,7 +662,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         let held = KeyCode.modifiers(key.modifierFlags, optionIsAlt: !rightOptionHeld)
         // Those on the bar count too: a keyboard for the iPad has no Windows key.
         let modifiers = KeyCode.Modifier.allCases.filter { held.contains($0) || sticky.contains($0) }
-        guard KeyCode.isNamed(key.keyCode) || modifiers.contains(.control) || modifiers.contains(.alt),
+        guard KeyCode.isNamed(key.keyCode) || modifiers.contains(where: { $0 != .shift }),
               let code = KeyCode.place(key.keyCode) else { return false }
         releaseHeldKeys()
         for modifier in modifiers { connection.key(modifier.rawValue, pressed: true, in: appWindow) }
@@ -688,7 +688,11 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     private func keyUp(_ key: UIKey) -> Bool {
         if key.keyCode == .keyboardRightAlt { rightOptionHeld = false }
-        guard heldKeys[key.keyCode] != nil else { return false }
+        guard heldKeys[key.keyCode] != nil else {
+            // Without its modifier, a key that repeats would do something else.
+            if (0xE0...0xE7).contains(key.keyCode.rawValue) { releaseHeldKeys() }
+            return false
+        }
         releaseHeldKeys()
         return true
     }
