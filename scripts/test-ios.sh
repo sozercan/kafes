@@ -14,6 +14,8 @@ result="build/ios/$device.xcresult"
 # Optimized, or it takes half a minute to send the desktop of an iPad.
 cargo build --release --locked -p kafes-mockhost
 host=$(cargo metadata --locked --no-deps --format-version 1 | plutil -extract target_directory raw -)/release/kafes-mockhost
+# How far the server got with a connection that hangs.
+export KAFES_LOG=info,ironrdp_acceptor=debug
 "$host" "$port" &
 plain=$!
 KAFES_MOCK_GFX=1 "$host" "$graphics" &
