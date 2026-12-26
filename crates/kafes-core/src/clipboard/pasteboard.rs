@@ -824,6 +824,35 @@ mod tests {
     }
 
     #[test]
+    fn pictures_keep_their_pixels_both_ways() {
+        // Red and blue, as Windows has them.
+        let pixels = [0, 0, 255, 255, 255, 0, 0, 255];
+        let mut dib = vec![0; 40];
+        for (at, value) in [(0, 40), (4, 2), (8, 1), (12, 1), (14, 32), (20, 8)] {
+            dib[at] = value;
+        }
+        dib.extend(pixels);
+        let png = bitmap::dib_to_png(&dib).unwrap();
+        for format in [DIB, ClipboardFormatId::CF_DIBV5] {
+            let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
+            pasteboard.offer(false, true);
+            sent.try_recv().unwrap();
+            backend.on_format_data_request(FormatDataRequest { format });
+            assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Image)));
+            pasteboard.answer(Some(&png));
+            let data = answered(&sent).unwrap();
+            assert!(data.ends_with(&pixels), "{data:?}");
+            backend.on_remote_copy(&[ClipboardFormat::new(format)]);
+            assert_eq!(asked(&sent), format);
+            backend.on_format_data_response(FormatDataResponse::new_data(data));
+            let Some(Event::Copied(Kind::Image, copy)) = pasteboard.next() else {
+                panic!("no picture");
+            };
+            assert!(bitmap::png_to_cf_dib(&copy).unwrap().ends_with(&pixels));
+        }
+    }
+
+    #[test]
     fn retrying_the_first_list_does_not_replace_a_newer_windows_copy() {
         let (mut pasteboard, _, sent) = connected(ClipboardMode::Full);
         let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
