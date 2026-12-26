@@ -106,7 +106,12 @@ enum TailcatTunnel {
                 let (client, connection) = try await connect(address, identity, port, .seconds(Int(seconds)))
                 try? await exchange(socket, outgoing, connection)
                 await connection.close()
-                await client.close()
+                // Closing does not wait until the PC knows, which would then keep the connection.
+                // This task can be cancelled, so another one waits.
+                await Task.detached {
+                    try? await client.drain()
+                    await client.close()
+                }.value
             } catch {
                 // The core turns this into a message. The error itself can name private details.
                 if case TailcatError.timeout = error { try? await socket.write(Data([1])) }
