@@ -118,6 +118,8 @@ static BroadcastTime at(uint64_t clock) {
     uint64_t sequence;
     uint32_t width, height;
     const uint8_t *pixels = broadcast_last(_app, &sequence, &width, &height);
+    XCTAssert(pixels);
+    if (!pixels) return;
     // Not while it runs.
     XCTAssertFalse(broadcast_sweep(_app, _appLock));
     XCTAssertEqual(pixels[0], 7);
@@ -142,7 +144,9 @@ static BroadcastTime at(uint64_t clock) {
     XCTAssert(!broadcast_last(_app, &sequence, &width, &height));
     broadcast_publish(_extension);
     const uint8_t *pixels = broadcast_last(_app, &sequence, &width, &height);
-    XCTAssert(pixels && pixels[0] == 7 && pixels[11] == 7);
+    XCTAssert(pixels);
+    if (!pixels) return;
+    XCTAssert(pixels[0] == 7 && pixels[11] == 7);
     XCTAssertEqual(width, 4u);
     XCTAssertEqual(height, 2u);
 
