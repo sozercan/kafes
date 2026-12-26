@@ -18,12 +18,15 @@ fn main() {
         "CoreMedia",
         "CoreText",
         "QuartzCore",
-        "ScreenCaptureKit",
         "CoreVideo",
         "CoreFoundation",
         "AVFoundation",
         "Foundation",
     ] {
         println!("cargo:rustc-link-lib=framework={name}");
+    }
+    // Only for the Mac: iOS has it from version 27 on, and shares the screen in another way.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
     }
 }
