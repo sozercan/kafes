@@ -35,9 +35,12 @@ struct CaptureChoices: Equatable {
 /// How to reach a PC, remembered for each.
 enum TailcatRoute {
     /// Whether this looks like an address or a part of a pairing code, where the name of a PC
-    /// belongs. Names have no "#", and none is this long without a dot.
+    /// belongs. Names have no "#". A long one can start in the same way, but it does not mix small
+    /// and capital letters as the text of a key does.
     static func isAddress(_ host: String) -> Bool {
-        host.contains("#") || host.hasPrefix("tc") && host.count > 32 && !host.contains(".")
+        if host.contains("#") { return true }
+        return host.hasPrefix("tc") && host.count > 32 && !host.contains(".")
+            && host.dropFirst(2).contains(where: \.isLowercase) && host.contains(where: \.isUppercase)
     }
 
     static func isUsed(host: String, defaults: UserDefaults = .standard) -> Bool {
