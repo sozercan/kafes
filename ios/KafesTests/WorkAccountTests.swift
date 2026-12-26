@@ -68,24 +68,26 @@ final class WorkAccountTests: XCTestCase {
             let account = WorkAccount(settings: try settings(), staysSignedIn: true, window: nil, defaults: emptyDefaults())
             let (started, ended) = (expectation(description: "started"), expectation(description: "ended"))
             let gate = DispatchSemaphore(value: 0)
-            let attempt = Task {
-                try await account.work { () -> Int in
-                    started.fulfill()
-                    gate.wait()
-                    defer { ended.fulfill() }
-                    if fails { throw SessionError(message: "too late") }
-                    return 1
+            let cancelled = expectation(description: "cancelled while waiting for the PC")
+            Task {
+                do {
+                    _ = try await account.work { () -> Int in
+                        started.fulfill()
+                        gate.wait()
+                        defer { ended.fulfill() }
+                        if fails { throw SessionError(message: "too late") }
+                        return 1
+                    }
+                    XCTFail("It was cancelled")
+                } catch {
+                    XCTAssertTrue(error is CancellationError, "\(error)")
                 }
+                cancelled.fulfill()
             }
             await fulfillment(of: [started], timeout: 30)
             account.cancel()
-            // The work still waits here.
-            do {
-                _ = try await attempt.value
-                XCTFail("It was cancelled")
-            } catch {
-                XCTAssertTrue(error is CancellationError, "\(error)")
-            }
+            // A regression must fail the test rather than leave both sides waiting forever.
+            await fulfillment(of: [cancelled], timeout: 5)
             // A second answer to the same question would end the app.
             gate.signal()
             await fulfillment(of: [ended], timeout: 30)
