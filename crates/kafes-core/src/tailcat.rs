@@ -113,7 +113,8 @@ impl Drop for Stream {
         let socket = self.socket.as_fd().try_clone_to_owned();
         match socket {
             Ok(socket) if self.is_ready => {
-                // Whoever ends the connection must not wait for the PC.
+                // Whoever ends the connection must not wait for the PC. Without this thread, such
+                // as after the user quit Kafes, the helper still ends by itself.
                 let _ = std::thread::Builder::new()
                     .name("kafes-tailcat-end".to_owned())
                     .spawn(move || end(child, Socket::from(socket)));
@@ -205,6 +206,7 @@ mod tests {
         let tunnel = Tunnel {
             helper,
             input: "address\nidentity\n".to_owned(),
+            pairing: false,
         };
         (tunnel, folder)
     }
