@@ -299,7 +299,13 @@ final class OpenedFiles {
         guard entries[index].unfinished != version else { return }
         entries[index].unfinished = version
         try? save()
-        report(.unfinished(name: entries[index].original.lastPathComponent, copy: url(of: entries[index])))
+        var copy = url(of: entries[index])
+        #if os(iOS)
+        // The user cannot get into the folder that this is in.
+        let reachable = Self.freeName(beside: entries[index].original)
+        if (try? Self.copyData(from: copy, to: reachable)) != nil { copy = reachable }
+        #endif
+        report(.unfinished(name: entries[index].original.lastPathComponent, copy: copy))
     }
 
     private func report(_ problem: Problem) {

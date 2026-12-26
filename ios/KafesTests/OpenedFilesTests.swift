@@ -54,6 +54,28 @@ final class OpenedFilesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: original), Data("from Windows".utf8))
     }
 
+    func testTheUserCanGetToWhatWindowsDidNotFinish() throws {
+        let original = folder.appendingPathComponent("\(UUID().uuidString).txt")
+        try Data("before".utf8).write(to: original)
+        let files = OpenedFiles(root: folder.appendingPathComponent("copies"))
+        let copy = try open(original, in: files)
+        try Data("half of it".utf8).write(to: copy)
+        XCTAssertEqual(setxattr(copy.path, OpenedFiles.writingMark, "", 0, 0, 0), 0)
+        let reported = expectation(description: "reported")
+        var kept: URL?
+        files.onProblem = {
+            if case let .unfinished(_, copy) = $0 { kept = copy }
+            reported.fulfill()
+        }
+        files.connectionLost()
+        wait(for: [reported], timeout: 10)
+        let saved = try XCTUnwrap(kept)
+        defer { try? FileManager.default.removeItem(at: saved) }
+        XCTAssertEqual(saved.deletingLastPathComponent().lastPathComponent, "Documents")
+        XCTAssertEqual(try Data(contentsOf: saved), Data("half of it".utf8))
+        XCTAssertEqual(try Data(contentsOf: original), Data("before".utf8))
+    }
+
     func testAConflictKeepsBoth() throws {
         let original = folder.appendingPathComponent("\(UUID().uuidString).txt")
         try Data("before".utf8).write(to: original)

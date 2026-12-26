@@ -507,10 +507,13 @@ final class Connection: ObservableObject {
                 title: "Could not save the changes from Windows to “\(name)”",
                 message: "\(reason) Kafes keeps the Windows version until the next change saves."
             ))
-        case let .unfinished(name, _):
+        case let .unfinished(name, copy):
+            let isReachable = copy.deletingLastPathComponent().lastPathComponent == "Documents"
             later(Problem(
                 title: "Windows did not finish saving “\(name)”",
-                message: "The connection ended first. The file is as it was before, and Kafes keeps what Windows had written."
+                message: "The connection ended first. The file is as it was before. "
+                    + (isReachable ? "What Windows had written is in “\(copy.lastPathComponent)”, in the folder of Kafes in the Files app."
+                        : "Kafes keeps what Windows had written.")
             ))
         }
     }
