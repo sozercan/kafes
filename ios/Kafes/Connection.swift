@@ -633,9 +633,10 @@ final class Connection: ObservableObject {
         // A program can open a file in a window that it has already, such as Notepad in another tab.
         for launch in launches {
             guard let file = launch.file, let window = launch.window,
-                  let app = open.first(where: { Self.title($0.title, names: file) }) else { continue }
+                  let app = open.first(where: { Self.title($0.title, names: OpenedFiles.windowsName(file)) }) else { continue }
             end(launch)
-            if !appWindows.contains(where: { $0.windowID == app.id }) { show(app.id, in: window) }
+            // Also if another app window shows it: the user is looking at this one.
+            if window.windowID != app.id { show(app.id, in: window) }
         }
         for app in open where !app.isMinimized && !known.contains(app.id)
             && !appWindows.contains(where: { $0.windowID == app.id }) {
