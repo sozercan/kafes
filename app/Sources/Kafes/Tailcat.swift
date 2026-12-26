@@ -41,9 +41,14 @@ struct Tailcat {
     }
 
     static var bundledHelper: URL? {
+        #if os(iOS)
+        // The app itself does what the helper does on the Mac.
+        return TailcatTunnel.isAvailable ? URL(fileURLWithPath: "/") : nil
+        #else
         guard #available(macOS 14, *) else { return nil }
         let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/KafesTailcat")
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+        #endif
     }
 
     var helper: URL? = bundledHelper
@@ -124,12 +129,22 @@ struct Tailcat {
         return (json, key)
     }
 
+    #if os(iOS)
+    private static let unavailable = SessionError(message: "This copy of Kafes was built without Tailcat. Install Go on the Mac and build it again.")
+    #else
     private static let unavailable = SessionError(message: "This build needs the Tailcat helper and macOS 14 or later.")
+    #endif
     private static let invalidAddress = SessionError(message: "Enter the complete Tailcat address starting with tc.")
 
     /// Only local operations run here. Network I/O runs on the session thread.
     private func run(_ operation: String, input: String? = nil) throws -> String {
         guard let helper else { throw Self.unavailable }
+        #if os(iOS)
+        guard let output = TailcatTunnel.run(operation, input: input) else {
+            throw input == nil ? SessionError(message: "Could not create a Tailcat identity.") : Self.invalidAddress
+        }
+        return output
+        #else
         let process = Process()
         let stdin = Pipe()
         let stdout = Pipe()
@@ -147,6 +162,7 @@ struct Tailcat {
             throw input == nil ? SessionError(message: "Could not create a Tailcat identity.") : Self.invalidAddress
         }
         return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines)
+        #endif
     }
 
     private enum Secrets {

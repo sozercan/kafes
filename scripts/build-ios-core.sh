@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the Rust core for the iOS app. Xcode runs this before it links the app.
+# Builds the Rust core and Tailcat for the iOS app. Xcode runs this before it links the app.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -22,3 +22,9 @@ clean() {
 clean rustup target add "$target"
 # Always optimized: a debug build of the graphics decoders is too slow to use.
 clean cargo build --release --locked -p kafes-core --lib --target "$target"
+
+if clean sh -c 'command -v go' > /dev/null; then
+    clean scripts/build-tailcat.sh "${PLATFORM_NAME:-iphonesimulator}"
+else
+    echo "warning: Building without Tailcat, which needs Go."
+fi

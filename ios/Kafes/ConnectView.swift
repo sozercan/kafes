@@ -4,9 +4,11 @@ struct ConnectView: View {
     let appWindow: AppWindow
     @EnvironmentObject private var connection: Connection
 
-    @AppStorage("lastHost") private var host = ""
-    @AppStorage("lastUsername") private var username = ""
-    @AppStorage("lastDomain") private var domain = ""
+    /// Saved only to connect: a pasted pairing code is here for a moment, and it is a secret.
+    @State private var host = UserDefaults.standard.string(forKey: "lastHost") ?? ""
+    // Editing the account in another scene must not replace this scene’s login.
+    @State private var username = UserDefaults.standard.string(forKey: "lastUsername") ?? ""
+    @State private var domain = UserDefaults.standard.string(forKey: "lastDomain") ?? ""
     @AppStorage("mode") private var mode = ConnectionSettings.Mode.apps
     @AppStorage("audio") private var audio = true
     @State private var savesPassword = UserDefaults.standard.object(forKey: "savesPassword") as? Bool ?? true
@@ -19,10 +21,37 @@ struct ConnectView: View {
     @State private var folder: URL?
     @State private var printer = false
     @State private var choosesFolder = false
+    /// The PC that the folder is being chosen for.
+    @State private var folderDestination: Captured?
+    @State private var usesTailcat = false
+    /// The pairing code or address of a Tailcat server. Empty to use the saved one.
+    @State private var address = ""
     @State private var capture = CaptureChoices(host: "")
-    @State private var capturedHost = ""
     /// While iOS asks for the microphone or the camera.
     @State private var isPreparing = false
+    /// What the choices below `capture` were loaded for.
+    @State private var captured = Captured(host: "", tailcat: false, address: "", replacements: 0)
+    @State private var addressHost = ""
+
+    private struct Captured: Equatable {
+        let host: String
+        let tailcat: Bool
+        /// One that was just entered can lead to another PC with the same name.
+        let address: String
+        /// So can one that another window of this app saved.
+        let replacements: Int
+    }
+
+    private var destination: Captured {
+        Captured(host: host.trimmed, tailcat: usesTailcat, address: usesTailcat ? address.trimmed : "",
+                 replacements: connection.replacements[host.trimmed.lowercased()] ?? 0)
+    }
+
+    /// What the user shared with the PC before. A new one gets nothing without being asked for.
+    private static func choices(for destination: Captured) -> CaptureChoices {
+        CaptureChoices(host: destination.address.isEmpty ? destination.host : "", tailcat: destination.tailcat)
+    }
+
     @State private var password = ""
     @FocusState private var focus: Field?
 
@@ -82,10 +111,22 @@ struct ConnectView: View {
                     TextField("Domain (optional)", text: $domain)
                         .focused($focus, equals: .domain)
                     Toggle("Save password in Keychain", isOn: $savesPassword)
+                    if TailcatTunnel.isAvailable || usesTailcat {
+                        Picker("Connect", selection: $usesTailcat) {
+                            Text("Directly").tag(false)
+                            Text("Through Tailcat").tag(true)
+                        }
+                    }
+                    if usesTailcat {
+                        TextField("Pairing code", text: $address, prompt: Text("Pairing code, or empty if saved"))
+                        Button("Copy Key of This Device", systemImage: "doc.on.doc", action: copyKey)
+                    }
                 } header: {
                     Text("Windows PC")
                 } footer: {
-                    Text("Set up the PC with setup.ps1 from the Kafes repository first, and sign out of it.")
+                    Text(usesTailcat
+                        ? "Paste the pairing code from Kafes Helper on the PC. A Tailcat server needs the key of this device instead."
+                        : "Set up the PC with Kafes Helper or setup.ps1 from the Kafes repository first, and sign out of it.")
                 }
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -113,7 +154,7 @@ struct ConnectView: View {
                     if capture.microphone { Toggle("Remove echo", isOn: $removesEcho) }
                     Toggle("Camera", isOn: $capture.camera)
                     LabeledContent("Folder") {
-                        Button(folder?.lastPathComponent ?? "Choose…") { choosesFolder = true }
+                        Button(folder?.lastPathComponent ?? "Choose…") { (folderDestination, choosesFolder) = (destination, true) }
                         if folder != nil {
                             Button("Remove Folder", systemImage: "xmark.circle.fill") { folder = nil }
                                 .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
@@ -129,7 +170,9 @@ struct ConnectView: View {
             .navigationTitle("Kafes")
             .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
                 switch result {
-                case let .success(url): folder = url
+                case let .success(url):
+                    // Another window of this app can have replaced the PC meanwhile.
+                    if folderDestination == destination { folder = url }
                 case let .failure(error):
                     connection.problem = .init(title: "Could not choose the folder", message: error.localizedDescription)
                 }
@@ -148,11 +191,60 @@ struct ConnectView: View {
         }
         // Nor may what was shared with one PC go to another.
         .onChange(of: host.trimmed, initial: true) { _, host in
-            capture = CaptureChoices(host: host)
-            capturedHost = host
-            (folder, printer) = (nil, false)
-            clipboard = Self.clipboard(for: host)
+            if let code = Tailcat.PairingCode(host) { return fill(code) }
+            // An address belongs to the PC it was entered for.
+            if addressHost.lowercased() != host.lowercased() { address = "" }
+            // Never silently switch from a tunnel to a direct connection.
+            if TailcatRoute.isUsed(host: host) { usesTailcat = true }
+            loadSharing()
         }
+        .onChange(of: usesTailcat) { loadSharing() }
+        .onChange(of: address) { _, address in
+            if let code = Tailcat.PairingCode(address) { return fill(code) }
+            addressHost = host.trimmed
+            if captured != destination { loadSharing() }
+        }
+        .onChange(of: connection.replacements) { if captured != destination { loadSharing() } }
+    }
+
+    private func loadSharing() {
+        capture = Self.choices(for: destination)
+        clipboard = Self.clipboard(for: host.trimmed)
+        (folder, printer) = (nil, false)
+        captured = destination
+    }
+
+    private func fill(_ code: Tailcat.PairingCode) {
+        host = code.pc
+        if !code.user.isEmpty { username = code.user }
+        domain = code.domain
+        usesTailcat = true
+        addressHost = code.pc
+        address = code.address
+        focus = .password
+    }
+
+    private func copyKey() {
+        do { UIPasteboard.general.string = try Tailcat().publicKey() }
+        catch { connection.problem = .init(title: "Could not copy the key", message: error.localizedDescription) }
+    }
+
+    /// `nil` to connect directly.
+    private func tunnel(to host: String) throws -> Tailcat.Tunnel? {
+        guard usesTailcat else {
+            if TailcatRoute.isUsed(host: host) { TailcatRoute.setUsed(false, host: host) }
+            return nil
+        }
+        let tunnel = try Tailcat().tunnel(host: host, address: address.trimmed, isUnpaired: TailcatRoute.isUnpaired(host: host))
+        if tunnel.macNumber != nil { TailcatRoute.setUnpaired(true, host: host) }
+        TailcatRoute.setUsed(true, host: host)
+        // The address is saved now, and what the last PC with this name got is not for this one.
+        if !address.trimmed.isEmpty {
+            CaptureChoices(host: "").save(host: host, tailcat: true)
+            connection.replacements[host.lowercased(), default: 0] += 1
+        }
+        address = ""
+        return tunnel
     }
 
     private static func clipboard(for host: String) -> ClipboardMode {
@@ -182,6 +274,8 @@ struct ConnectView: View {
 
     private func connect(to pc: SavedPC) {
         (host, username, domain) = (pc.host, pc.username, pc.domain)
+        address = ""
+        usesTailcat = TailcatRoute.isUsed(host: pc.host)
         fillPassword(for: pc)
         if password.isEmpty { focus = .password } else { connect() }
     }
@@ -189,16 +283,34 @@ struct ConnectView: View {
     private func connect() {
         guard canConnect else { return }
         UserDefaults.standard.set(savesPassword, forKey: "savesPassword")
+        guard !TailcatRoute.isAddress(host.trimmed) else {
+            connection.problem = .init(
+                title: "That is not the name of a PC",
+                message: "The pairing code looks incomplete. Copy all of it, and paste it here again."
+            )
+            return
+        }
+        UserDefaults.standard.set(host.trimmed, forKey: "lastHost")
+        UserDefaults.standard.set(username.trimmed, forKey: "lastUsername")
+        UserDefaults.standard.set(domain.trimmed, forKey: "lastDomain")
         // Of this PC, even if the form did not follow a change of its name yet.
-        let capture = capturedHost == host.trimmed ? capture : CaptureChoices(host: host.trimmed)
-        let clipboard = capturedHost == host.trimmed ? clipboard : Self.clipboard(for: host.trimmed)
-        let (folder, printer) = capturedHost == host.trimmed ? (folder, printer) : (nil, false)
+        let isCurrent = captured == destination
+        let capture = isCurrent ? capture : Self.choices(for: destination)
+        let clipboard = isCurrent ? clipboard : Self.clipboard(for: host.trimmed)
+        let (folder, printer) = isCurrent ? (folder, printer) : (nil, false)
+        let tunnel: Tailcat.Tunnel?
+        do { tunnel = try self.tunnel(to: host.trimmed) } catch {
+            connection.problem = .init(title: "Could not connect through Tailcat", message: error.localizedDescription)
+            return
+        }
         let settings = ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
-            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer,
+            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer, tunnel: tunnel,
             savesPassword: savesPassword, startProgram: startProgram
         )
+        // Also counts the address that was just saved here.
+        let replacements = destination.replacements
         isPreparing = true
         Task {
             defer { isPreparing = false }
@@ -211,7 +323,15 @@ struct ConnectView: View {
             }
             // Another window of this app can have connected meanwhile.
             guard connection.phase == .disconnected else { return }
-            capture.save(host: settings.host)
+            // Or have got another PC for this name, which gets nothing that was chosen for this one.
+            guard replacements == connection.replacements[settings.host.lowercased()] ?? 0 else {
+                connection.problem = .init(
+                    title: "\(settings.host) has a new pairing",
+                    message: "Another window of Kafes replaced it. Check what you share, then connect again."
+                )
+                return
+            }
+            capture.save(host: settings.host, tailcat: tunnel != nil)
             UserDefaults.standard.set(settings.clipboard.rawValue, forKey: "clipboardMode." + settings.host.lowercased())
             connection.connect(settings, from: appWindow)
         }

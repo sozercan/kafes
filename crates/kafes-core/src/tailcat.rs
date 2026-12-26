@@ -1,12 +1,16 @@
 //! One private, full-duplex socket to the bundled TailcatKit helper per RDP
 //! connection. A reconnect gets a new helper with the same client identity.
+//! iOS cannot start programs, so there the app serves the socket the same way.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
+#[cfg(target_os = "ios")]
+use std::os::fd::IntoRawFd as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream as Socket;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+#[cfg(not(target_os = "ios"))]
 use std::process::{Child, Command, Stdio};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -42,16 +46,10 @@ impl Tunnel {
         local.set_nonblocking(true)?;
         let socket = UnixStream::from_std(local)?;
         let limit = if self.pairing { PAIRING } else { CONNECTING };
-        let child = Command::new(self.helper)
-            .arg("connect")
-            .arg(port.to_string())
-            .arg(limit.as_secs().to_string())
-            .stdin(OwnedFd::from(remote.try_clone()?))
-            .stdout(OwnedFd::from(remote))
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| io::Error::other("could not start the Tailcat helper"))?;
-        let mut stream = Stream { socket, child };
+        let mut stream = Stream {
+            socket,
+            _peer: Peer::start(&self.helper, remote, port, limit)?,
+        };
         // Wait for the helper to finish reading its configuration before RDP
         // can write to the same stream. Never forward diagnostics as RDP data.
         let ready = tokio::time::timeout(limit + Duration::from_secs(5), async {
@@ -61,6 +59,57 @@ impl Tunnel {
         .await;
         ready_status(ready, &mac_number(&self.input))?;
         Ok((stream, SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
+    }
+}
+
+/// Serves the other end of the socket until this is dropped.
+#[cfg(not(target_os = "ios"))]
+struct Peer(Child);
+
+#[cfg(not(target_os = "ios"))]
+impl Peer {
+    fn start(helper: &Path, remote: Socket, port: u16, limit: Duration) -> io::Result<Self> {
+        Command::new(helper)
+            .arg("connect")
+            .arg(port.to_string())
+            .arg(limit.as_secs().to_string())
+            .stdin(OwnedFd::from(remote.try_clone()?))
+            .stdout(OwnedFd::from(remote))
+            .stderr(Stdio::null())
+            .spawn()
+            .map(Self)
+            .map_err(|_| io::Error::other("could not start the Tailcat helper"))
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Drop for Peer {
+    fn drop(&mut self) {
+        // This also runs if the user cancels a pending connection.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The app takes over the descriptor, and stops once the stream closes its own.
+#[cfg(target_os = "ios")]
+pub(crate) type Handler = extern "C" fn(descriptor: i32, port: u16, seconds: u32);
+
+#[cfg(target_os = "ios")]
+pub(crate) static HANDLER: std::sync::OnceLock<Handler> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "ios")]
+struct Peer;
+
+#[cfg(target_os = "ios")]
+impl Peer {
+    fn start(_: &Path, remote: Socket, port: u16, limit: Duration) -> io::Result<Self> {
+        let handler = HANDLER
+            .get()
+            .ok_or_else(|| io::Error::other("this build has no Tailcat"))?;
+        let seconds = u32::try_from(limit.as_secs()).unwrap_or(u32::MAX);
+        handler(OwnedFd::from(remote).into_raw_fd(), port, seconds);
+        Ok(Self)
     }
 }
 
@@ -93,15 +142,7 @@ fn ready_status(
 
 pub(crate) struct Stream {
     socket: UnixStream,
-    child: Child,
-}
-
-impl Drop for Stream {
-    fn drop(&mut self) {
-        // This also runs if the user cancels a pending connection.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    _peer: Peer,
 }
 
 impl AsyncRead for Stream {

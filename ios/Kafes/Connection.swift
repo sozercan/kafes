@@ -80,6 +80,8 @@ final class Connection: ObservableObject {
     /// The Windows apps that are open, the most recently used first.
     @Published private(set) var apps: [RemoteWindowInfo] = []
     @Published private(set) var savedPCs: [SavedPC]
+    /// How often each PC got a new Tailcat address. It can be another PC since.
+    @Published var replacements: [String: Int] = [:]
     private(set) var settings: ConnectionSettings?
     private(set) var windows: [UInt32: RemoteWindow] = [:]
     /// Topmost first.
@@ -180,7 +182,7 @@ final class Connection: ObservableObject {
         workArea = slot(of: window)
         var openedFiles: URL?
         if !isDesktop, !settings.insecure {
-            do { openedFiles = try files.folder(for: settings.accountKey) }
+            do { openedFiles = try files.folder(for: settings.filesKey) }
             catch { NSLog("Kafes could not share opened files: \(error.localizedDescription)") }
         }
         do {
@@ -465,7 +467,7 @@ final class Connection: ObservableObject {
         // They are what the user wants now, also if the program was about to start.
         self.settings?.startProgram = ""
         window.isLaunching = true
-        files.open(urls, account: settings.accountKey) { [weak self, weak session] paths in
+        files.open(urls, account: settings.filesKey) { [weak self, weak session] paths in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 guard let session, self.session === session else {
@@ -902,6 +904,8 @@ final class Connection: ObservableObject {
 
     private func remember() {
         guard let settings, !settings.insecure else { return }
+        // A direct connection says nothing about the pairing.
+        if settings.tunnel != nil { TailcatRoute.setUnpaired(false, host: settings.host, defaults: defaults) }
         settings.pc.save(in: defaults)
         savedPCs = SavedPC.all(in: defaults)
         if settings.savesPassword {
