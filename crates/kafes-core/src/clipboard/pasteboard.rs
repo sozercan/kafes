@@ -435,6 +435,8 @@ impl CliprdrBackend for Backend {
         let mut state = self.0.state();
         state.supersede();
         state.offered = false;
+        // Nobody pastes the last copy of iOS any more, which it would ask the user about.
+        self.0.refuse(&mut state);
         match format {
             Some(format) if state.awaited.is_none() => self.0.request(&mut state, format),
             format => state.next = format,
@@ -679,6 +681,18 @@ mod tests {
         assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
         pasteboard.answer(Some(b"b"));
         assert_eq!(answered(&sent), Some(encode_text("b")));
+    }
+
+    #[test]
+    fn a_copy_in_windows_ends_a_paste_from_ios() {
+        let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
+        pasteboard.offer(true, false);
+        sent.try_iter().for_each(drop);
+        backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        assert_eq!(answered(&sent), None);
+        assert_eq!(asked(&sent), TEXT);
+        assert_eq!(pasteboard.next(), None, "iOS is not read");
     }
 
     #[test]
