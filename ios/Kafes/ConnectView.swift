@@ -300,6 +300,8 @@ struct ConnectView: View {
     }
 
     private func fill(_ code: Tailcat.PairingCode) {
+        // The code turns Tailcat on, and with it a work account that was chosen before.
+        let signsIn = usesWorkAccount
         host = code.pc
         // The PC names its Windows account, not the work account.
         if !code.user.isEmpty, !signsIn || username.trimmed.isEmpty { username = code.user }
