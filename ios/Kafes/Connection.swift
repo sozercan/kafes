@@ -541,8 +541,9 @@ final class Connection: ObservableObject {
         // An app that did not take the size of its column is shown whole.
         let frame = app.info.frame.cgRect
         let source = fills(slot, frame) ? frame : slot.union(frame)
-        let owned = shown.filter { root(of: $0.info.id) == id }.compactMap { $0.info.visible?.cgRect }
-        return (shown, source, owned.reduce(source) { $0.union($1) })
+        // Also a menu that names no owner, or the rest of it would stay out of view.
+        let open = shown.filter { $0.info.isTransient || root(of: $0.info.id) == id }.compactMap { $0.info.visible?.cgRect }
+        return (shown, source, open.reduce(source) { $0.union($1) })
     }
 
     /// Whether a window has the size of its column, give or take the borders.
