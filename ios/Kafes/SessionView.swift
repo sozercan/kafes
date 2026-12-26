@@ -30,18 +30,21 @@ struct SessionView: View {
             }
             Group {
                 if connection.phase != .connected {
-                    ProgressPanel(text: connection.phase == .interrupted ? "Reconnecting…" : "Connecting…",
-                                  note: connection.settings?.tunnel?.allowNote) {
+                    ProgressPanel(title: connection.settings?.host ?? "Kafes",
+                                  text: connection.phase == .interrupted ? "Reconnecting…" : "Connecting…",
+                                  note: connection.settings?.tunnel?.allowNote, isOverPicture: connection.phase == .interrupted) {
                         connection.disconnect()
                     }
                 } else if connection.isDesktop, connection.desktopWindow !== appWindow {
                     ContentUnavailableView {
                         Label("The Windows desktop is in another window", systemImage: "macwindow.on.rectangle")
                     } actions: {
-                        Button("Show Windows Apps Instead") { connection.switchMode() }
+                        Button("Show Windows Apps Instead") { connection.switchMode() }.glassButton()
                     }
+                    .background(Backdrop())
                 } else if !connection.isDesktop, appWindow.windowID == nil {
-                    LauncherView(appWindow: appWindow)
+                    // Beside the camera of a closed iPhone Duo, the button has a place of its own.
+                    LauncherView(appWindow: appWindow, trailing: layout.canvas.maxX < size.width - diameter ? 0 : diameter)
                 }
             }
             .frame(width: layout.canvas.width, height: layout.canvas.height)
@@ -59,7 +62,7 @@ struct SessionView: View {
         .defersSystemGestures(on: .all)
     }
 
-    private let diameter: CGFloat = 44
+    private let diameter: CGFloat = 48
 
     /// Where the center of the button can be. Beside the camera of a closed iPhone Duo there is
     /// a strip without a picture, where the button covers nothing.
@@ -102,13 +105,12 @@ struct SessionView: View {
                 Button("Disconnect", systemImage: "eject", role: .destructive) { connection.disconnect() }
             }
         } label: {
-            Image(systemName: "square.grid.2x2.fill")
-                .foregroundStyle(.white)
+            PaneMark(size: 20)
+                // Windows apps of any color show behind it.
+                .shadow(color: .black.opacity(0.35), radius: 2)
                 .frame(width: diameter, height: diameter)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.3)))
-                .opacity(0.8)
                 .contentShape(Circle())
+                .glass(in: Circle(), isInteractive: true)
         }
         .accessibilityLabel("Kafes menu")
         .accessibilityIdentifier("menu")
@@ -128,163 +130,29 @@ struct SessionView: View {
 }
 
 private struct ProgressPanel: View {
+    let title: String
     let text: String
     var note: String?
+    /// Whether there is a picture from before to dim, and not nothing yet.
+    let isOverPicture: Bool
     let cancel: () -> Void
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.5)
-            VStack(spacing: 16) {
-                ProgressView()
-                Text(text)
+            if isOverPicture { Color.black.opacity(0.45) } else { Backdrop() }
+            VStack(spacing: 22) {
+                PaneMark(size: 56, isWorking: true)
+                VStack(spacing: 6) {
+                    Text(title).font(.title3.weight(.semibold)).fontWidth(.expanded).lineLimit(1).minimumScaleFactor(0.6)
+                    Text(text).foregroundStyle(.secondary)
+                }
                 if let note { Text(note).font(.footnote).multilineTextAlignment(.center) }
-                Button("Cancel", role: .cancel, action: cancel).buttonStyle(.bordered)
+                Button(role: .cancel, action: cancel) { Text("Cancel").padding(.horizontal, 12) }.glassButton()
             }
+            .padding(32)
+            .frame(maxWidth: 340)
+            .glass(in: RoundedRectangle(cornerRadius: 34, style: .continuous))
             .padding(24)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-        }
-    }
-}
-
-/// Starts programs in an app window that shows none.
-struct LauncherView: View {
-    @ObservedObject var appWindow: AppWindow
-    @EnvironmentObject private var connection: Connection
-    @AppStorage("recentPrograms") private var recents = ""
-    @State private var program = ""
-    @State private var choosesFiles = false
-    @State private var search = ""
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                if appWindow.isLaunching {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        Text("Opening…")
-                    }
-                }
-                if !connection.apps.isEmpty {
-                    grid("Open on the PC", connection.apps.map(\.id)) { id in
-                        tile(connection.apps.first { $0.id == id }?.title ?? "", "macwindow", .gray) {
-                            connection.show(id, in: appWindow)
-                        }
-                    }
-                }
-                grid("Open an app", (Program.builtIn + Program.recent(recents)).map(\.id)) { id in
-                    let program = connection.program(id)
-                    tile(program.title, program.symbol, program.color) { connection.launch(id, in: appWindow) }
-                }
-                if let installed = connection.installed {
-                    InstalledAppsView(installed: installed, search: $search) { open($0) }
-                }
-                Button("Open Files…", systemImage: "doc") { choosesFiles = true }
-                    .buttonStyle(.bordered)
-                    .fileImporter(isPresented: $choosesFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) {
-                        switch $0 {
-                        case let .success(urls): connection.open(urls, in: appWindow)
-                        case let .failure(error):
-                            connection.problem = .init(title: "Could not open the files", message: error.localizedDescription)
-                        }
-                    }
-                HStack {
-                    TextField("Program name or path", text: $program)
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .submitLabel(.go)
-                        .onSubmit(run)
-                    Button("Run", action: run).buttonStyle(.borderedProminent)
-                        .disabled(program.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            .padding(24)
-            .padding(.trailing, 40)
-            .frame(maxWidth: 720)
-            .frame(maxWidth: .infinity)
-        }
-        .background(Color(white: 0.1))
-    }
-
-    private func grid<ID: Hashable, Tile: View>(_ title: String, _ ids: [ID], @ViewBuilder tile: @escaping (ID) -> Tile) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.headline)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 12)], spacing: 12) {
-                ForEach(ids, id: \.self, content: tile)
-            }
-        }
-    }
-
-    private func tile(_ title: String, _ symbol: String, _ color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                Image(systemName: symbol).font(.title).foregroundStyle(color).frame(height: 32)
-                Text(title).font(.footnote).lineLimit(2).multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity, minHeight: 92)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func run() {
-        let program = program.trimmingCharacters(in: .whitespaces)
-        guard !program.isEmpty else { return }
-        self.program = ""
-        open(program)
-    }
-
-    private func open(_ program: String) {
-        recents = Program.recents(recents, adding: program)
-        KafesShortcuts.updateAppShortcutParameters()
-        connection.launch(program, in: appWindow)
-    }
-}
-
-/// Every app in the Start menu of the PC, once Windows listed them.
-private struct InstalledAppsView: View {
-    @ObservedObject var installed: InstalledApps
-    @Binding var search: String
-    let open: (String) -> Void
-
-    private var found: [InstalledApp] {
-        let text = search.trimmingCharacters(in: .whitespaces)
-        return text.isEmpty ? installed.apps : installed.apps.filter { $0.name.localizedStandardContains(text) }
-    }
-
-    var body: some View {
-        if !installed.apps.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("All apps").font(.headline)
-                TextField("Search", text: $search)
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit { if let first = found.first { open(first.program) } }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], alignment: .leading, spacing: 8) {
-                    ForEach(found, id: \.id) { app in
-                        Button { open(app.program) } label: {
-                            HStack(spacing: 12) {
-                                icon(app).frame(width: 24, height: 24)
-                                Text(app.name).lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(10)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func icon(_ app: InstalledApp) -> some View {
-        if let image = app.icon.flatMap(UIImage.init(data:)) {
-            Image(uiImage: image).resizable().scaledToFit()
-        } else {
-            Image(systemName: "app").foregroundStyle(.secondary)
         }
     }
 }
@@ -325,11 +193,17 @@ private struct TrackpadView: UIViewRepresentable {
 
     final class Pad: UIView {
         private let reference: CanvasReference
+        private let pane = CALayer()
 
         init(canvas: CanvasReference) {
             reference = canvas
             super.init(frame: .zero)
-            backgroundColor = UIColor(white: 0.12, alpha: 1)
+            backgroundColor = .black
+            pane.backgroundColor = UIColor(white: 1, alpha: 0.07).cgColor
+            pane.borderColor = UIColor(white: 1, alpha: 0.16).cgColor
+            pane.borderWidth = 1
+            pane.cornerCurve = .continuous
+            layer.addSublayer(pane)
             isAccessibilityElement = true
             accessibilityLabel = "Trackpad"
             accessibilityIdentifier = "trackpad"
@@ -349,6 +223,15 @@ private struct TrackpadView: UIViewRepresentable {
 
         required init?(coder: NSCoder) {
             fatalError("not used")
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            pane.frame = bounds.insetBy(dx: 12, dy: 12)
+            pane.cornerRadius = min(32, pane.bounds.height / 2)
+            CATransaction.commit()
         }
 
         @objc private func moved(_ gesture: UIPanGestureRecognizer) {
