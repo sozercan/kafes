@@ -1,3 +1,4 @@
+import CKafes
 import XCTest
 @testable import Kafes
 
