@@ -151,7 +151,7 @@ final class InstalledApps: ObservableObject {
     private let settings: ConnectionSettings
     private let defaults: UserDefaults
     private var requested = false
-    private var answered = false
+    private(set) var answered = false
 
     init(for settings: ConnectionSettings, defaults: UserDefaults = .standard) {
         self.settings = settings

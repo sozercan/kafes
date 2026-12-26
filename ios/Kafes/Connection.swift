@@ -238,11 +238,14 @@ final class Connection: ObservableObject {
         // A new one asks this connection for the list, and starts with the last one.
         let installed = InstalledApps(for: settings, defaults: defaults)
         // Siri knows the apps by name.
-        installed.onChange = { KafesShortcuts.updateAppShortcutParameters() }
+        installed.onChange = { [weak self] in
+            KafesShortcuts.updateAppShortcutParameters()
+            MainActor.assumeIsolated { self?.openPendingApp() }
+        }
         self.installed = installed
         guard settings.notifications, notifications == nil else { return }
         notifications = WindowsNotifications(
-            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(pc: settings.accountKey),
+            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(pc: settings.destination),
             onOpen: { _ in },
             onFailure: { [weak self] reason in
                 MainActor.assumeIsolated {
@@ -255,7 +258,7 @@ final class Connection: ObservableObject {
     private func openPendingApp() {
         guard let (id, pc) = pendingApp else { return }
         pendingApp = nil
-        guard pc == settings?.accountKey else { return }
+        guard pc == settings?.destination else { return }
         Task { [weak self, weak session] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard let self, let session, self.session === session else { return }
@@ -268,12 +271,15 @@ final class Connection: ObservableObject {
         guard !id.isEmpty else { return }
         // Not before the user connects to that PC, or Windows is back, and has listed what is open.
         guard phase == .connected, let window = focused ?? appWindows.first else { return pendingApp = (id, pc) }
-        guard pc == settings?.accountKey else { return }
+        guard pc == settings?.destination else { return }
         if let open = apps.first(where: { windows[$0.id]?.appID?.caseInsensitiveCompare(id) == .orderedSame }) {
             let shown = appWindows.first { $0.windowID == open.id }
             show(open.id, in: shown ?? window)
         } else if InstalledApp.isPackaged(id) || installed?.apps.contains(where: { $0.id.lowercased() == id.lowercased() }) == true {
             launch(InstalledApp.program(forAppID: id), in: window)
+        } else if installed?.answered == false {
+            // The list says how to start it.
+            pendingApp = (id, pc)
         }
     }
 
@@ -403,6 +409,8 @@ final class Connection: ObservableObject {
         // A new app window takes a Windows app that no other shows.
         if window.windowID == nil { window.windowID = nextApp() }
         arrange()
+        // A tap on a notification can come first.
+        if phase == .connected { openPendingApp() }
     }
 
     /// The last attempt to reconnect can have failed while there was no app window to size a new
