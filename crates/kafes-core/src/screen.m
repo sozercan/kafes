@@ -448,15 +448,25 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     }
     // Windows gets the newest one when it can take one.
     if (!run || !self.pending(self.context)) return;
+    // A sweep, which erases the pictures, waits for this.
+    pthread_mutex_lock(&probing);
+    CVPixelBufferRef image = [self copyLast];
+    pthread_mutex_unlock(&probing);
+    if (image) [self took:image];
+    CVPixelBufferRelease(image);
+}
+
+// The last picture, if there is a new one that stayed whole.
+- (CVPixelBufferRef)copyLast CF_RETURNS_RETAINED {
     uint64_t sequence;
     uint32_t width, height;
     const uint8_t *pixels = broadcast_last(_broadcast, &sequence, &width, &height);
-    if (!pixels || sequence == _seen) return;
+    if (!pixels || sequence == _seen) return NULL;
     CVPixelBufferRef image = [self bufferOfWidth:width height:height];
-    if (!image) return;
+    if (!image) return NULL;
     if (CVPixelBufferLockBaseAddress(image, 0)) {
         CVPixelBufferRelease(image);
-        return;
+        return NULL;
     }
     for (size_t plane = 0; plane < 2; plane++) {
         uint8_t *target = CVPixelBufferGetBaseAddressOfPlane(image, plane);
@@ -467,9 +477,10 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     // The next look gets the picture that replaced this one meanwhile.
     if (broadcast_is_intact(_broadcast, sequence)) {
         _seen = sequence;
-        [self took:image];
+        return image;
     }
     CVPixelBufferRelease(image);
+    return NULL;
 }
 
 #endif
