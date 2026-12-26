@@ -427,9 +427,27 @@ final class Connection: ObservableObject {
             problem = Problem(title: "Files open in Windows apps", message: "Switch to Windows apps, then open the file again.")
             return
         }
-        waitingFiles += urls
+        waitingFiles += urls.map { Self.changeable($0) }
         focused = window
         if phase == .connected { openWaitingFiles() }
+    }
+
+    /// iOS puts files that other apps copy to this one, such as from Mail, where it can read and
+    /// delete them but not change them. So they move to the folder of Kafes in the Files app.
+    static func changeable(_ url: URL, documents: URL = .documentsDirectory) -> URL {
+        guard url.deletingLastPathComponent().resolvingSymlinksInPath().path
+            == documents.appendingPathComponent("Inbox").resolvingSymlinksInPath().path else { return url }
+        let (name, suffix) = (url.deletingPathExtension().lastPathComponent, url.pathExtension)
+        for number in 1...1000 {
+            var target = documents.appendingPathComponent(number == 1 ? name : "\(name) \(number)")
+            if !suffix.isEmpty { target.appendPathExtension(suffix) }
+            do {
+                try FileManager.default.moveItem(at: url, to: target)
+                return target
+            } catch CocoaError.fileWriteFileExists {
+            } catch { break }
+        }
+        return url
     }
 
     private func openWaitingFiles() {

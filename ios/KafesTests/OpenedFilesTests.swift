@@ -27,6 +27,22 @@ final class OpenedFilesTests: XCTestCase {
         return try path.split(separator: "\\").dropFirst(2).reduce(files.folder(for: "me@pc")) { $0.appendingPathComponent(String($1)) }
     }
 
+    @MainActor func testAFileFromAnotherAppCanBeChanged() throws {
+        let inbox = folder.appendingPathComponent("Inbox")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        for (text, name) in [("first", "Notes.txt"), ("second", "Notes 2.txt")] {
+            let file = inbox.appendingPathComponent("Notes.txt")
+            try Data(text.utf8).write(to: file)
+            let moved = Connection.changeable(file, documents: folder)
+            XCTAssertEqual(moved.path, folder.appendingPathComponent(name).path)
+            XCTAssertEqual(try Data(contentsOf: moved), Data(text.utf8))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        }
+        // Everything else stays where it is.
+        let other = folder.appendingPathComponent("Notes.txt")
+        XCTAssertEqual(Connection.changeable(other, documents: folder), other)
+    }
+
     func testWhatWindowsSavesGoesBack() throws {
         let original = folder.appendingPathComponent("Notes.txt")
         try Data("before".utf8).write(to: original)
