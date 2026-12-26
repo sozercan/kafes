@@ -705,16 +705,30 @@ final class Connection: ObservableObject {
         return DesktopPoint(x: clamp(position.x, desktop.width), y: clamp(position.y, desktop.height))
     }
 
-    /// Whether `window` shows something of Windows at `position`. The margin around a small
-    /// window can be where another app window has its Windows app.
-    private func shows(_ window: AppWindow, at position: CGPoint) -> Bool {
-        isDesktop || picture(for: window).windows.contains { $0.info.visible?.cgRect.contains(position) == true }
+    private enum Hit {
+        /// The margin around a small window can be where another app window has its Windows app.
+        case nothing
+        /// Something that another app window shows is above it in Windows, such as a dialog that
+        /// was dragged there.
+        case covered
+        case shown
+    }
+
+    /// What of `window` is at `position` in Windows.
+    private func hit(_ window: AppWindow, at position: CGPoint) -> Hit {
+        if isDesktop { return .shown }
+        let isHere = { (window: RemoteWindow) in window.info.visible?.cgRect.contains(position) == true }
+        let shown = Set(picture(for: window).windows.filter(isHere).map(\.info.id))
+        guard !shown.isEmpty else { return .nothing }
+        // Windows reports a new window before its place in the order, which is the top.
+        guard shown.isSubset(of: stacking), let top = stacking.first(where: { windows[$0].map(isHere) == true }) else { return .shown }
+        return shown.contains(top) ? .shown : .covered
     }
 
     func mouseMove(to position: CGPoint, in window: AppWindow) {
         guard let session = session(for: window) else { return }
         // A drag goes on wherever the pointer is.
-        guard held.isEmpty ? shows(window, at: position) : holder === window else {
+        guard held.isEmpty ? hit(window, at: position) == .shown : holder === window else {
             if pointed === window { pointed = nil }
             return
         }
@@ -725,7 +739,13 @@ final class Connection: ObservableObject {
     func mouseButton(_ button: MouseButton, pressed: Bool, at position: CGPoint, in window: AppWindow) {
         guard let session = pressed ? session(for: window) : session else { return }
         if pressed {
-            guard held.isEmpty ? shows(window, at: position) : holder === window else { return }
+            let hit = held.isEmpty ? hit(window, at: position) : holder === window ? .shown : .nothing
+            guard hit != .nothing else { return }
+            // Windows clicks what is on top, so what is seen here has to be.
+            if hit == .covered, let id = window.windowID {
+                active = id
+                session.activate(id)
+            }
             held.insert(button)
             holder = window
             focus(window)

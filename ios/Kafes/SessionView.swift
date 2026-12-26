@@ -89,7 +89,8 @@ struct SessionView: View {
                 }
             }
             Section {
-                if supportsMultipleWindows, !connection.isDesktop {
+                // There are two columns. More windows, which iOS can open, have to share the first.
+                if supportsMultipleWindows, !connection.isDesktop, connection.appWindows.count < Columns.count {
                     Button("New Window", systemImage: "rectangle.split.2x1") { openWindow(id: "main") }
                 }
                 Button(connection.isDesktop ? "Switch to Windows Apps" : "Switch to Windows Desktop",
