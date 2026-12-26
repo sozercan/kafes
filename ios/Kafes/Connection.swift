@@ -707,6 +707,7 @@ final class Connection: ObservableObject {
 
     private enum Hit {
         /// The margin around a small window can be where another app window has its Windows app.
+        /// Around a desktop of another shape, there is nothing at all.
         case nothing
         /// Something that another app window shows is above it in Windows, such as a dialog that
         /// was dragged there.
@@ -716,7 +717,10 @@ final class Connection: ObservableObject {
 
     /// What of `window` is at `position` in Windows.
     private func hit(_ window: AppWindow, at position: CGPoint) -> Hit {
-        if isDesktop { return .shown }
+        if isDesktop {
+            // The size of the desktop is rounded, and a pointer at the edge of the screen is on it.
+            return desktop.rect.cgRect.insetBy(dx: -4, dy: -4).contains(position) ? .shown : .nothing
+        }
         let isHere = { (window: RemoteWindow) in window.info.visible?.cgRect.contains(position) == true }
         let shown = Set(picture(for: window).windows.filter(isHere).map(\.info.id))
         guard !shown.isEmpty else { return .nothing }
@@ -783,6 +787,15 @@ final class Connection: ObservableObject {
 
     func key(_ code: UInt16, pressed: Bool, in window: AppWindow) {
         (pressed ? keyboard(for: window) : session)?.key(code, pressed: pressed)
+    }
+
+    /// Repeats a key that went down while `window` showed `id`. Returns false once keys go to
+    /// something else, such as what was behind an app that this key closed.
+    func repeatKey(_ code: UInt16, for id: UInt32?, in window: AppWindow) -> Bool {
+        guard focused === window, window.windowID == id, let session = session(for: window),
+              isDesktop || active.map(root(of:)) == id else { return false }
+        session.key(code, pressed: true)
+        return true
     }
 
     func text(_ text: String, in window: AppWindow) {

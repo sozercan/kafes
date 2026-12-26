@@ -303,6 +303,21 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue((keys(in: leftApp), keys(in: rightApp)) == before)
     }
 
+    func testAHeldKeyStaysWithItsApp() throws {
+        let (left, leftApp, right, rightApp) = try openTwo()
+        let space: UInt16 = 0x39
+        connection.key(space, pressed: true, in: left)
+        wait(for: "the key") { self.keys(in: leftApp) == 1 }
+        XCTAssertTrue(connection.repeatKey(space, for: leftApp.info.id, in: left))
+        wait(for: "the key again") { self.keys(in: leftApp) == 2 }
+        // The user goes on in the other one, or it takes the place of the first.
+        connection.focus(right)
+        XCTAssertFalse(connection.repeatKey(space, for: leftApp.info.id, in: left))
+        connection.show(rightApp.info.id, in: left)
+        XCTAssertFalse(connection.repeatKey(space, for: leftApp.info.id, in: left))
+        connection.key(space, pressed: false, in: left)
+    }
+
     func testTheTrackpadStartsInItsOwnWindow() throws {
         let (_, _, right, _) = try openTwo()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -317,6 +332,19 @@ final class ConnectionTests: XCTestCase {
         canvas.tapPointer(.right)
         wait(for: "the menu") { self.connection.picture(for: right).windows.count == 2 }
         XCTAssertTrue(connection.focused === right)
+    }
+
+    func testTheMarginOfTheDesktopIsNotItsEdge() throws {
+        let (first, second) = (appWindow(1000, 700), appWindow(1000, 700))
+        try connect(.desktop, first)
+        wait(for: "the desktop") { self.connection.windows[0]?.surface?.width == 1000 }
+        connection.focus(second)
+        click(-50, 300, in: first)
+        click(500, 760, in: first)
+        XCTAssertTrue(connection.focused === second, "nothing was pressed")
+        // The pointer cannot go further than the screen.
+        click(1000, 300, in: first)
+        XCTAssertTrue(connection.focused === first)
     }
 
     func testTheDesktopMovesToAnotherWindow() throws {

@@ -661,17 +661,18 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         connection.key(code, pressed: true, in: appWindow)
         heldKeys[key.keyCode] = (code, modifiers)
         // Windows expects the client to repeat keys.
+        let app = appWindow.windowID
         repeating = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.startRepeating(code) }
+            MainActor.assumeIsolated { self?.startRepeating(code, for: app) }
         }
         return true
     }
 
-    private func startRepeating(_ code: UInt16) {
+    private func startRepeating(_ code: UInt16, for app: UInt32?) {
         repeating = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.connection.key(code, pressed: true, in: self.appWindow)
+                guard let self, !self.connection.repeatKey(code, for: app, in: self.appWindow) else { return }
+                self.releaseHeldKeys()
             }
         }
     }
