@@ -183,6 +183,8 @@ final class Connection: ObservableObject {
 
     private func reset() {
         resizing?.cancel()
+        // Switching modes can reuse the canvas, but not its held keys or gestures.
+        for canvas in canvases.allObjects { canvas.releaseInput() }
         windows.removeAll()
         stacking.removeAll()
         launches.removeAll()

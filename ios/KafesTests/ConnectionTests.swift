@@ -254,6 +254,10 @@ final class ConnectionTests: XCTestCase {
         canvas.insertText("c")
         wait(for: "C alone") { squares() == 6 }
         XCTAssertEqual(squares(), 6)
+
+        canvas.perform(.modifier(.control))
+        connection.disconnect()
+        XCTAssertTrue(canvas.sticky.isEmpty)
     }
 
     /// Whether a pixel has `color`, give or take what a lossy codec changes.

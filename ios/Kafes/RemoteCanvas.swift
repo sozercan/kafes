@@ -65,7 +65,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         super.didMoveToWindow()
         link?.invalidate()
         link = nil
-        guard window != nil else { return }
+        guard window != nil else { return releaseInput() }
         // A display link keeps its target alive.
         let link = CADisplayLink(target: FrameTarget(self), selector: #selector(FrameTarget.frame(_:)))
         link.add(to: .main, forMode: .common)
