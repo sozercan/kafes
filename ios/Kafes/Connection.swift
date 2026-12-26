@@ -301,7 +301,9 @@ final class Connection: ObservableObject {
         guard !appWindows.contains(where: { $0 === window }) else { return }
         appWindows.append(window)
         // The connection may have outlasted its last scene while the first program was waiting.
-        if appWindows.count == 1, phase == .connected { openStartProgram() }
+        if appWindows.count == 1, phase == .connected {
+            if waitingFiles.isEmpty { openStartProgram() } else { openWaitingFiles() }
+        }
         if phase == .interrupted, session == nil { return startAgain() }
         // A new app window takes a Windows app that no other shows.
         if window.windowID == nil { window.windowID = nextApp() }
@@ -469,7 +471,11 @@ final class Connection: ObservableObject {
                 // Another program can still be on its way.
                 window.isLaunching = self.launches.contains { $0.window === window }
                 // The app window can be closed by now.
-                guard let window = self.appWindows.contains(where: { $0 === window }) ? window : self.focused else { return }
+                guard let window = self.appWindows.contains(where: { $0 === window }) ? window : self.focused ?? self.appWindows.first else {
+                    let names = urls.map(\.lastPathComponent).formatted()
+                    self.later(Problem(title: "Could not open “\(names)”", message: "The window closed first. Open it again."))
+                    return
+                }
                 for (url, path) in zip(urls, paths) {
                     switch path {
                     case let .success(path):

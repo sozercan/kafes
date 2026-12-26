@@ -249,6 +249,17 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(connection.problem)
     }
 
+    func testAFileCanOpenInAReplacementWindow() throws {
+        let (window, file) = (appWindow(1000, 800), try document())
+        try connect(.apps, window)
+        connection.open([file], in: window)
+        // The copy finishes on the main queue, after both changes.
+        connection.remove(window)
+        let replacement = appWindow(1000, 800)
+        wait(for: "the program of the file") { replacement.windowID != nil }
+        XCTAssertNil(connection.problem)
+    }
+
     func testAFileDoesNotGoToTheNextConnection() throws {
         let (window, file) = (appWindow(1000, 800), try document())
         try connect(.apps, window)
