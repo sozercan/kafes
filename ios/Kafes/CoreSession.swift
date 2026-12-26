@@ -81,6 +81,9 @@ struct ConnectionSettings {
     var camera = false
     var removesEcho = true
     var clipboard = ClipboardMode.text
+    /// Windows can read and change everything in it while connected.
+    var folder: URL?
+    var printer = false
     var savesPassword = true
     /// What to open right after connecting, unless something is open already.
     var startProgram = ""
@@ -88,6 +91,8 @@ struct ConnectionSettings {
     var insecure = false
 
     var pc: SavedPC { SavedPC(host: host, username: username, domain: domain) }
+    /// Whose files Windows gets.
+    var accountKey: String { pc.account.lowercased() }
 }
 
 struct SessionError: LocalizedError {
@@ -124,15 +129,17 @@ final class CoreSession {
         set { relay.clipboardReady = newValue }
     }
 
+    /// `openedFiles` holds the copies that Windows apps work on.
     init(settings: ConnectionSettings, trust: ServerTrust, desktop: PixelSize, workArea: KafesRect,
-         handler: @escaping Handler) throws {
+         openedFiles: URL? = nil, handler: @escaping Handler) throws {
         relay.handler = handler
         var callbacks = Self.callbacks(for: relay)
         var message = [CChar](repeating: 0, count: 512)
         let capacity = message.count
         // Swift keeps each converted string alive for this call, and the core copies them.
         func create(host: UnsafePointer<CChar>, username: UnsafePointer<CChar>, password: UnsafePointer<CChar>,
-                    domain: UnsafePointer<CChar>, sha256: UnsafePointer<CChar>?) -> OpaquePointer? {
+                    domain: UnsafePointer<CChar>, sha256: UnsafePointer<CChar>?,
+                    folder: UnsafePointer<CChar>?, files: UnsafePointer<CChar>?) -> OpaquePointer? {
             var config = KafesConfig()
             config.host = host
             config.username = username
@@ -147,6 +154,9 @@ final class CoreSession {
             config.command_as_control = false
             config.audio = settings.audio && !settings.insecure
             config.video = true
+            config.shared_folder = folder
+            config.opened_files = files
+            config.printer = settings.printer && !settings.insecure
             // The core offers a camera only when iOS allows it, and a microphone always.
             config.microphone = settings.microphone && !settings.insecure
             config.remove_echo = settings.removesEcho
@@ -158,7 +168,8 @@ final class CoreSession {
             return kafes_session_new(&config, nil, &callbacks, &message, capacity)
         }
         handle = create(host: settings.host, username: settings.username, password: settings.password,
-                        domain: settings.domain, sha256: trust.sha256)
+                        domain: settings.domain, sha256: trust.sha256,
+                        folder: settings.folder?.path, files: openedFiles?.path)
         guard handle != nil else {
             relay.handler = nil
             throw SessionError(message: String(cString: message))
@@ -266,11 +277,14 @@ final class CoreSession {
     // MARK: Windows
 
     @discardableResult
-    func launch(_ program: String, isAppID: Bool) -> Bool {
+    func launch(_ program: String, arguments: String = "", isAppID: Bool = false) -> Bool {
         guard let handle else { return false }
-        return program.withCString {
-            var request = KafesLaunch(program: $0, arguments: nil, working_directory: nil, is_app_user_model_id: isAppID)
-            return kafes_session_launch(handle, &request)
+        return program.withCString { program in
+            arguments.withCString { arguments in
+                var request = KafesLaunch(program: program, arguments: arguments, working_directory: nil,
+                                          is_app_user_model_id: isAppID)
+                return kafes_session_launch(handle, &request)
+            }
         }
     }
 

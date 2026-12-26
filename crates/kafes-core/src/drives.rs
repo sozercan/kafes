@@ -26,6 +26,13 @@ use ironrdp_rdpdr_native::backend::NixRdpdrBackendFactory;
 const FOLDER_DEVICE: u32 = 1;
 const FILES_DEVICE: u32 = 2;
 
+/// Windows shows the folder as `\\tsclient\<name>`.
+const FOLDER_NAME: &str = if cfg!(target_os = "ios") {
+    "Files"
+} else {
+    "Mac"
+};
+
 /// Marks a file Windows has not finished writing. Only its close request ends a save, so the
 /// mark stays when the connection breaks off, and the app then leaves the original alone.
 const WRITING: &core::ffi::CStr = c"dev.kafes.writing";
@@ -49,7 +56,7 @@ impl Devices {
         };
         Ok(Self {
             shared: match folder {
-                Some(folder) => drive(folder, FOLDER_DEVICE, "Mac")?,
+                Some(folder) => drive(folder, FOLDER_DEVICE, FOLDER_NAME)?,
                 None => NixRdpdrBackendFactory::new(String::new()),
             },
             files: match files {
@@ -938,7 +945,7 @@ mod tests {
             .build_rdpdr_backend()
             .unwrap();
         let names: Vec<_> = product.initial_drives().iter().map(|d| d.name()).collect();
-        assert_eq!(names, ["Mac", "Kafes"]);
+        assert_eq!(names, [FOLDER_NAME, "Kafes"]);
         let (mut backend, drives) = product.into_parts();
         let [mac, kafes] = [drives[0].device_id(), drives[1].device_id()];
         let mut opens = |drive, name| {
