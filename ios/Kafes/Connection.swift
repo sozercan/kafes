@@ -491,6 +491,8 @@ final class Connection: ObservableObject {
                         self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription))
                     }
                 }
+                // One that is open already changes nothing in Windows.
+                self.windowsChanged()
             }
         }
     }
@@ -606,6 +608,14 @@ final class Connection: ObservableObject {
         session?.activate(target)
     }
 
+    /// Whether a title such as "*Notes.txt - Notepad" or "Notes - Word" is that of `file`.
+    static func title(_ title: String, names file: String) -> Bool {
+        let title = title.drop { "*● ".contains($0) }.lowercased()
+        return [file, (file as NSString).deletingPathExtension].map { $0.lowercased() }.contains { name in
+            title == name || [" - ", " – ", " — "].contains { title.hasPrefix(name + $0) }
+        }
+    }
+
     private func windowsChanged() {
         let order = Dictionary(stacking.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         let open = windows.values.filter { $0.info.id != 0 && isApp($0) }.map(\.info).sorted {
@@ -619,6 +629,13 @@ final class Connection: ObservableObject {
             let app = open.first { $0.id == id }
             if app?.isMinimized == false { window.restoring = nil }
             if app == nil || app?.isMinimized == true && window.restoring != id { window.windowID = nextApp() }
+        }
+        // A program can open a file in a window that it has already, such as Notepad in another tab.
+        for launch in launches {
+            guard let file = launch.file, let window = launch.window,
+                  let app = open.first(where: { Self.title($0.title, names: file) }) else { continue }
+            end(launch)
+            if !appWindows.contains(where: { $0.windowID == app.id }) { show(app.id, in: window) }
         }
         for app in open where !app.isMinimized && !known.contains(app.id)
             && !appWindows.contains(where: { $0.windowID == app.id }) {

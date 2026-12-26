@@ -228,6 +228,15 @@ final class ConnectionTests: XCTestCase {
         return url
     }
 
+    func testATitleTellsWhichFileIsOpen() {
+        for title in ["Notes.txt - Notepad", "*notes.txt - Notepad", "Notes - Word", "● Notes.txt - Code", "Notes.txt"] {
+            XCTAssertTrue(Connection.title(title, names: "Notes.txt"), title)
+        }
+        for title in ["Untitled - Notepad", "Notes 2.txt - Notepad", "My Notes.txt - Notepad", "Notepad", ""] {
+            XCTAssertFalse(Connection.title(title, names: "Notes.txt"), title)
+        }
+    }
+
     func testAFileWaitsForAConnectionThatCanOpenIt() throws {
         let (window, file) = (appWindow(1000, 800), try document())
         connection.open([file], in: window)
