@@ -20,6 +20,11 @@ Helper** on the PC. To sign in with a work account, see [Microsoft Entra sign-in
 Windows may take about 40 seconds to show apps the first time. Later, sign out of the PC before
 you connect: while you are signed in there, Windows 11 may not open apps on your Mac.
 
+If the PC allowed your Mac but Kafes still cannot reach Remote Desktop, run `nslookup localhost` on
+the PC. The Tailcat 0.6.0 in Kafes Helper [asks the DNS server for that
+name](https://github.com/tailscale/tailcat/issues/108), and cannot reach Remote Desktop on a network
+whose server does not know it.
+
 Kafes Helper replaces `setup.ps1`: it turns on Remote Desktop, lets it start single apps, and
 keeps a private tunnel open that starts with Windows. The tunnel runs under an account of its own
 with few rights. The Windows firewall stays as it is, so you can keep Remote Desktop closed to
