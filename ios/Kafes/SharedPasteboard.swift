@@ -66,7 +66,7 @@ final class SharedPasteboard {
     /// Does what the core asks for.
     func update() {
         // The core drops what is older than the last copy, so it has to know of that one.
-        offer()
+        look()
         while let event = session.nextClipboardEvent() {
             switch event {
             case .textWanted where isAway(), .imageWanted where isAway(): session.answerClipboard(nil)

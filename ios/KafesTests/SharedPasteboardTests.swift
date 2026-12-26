@@ -88,6 +88,8 @@ final class SharedPasteboardTests: XCTestCase {
             XCTAssertEqual(pasteboard.string, "before")
             if copiesHere { pasteboard.string = "newer" }
             isAway = false
+            // Either can come first.
+            if copiesHere { shared.update() }
             shared.look()
             XCTAssertEqual(pasteboard.string, copiesHere ? "newer" : "from Windows")
             session.answers = []
