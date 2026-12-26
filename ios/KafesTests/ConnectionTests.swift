@@ -204,6 +204,9 @@ final class ConnectionTests: XCTestCase {
         // And back.
         RemoteCanvas(connection: connection, appWindow: window).insertText("a")
         wait(for: "a key") { self.keys(in: app) == 1 }
+        // The mock host takes one connection at a time, so this one waits for the end of the tunnel.
+        connection.disconnect()
+        try connect(.apps, window)
     }
 
     /// `scripts/test-ios-windows.sh` runs this against a PC that GitHub Actions sets up.
