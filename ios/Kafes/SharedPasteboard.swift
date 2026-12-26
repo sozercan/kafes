@@ -20,6 +20,7 @@ final class SharedPasteboard {
     private let sharesImages: Bool
     /// The pasteboard as Windows last heard of it, or as it was filled from there.
     private var seen = -1
+    private var isFilling = false
     private var observers: [NSObjectProtocol] = []
 
     init(session: any ClipboardSession, sharesImages: Bool, pasteboard: UIPasteboard = .general) {
@@ -41,7 +42,7 @@ final class SharedPasteboard {
 
     /// Tells Windows what kind of thing there is. This does not read it, so iOS does not ask.
     func offer() {
-        guard pasteboard.changeCount != seen else { return }
+        guard !isFilling, pasteboard.changeCount != seen else { return }
         seen = pasteboard.changeCount
         session.offerClipboard(text: pasteboard.hasStrings || pasteboard.hasURLs, image: sharesImages && pasteboard.hasImages)
     }
@@ -56,13 +57,19 @@ final class SharedPasteboard {
             case .imageWanted: session.answerClipboard(current { pasteboard.image?.pngData() })
             case let .text(data):
                 guard let text = String(data: data, encoding: .utf8) else { break }
-                pasteboard.string = text
-                seen = pasteboard.changeCount
+                fill { pasteboard.string = text }
             case let .image(png):
-                pasteboard.setData(png, forPasteboardType: UTType.png.identifier)
-                seen = pasteboard.changeCount
+                fill { pasteboard.setData(png, forPasteboardType: UTType.png.identifier) }
             }
         }
+    }
+
+    /// iOS tells of the change before this returns, which would offer it to Windows again.
+    private func fill(_ write: () -> Void) {
+        isFilling = true
+        write()
+        isFilling = false
+        seen = pasteboard.changeCount
     }
 
     /// Windows must not get something newer than it was told about.
