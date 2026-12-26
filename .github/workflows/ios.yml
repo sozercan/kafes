@@ -147,3 +147,8 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\tailcat.err" -ErrorAction SilentlyContinue | Select-Object -Last 100
           Get-WinEvent -LogName 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational' -MaxEvents 30 -ErrorAction SilentlyContinue |
             Format-Table TimeCreated, Id, Message -Wrap
+          # Programs that crashed, and the messages that Windows showed for them.
+          foreach ($provider in 'Application Popup', 'Application Error', '.NET Runtime') {
+            Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Application'; ProviderName = $provider } -MaxEvents 10 -ErrorAction SilentlyContinue |
+              Format-List TimeCreated, ProviderName, Message
+          }
