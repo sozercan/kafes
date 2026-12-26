@@ -228,7 +228,7 @@ final class Connection: ObservableObject {
 
     /// What Kafes runs on the PC by itself, once a Windows app is open.
     private func startCommands(_ settings: ConnectionSettings) {
-        let powerShell = PowerShell { [weak self] program, arguments in
+        let powerShell = self.powerShell ?? PowerShell { [weak self] program, arguments in
             MainActor.assumeIsolated { self?.session?.launch(program, arguments: arguments) ?? false }
         }
         self.powerShell = powerShell
@@ -237,7 +237,7 @@ final class Connection: ObservableObject {
         // Siri knows the apps by name.
         installed.onChange = { KafesShortcuts.updateAppShortcutParameters() }
         self.installed = installed
-        guard settings.notifications else { return }
+        guard settings.notifications, notifications == nil else { return }
         notifications = WindowsNotifications(
             folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(),
             onOpen: { [weak self] id in MainActor.assumeIsolated { self?.openApp(id: id) } },
@@ -750,7 +750,8 @@ final class Connection: ObservableObject {
 
     /// Windows says which app a window belongs to only once the window is there. If it was for
     /// another launch than the one it was taken for, they change places, whether the other one
-    /// still waits or got the wrong window as well.
+    /// still waits or got the wrong window as well. A window that the user has put elsewhere since
+    /// stays there.
     private func settle(_ window: RemoteWindow) {
         guard let taken = window.launch, !taken.isFor(window) else { return }
         let id = window.info.id
@@ -758,17 +759,19 @@ final class Connection: ObservableObject {
             let right = launches[index]
             launches[index] = taken
             window.launch = right
-            if let other = taken.window {
-                if other.windowID == id { other.windowID = nil }
-                other.isLaunching = true
+            let holder = appWindows.first { $0.windowID == id }
+            if holder == nil || holder === taken.window {
+                holder?.windowID = nil
+                target.windowID = id
             }
-            target.windowID = id
+            taken.window?.isLaunching = true
             end(right)
         } else if let other = windows.values.first(where: { $0 !== window && $0.launch?.isFor(window) == true && $0.launch?.isFor($0) == false }) {
-            (window.launch, other.launch) = (other.launch, taken)
-            // The user can have moved on to something else in one of them.
-            let (first, second) = (appWindows.first { $0.windowID == id }, appWindows.first { $0.windowID == other.info.id })
-            if let first, let second { (first.windowID, second.windowID) = (other.info.id, id) }
+            let right = other.launch
+            (window.launch, other.launch) = (right, taken)
+            if let first = taken.window, let second = right?.window, first.windowID == id, second.windowID == other.info.id {
+                (first.windowID, second.windowID) = (other.info.id, id)
+            }
         } else {
             return
         }
@@ -924,7 +927,8 @@ final class Connection: ObservableObject {
             if wasSuspended, phase == .interrupted {
                 wasSuspended = false
                 pasteboard = nil
-                endCommands()
+                // The commands go on with the next one, which has to know what notifications
+                // are there from this one.
                 session?.close()
                 session = nil
                 reset()
