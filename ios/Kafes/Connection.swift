@@ -254,9 +254,17 @@ final class Connection: ObservableObject {
     func add(_ window: AppWindow) {
         guard !appWindows.contains(where: { $0 === window }) else { return }
         appWindows.append(window)
+        if phase == .interrupted, session == nil { return startAgain() }
         // A new app window takes a Windows app that no other shows.
         if window.windowID == nil { window.windowID = nextApp() }
         arrange()
+    }
+
+    /// The last attempt to reconnect can have failed while there was no app window to size a new
+    /// session for. The size of one can come after it, and Windows takes no empty desktop.
+    private func startAgain() {
+        guard !isDesktop || (desktopWindow?.size.width ?? 0) > 0 else { return }
+        start()
     }
 
     func remove(_ window: AppWindow) {
@@ -279,6 +287,7 @@ final class Connection: ObservableObject {
     func resize(_ window: AppWindow, to size: PixelSize) {
         guard window.size != size else { return }
         window.size = size
+        if phase == .interrupted, session == nil { return startAgain() }
         guard session != nil else { return }
         // Follow a window that is dragged larger, or a display that unfolds, once it stops.
         resizing?.cancel()
