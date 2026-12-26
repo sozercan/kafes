@@ -22,8 +22,8 @@ use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOG_ELEMENTS, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG,
     TASKDIALOGCONFIG_0, TD_INFORMATION_ICON, TD_SHIELD_ICON, TD_WARNING_ICON, TDE_CONTENT,
     TDE_MAIN_INSTRUCTION, TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_CAN_BE_MINIMIZED,
-    TDF_SIZE_TO_CONTENT, TDM_ENABLE_BUTTON, TDM_SET_ELEMENT_TEXT, TDN_BUTTON_CLICKED, TDN_TIMER,
-    TaskDialogIndirect,
+    TDF_SIZE_TO_CONTENT, TDM_ENABLE_BUTTON, TDM_SET_ELEMENT_TEXT, TDN_BUTTON_CLICKED, TDN_CREATED,
+    TDN_TIMER, TaskDialogIndirect,
 };
 use windows::Win32::UI::Shell::{IsUserAnAdmin, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -190,6 +190,7 @@ fn pair(files: &Files) -> Result<()> {
     };
     let events = |window: HWND, event: Event| {
         match event {
+            Event::Created => update(window),
             Event::Tick => {
                 update(window);
                 if !asking.replace(true) {
@@ -201,6 +202,10 @@ fn pair(files: &Files) -> Result<()> {
             }
             Event::Click(COPY) => {
                 let address = fs::read_to_string(&files.address).unwrap_or_default();
+                if address.is_empty() {
+                    update(window);
+                    return false;
+                }
                 match copy(window, &pairing_code(&address)) {
                     Ok(()) => copied.set(true),
                     Err(error) => failed(&error.to_string()),
@@ -366,6 +371,7 @@ fn enable(window: HWND, button: i32, enabled: bool) {
 }
 
 enum Event {
+    Created,
     /// Five times a second.
     Tick,
     Click(i32),
@@ -466,6 +472,7 @@ unsafe extern "system" fn callback(
     let events = unsafe { &*(data as *const Option<Events<'_>>) };
     let Some(events) = events else { return S_OK };
     let closes = match notification {
+        TDN_CREATED => events(window, Event::Created),
         TDN_TIMER => events(window, Event::Tick),
         TDN_BUTTON_CLICKED => events(window, Event::Click(value.0 as i32)),
         _ => true,
