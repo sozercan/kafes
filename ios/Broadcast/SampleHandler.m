@@ -27,7 +27,7 @@
     NSString *path = broadcast_path();
     if (path) _broadcast = broadcast_open(path.fileSystemRepresentation, &_lock);
     if (!_broadcast) return [self finish:@"Kafes could not start to share the screen."];
-    _begun = broadcast_begin(_broadcast, _lock, broadcast_clock());
+    _begun = broadcast_lock(_lock) && broadcast_begin(_broadcast, _lock, broadcast_clock());
     if (!_begun) return [self finish:@"Choose Share Screen in Kafes while it is connected, and start from there."];
     if (VTPixelTransferSessionCreate(NULL, &_scaler) || VTPixelRotationSessionCreate(NULL, &_turner))
         return [self finish:@"Kafes could not start to share the screen."];
@@ -66,7 +66,7 @@
         if (_timer) dispatch_source_cancel(_timer);
         _timer = nil;
         if (!_broadcast) return;
-        if (_begun) broadcast_clear(_broadcast);
+        if (_begun) broadcast_end(_broadcast);
         broadcast_close(_broadcast, _lock);
         _broadcast = NULL;
     }

@@ -12,6 +12,7 @@ struct ScreenShare: View {
 
     @EnvironmentObject private var connection: Connection
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -33,10 +34,12 @@ struct ScreenShare: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
-        .task {
+        .task(id: scenePhase == .background) {
             // iOS does not tell when its button is tapped. So the invitation is there for as long
             // as this sheet. Each start uses it up, and the user can start again from here.
-            // It lasts ten seconds longer, as iOS counts down before it starts.
+            // It lasts ten seconds longer, as iOS counts down before it starts. With sound, the
+            // app goes on in the background, where nobody sees the sheet.
+            guard scenePhase != .background else { return }
             while !Task.isCancelled {
                 if connection.phase == .connected { kafes_screen_invite(true) }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)

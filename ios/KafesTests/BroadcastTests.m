@@ -26,35 +26,39 @@
     unlink(_path.fileSystemRepresentation);
 }
 
+- (bool)beginAt:(uint64_t)now {
+    return broadcast_lock(_extensionLock) && broadcast_begin(_extension, _extensionLock, now);
+}
+
 // As the user does in the sheet of the app.
 - (bool)start {
     broadcast_permit(_app, 100);
     broadcast_invite(_app, true, 100);
-    return broadcast_begin(_extension, _extensionLock, 100);
+    return [self beginAt:100];
 }
 
 - (void)testABroadcastNeedsAnInvitation {
-    XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100));
+    XCTAssertFalse([self beginAt:100]);
     broadcast_permit(_app, 100);
     // From Control Center.
-    XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100));
+    XCTAssertFalse([self beginAt:100]);
     broadcast_invite(_app, true, 100);
-    XCTAssertFalse(broadcast_is_live(_app, _appLock, 100));
-    XCTAssertTrue(broadcast_begin(_extension, _extensionLock, 100));
-    XCTAssertTrue(broadcast_is_live(_app, _appLock, 100));
+    XCTAssertFalse(broadcast_live(_app, _appLock, 100));
+    XCTAssertTrue([self beginAt:100]);
+    XCTAssertTrue(broadcast_live(_app, _appLock, 100));
     // It is good for one.
-    XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100));
+    XCTAssertFalse([self beginAt:100]);
 }
 
 - (void)testABroadcastEndsWithItsConnection {
     XCTAssertTrue([self start]);
     // The same connection comes back after an interruption.
     broadcast_permit(_app, 100);
-    XCTAssertTrue(broadcast_is_live(_app, _appLock, 100));
+    XCTAssertTrue(broadcast_live(_app, _appLock, 100));
     broadcast_revoke(_app);
-    XCTAssertFalse(broadcast_is_live(_app, _appLock, 100));
+    XCTAssertFalse(broadcast_live(_app, _appLock, 100));
     broadcast_permit(_app, 100);
-    XCTAssertFalse(broadcast_is_live(_app, _appLock, 100));
+    XCTAssertFalse(broadcast_live(_app, _appLock, 100));
     XCTAssertFalse(broadcast_is_permitted(_extension, 100));
 }
 
@@ -63,15 +67,15 @@
     broadcast_invite(_app, true, 100);
     broadcast_revoke(_app);
     broadcast_permit(_app, 100);
-    XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100));
+    XCTAssertFalse([self beginAt:100]);
 }
 
 - (void)testAnInvitationEndsByItself {
     broadcast_permit(_app, 100);
     broadcast_invite(_app, true, 100);
-    XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100 + BroadcastInvitation + 1));
+    XCTAssertFalse([self beginAt:100 + BroadcastInvitation + 1]);
     broadcast_invite(_app, true, 100);
-    XCTAssertTrue(broadcast_begin(_extension, _extensionLock, 100 + BroadcastInvitation));
+    XCTAssertTrue([self beginAt:100 + BroadcastInvitation]);
 }
 
 - (void)testABroadcastEndsWithoutTheApp {
@@ -84,7 +88,7 @@
     broadcast_beat(_app, 100 + BroadcastPatience);
     XCTAssertFalse(broadcast_is_permitted(_extension, 100 + BroadcastPatience));
     broadcast_invite(_app, true, 100 + BroadcastPatience);
-    XCTAssertTrue(broadcast_begin(_extension, _extensionLock, 100 + BroadcastPatience));
+    XCTAssertTrue([self beginAt:100 + BroadcastPatience]);
 }
 
 - (void)testABroadcastGoesOnWithTheApp {
@@ -107,7 +111,7 @@
     XCTAssertEqual(pixels[0], 7);
     broadcast_close(_extension, _extensionLock);
     _extension = NULL;
-    XCTAssertFalse(broadcast_is_live(_app, _appLock, 100));
+    XCTAssertFalse(broadcast_live(_app, _appLock, 100));
     // As if it was killed while it erased them.
     _app->slots[0].width = _app->slots[1].width = 0;
     broadcast_sweep(_app, _appLock);
@@ -135,6 +139,26 @@
     XCTAssert(pixels[0] == 7 && broadcast_is_intact(_app, sequence));
     broadcast_publish(_extension);
     XCTAssertFalse(broadcast_is_intact(_app, sequence));
+}
+
+- (void)testTheLockAloneIsNoBroadcast {
+    XCTAssertTrue([self start]);
+    uint32_t first = broadcast_live(_app, _appLock, 100);
+    XCTAssertNotEqual(first, 0u);
+    // It ends, but still has the lock.
+    broadcast_end(_extension);
+    XCTAssertEqual(broadcast_live(_app, _appLock, 100), 0u);
+    // Pictures of the first one are not for the second.
+    XCTAssertTrue([self start]);
+    XCTAssertNotEqual(broadcast_live(_app, _appLock, 100), 0u);
+    XCTAssertNotEqual(broadcast_live(_app, _appLock, 100), first);
+}
+
+- (void)testABroadcastDoesNotWaitLongForTheLock {
+    XCTAssertEqual(flock(_appLock, LOCK_EX), 0);
+    XCTAssertFalse(broadcast_lock(_extensionLock));
+    flock(_appLock, LOCK_UN);
+    XCTAssertTrue(broadcast_lock(_extensionLock));
 }
 
 - (void)testNoPictureIsLargerThanItsPlace {
