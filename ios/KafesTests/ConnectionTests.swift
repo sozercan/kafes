@@ -239,7 +239,7 @@ final class ConnectionTests: XCTestCase {
         try connect(.apps, window)
         connection.launch("explorer.exe", in: window)
         wait(for: "the app") { window.windowID != nil }
-        let app = try XCTUnwrap(window.windowID.flatMap { connection.windows[/home/linuxbrew/.linuxbrew/bin/zsh] })
+        let app = try XCTUnwrap(window.windowID.flatMap { connection.windows[$0] })
         let isShown = { self.shows(app, x: 990, y: 10, color: 0xD93025) }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
         XCTAssertFalse(isShown())
