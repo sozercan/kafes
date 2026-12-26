@@ -46,7 +46,7 @@ enum KeyCode {
     static func isNamed(_ usage: UIKeyboardHIDUsage) -> Bool {
         switch usage {
         case .keyboardReturnOrEnter, .keyboardEscape, .keyboardDeleteOrBackspace, .keyboardTab, .keypadEnter,
-             .keyboardApplication: return true
+             .keyboardApplication, .keypadNumLock: return true
         default: return (UIKeyboardHIDUsage.keyboardF1.rawValue...UIKeyboardHIDUsage.keyboardUpArrow.rawValue).contains(usage.rawValue)
         }
     }
@@ -64,6 +64,11 @@ enum KeyCode {
             return nil
         }
         return places[usage]
+    }
+
+    /// The key that types `character` together with Shift on a US keyboard, for the same shortcuts.
+    static func shiftedKey(for character: Character) -> UInt16? {
+        Array("!@#$%^&*()_+{}|:\"~<>?").firstIndex(of: character).flatMap { key(for: Array("1234567890-=[]\\;'`,./")[$0]) }
     }
 
     /// What a modifier key itself is in Windows.

@@ -16,6 +16,11 @@ final class GeometryTests: XCTestCase {
         XCTAssertEqual(columns.slot(2, size: half).minX, 0)
     }
 
+    func testAWindowThatOnlyMovesKeepsItsSize() {
+        let rect = KafesRect(CGRect(x: 100.5, y: 160.5, width: 640, height: 480))
+        XCTAssertEqual(rect, KafesRect(x: 100, y: 160, width: 640, height: 480))
+    }
+
     func testColumnsGrowForALargerScreenWithinTheLimitsOfRDP() {
         var columns = Columns(side: 2034)
         XCTAssertFalse(columns.fit(PixelSize(width: 1398, height: 2034)))

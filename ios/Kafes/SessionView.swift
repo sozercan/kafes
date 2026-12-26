@@ -272,7 +272,9 @@ private struct TrackpadView: UIViewRepresentable {
             scroll.minimumNumberOfTouches = 2
             let rightTap = UITapGestureRecognizer(target: self, action: #selector(rightTapped))
             rightTap.numberOfTouchesRequired = 2
-            for gesture in [move, scroll, rightTap, UITapGestureRecognizer(target: self, action: #selector(tapped))] {
+            let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+            hold.minimumPressDuration = 0.35
+            for gesture in [move, scroll, rightTap, hold, UITapGestureRecognizer(target: self, action: #selector(tapped))] {
                 addGestureRecognizer(gesture)
             }
         }
@@ -292,6 +294,7 @@ private struct TrackpadView: UIViewRepresentable {
             gesture.setTranslation(.zero, in: self)
         }
 
+        @objc private func held(_ gesture: UILongPressGestureRecognizer) { reference.canvas?.holdPointer(gesture) }
         @objc private func tapped() { reference.canvas?.tapPointer(.left) }
         @objc private func rightTapped() { reference.canvas?.tapPointer(.right) }
     }

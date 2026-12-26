@@ -20,8 +20,9 @@ struct PixelSize: Equatable {
 
 extension KafesRect {
     init(_ rect: CGRect) {
-        let rect = rect.integral
-        self.init(x: Int32(rect.minX), y: Int32(rect.minY), width: UInt32(rect.width), height: UInt32(rect.height))
+        // Apart from each other, as a window that Windows only has to move would grow.
+        self.init(x: Int32(rect.minX.rounded(.down)), y: Int32(rect.minY.rounded(.down)),
+                  width: UInt32(rect.width.rounded(.up)), height: UInt32(rect.height.rounded(.up)))
     }
 
     var cgRect: CGRect { CGRect(x: Int(x), y: Int(y), width: Int(width), height: Int(height)) }

@@ -347,15 +347,32 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     private lazy var press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
     private var pressStart = CGPoint.zero
     private var pressPosition = CGPoint.zero
+    /// The finger that holds, which can be on the trackpad below the fold.
+    private weak var holding: UIGestureRecognizer?
+    private var holdMovesPointer = false
+
+    @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
+        hold(gesture, movesPointer: touchMode == .trackpad)
+    }
+
+    /// For the trackpad below the fold.
+    func holdPointer(_ gesture: UIGestureRecognizer) {
+        if gesture.state == .began, !showPointer() { return }
+        hold(gesture, movesPointer: true)
+    }
 
     /// Holding and then moving drags. Only holding is a right click.
-    @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
-        let location = gesture.location(in: self)
+    private func hold(_ gesture: UIGestureRecognizer, movesPointer: Bool) {
+        // One finger at a time: the other view can have one too.
+        guard gesture.state == .began ? holding == nil : holding === gesture else { return }
+        let location = gesture.location(in: gesture.view)
         switch gesture.state {
         case .began:
+            holding = gesture
+            holdMovesPointer = movesPointer
             momentum = .zero
             pressStart = location
-            pressPosition = target(gesture)
+            pressPosition = movesPointer ? position : viewport.desktop(location)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         case .changed:
             if !isDragging {
@@ -365,7 +382,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
                 connection.mouseMove(to: pressPosition, in: appWindow)
                 connection.mouseButton(.left, pressed: true, at: pressPosition, in: appWindow)
             }
-            if touchMode == .trackpad {
+            if holdMovesPointer {
                 movePointer(by: CGPoint(x: location.x - pressStart.x, y: location.y - pressStart.y))
                 pressStart = location
             } else {
@@ -373,9 +390,10 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
                 connection.mouseMove(to: pressPosition, in: appWindow)
             }
         case .ended, .cancelled, .failed:
+            holding = nil
             if isDragging {
                 isDragging = false
-                connection.mouseButton(.left, pressed: false, at: target(gesture), in: appWindow)
+                connection.mouseButton(.left, pressed: false, at: holdMovesPointer ? position : viewport.desktop(location), in: appWindow)
                 releaseModifiers()
             } else if gesture.state == .ended {
                 click(.right, at: pressPosition)
@@ -491,7 +509,10 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         guard pressing == nil, let touch = touches.first(where: { $0.type != .direct }) else { return }
-        let button: MouseButton = touch.type == .indirectPointer && event?.buttonMask.contains(.secondary) == true ? .right : .left
+        var button = MouseButton.left
+        if touch.type == .indirectPointer, let mask = event?.buttonMask {
+            if mask.contains(.secondary) { button = .right } else if mask.contains(.button(3)) { button = .middle }
+        }
         becomeFirstResponder()
         pressing = (touch, button)
         momentum = .zero
@@ -602,7 +623,10 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         if text == "\n" { return tapKey(KeyCode.returnKey) }
         if text == "\t" { return tapKey(KeyCode.tab) }
         // Shortcuts need the key itself.
-        if !sticky.isEmpty, text.count == 1, let code = text.first.flatMap(KeyCode.key) { return tapKey(code) }
+        if !sticky.isEmpty, text.count == 1, let character = text.first {
+            if let code = KeyCode.key(for: character) { return tapKey(code) }
+            if sticky != [.shift], let code = KeyCode.shiftedKey(for: character) { return tapKey(code, .shift) }
+        }
         connection.text(text, in: appWindow)
         if !sticky.isEmpty { sticky = [] }
     }
@@ -611,8 +635,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         tapKey(KeyCode.backspace)
     }
 
-    private func tapKey(_ code: UInt16) {
-        withModifiers([]) {
+    private func tapKey(_ code: UInt16, _ flags: UIKeyModifierFlags = []) {
+        withModifiers(flags) {
             connection.key(code, pressed: true, in: appWindow)
             connection.key(code, pressed: false, in: appWindow)
         }
@@ -629,7 +653,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     }
 
     func textAreaChanged() {
-        guard viewport.covered > 0, let area = connection.textArea, viewport.source.intersects(area) else { return }
+        guard viewport.covered > 0, let area = connection.textArea, viewport.reach.intersects(area) else { return }
         reveal(area)
     }
 
@@ -728,11 +752,14 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         }
         if isDragging {
             isDragging = false
-            connection.mouseButton(.left, pressed: false, at: touchMode == .trackpad ? position : pressPosition, in: appWindow)
+            connection.mouseButton(.left, pressed: false, at: holdMovesPointer ? position : pressPosition, in: appWindow)
         }
         // Ends the gesture as well, or it would start another drag.
-        press.isEnabled = false
-        press.isEnabled = true
+        for gesture in ([press, holding] as [UIGestureRecognizer?]).compactMap({ $0 }) {
+            gesture.isEnabled = false
+            gesture.isEnabled = true
+        }
+        holding = nil
         releaseModifiers()
         releaseHeldKeys()
         rightOptionHeld = false

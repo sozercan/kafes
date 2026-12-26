@@ -373,7 +373,8 @@ final class Connection: ObservableObject {
             guard phase == .connected, settings?.startProgram == program,
                   let target = appWindows.contains(where: { $0 === window }) ? window : focused else { return }
             settings?.startProgram = ""
-            if apps.isEmpty { launch(program, in: target) }
+            // The user can have chosen another one by now.
+            if apps.isEmpty, launches.isEmpty { launch(program, in: target) }
         }
     }
 

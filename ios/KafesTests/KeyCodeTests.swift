@@ -19,9 +19,14 @@ final class KeyCodeTests: XCTestCase {
         for (character, key) in keys {
             XCTAssertEqual(KeyCode.key(for: character), key, "\(character)")
         }
+        XCTAssertEqual(KeyCode.shiftedKey(for: "+"), KeyCode.key(for: "="))
+        XCTAssertEqual(KeyCode.shiftedKey(for: "?"), KeyCode.key(for: "/"))
+        XCTAssertEqual(KeyCode.shiftedKey(for: "|"), KeyCode.key(for: "\\"))
+        XCTAssertNil(KeyCode.shiftedKey(for: "="))
     }
 
-    func testTheMenuKeyIsSentAsAKey() {
+    func testTheMenuAndNumLockKeysAreSentAsKeys() {
+        XCTAssertTrue(KeyCode.isNamed(.keypadNumLock))
         XCTAssertTrue(KeyCode.isNamed(.keyboardApplication))
         XCTAssertNotNil(KeyCode.place(.keyboardApplication))
         XCTAssertFalse(KeyCode.isNamed(.keyboardA))
