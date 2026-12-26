@@ -180,7 +180,7 @@ final class Connection: ObservableObject {
         workArea = slot(of: window)
         var openedFiles: URL?
         if !isDesktop, !settings.insecure {
-            do { openedFiles = try files.folder(for: settings.accountKey) }
+            do { openedFiles = try files.folder(for: settings.filesKey) }
             catch { NSLog("Kafes could not share opened files: \(error.localizedDescription)") }
         }
         do {
@@ -465,7 +465,7 @@ final class Connection: ObservableObject {
         // They are what the user wants now, also if the program was about to start.
         self.settings?.startProgram = ""
         window.isLaunching = true
-        files.open(urls, account: settings.accountKey) { [weak self, weak session] paths in
+        files.open(urls, account: settings.filesKey) { [weak self, weak session] paths in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 guard let session, self.session === session else {

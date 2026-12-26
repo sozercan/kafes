@@ -26,6 +26,15 @@ final class CaptureTests: XCTestCase {
         XCTAssertThrowsError(try tailcat.tunnel(host: "pc", address: ""), "there is no saved address")
     }
 
+    func testAPCThroughTailcatHasItsOwnFiles() {
+        var settings = ConnectionSettings(host: "pc", username: "me", password: "")
+        let direct = settings.filesKey
+        settings.tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/"), input: "tcone\n{}\n")
+        let first = settings.filesKey
+        settings.tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/"), input: "tctwo\n{}\n")
+        XCTAssertEqual(Set([direct, first, settings.filesKey]).count, 3)
+    }
+
     func testChoicesForTailcatAreSeparate() {
         let suite = "CaptureTests"
         UserDefaults().removePersistentDomain(forName: suite)

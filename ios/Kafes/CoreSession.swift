@@ -94,8 +94,14 @@ struct ConnectionSettings {
 
     var pc: SavedPC { SavedPC(host: host, username: username, domain: domain) }
     var entraSetup: String? { tunnel?.entraSetup }
-    /// Whose files Windows gets.
     var accountKey: String { pc.account.lowercased() }
+    /// Whose files Windows gets. The same name can lead to another PC through Tailcat, which the
+    /// key of its server tells.
+    var filesKey: String {
+        guard let tunnel else { return accountKey }
+        let address = String(tunnel.input.prefix { $0 != "\n" })
+        return accountKey + "\n" + (TailcatTunnel.run("validate", input: address) ?? address)
+    }
 }
 
 struct SessionError: LocalizedError {
