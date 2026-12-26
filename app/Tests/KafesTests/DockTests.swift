@@ -1177,6 +1177,43 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(router.openApps.map(\.appID), ["console"])
     }
 
+    func testAConsoleThatFlashesUpDoesNotKeepTheKeyboard() throws {
+        router.mayFlash = { $0 == "console" }
+        router.handle(window(1, title: "Notepad"))
+        router.handle(.applicationID(window: 1, id: "notepad"))
+        router.handle(.activeWindow(1))
+        // It can be anything until Windows says what it is, and can be active before it is listed.
+        router.handle(.activeWindow(2))
+        router.handle(window(2))
+        XCTAssertFalse(control.activated)
+        router.handle(.applicationID(window: 2, id: "console"))
+        XCTAssertEqual(control.calls, [.activateWindow(id: 1, active: true)])
+
+        // Also if it takes the keyboard again, but not if the user goes to another window.
+        control.calls.removeAll()
+        router.handle(.activeWindow(1))
+        router.handle(.activeWindow(2))
+        XCTAssertEqual(control.calls, [.activateWindow(id: 1, active: true)])
+        control.calls.removeAll()
+        router.handle(window(3, title: "Calculator"))
+        router.handle(.applicationID(window: 3, id: "calculator"))
+        router.handle(.activeWindow(3))
+        XCTAssertFalse(control.activated)
+    }
+
+    func testAConsoleOfTheUserKeepsTheKeyboard() throws {
+        router.mayFlash = { $0 == "console" }
+        router.flashTimeout = 0.1
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "notepad"))
+        router.handle(.activeWindow(1))
+        router.handle(window(2))
+        router.handle(.applicationID(window: 2, id: "console"))
+        wait(0.3)
+        router.handle(.activeWindow(2))
+        XCTAssertFalse(control.activated, "one that stays is the user's")
+    }
+
     func testAMinimizedConsoleGetsNoDockAppWhileItsCommandRuns() throws {
         var running = true
         router.mayFlash = { _ in running }

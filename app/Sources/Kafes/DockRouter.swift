@@ -45,6 +45,8 @@ final class DockRouter {
         var info: RemoteWindowInfo
         /// Gives up on an application ID that never comes.
         var resolving: DispatchWorkItem?
+        /// Whether this may only flash up, and waits to see whether it does.
+        var isFlash = false
         var icons: [Bool: WindowEvent] = [:]
         var surface: WindowSurface?
         // A minimized window can report an offscreen sentinel instead of its restore frame.
@@ -124,6 +126,8 @@ final class DockRouter {
     private var windows: [UInt32: Window] = [:]
     private var apps: [String: DockApp] = [:]
     private var activeID: UInt32?
+    /// The window that had the keyboard in Windows before.
+    private var lastActiveID: UInt32?
     private var stacking: [UInt32] = []
     private var cursor: RemoteCursor?
     private var inputArea: KafesRect?
@@ -158,7 +162,9 @@ final class DockRouter {
             if let window = windows[id], window.pending {
                 let appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
                 if mayFlash(appID) {
+                    window.isFlash = true
                     resolve(window, appID: appID, after: flashTimeout)
+                    takeKeyboardBack()
                 } else {
                     resolve(window, appID: appID)
                 }
@@ -180,9 +186,12 @@ final class DockRouter {
             }
             broadcast(event)
         case let .activeWindow(id):
+            // A new window may not be known yet, so remember the one that it takes the keyboard from.
+            if let last = activeID, last != id, windows[last]?.pending == false { lastActiveID = last }
             activeID = id
             broadcast(event)
             if let id, let app = windows[id]?.app { bringForward(app) }
+            takeKeyboardBack()
         case let .zOrder(ids):
             stacking = ids
             broadcast(event)
@@ -193,6 +202,15 @@ final class DockRouter {
             inputArea = area
             broadcast(event)
         }
+    }
+
+    /// The console of a command from Kafes takes the keyboard when it opens, and keeps it after it
+    /// is hidden, for as long as the command runs. What the user types would go there.
+    private func takeKeyboardBack() {
+        guard let id = activeID, let console = windows[id], console.isFlash, console.pending,
+              let last = lastActiveID, last != id, windows[last]?.pending == false else { return }
+        activeID = last
+        local.control.send(.activateWindow(id: last, active: true))
     }
 
     func follow(_ geometry: DesktopGeometry) {
@@ -212,6 +230,7 @@ final class DockRouter {
         apps.removeAll()
         windows.removeAll()
         activeID = nil
+        lastActiveID = nil
         stacking = []
         cursor = nil
         inputArea = nil
@@ -268,6 +287,7 @@ final class DockRouter {
 
     private func delete(_ id: UInt32) {
         if activeID == id { activeID = nil }
+        if lastActiveID == id { lastActiveID = nil }
         stacking.removeAll { $0 == id }
         guard let window = windows.removeValue(forKey: id) else { return }
         if let app = window.app { updateLifetime(app) }
