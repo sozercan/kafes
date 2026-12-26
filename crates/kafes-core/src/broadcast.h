@@ -19,6 +19,8 @@ typedef struct {
     _Atomic uint64_t sequence;
     // Which connection may have a broadcast now, or 0, and which one the running broadcast is for.
     _Atomic uint32_t permit, permits, holder;
+    // The number of the last broadcast, never 0.
+    _Atomic uint32_t run;
     // The permit that the user is about to use, from the sheet in the app, or 0.
     _Atomic uint32_t invited;
     // Until when that is so, in seconds of `broadcast_clock`.
@@ -92,25 +94,48 @@ static inline bool broadcast_is_attended(Broadcast *broadcast, uint64_t now) {
 
 // Whether the connection that the broadcast is for goes on.
 static inline bool broadcast_is_permitted(Broadcast *broadcast, uint64_t now) {
+    // In the opposite order of `broadcast_beat`. Else this could take the old permit with the new
+    // word, for a broadcast that is over.
+    if (!broadcast_is_attended(broadcast, now)) return false;
     uint32_t permit = atomic_load(&broadcast->permit);
-    return permit && permit == atomic_load(&broadcast->holder) && broadcast_is_attended(broadcast, now);
+    return permit && permit == atomic_load(&broadcast->holder);
+}
+
+// Call this before `broadcast_begin`, which needs the time from after it. The app has the lock for
+// a moment while it sweeps, and so can a broadcast that is just ending. The lock goes away with
+// the process whatever happens.
+static inline bool broadcast_lock(int descriptor) {
+    for (int attempt = 0; attempt < 100; attempt++) {
+        if (!flock(descriptor, LOCK_EX | LOCK_NB)) return true;
+        if (errno != EWOULDBLOCK && errno != EINTR) return false;
+        usleep(10000);
+    }
+    return false;
 }
 
 // Starts the broadcast that the user chose in the app, for the connection of then. False if there
-// is none, or if it is over. The lock says that it runs, and goes away with the process whatever
-// happens.
+// is none, or if it is over. Gives the lock back then.
 static inline bool broadcast_begin(Broadcast *broadcast, int descriptor, uint64_t now) {
-    if (flock(descriptor, LOCK_EX)) return false;
+    // One that was killed left its own.
+    atomic_store(&broadcast->holder, 0);
     broadcast_clear(broadcast);
+    if (!(atomic_fetch_add(&broadcast->run, 1) + 1)) atomic_fetch_add(&broadcast->run, 1);
     uint64_t until = atomic_load(&broadcast->invited_until);
     uint32_t invited = atomic_exchange(&broadcast->invited, 0);
     atomic_store(&broadcast->holder, now <= until && until <= now + 2 * BroadcastInvitation ? invited : 0);
     if (!broadcast_is_permitted(broadcast, now)) {
+        atomic_store(&broadcast->holder, 0);
         flock(descriptor, LOCK_UN);
         return false;
     }
     atomic_store(&broadcast->used, 1);
     return true;
+}
+
+// Before the process ends or gives the lock back. The app stops to use the pictures first.
+static inline void broadcast_end(Broadcast *broadcast) {
+    atomic_store(&broadcast->holder, 0);
+    broadcast_clear(broadcast);
 }
 
 // Where the next picture goes. The app does not read there until `broadcast_publish`.
@@ -165,17 +190,21 @@ static inline void broadcast_invite(Broadcast *broadcast, bool invited, uint64_t
     atomic_store(&broadcast->invited, invited ? atomic_load(&broadcast->permit) : 0);
 }
 
+// The number of the broadcast that runs now, or 0. A picture of another one must not be used.
 // Not while the app itself sweeps, which takes the same lock.
-static inline bool broadcast_is_live(Broadcast *broadcast, int descriptor, uint64_t now) {
-    if (flock(descriptor, LOCK_SH | LOCK_NB)) return errno == EWOULDBLOCK && broadcast_is_permitted(broadcast, now);
+static inline uint32_t broadcast_live(Broadcast *broadcast, int descriptor, uint64_t now) {
+    if (flock(descriptor, LOCK_SH | LOCK_NB)) {
+        // The lock alone also says that one is about to begin or end.
+        return errno == EWOULDBLOCK && broadcast_is_permitted(broadcast, now) ? atomic_load(&broadcast->run) : 0;
+    }
     flock(descriptor, LOCK_UN);
-    return false;
+    return 0;
 }
 
 // Clears what is left of a broadcast that iOS ended. One that runs clears it itself.
 static inline void broadcast_sweep(Broadcast *broadcast, int descriptor) {
     if (flock(descriptor, LOCK_EX | LOCK_NB)) return;
-    broadcast_clear(broadcast);
+    broadcast_end(broadcast);
     flock(descriptor, LOCK_UN);
 }
 

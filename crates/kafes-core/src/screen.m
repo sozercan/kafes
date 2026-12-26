@@ -114,11 +114,11 @@ static NSString *const EndNote = @"The iPhone or iPad stopped sharing";
 // Only one of these at a time, or a sweep would look like a broadcast that runs.
 static pthread_mutex_t probing = PTHREAD_MUTEX_INITIALIZER;
 
-static bool isLive(Broadcast *broadcast, int lock) {
+static uint32_t liveRun(Broadcast *broadcast, int lock) {
     pthread_mutex_lock(&probing);
-    bool live = broadcast_is_live(broadcast, lock, broadcast_clock());
+    uint32_t run = broadcast_live(broadcast, lock, broadcast_clock());
     pthread_mutex_unlock(&probing);
-    return live;
+    return run;
 }
 
 static void sweep(Broadcast *broadcast, int lock) {
@@ -156,7 +156,11 @@ void kafes_screen_forget(void) {
 }
 
 void kafes_screen_connected(void) {
-    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_beat(broadcast, broadcast_clock()); });
+    withBroadcast(^(Broadcast *broadcast, int lock) {
+        broadcast_beat(broadcast, broadcast_clock());
+        // iOS can end the extension at any time, also while Windows does not look.
+        sweep(broadcast, lock);
+    });
 }
 
 void kafes_screen_invite(bool invited) {
@@ -179,7 +183,8 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     int _lock;
     dispatch_source_t _timer;
     uint64_t _seen;
-    bool _live;
+    // The broadcast that the last picture is from, or 0 for a note.
+    uint32_t _run;
 #endif
     bool _sent;
     // Requests of Windows without a picture. Briefly -1 when the picture comes first.
@@ -367,13 +372,16 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 // On _frames.
 - (void)look {
     if (self.stopped) return;
-    bool live = isLive(_broadcast, _lock);
-    if (live != _live) {
-        _live = live;
-        if (!live) {
-            // Also if there is no memory for the note.
+    uint32_t run = liveRun(_broadcast, _lock);
+    if (run != _run) {
+        if (_run) {
+            // Also if there is no memory for the note, or another broadcast is there already.
             CVPixelBufferRelease(_latest);
             _latest = NULL;
+        }
+        _run = run;
+        _seen = 0;
+        if (!run) {
             sweep(_broadcast, _lock);
             CVPixelBufferRef note = [self draw:EndNote];
             [self took:note];
@@ -381,7 +389,7 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
         }
     }
     // Windows gets the newest one when it can take one.
-    if (!live || !self.pending(self.context)) return;
+    if (!run || !self.pending(self.context)) return;
     uint64_t sequence;
     uint32_t width, height;
     const uint8_t *pixels = broadcast_last(_broadcast, &sequence, &width, &height);
@@ -423,7 +431,7 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     if (!_latest || self.stopped || _encodingFailed || !self.pending(self.context)) return;
 #if !TARGET_OS_OSX
     // The next look replaces a picture from a broadcast that has ended meanwhile.
-    if (_live && !isLive(_broadcast, _lock)) return;
+    if (_run && liveRun(_broadcast, _lock) != _run) return;
 #endif
     [self submit:_latest];
     _sent = _delivered;
