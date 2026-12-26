@@ -112,7 +112,7 @@ struct State {
     ready: bool,
     /// Whether something was copied on iOS since Windows got its first list.
     unsent: bool,
-    /// Whether the last copy was on iOS, so that Windows should have its list.
+    /// Whether Windows should have the list of iOS, and nothing was copied there since.
     offered: bool,
     /// How many lists in a row Windows refused.
     refused: u8,
@@ -192,6 +192,7 @@ impl Shared {
     /// The first list, which Windows waits for even if it is empty. Call with the state locked.
     fn announce(&self, state: &mut State) {
         state.unsent = false;
+        state.offered = true;
         (self.send)(ClipboardMessage::SendInitiateCopy(state.formats()));
     }
 
@@ -461,7 +462,8 @@ impl CliprdrBackend for Backend {
             // Only the presence of this format counts.
             return self.0.reply(&mut state, Some(vec![0; 4]));
         }
-        match Kind::of(format).filter(|&kind| state.has(kind)) {
+        // A request can cross a copy in Windows, whose text the pasteboard gets by then.
+        match Kind::of(format).filter(|&kind| state.offered && state.has(kind)) {
             Some(kind) => {
                 state.requests += 1;
                 let number = state.requests;
@@ -700,6 +702,14 @@ mod tests {
         assert_eq!(answered(&sent), None);
         assert_eq!(asked(&sent), TEXT);
         assert_eq!(pasteboard.next(), None, "iOS is not read");
+        // The same if the request comes only now, or once the pasteboard has the new copy.
+        backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        assert_eq!(answered(&sent), None);
+        backend.on_format_data_response(FormatDataResponse::new_data(encode_text("new")));
+        assert!(matches!(pasteboard.next(), Some(Event::Copied(..))));
+        backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        assert_eq!(answered(&sent), None);
+        assert_eq!(pasteboard.next(), None);
     }
 
     #[test]
@@ -718,6 +728,8 @@ mod tests {
         assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
         // The same with another connection.
         let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        backend.on_request_format_list();
+        sent.try_iter().for_each(drop);
         backend.on_format_data_request(FormatDataRequest { format: TEXT });
         pasteboard.answer(Some(b"for the last connection"));
         assert!(sent.try_recv().is_err());
