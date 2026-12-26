@@ -273,7 +273,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         let isDone = connection.touch(changes.sorted { $0.time < $1.time }, in: appWindow) {
             if pressedModifiers.isEmpty { pressModifiers([]) }
         }
-        if isDone { releaseModifiers() }
+        // A Pencil or a mouse can hold them too.
+        if isDone, pressing == nil, !isDragging { releaseModifiers() }
     }
 
     /// Kafes needs none of its own once Windows takes fingers, except to show the rest of a picture

@@ -1151,7 +1151,11 @@ final class Connection: ObservableObject {
         case let .notification(event):
             notifications?.handle(event)
         case let .touchAvailable(available):
-            if !available { forgetFingers() }
+            if !available {
+                // With the modifiers that go with a finger.
+                for canvas in canvases.allObjects { canvas.releaseInput() }
+                forgetFingers()
+            }
             takesTouch = available
             updateCanvases()
         }

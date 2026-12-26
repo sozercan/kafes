@@ -601,6 +601,11 @@ impl Session {
     pub fn touch(&self, touches: &[Touch]) {
         let mut builder = self.touches.lock().expect("touch lock");
         for touch in touches {
+            // A finger goes up where Windows last saw it, so first tell of the rest of its way.
+            if touch.phase == TouchPhase::Ended {
+                let phase = TouchPhase::Moved;
+                builder.push(touch.id, phase, touch.x, touch.y, None, touch.time);
+            }
             builder.push(touch.id, touch.phase, touch.x, touch.y, None, touch.time);
         }
         let now = touches.last().map_or(0, |touch| touch.time);
