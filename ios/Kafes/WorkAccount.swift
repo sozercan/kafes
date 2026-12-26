@@ -82,12 +82,15 @@ final class WorkAccount: NSObject {
     /// used goes away then.
     func work<Value: Sendable>(_ body: @escaping @Sendable () throws -> Value) async throws -> Value {
         try checkCancelled()
-        let task = Task.detached(priority: .userInitiated) { try body() }
         defer { stopWaiting = nil }
         return try await withCheckedThrowingContinuation { continuation in
             let answer = Answer(continuation)
             stopWaiting = { answer.give(.failure(CancellationError())) }
-            Task { answer.give(await task.result) }
+            // Not in a task: Swift has few threads for those, and Tailcat needs one meanwhile.
+            Thread.detachNewThread {
+                let result = Result { try body() }
+                DispatchQueue.main.async { MainActor.assumeIsolated { answer.give(result) } }
+            }
         }
     }
 

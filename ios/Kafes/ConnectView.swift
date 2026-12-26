@@ -34,7 +34,7 @@ struct ConnectView: View {
     @State private var usesWorkAccount = false
     @State private var staysSignedIn = true
     /// While Kafes prepares a connection, and the sign-in that is a part of it.
-    @State private var isPreparing = false
+    @State private var preparing: SavedPC?
     @State private var preparation: Task<Void, Never>?
     @State private var signIn: WorkAccount?
     @State private var place = Place()
@@ -90,7 +90,7 @@ struct ConnectView: View {
     static let defaultScale = UIDevice.current.userInterfaceIdiom == .pad ? 200 : 250
 
     private var canConnect: Bool {
-        !isPreparing && !host.trimmed.isEmpty && !username.trimmed.isEmpty && (signsIn || !password.isEmpty)
+        preparing == nil && !host.trimmed.isEmpty && !username.trimmed.isEmpty && (signsIn || !password.isEmpty)
     }
     /// With a work account, which only works through Tailcat.
     private var signsIn: Bool { usesTailcat && usesWorkAccount }
@@ -218,7 +218,7 @@ struct ConnectView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    if isPreparing {
+                    if preparing != nil {
                         ProgressView()
                     } else {
                         Button("Connect", systemImage: "play.fill", action: connect).disabled(!canConnect)
@@ -277,6 +277,12 @@ struct ConnectView: View {
         .onChange(of: connection.replacements) { if captured != destination { loadSharing() } }
         // A work account has no domain here, and is looked up without one.
         .onChange(of: signsIn, initial: true) { _, signsIn in if signsIn { domain = "" } }
+        // A PC that is removed meanwhile would come back once it is connected.
+        .onChange(of: connection.savedPCs) { before, now in
+            guard let preparing, before.contains(preparing), !now.contains(preparing) else { return }
+            preparation?.cancel()
+            signIn?.cancel()
+        }
         // Another window of this app connected, which this must not replace.
         .onDisappear {
             preparation?.cancel()
@@ -416,9 +422,9 @@ struct ConnectView: View {
             notifications: notifications && mode == .apps, savesPassword: savesPassword, startProgram: startProgram
         )
         let (signsIn, staysSignedIn) = (signsIn, staysSignedIn)
-        isPreparing = true
+        preparing = settings.pc
         preparation = Task {
-            defer { (isPreparing, signIn) = (false, nil) }
+            defer { (preparing, signIn) = (nil, nil) }
             do { settings.tunnel = try await tunnel(to: settings.host) } catch {
                 // Not over the connection of another window.
                 guard !Task.isCancelled else { return }
