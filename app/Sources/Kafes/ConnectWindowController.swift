@@ -883,6 +883,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         let entra = usingEntra
         let keepsUser = code.user.isEmpty || entra && !username.isEmpty
         fillAccount(SavedPC(host: code.pc, username: keepsUser ? username : code.user, domain: entra ? "" : code.domain))
+        launchers.removeAll { !$0.isForAnyPC && !$0.matches(host: host, username: username, domain: domain) }
         route.selectedSegment = 1
         if entra {
             entraBox.state = .on

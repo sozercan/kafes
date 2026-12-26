@@ -798,10 +798,13 @@ final class ConnectWindowTests: XCTestCase {
                 route.selectedSegment = 1
                 route.sendAction(route.action, to: route.target)
             }
+            let matching = ProgramLaunchers.Target(host: "desk-42", username: "Zoë", domain: "CORP", program: "two.exe")
+            controller.restoreLaunchers([.init(host: "old-pc", username: "other", domain: "", program: "one.exe"), matching])
             let pasted = try field(label)
             pasted.stringValue = " tcabc#\(details)\n"
             controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: pasted))
             XCTAssertEqual(route.selectedSegment, 1)
+            XCTAssertEqual(controller.pendingLauncher, matching, "the old PC’s launcher no longer applies")
             XCTAssertEqual(try field("PC").stringValue, "DESK-42")
             XCTAssertEqual(try field("Tailcat").stringValue, "tcabc")
             XCTAssertEqual(try field("User name").stringValue, "Zoë")
