@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kafes-core", "crates/kafes-mockhost"]
+members = ["crates/kafes-core", "crates/kafes-helper", "crates/kafes-mockhost"]
 
 [workspace.package]
 version = "0.0.1"
@@ -30,3 +30,17 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [profile.release]
 debug = "line-tables-only"
+
+# Kafes sends the helper to the PC, so it should be small.
+[profile.helper]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+
+# macOS 27 does not load the Mac libraries of the build once they are stripped.
+[profile.helper.build-override]
+strip = false

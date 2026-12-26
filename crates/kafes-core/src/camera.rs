@@ -1,5 +1,6 @@
-//! One opt-in Mac camera. Windows requests individual compressed pictures on
-//! whichever device channel it opened for the stream.
+//! The Mac's camera, and its screen as another camera, each of them opt-in.
+//! Windows requests individual compressed pictures on whichever device
+//! channel it opened for the stream.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -19,61 +20,125 @@ use tokio::sync::{Notify, Semaphore};
 
 type Deliver = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool;
 #[cfg(test)]
-use tests::{kafes_camera_authorized, kafes_camera_request, kafes_camera_start, kafes_camera_stop};
+use tests::{
+    kafes_camera_authorized, kafes_camera_full_hd, kafes_camera_look, kafes_camera_request,
+    kafes_camera_start, kafes_camera_stop, kafes_screen_available, kafes_screen_forget,
+};
 #[cfg(not(test))]
 unsafe extern "C" {
     fn kafes_camera_authorized() -> bool;
+    fn kafes_camera_full_hd() -> bool;
+    fn kafes_camera_look();
+    fn kafes_screen_available() -> bool;
+    fn kafes_screen_forget();
     fn kafes_camera_start(
         context: *mut c_void,
         pending: unsafe extern "C" fn(*mut c_void) -> bool,
         deliver: Deliver,
         release: unsafe extern "C" fn(*mut c_void),
+        width: i32,
+        height: i32,
+        screen: bool,
     ) -> *mut c_void;
     fn kafes_camera_request(camera: *mut c_void);
     fn kafes_camera_stop(camera: *mut c_void);
 }
 
-const FORMAT: MediaType = MediaType {
-    format: MediaFormat::H264,
-    width: 1280,
-    height: 720,
-    frame_rate_numerator: 30,
-    frame_rate_denominator: 1,
-    pixel_aspect_ratio_numerator: 1,
-    pixel_aspect_ratio_denominator: 1,
-    flags: MediaType::DECODING_REQUIRED,
-};
-
-fn descriptor() -> DeviceDescriptor {
-    DeviceDescriptor::new("Mac Camera".into(), "RDCamera_Device_0".into())
-        .expect("valid camera descriptor")
+const fn format(width: u32, height: u32) -> MediaType {
+    MediaType {
+        format: MediaFormat::H264,
+        width,
+        height,
+        frame_rate_numerator: 30,
+        frame_rate_denominator: 1,
+        pixel_aspect_ratio_numerator: 1,
+        pixel_aspect_ratio_denominator: 1,
+        flags: MediaType::DECODING_REQUIRED,
+    }
 }
 
-pub(crate) fn attach(channels: &mut DrdynvcClient, sender: &RdpInputSender) {
-    // SAFETY: This only checks authorization. Device discovery runs on the camera queue.
-    if !unsafe { kafes_camera_authorized() } {
-        tracing::warn!("Camera access was not granted");
+const HD: MediaType = format(1280, 720);
+const FULL_HD: MediaType = format(1920, 1080);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Camera,
+    Screen,
+}
+
+impl Source {
+    fn descriptor(self) -> DeviceDescriptor {
+        let (name, channel) = match self {
+            Self::Camera => ("Mac Camera", "RDCamera_Device_0"),
+            Self::Screen => ("Mac Screen", "RDCamera_Device_1"),
+        };
+        DeviceDescriptor::new(name.into(), channel.into()).expect("valid camera descriptor")
+    }
+
+    fn is_available(self) -> bool {
+        // SAFETY: Both only look something up. Device discovery runs on the camera queue.
+        match self {
+            Self::Camera => unsafe { kafes_camera_authorized() },
+            Self::Screen => unsafe { kafes_screen_available() },
+        }
+    }
+}
+
+pub(crate) fn attach(
+    channels: &mut DrdynvcClient,
+    sender: &RdpInputSender,
+    camera: bool,
+    screen: bool,
+) {
+    let session = CameraRedirectionSession::new();
+    let mut devices = Vec::new();
+    for (source, wanted) in [(Source::Camera, camera), (Source::Screen, screen)] {
+        if !wanted {
+            continue;
+        }
+        if !source.is_available() {
+            tracing::warn!(
+                screen = source == Source::Screen,
+                "Camera access was not granted"
+            );
+            continue;
+        }
+        if source == Source::Camera {
+            // SAFETY: This only starts a look at the camera, so that Windows gets the right
+            // sizes later.
+            unsafe { kafes_camera_look() };
+        } else {
+            // SAFETY: This only queues the change. What the user picked was for the last
+            // connection, which can have been to another PC.
+            unsafe { kafes_screen_forget() };
+        }
+        let device = session
+            .select_device(source.descriptor())
+            .expect("unique camera");
+        channels.attach_listener(listener(&device, sender.clone(), source));
+        devices.push(device);
+    }
+    if devices.is_empty() {
         return;
     }
-    let session = CameraRedirectionSession::new();
-    let device = session.select_device(descriptor()).expect("unique camera");
-    channels.attach_listener(listener(&device, sender.clone()));
     channels.attach_dynamic_channel_factory(ENUMERATION_CHANNEL_NAME, move || {
         session
-            .enumeration_client(vec![device.clone()])
-            .expect("one selected camera")
+            .enumeration_client(devices.clone())
+            .expect("a few selected cameras")
     });
 }
 
 fn listener(
     device: &RedirectedDevice,
     sender: RdpInputSender,
+    source: Source,
 ) -> ironrdp_rdpecam::DeviceChannelListener<Camera> {
     let slot = Arc::new(Semaphore::new(1));
     let capture_slot = slot.clone();
     device.listener_with_requests(
         move || {
             Some(Camera {
+                source,
                 slot: capture_slot.clone(),
                 stream: None,
             })
@@ -93,12 +158,14 @@ fn listener(
 }
 
 struct Camera {
+    source: Source,
     slot: Arc<Semaphore>,
     stream: Option<Stream>,
 }
 
 struct Stream {
     handle: NonNull<c_void>,
+    format: MediaType,
     context: Arc<Context>,
     failures: tokio::task::JoinHandle<()>,
 }
@@ -186,8 +253,8 @@ unsafe extern "C" fn release(context: *mut c_void) {
 
 impl CameraBackend for Camera {
     fn activate(&mut self) -> Result<(), ErrorCode> {
-        // SAFETY: The permission may have changed since enumeration.
-        if unsafe { kafes_camera_authorized() } {
+        // The permission may have changed since enumeration.
+        if self.source.is_available() {
             Ok(())
         } else {
             Err(ErrorCode::NotInitialized)
@@ -203,15 +270,20 @@ impl CameraBackend for Camera {
     }
 
     fn media_types(&mut self, index: u8) -> Result<Vec<MediaType>, ErrorCode> {
-        Ok(vec![self.current_media_type(index)?])
+        if index != 0 {
+            return Err(ErrorCode::InvalidStreamNumber);
+        }
+        // SAFETY: This only reads what the last look at the camera found, or waits a moment for
+        // the first one.
+        let full_hd = self.source == Source::Screen || unsafe { kafes_camera_full_hd() };
+        Ok(if full_hd { vec![FULL_HD, HD] } else { vec![HD] })
     }
 
     fn current_media_type(&mut self, index: u8) -> Result<MediaType, ErrorCode> {
-        if index == 0 {
-            Ok(FORMAT)
-        } else {
-            Err(ErrorCode::InvalidStreamNumber)
-        }
+        Ok(match &self.stream {
+            Some(stream) if index == 0 => stream.format,
+            _ => self.media_types(index)?[0],
+        })
     }
 
     fn start_streams(
@@ -219,14 +291,13 @@ impl CameraBackend for Camera {
         streams: &[StartStreamInfo],
         sink: SampleSink,
     ) -> Result<(), ErrorCode> {
-        if streams
-            != [StartStreamInfo {
-                stream_index: 0,
-                media_type: FORMAT,
-            }]
-        {
-            return Err(ErrorCode::InvalidMediaType);
-        }
+        // The camera may have changed since Windows read the list. Its picture is scaled to fit.
+        let format = match streams {
+            [stream] if stream.stream_index == 0 && [HD, FULL_HD].contains(&stream.media_type) => {
+                stream.media_type
+            }
+            _ => return Err(ErrorCode::InvalidMediaType),
+        };
         let context = Arc::new(Context {
             sink,
             slot: self.slot.clone(),
@@ -241,12 +312,27 @@ impl CameraBackend for Camera {
         let raw = Arc::into_raw(context.clone()).cast_mut().cast();
         // SAFETY: The context is thread-safe and the native stream takes one
         // strong reference, regardless of whether it accepts this request.
-        let handle = unsafe { kafes_camera_start(raw, pending, deliver, release) };
+        let handle = unsafe {
+            kafes_camera_start(
+                raw,
+                pending,
+                deliver,
+                release,
+                format.width as i32,
+                format.height as i32,
+                self.source == Source::Screen,
+            )
+        };
         let handle = NonNull::new(handle).ok_or(ErrorCode::NotInitialized)?;
-        tracing::info!("Camera stream requested");
+        tracing::info!(
+            screen = self.source == Source::Screen,
+            height = format.height,
+            "Camera stream requested"
+        );
         let failures = tokio::spawn(context.clone().report_failure());
         self.stream = Some(Stream {
             handle,
+            format,
             context,
             failures,
         });
@@ -289,11 +375,26 @@ mod tests {
         true
     }
 
+    pub(super) unsafe fn kafes_screen_available() -> bool {
+        true
+    }
+
+    pub(super) unsafe fn kafes_screen_forget() {}
+
+    pub(super) unsafe fn kafes_camera_look() {}
+
+    pub(super) unsafe fn kafes_camera_full_hd() -> bool {
+        true
+    }
+
     pub(super) unsafe fn kafes_camera_start(
         context: *mut c_void,
         _: unsafe extern "C" fn(*mut c_void) -> bool,
         _: Deliver,
         _: unsafe extern "C" fn(*mut c_void),
+        _: i32,
+        _: i32,
+        _: bool,
     ) -> *mut c_void {
         context
     }
@@ -313,14 +414,16 @@ mod tests {
     async fn camera_obeys_sample_credits_and_retries_failure_after_queue_pressure() {
         let version = ProtocolVersion::V2;
         let session = CameraRedirectionSession::new();
-        let device = session.select_device(descriptor()).unwrap();
+        let device = session.select_device(Source::Camera.descriptor()).unwrap();
         let mut enumeration = session.enumeration_client(vec![device.clone()]).unwrap();
         enumeration.start(1).unwrap();
         let reply = encode_vec(&EnumerationPdu::SelectVersionResponse(version)).unwrap();
         enumeration.process(1, &reply).unwrap();
 
         let (sender, mut queue) = RdpInputSender::channel(1);
-        let mut channel = listener(&device, sender.clone()).create(2).unwrap();
+        let mut channel = listener(&device, sender.clone(), Source::Camera)
+            .create(2)
+            .unwrap();
         channel.start(2).unwrap();
         let mut send = |pdu| {
             let bytes = encode_vec(&DeviceMessage::new(version, pdu)).unwrap();
@@ -329,7 +432,7 @@ mod tests {
         send(DevicePdu::ActivateDeviceRequest);
         send(DevicePdu::StartStreamsRequest(vec![StartStreamInfo {
             stream_index: 0,
-            media_type: FORMAT,
+            media_type: HD,
         }]));
         let weak = channel
             .as_any()
@@ -381,11 +484,20 @@ mod tests {
 
     unsafe extern "C" {
         fn kafes_camera_test_recent_frame() -> bool;
+        fn kafes_screen_test_repeat(
+            context: *mut c_void,
+            pending: unsafe extern "C" fn(*mut c_void) -> bool,
+            deliver: Deliver,
+            width: i32,
+            height: i32,
+        ) -> i32;
         fn kafes_camera_test_encode(
             context: *mut c_void,
             deliver: Deliver,
             width: usize,
             height: usize,
+            output_width: i32,
+            output_height: i32,
         ) -> i32;
     }
 
@@ -404,21 +516,72 @@ mod tests {
 
     #[test]
     fn camera_recovers_with_a_decodable_keyframe_after_a_dropped_sample() {
-        assert_decodable_720p(1280, 720);
+        assert_decodable(1280, 720, HD);
+        assert_decodable(1920, 1080, FULL_HD);
     }
 
     // The built-in camera of a MacBook Pro delivered 1920x1080 under the 720p preset.
     #[test]
-    fn camera_fits_other_picture_sizes_to_the_advertised_720p() {
-        assert_decodable_720p(1920, 1080);
-        assert_decodable_720p(640, 480);
+    fn camera_fits_other_picture_sizes_to_the_requested_one() {
+        assert_decodable(1920, 1080, HD);
+        assert_decodable(640, 480, HD);
+        assert_decodable(1280, 720, FULL_HD);
     }
 
-    fn assert_decodable_720p(width: usize, height: usize) {
+    /// The pictures that the session took, and how many more it has no room for.
+    type Screen = (Vec<Vec<u8>>, usize);
+
+    unsafe extern "C" fn wants_two(raw: *mut c_void) -> bool {
+        // SAFETY: Only the frame queue of the probe uses the screen while it runs.
+        unsafe { &*raw.cast::<Screen>() }.0.len() < 2
+    }
+
+    unsafe extern "C" fn keep(raw: *mut c_void, bytes: *const u8, len: usize) -> bool {
+        // SAFETY: As above, and the encoder keeps its buffer during the call.
+        let (frames, full) = unsafe { &mut *raw.cast::<Screen>() };
+        if bytes.is_null() || !frames.is_empty() && *full > 0 {
+            *full = full.saturating_sub(1);
+            return false;
+        }
+        frames.push(unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec());
+        true
+    }
+
+    #[test]
+    fn a_screen_repeats_a_still_picture_until_the_session_has_room_for_it() {
+        let mut screen: Screen = (Vec::new(), 3);
+        // SAFETY: The probe captures nothing and stops its queue before it returns.
+        let status = unsafe {
+            kafes_screen_test_repeat((&raw mut screen).cast(), wants_two, keep, 1920, 1080)
+        };
+        if status == 1 {
+            return; // An older macOS, or no hardware encoder on this Mac.
+        }
+        assert_eq!(status, 0);
+        let (frames, full) = screen;
+        assert_eq!((frames.len(), full), (2, 0));
+        if let Some(factory) = crate::video::decoder_factory() {
+            let mut decoder = factory.create().unwrap();
+            for frame in &frames {
+                let picture = decoder.decode_yuv420(frame).unwrap();
+                assert_eq!((picture.width(), picture.height()), (1920, 1080));
+            }
+        }
+    }
+
+    fn assert_decodable(width: usize, height: usize, requested: MediaType) {
         let mut frames: Vec<Vec<u8>> = Vec::new();
         // SAFETY: The probe uses synthetic NV12 frames and does not retain the pointer.
-        let status =
-            unsafe { kafes_camera_test_encode((&raw mut frames).cast(), collect, width, height) };
+        let status = unsafe {
+            kafes_camera_test_encode(
+                (&raw mut frames).cast(),
+                collect,
+                width,
+                height,
+                requested.width as i32,
+                requested.height as i32,
+            )
+        };
         if status == 1 {
             return; // No hardware encoder on this Mac.
         }
@@ -428,23 +591,24 @@ mod tests {
         // Negotiate the Mac backend's advertised stream with the RDP server
         // processor and decode the two frames it actually receives.
         let mut camera = Camera {
+            source: Source::Camera,
             slot: Arc::new(Semaphore::new(1)),
             stream: None,
         };
         let received = Arc::new(Mutex::new(Vec::new()));
         let output = received.clone();
         let mut server = DeviceServer::new(
-            &descriptor(),
+            &Source::Camera.descriptor(),
             ProtocolVersion::V2,
             DesiredCameraFormat {
-                width: 1280,
-                height: 720,
+                width: requested.width,
+                height: requested.height,
                 frame_rate: 30.0,
-                max_width: 1280,
-                max_height: 720,
+                max_width: 1920,
+                max_height: 1080,
             },
             Box::new(move |format, sample| {
-                assert_eq!(format, FORMAT);
+                assert_eq!(format, requested);
                 output.lock().unwrap().push(sample.to_vec());
             }),
         )
@@ -470,7 +634,7 @@ mod tests {
         let received = received.lock().unwrap();
         assert_eq!(received.len(), 2);
         for frame in received.iter() {
-            assert!(FORMAT.validate_sample(frame));
+            assert!(requested.validate_sample(frame));
             let types: Vec<_> = frame
                 .windows(5)
                 .filter(|part| part[..4] == [0, 0, 0, 1])
@@ -481,7 +645,10 @@ mod tests {
             }
             if let Some(factory) = crate::video::decoder_factory() {
                 let picture = factory.create().unwrap().decode_yuv420(frame).unwrap();
-                assert_eq!((picture.width(), picture.height()), (1280, 720));
+                assert_eq!(
+                    (picture.width(), picture.height()),
+                    (requested.width as u16, requested.height as u16)
+                );
             }
         }
     }

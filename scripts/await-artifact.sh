@@ -5,7 +5,8 @@
 set -eu
 
 artifact=$1 dir=$2 job=$3
-for _ in $(seq 180); do
+# GitHub can take more than an hour to find a Mac for a job.
+for _ in $(seq 150); do
     if gh run download "$GITHUB_RUN_ID" -n "$artifact" -D "$dir" 2>/dev/null; then
         exit 0
     fi
@@ -14,7 +15,7 @@ for _ in $(seq 180); do
         echo "The $job job finished without uploading $artifact" >&2
         exit 1
     fi
-    sleep 10
+    sleep 60
 done
 echo "Timed out waiting for $artifact from the $job job" >&2
 exit 1

@@ -5,7 +5,8 @@
 //! red box, recolored with a click, and counts key presses. A right click opens a small
 //! owned popup, like a context menu. `tray.exe` puts an icon in the notification area
 //! instead, whose tooltip names the last event it got. `snapbar.exe` draws the bar that
-//! Windows 11 shows while a window is dragged. Nothing here is secure: it accepts any login.
+//! Windows 11 shows while a window is dragged. A client that listens to the helper on the PC
+//! gets a notification, and another one goes away. Nothing here is secure: it accepts any login.
 
 mod graphics;
 
@@ -14,8 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context as _;
 use ironrdp_acceptor::RemoteAppCapabilities;
-use ironrdp_core::{decode, impl_as_any};
+use ironrdp_core::{Encode, EncodeResult, WriteCursor, decode, ensure_size, impl_as_any};
 use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
+use ironrdp_dvc::{DrdynvcServer, DvcEncode, DvcMessage, DvcProcessor, DvcServerProcessor};
 use ironrdp_pdu::gcc::ChannelName;
 use ironrdp_pdu::geometry::{ExclusiveRectangle, Rectangle as _};
 use ironrdp_pdu::rdp::capability_sets::{Rail, RailSupportLevel, WindowList, WindowSupportLevel};
@@ -31,11 +33,12 @@ use ironrdp_rail::pdu::{
 };
 use ironrdp_server::{
     BitmapUpdate, ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext, DisplayUpdate,
-    KeyboardEvent, MouseButton, MouseEvent, PixelFormat, RdpServer, RdpServerDisplay,
-    RdpServerDisplayUpdates, RdpServerInputHandler, ServerEvent, ServerResult,
+    DynamicChannelFactory, KeyboardEvent, MouseButton, MouseEvent, PixelFormat, RdpServer,
+    RdpServerDisplay, RdpServerDisplayUpdates, RdpServerInputHandler, ServerEvent, ServerResult,
     StaticChannelFactory, WindowingOrders,
 };
 use ironrdp_svc::{SvcMessage, SvcProcessor, SvcServerProcessor};
+use kafes_helper::protocol::{CHANNEL, Message, Notification};
 use tokio::sync::{Notify, mpsc};
 use tracing::{debug, info};
 
@@ -936,6 +939,67 @@ impl SvcProcessor for RailChannel {
 
 impl SvcServerProcessor for RailChannel {}
 
+/// Stands in for the helper on the PC.
+struct Helper;
+
+struct HelperMessage(Vec<u8>);
+
+impl Encode for HelperMessage {
+    fn encode(&self, target: &mut WriteCursor<'_>) -> EncodeResult<()> {
+        ensure_size!(in: target, size: self.size());
+        target.write_slice(&self.0);
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        "helper message"
+    }
+
+    fn size(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl DvcEncode for HelperMessage {}
+
+impl_as_any!(Helper);
+
+impl DvcProcessor for Helper {
+    fn channel_name(&self) -> &str {
+        CHANNEL
+    }
+
+    fn start(&mut self, _: u32) -> PduResult<Vec<DvcMessage>> {
+        let messages = [
+            Message::Removed(1),
+            Message::Posted(Notification {
+                id: 2,
+                app_name: "Mock app".to_owned(),
+                app_id: "Mock.App".to_owned(),
+                title: "Hello".to_owned(),
+                // More than fits in one part of the channel.
+                body: "x".repeat(2000),
+            }),
+        ];
+        Ok(messages
+            .iter()
+            .map(|message| Box::new(HelperMessage(message.encode())) as DvcMessage)
+            .collect())
+    }
+
+    fn process(&mut self, _: u32, _: &[u8]) -> PduResult<Vec<DvcMessage>> {
+        Ok(Vec::new())
+    }
+}
+
+impl DvcServerProcessor for Helper {}
+
+impl DynamicChannelFactory for Helper {
+    fn attach(&self, channels: DrdynvcServer) -> DrdynvcServer {
+        channels.with_dynamic_channel(Self)
+    }
+}
+
 struct RailFactory(SharedDesk);
 
 impl StaticChannelFactory for RailFactory {
@@ -1005,6 +1069,7 @@ fn build_server(port: u16, graphics: bool) -> anyhow::Result<RdpServer> {
         } else {
             None
         })
+        .with_dynamic_channel_factory(Box::new(Helper))
         .with_remote_app(Some(RemoteAppCapabilities {
             rail: Rail {
                 support_level: RailSupportLevel::SUPPORTED,

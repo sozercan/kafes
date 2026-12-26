@@ -73,6 +73,18 @@ struct InstalledApp: Codable, Equatable {
 /// The apps with open windows, whether or not they have a Dock icon.
 struct RunningApps {
     private var windows: [UInt32: (info: RemoteWindowInfo, appID: String)] = [:]
+    private var stacking: [UInt32] = []
+
+    /// The window of an app to show when the user asks for the app: the one in front.
+    func window(ofAppID appID: String) -> RemoteWindowInfo? {
+        // Windows does not know every app that sends a notification, nor does Kafes every window's.
+        guard !appID.isEmpty else { return nil }
+        let open = windows.values.filter { $0.info.keepsDockAppOpen && $0.appID.lowercased() == appID.lowercased() }.map(\.info)
+        let visible = open.filter { !$0.isMinimized }
+        let shown = stacking.lazy.compactMap { id in visible.first { $0.id == id } }.first
+        // Window updates can arrive before their stacking order.
+        return shown ?? (visible.isEmpty ? open : visible).max { $0.id < $1.id }
+    }
 
     var apps: [(appID: String, name: String)] {
         var seen = Set<String>()
@@ -95,6 +107,7 @@ struct RunningApps {
         case let .applicationID(id, appID):
             windows[id]?.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
         case let .windowDeleted(id): windows[id] = nil
+        case let .zOrder(ids): stacking = ids
         // Windows lists what is still open once the connection is back.
         case .interrupted(true): windows.removeAll()
         default: break

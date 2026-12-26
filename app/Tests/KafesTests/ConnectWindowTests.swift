@@ -531,6 +531,26 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(attempt?.allowedSharing(status: { _ in .denied }), DeviceSharing())
     }
 
+    /// macOS asks for the window or screen itself, so this needs no permission up front.
+    func testSharingTheScreenAsksForNothingAndIsRememberedForThatPC() throws {
+        guard #available(macOS 14, *) else { throw XCTSkip("Needs the screen picker of macOS 14") }
+        let (controller, content) = try sharingForm(prompts: .init(
+            status: { _ in .denied }, request: { type, _ in XCTFail("asked for \(type)") }
+        ))
+        var attempt: ConnectionSettings?
+        controller.onConnect = { attempt = $0 }
+        let screen = try sharingSwitch("Share Mac screen as a camera", in: content)
+        XCTAssertEqual(screen.state, .off)
+        screen.state = .on
+        controller.connectClicked()
+        XCTAssertEqual(attempt?.sharing, DeviceSharing(screen: true))
+        XCTAssertEqual(attempt?.allowedSharing(status: { _ in .denied }), DeviceSharing(screen: true))
+        controller.fill(host: "other", username: "me", password: "typed")
+        XCTAssertEqual(screen.state, .off)
+        controller.fill(host: "pc", username: "me", password: "typed")
+        XCTAssertEqual(screen.state, .on)
+    }
+
     func testLauncherDoesNotInheritAPendingPermissionRequest() throws {
         var reply: ((Bool) -> Void)?
         let (controller, content) = try sharingForm(prompts: .init(

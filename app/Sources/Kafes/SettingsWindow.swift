@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage(Preference.macTextShortcuts.rawValue) private var macTextShortcuts = true
     @AppStorage(Preference.audio.rawValue) private var audio = true
     @AppStorage(Preference.video.rawValue) private var video = true
+    @AppStorage(Preference.windowsNotifications.rawValue) private var windowsNotifications = false
 
     static func makeWindow() -> NSWindow {
         let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
@@ -30,11 +31,17 @@ struct SettingsView: View {
                     Text("Windows gets a copy of each file you open. Changes it saves go back to the original.")
                 }
             }
-            Section("Notification Area") {
+            Section("Notifications") {
                 Toggle(isOn: $trayIcons) {
                     Text("Show tray icons in the menu bar")
                     Text("Their balloons appear as Mac notifications.")
                 }
+                Toggle(isOn: $windowsNotifications) {
+                    Text("Show the notifications of all Windows apps")
+                    Text("Kafes copies a small helper to the PC and runs it while you’re connected.")
+                }
+                // The helper travels in the same folder.
+                .disabled(!macFiles)
             }
             Section("Keyboard") {
                 Toggle("Send ⌘ as Ctrl", isOn: $commandAsControl)

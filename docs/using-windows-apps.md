@@ -144,6 +144,22 @@ When a Windows app asks Windows to keep the display on, as for a video or a call
 your Mac's display from going to sleep until the app is done or the connection ends. This
 needs Windows Apps mode.
 
+### Share your Mac screen in a call
+
+Teams on the PC can only share what is on the PC. To show others a window or screen of your
+Mac, turn on **Share Mac screen as a camera** under **Sharing** before you connect. This needs
+macOS 14 or later. Then, in the call:
+
+1. Choose **Share → Content from camera** in Teams, and **Video** if it asks for a type.
+2. Select **Mac Screen** as the camera. macOS asks which window, app or screen to show. Until
+   you choose, Kafes sends only a note that asks you to.
+3. Click **Share** in Teams.
+
+The Mac's menu bar shows a purple icon for as long as something is shared, where you can change
+or stop it. Teams may only offer this with two cameras, so share the camera of your Mac too. In
+apps without such a command, choose **Mac Screen** in place of your camera. Others see up to
+1080p, without the Mac's sound.
+
 ## Tray icons and notifications
 
 Icons that Windows apps put in the notification area appear in the Mac menu bar while you're
@@ -151,11 +167,34 @@ connected in Windows Apps mode. Click one, double-click it or Control-click it f
 as you would in Windows.
 
 The balloons those icons show arrive as Mac notifications, after macOS asks once whether to
-allow them. Clicking a notification tells the Windows app. Kafes does not turn other Windows
-notifications into Mac ones.
+allow them. Clicking a notification tells the Windows app.
 
 To hide the icons and their notifications, turn off **Show tray icons in the menu bar** in
 **Kafes → Settings…**.
+
+### Notifications of all Windows apps
+
+Chat messages, mail and reminders from Windows apps can arrive as Mac notifications too. Turn on
+**Show the notifications of all Windows apps** in **Kafes → Settings…** and connect again. A
+click opens the app, but not the message in it. When you dismiss a notification on the PC, or its
+app takes it back, it also goes away on the Mac. Kafes shows only what arrives while you are
+connected.
+
+Remote Desktop does not forward these, so Kafes runs a small helper of its own on the PC. It needs
+Windows Apps mode, **Open Mac files in Windows apps** turned on, and a PC that allows PowerShell.
+
+- **What it does.** Kafes copies `KafesHelper.exe` to `%LOCALAPPDATA%\Kafes` when you open an app
+  and starts it as you, without administrator rights. It reads the notifications, only talks to
+  Kafes, over the Remote Desktop connection, and ends with the connection.
+- **On a work PC, ask first.** The helper has no Windows code signature. Security software may
+  block or report it, and Kafes tells you if it cannot start.
+- **If nothing arrives.** Windows can hide notifications from other apps. On the PC, open
+  **Settings → Privacy & security → Notifications** and let apps and desktop apps access them.
+  Apps that you turned off in **Settings → System → Notifications** stay quiet. Windows
+  also has no notifications in Kafes while the same account is signed in on the PC itself, so
+  sign out there.
+
+To remove the helper, turn the setting off and delete that folder.
 
 ## Shortcuts
 
@@ -175,7 +214,7 @@ only offer the PCs and programs you already use in Kafes.
   to the main display, wherever it was; use **Window → Zoom** to fill another one. All
   displays share one scale, and ones that would make the desktop larger than 8192 pixels
   either way are left out. The full desktop follows its Mac window.
-- **No generic USB passthrough.** You can share a camera, a folder and a printer.
+- **No generic USB passthrough.** You can share a camera, the Mac's screen, a folder and a printer.
 - **Dragging files out of a window does not work.** Use a shared folder or the clipboard.
 - **Server support varies.** Windows policies can disable clipboard transfer, audio or device sharing.
   Some Windows app IDs cannot be matched to a pinned launcher.

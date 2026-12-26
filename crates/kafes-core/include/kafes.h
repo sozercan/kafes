@@ -87,6 +87,8 @@ typedef struct {
     /* Independent input devices, shared only with macOS permission. */
     bool microphone;
     bool camera;
+    /* A window or screen that the user picks on the Mac, as another camera. Needs macOS 14. */
+    bool screen;
     /* Absolute path to one read/write directory, or NULL/empty to disable. */
     const char *shared_folder;
     /* Absolute path to the Mac files opened in Windows apps, shared read/write as
@@ -97,6 +99,8 @@ typedef struct {
     /* Optional process-lifetime function. Called on a worker thread, possibly
      * after disconnect. Must return promptly and must not use the session. */
     void (*print_failed)(void);
+    /* Listen to the helper on the PC, if the app starts it there. */
+    bool notifications;
     uint32_t keyboard_layout;
     /* Connect without Network Level Authentication. Only for the mock host. */
     bool insecure;
@@ -232,6 +236,17 @@ typedef struct {
     uint32_t timeout;
 } KafesBalloon;
 
+/* A notification from any Windows app, as the helper on the PC sees it. */
+typedef struct {
+    uint32_t id;
+    /* UTF-8. All of them can be empty. */
+    const char *app_name;
+    /* An app user model ID. */
+    const char *app_id;
+    const char *title;
+    const char *body;
+} KafesNotification;
+
 typedef struct {
     void *context;
     void (*state)(void *context, uint32_t state, const char *message);
@@ -306,6 +321,11 @@ typedef struct {
     void (*display_required)(void *context, bool required);
     /* Call kafes_poll_clipboard soon. Not called again before that. */
     void (*clipboard_ready)(void *context);
+    void (*notification)(void *context, const KafesNotification *notification);
+    /* Dismissed on the PC, or taken back by its app. The ID can be one never seen here. */
+    void (*notification_removed)(void *context, uint32_t id);
+    /* Windows does not let the helper see notifications. */
+    void (*notifications_denied)(void *context);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */

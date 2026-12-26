@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use ironrdp_rail::pdu::NotifyEventMessage;
 use ironrdp_server::{RdpServerHandle, ServerAutoReconnect};
 use kafes_core::keymap::CommandKey;
+use kafes_core::notifications::{Message, Notification};
 use kafes_core::session::{Cursor, Launch, Mode, MoveSize, Session, SessionState, Settings, Sink};
 use kafes_core::trust::ServerTrust;
 use kafes_core::windows::{Balloon, Icon, NotifyIcon, Rect, Window};
@@ -34,11 +35,22 @@ enum Event {
     NotifyIconDeleted(u32, u32),
     Balloon(Balloon),
     DisplayRequired(bool),
+    Helper(Message),
 }
 
 struct ChannelSink(Sender<Event>);
 
 impl Sink for ChannelSink {
+    fn notification(&mut self, notification: &Notification) {
+        let message = Message::Posted(notification.clone());
+        let _ = self.0.send(Event::Helper(message));
+    }
+    fn notification_removed(&mut self, id: u32) {
+        let _ = self.0.send(Event::Helper(Message::Removed(id)));
+    }
+    fn notifications_denied(&mut self) {
+        let _ = self.0.send(Event::Helper(Message::Denied));
+    }
     fn state(&mut self, state: SessionState, message: &str) {
         let _ = self.0.send(Event::State(state, message.to_owned()));
     }
@@ -106,6 +118,7 @@ struct Screen {
     notify_icons: BTreeMap<(u32, u32), NotifyIcon>,
     balloons: Vec<Balloon>,
     display_required: bool,
+    helper: Vec<Message>,
 }
 
 #[derive(Default)]
@@ -191,6 +204,7 @@ impl Screen {
             }
             Event::Balloon(balloon) => self.balloons.push(balloon),
             Event::DisplayRequired(required) => self.display_required = required,
+            Event::Helper(message) => self.helper.push(message),
         }
     }
 
@@ -854,6 +868,7 @@ fn real_windows_starts_notepad_through_tailcat() {
     let files = std::env::temp_dir().join(format!("kafes-files-{}", std::process::id()));
     std::fs::create_dir_all(files.join("one")).unwrap();
     config.sharing.files = Some(files.to_str().unwrap().to_owned());
+    config.sharing.notifications = true;
 
     let (sender, events) = channel();
     let session = Session::start(config, ChannelSink(sender)).unwrap();
@@ -957,9 +972,105 @@ fn real_windows_starts_notepad_through_tailcat() {
             },
         );
     }
+    exercise_real_notifications(&session, &events, &mut screen, &files);
     std::fs::remove_dir_all(files).unwrap();
     exercise_real_display_request(&session, &events, &mut screen);
     exercise_real_tray(&session, &events, &mut screen);
+}
+
+#[test]
+fn notifications_of_windows_apps_arrive_only_when_wanted() {
+    let host = start_mock_host(true);
+    for wanted in [true, false] {
+        let (sender, events) = channel();
+        let mut config = settings(host.port, Some("notes.exe"));
+        config.sharing.notifications = wanted;
+        let _session = Session::start(config, ChannelSink(sender)).unwrap();
+        let mut screen = Screen {
+            graphics: true,
+            ..Screen::default()
+        };
+        wait_until(
+            &events,
+            &mut screen,
+            "a window and a notification",
+            |screen| screen.active.is_some() && (!wanted || screen.helper.len() == 2),
+        );
+        if !wanted {
+            assert!(screen.helper.is_empty());
+            continue;
+        }
+        assert_eq!(screen.helper[0], Message::Removed(1));
+        let Message::Posted(notification) = &screen.helper[1] else {
+            panic!("{:?}", screen.helper[1]);
+        };
+        assert_eq!((notification.id, &*notification.title), (2, "Hello"));
+        assert_eq!(notification.app_id, "Mock.App");
+        assert_eq!(notification.body.len(), 2000);
+    }
+}
+
+/// Lets the helper see notifications, as the user does in the settings of Windows, and posts
+/// one from another program.
+fn exercise_real_notifications(
+    session: &Session,
+    events: &Receiver<Event>,
+    screen: &mut Screen,
+    files: &std::path::Path,
+) {
+    const SCRIPT: &str = "$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\userNotificationListener'; \
+        [void](New-Item -Force $key); Set-ItemProperty $key Value Allow; \
+        $helper = Join-Path $env:TEMP 'KafesHelper.exe'; \
+        Copy-Item '\\\\tsclient\\Kafes\\KafesHelper.exe' $helper; \
+        $process = Start-Process $helper -ArgumentList '4000000000' -PassThru; \
+        Start-Sleep 10; \
+        $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]; \
+        $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]; \
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+        $xml.LoadXml('<toast><visual><binding template=''ToastGeneric''><text>Kafes toast</text><text>First</text><text>Second</text></binding></visual></toast>'); \
+        $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'; \
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show((New-Object Windows.UI.Notifications.ToastNotification $xml)); \
+        Start-Sleep 10; \
+        [Windows.UI.Notifications.ToastNotificationManager]::History.Clear($app); \
+        Start-Sleep 5; \
+        $process.Refresh(); \
+        $state = if ($process.HasExited) { 'exited ' + $process.ExitCode } else { 'used ' + $process.TotalProcessorTime.TotalMilliseconds + ' ms' }; \
+        Set-Content '\\\\tsclient\\Kafes\\helper.txt' $state";
+    let helper =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/helper/KafesHelper.exe");
+    std::fs::copy(helper, files.join("KafesHelper.exe")).unwrap();
+    assert!(session.launch(&Launch {
+        arguments: format!("-NoProfile -WindowStyle Hidden -Command \"{SCRIPT}\""),
+        ..launch("powershell.exe")
+    }));
+    let timeout = Duration::from_secs(120);
+    let posted = |screen: &Screen| {
+        screen.helper.iter().find_map(|message| match message {
+            Message::Posted(notification) if notification.title == "Kafes toast" => {
+                Some(notification.clone())
+            }
+            _ => None,
+        })
+    };
+    let report = files.join("helper.txt");
+    wait_for(
+        events,
+        screen,
+        "the helper to end its test",
+        timeout,
+        |_| std::fs::read_to_string(&report).is_ok_and(|text| text.ends_with('\n')),
+    );
+    let state = std::fs::read_to_string(&report).unwrap();
+    println!("The helper {}", state.trim());
+    let Some(notification) = posted(screen) else {
+        panic!("no notification, only {:?}, {state}", screen.helper);
+    };
+    println!("{notification:?}");
+    assert_eq!(notification.body, "First\nSecond");
+    assert!(notification.app_id.ends_with("powershell.exe"));
+    assert!(screen.helper.contains(&Message::Removed(notification.id)));
+    // One from an earlier connection that is gone by now.
+    assert!(screen.helper.contains(&Message::Removed(4_000_000_000)));
 }
 
 #[test]

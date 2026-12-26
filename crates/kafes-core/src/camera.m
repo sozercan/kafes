@@ -1,16 +1,14 @@
 // One redirected device, the Mac's default camera. Discovery, startup and
 // shutdown run serially away from RDP. AVFoundation may wait for its delegate
 // during these operations, so frame delivery uses a separate serial queue.
-#import <AVFoundation/AVFoundation.h>
-#import <VideoToolbox/VideoToolbox.h>
+#import "camera.h"
+#include <stdatomic.h>
 
-typedef bool (*Pending)(void *);
-typedef bool (*Deliver)(void *, const uint8_t *, size_t);
-typedef void (*ReleaseContext)(void *);
+// Whether the default camera takes 1920x1080 pictures, as of the last look.
+static atomic_bool fullHD;
+static atomic_bool looked;
 
-enum { Width = 1280, Height = 720, FPS = 30 };
-
-static dispatch_queue_t cameraQueue(void) {
+dispatch_queue_t cameraQueue(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -65,25 +63,17 @@ static NSData *annexB(CMSampleBufferRef sample) {
     return frame;
 }
 
-@interface KafesCamera : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
-@property(atomic) BOOL stopped;
-@property(nonatomic) void *context;
-@property(nonatomic) Pending pending;
-@property(nonatomic) Deliver deliver;
-@property(nonatomic) ReleaseContext releaseContext;
+@interface KafesCamera () <AVCaptureVideoDataOutputSampleBufferDelegate>
 @end
 
 @implementation KafesCamera {
     AVCaptureSession *_session;
     AVCaptureVideoDataOutput *_output;
-    dispatch_queue_t _frames;
-    CVPixelBufferRef _latest;
     CMTime _capturedAt;
     VTCompressionSessionRef _encoder;
     VTPixelTransferSessionRef _scaler;
     int64_t _frameIndex;
     bool _forceKey;
-    bool _encodingFailed;
 }
 
 - (instancetype)init {
@@ -141,8 +131,10 @@ static NSData *annexB(CMSampleBufferRef sample) {
 }
 
 // Low-latency rate control disables lookahead and frame reordering. It chooses
-// the H.264 profile and level itself.
-- (BOOL)prepareEncoder {
+// the H.264 profile and level itself. Returns nil, or why it failed.
+- (NSString *)prepareEncoder {
+    // Teams compresses the picture again, so leave it more detail than it sends.
+    int bitRate = _height > 720 ? 6000000 : 3000000;
     NSDictionary *spec = @{
         (__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES,
         (__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl: @YES,
@@ -150,16 +142,17 @@ static NSData *annexB(CMSampleBufferRef sample) {
     NSDictionary *pixels = @{
         (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
     };
-    if (VTCompressionSessionCreate(NULL, Width, Height, kCMVideoCodecType_H264,
+    if (VTCompressionSessionCreate(NULL, _width, _height, kCMVideoCodecType_H264,
             (__bridge CFDictionaryRef)spec, (__bridge CFDictionaryRef)pixels, NULL,
-            NULL, NULL, &_encoder)) return NO;
+            NULL, NULL, &_encoder)) return @"no hardware H.264 encoder";
     NSDictionary *properties = @{
         (__bridge NSString *)kVTCompressionPropertyKey_RealTime: @YES,
         (__bridge NSString *)kVTCompressionPropertyKey_ExpectedFrameRate: @(FPS),
-        (__bridge NSString *)kVTCompressionPropertyKey_AverageBitRate: @1000000,
+        (__bridge NSString *)kVTCompressionPropertyKey_AverageBitRate: @(bitRate),
     };
-    return !VTSessionSetProperties(_encoder, (__bridge CFDictionaryRef)properties)
-        && !VTCompressionSessionPrepareToEncodeFrames(_encoder);
+    if (VTSessionSetProperties(_encoder, (__bridge CFDictionaryRef)properties)
+        || VTCompressionSessionPrepareToEncodeFrames(_encoder)) return @"cannot set up the H.264 encoder";
+    return nil;
 }
 
 // Returns nil once capture runs, or why it could not start.
@@ -177,8 +170,8 @@ static NSData *annexB(CMSampleBufferRef sample) {
                                           error.localizedDescription ?: @"the capture session refused it"];
     [_session addInput:input];
     // The preset is a request. The camera may still deliver another size, which encoding fits.
-    if ([_session canSetSessionPreset:AVCaptureSessionPreset1280x720])
-        _session.sessionPreset = AVCaptureSessionPreset1280x720;
+    NSString *preset = _height > 720 ? AVCaptureSessionPreset1920x1080 : AVCaptureSessionPreset1280x720;
+    if ([_session canSetSessionPreset:preset]) _session.sessionPreset = preset;
     _output = [AVCaptureVideoDataOutput new];
     if (![_session canAddOutput:_output]) return @"cannot add the video output";
     [_session addOutput:_output];
@@ -190,8 +183,8 @@ static NSData *annexB(CMSampleBufferRef sample) {
     if (connection.supportsVideoMinFrameDuration) connection.videoMinFrameDuration = CMTimeMake(1, FPS);
     if (!connection) return @"camera has no video connection";
     if (self.stopped) return @"stopped";
-    if (![self prepareEncoder])
-        return _encoder ? @"cannot set up the H.264 encoder" : @"no hardware H.264 encoder";
+    NSString *failure = [self prepareEncoder];
+    if (failure) return failure;
     [_output setSampleBufferDelegate:self queue:_frames];
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -206,10 +199,12 @@ static NSData *annexB(CMSampleBufferRef sample) {
     return _session.running ? nil : @"capture session did not start";
 }
 
-// Windows was promised 1280x720. Scale any other size to it, with black bars
-// when the shape differs. Returns NULL when scaling fails.
+// Windows was promised one size, and the encoder one pixel format. Convert
+// any other to them, with black bars when the shape differs. Returns NULL
+// when that fails.
 - (CVPixelBufferRef)fit:(CVPixelBufferRef)image CF_RETURNS_RETAINED {
-    if (CVPixelBufferGetWidth(image) == Width && CVPixelBufferGetHeight(image) == Height)
+    if (CVPixelBufferGetWidth(image) == (size_t)_width && CVPixelBufferGetHeight(image) == (size_t)_height
+        && CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
         return CVPixelBufferRetain(image);
     if (!_scaler) {
         if (VTPixelTransferSessionCreate(NULL, &_scaler)) return NULL;
@@ -227,11 +222,12 @@ static NSData *annexB(CMSampleBufferRef sample) {
 
 // Returns nil when the picture was handled, or why encoding cannot continue.
 - (NSString *)encode:(CVPixelBufferRef)source {
+    _delivered = false;
     if (!source) return @"capture delivered no image";
     CVPixelBufferRef image = [self fit:source];
     if (!image)
         return [NSString stringWithFormat:@"cannot scale a %zux%zu picture to %dx%d",
-                CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source), Width, Height];
+                CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source), _width, _height];
     NSDictionary *options = nil;
     if (_forceKey || _frameIndex % (FPS * 2) == 0)
         options = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
@@ -261,7 +257,8 @@ static NSData *annexB(CMSampleBufferRef sample) {
         return @"encoder did not finish a frame within a second";
     if (dropped || self.stopped) return nil;
     if (!frame) return [NSString stringWithFormat:@"encoder produced no usable frame (%d)", (int)encoded];
-    _forceKey = !_deliver(_context, frame.bytes, frame.length);
+    _delivered = _deliver(_context, frame.bytes, frame.length);
+    _forceKey = !_delivered;
     return nil;
 }
 
@@ -323,7 +320,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
 
 // Exercise the same encode and recovery path in tests without camera access.
 - (int)encodeSyntheticFrames:(size_t)width height:(size_t)height {
-    if (![self prepareEncoder]) return _encoder ? -1 : 1;
+    if ([self prepareEncoder]) return _encoder ? -1 : 1;
     NSDictionary *attributes = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
     for (int i = 0; i < 3; i++) {
         CVPixelBufferRef image;
@@ -398,11 +395,14 @@ bool kafes_camera_test_recent_frame(void) {
     }
 }
 
-int kafes_camera_test_encode(void *context, Deliver deliver, size_t width, size_t height) {
+int kafes_camera_test_encode(void *context, Deliver deliver, size_t width, size_t height,
+                             int outputWidth, int outputHeight) {
     @autoreleasepool {
         KafesCamera *camera = [KafesCamera new];
         camera.context = context;
         camera.deliver = deliver;
+        camera.width = outputWidth;
+        camera.height = outputHeight;
         int result = [camera encodeSyntheticFrames:width height:height];
         [camera shutdown];
         return result;
@@ -415,29 +415,60 @@ bool kafes_camera_authorized(void) {
     }
 }
 
+static dispatch_group_t cameraLooks(void) {
+    static dispatch_group_t looks;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ looks = dispatch_group_create(); });
+    return looks;
+}
+
+// Finding the camera can take a while.
+void kafes_camera_look(void) {
+    dispatch_group_async(cameraLooks(), cameraQueue(), ^{
+        AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+        atomic_store(&fullHD, [device supportsAVCaptureSessionPreset:AVCaptureSessionPreset1920x1080]);
+        atomic_store(&looked, true);
+    });
+}
+
+// Answers with what the last look found. Windows picks a size from the first answer and keeps it,
+// so that one waits for the first look, but not for long, as the session waits too.
+bool kafes_camera_full_hd(void) {
+    if (!atomic_load(&looked)) {
+        dispatch_group_wait(cameraLooks(), dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+    }
+    bool found = atomic_load(&fullHD);
+    kafes_camera_look();
+    return found;
+}
+
 // The context belongs to the stream until the last queued operation lets go,
 // including when startup fails or the caller cancels before capture starts.
-void *kafes_camera_start(void *context, Pending pending, Deliver deliver, ReleaseContext release) {
+void *kafes_camera_start(void *context, Pending pending, Deliver deliver, ReleaseContext release,
+                         int width, int height, bool screen) {
     @autoreleasepool {
-        KafesCamera *camera = [KafesCamera new];
+        KafesCamera *camera = nil;
+        if (!screen) camera = [KafesCamera new];
+        else if (@available(macOS 14.0, *)) camera = [KafesScreen new];
         if (!camera) {
             release(context);
             return NULL;
         }
         camera.context = context;
+        camera.width = width;
+        camera.height = height;
         camera.pending = pending;
         camera.deliver = deliver;
         camera.releaseContext = release;
-        if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] != AVAuthorizationStatusAuthorized)
-            return NULL;
+        if (!screen && !kafes_camera_authorized()) return NULL;
         dispatch_async(cameraQueue(), ^{
             // RDP may replace a stream before issuing the old handle's stop.
             // Close its session before opening the same device a second time.
-            static __weak KafesCamera *active;
+            static __weak KafesCamera *streams[2];
             if (camera.stopped) return;
-            KafesCamera *previous = active;
+            KafesCamera *previous = streams[screen];
             [previous shutdown];
-            active = camera;
+            streams[screen] = camera;
             NSString *failure = [camera start];
             if (failure) [camera fail:failure];
         });

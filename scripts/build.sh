@@ -69,6 +69,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Kafes" "$app/Contents/MacOS/Kafes"
 cp app/Info.plist "$app/Contents/Info.plist"
 cp app/Resources/Kafes.icns "$app/Contents/Resources/"
+# A Windows program is no code to macOS, so the app's signature covers it as a resource.
+scripts/build-helper.sh
+cp build/helper/KafesHelper.exe "$app/Contents/Resources/"
 if processor=$(xcrun --find appintentsmetadataprocessor 2>/dev/null); then
     printf '%s\n' "$root"/app/Sources/Kafes/*.swift > app/.build/intent-sources
     printf '%s\n' "$values" > app/.build/intent-values

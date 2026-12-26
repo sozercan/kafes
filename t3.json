@@ -24,7 +24,7 @@
     },
     {
       "name": "Lint & Format",
-      "command": "cargo fmt --all && cargo clippy --workspace --all-targets --locked -- -D warnings && go -C scripts run .",
+      "command": "cargo fmt --all && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo clippy --locked -p kafes-helper --target x86_64-pc-windows-gnullvm -- -D warnings && go -C scripts run .",
       "icon": "lint"
     }
   ]

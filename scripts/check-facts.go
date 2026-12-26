@@ -51,6 +51,14 @@ var facts = []struct {
 		{"scripts/build.sh", `\(\$2 == (\d+) && \$3 \+ 0 >= (\d+)\)`},
 		{"docs/building.md", `Go 1\.(\d+)\.(\d+) or later`},
 	}},
+	{"Rust", []place{
+		{"rust-toolchain.toml", `channel = "([\d.]+)"`},
+		{"scripts/build-helper.sh", `\nrust=(\S+)`},
+	}},
+	{"Windows helper target", []place{
+		{"rust-toolchain.toml", `targets = \["([^"]+)"\]`},
+		{"scripts/build-helper.sh", `\ntarget=(\S+)`},
+	}},
 	{"Swift", []place{
 		{"app/Package.swift", `swift-tools-version: (\S+)`},
 		{"docs/building.md", `Swift (\S+) or later, and Rust`},

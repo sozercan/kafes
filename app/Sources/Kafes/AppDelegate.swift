@@ -22,11 +22,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         private var activity: NSObjectProtocol?
         private var running = RunningApps()
         let tray: TrayIcons?
+        let notifications: WindowsNotifications?
         private var desktop: DesktopRequest
         private var workArea: KafesRect?
 
         init(_ session: RemoteSession, settings: ConnectionSettings, geometry: DesktopGeometry, workArea: KafesRect,
-             makeApp: @escaping (String, String) -> DockAppLink?) {
+             makeApp: @escaping (String, String) -> DockAppLink?, openApp: @escaping (_ appID: String) -> Void) {
             self.session = session
             self.settings = settings
             self.workArea = workArea
@@ -39,9 +40,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 textShortcuts: settings.commandAsControl && Preference.macTextShortcuts.isOn(),
                 initialKeyboardSource: session.keyboardSource
             )
+            // Only one object can take the clicks.
+            let mac = Notifications.system()
             tray = settings.fullDesktop || !Preference.trayIcons.isOn() ? nil : TrayIcons(
+                notifications: mac,
                 desktopPoint: { [unowned windows] in windows.geometry.desktopPoint(for: $0) },
                 send: { [weak windows] in windows?.send($0) }, notify: { [weak session] in session?.notify($0, $1) }
+            )
+            notifications = settings.fullDesktop || !settings.notifications ? nil : WindowsNotifications(
+                folder: settings.openedFiles, powerShell: powerShell, notifications: mac,
+                onOpen: openApp, onFailure: { AppDelegate.reportNotificationFailure($0) }
             )
             if settings.fullDesktop {
                 windows.onDesktopResize = { [weak session] in session?.resizeDesktop($0) ?? false }
@@ -79,6 +87,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if app == nil, let id = InstalledApp.id(ofProgram: program), !InstalledApp.isPackaged(id),
                !installed.apps.isEmpty { return nil }
             return .init(program: program, name: app?.name ?? name)
+        }
+
+        /// Where a click on a notification of an app leads.
+        func window(ofAppID appID: String) -> RemoteWindowInfo? { running.window(ofAppID: appID) }
+
+        /// Starting any other app would only fail: some senders of notifications are no programs.
+        func canStart(appID: String) -> Bool {
+            InstalledApp.isPackaged(appID) || installed.apps.contains { $0.id.lowercased() == appID.lowercased() }
         }
 
         var openApps: [StartMenuShortcuts.Choice] {
@@ -348,6 +364,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         alert.runModal()
     }
 
+    static func reportNotificationFailure(_ reason: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Couldn’t get the notifications of Windows apps."
+        alert.informativeText = "\(reason)\n\nEverything else works as before. You can turn this off in Settings."
+        alert.runModal()
+    }
+
     // MARK: Shortcuts
 
     private var hasLaunched = false
@@ -482,6 +506,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if self.authorization == nil { self.authorization = authorization.map(Authorization.pending) }
             let connection = Connection(session, settings: settings, geometry: geometry, workArea: windowedArea) { [weak self] in
                 self?.startDockApp(appID: $0, name: $1)
+            } openApp: { [weak self] in
+                self?.openApp(ofNotification: $0)
             }
             if settings.openedFiles != nil {
                 connection.windows.onDrop = { [weak self] in self?.paste($0, into: $1) }
@@ -531,6 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .connecting(live), let .connected(live), let .reconnecting(live):
             if let router = live.router { router.closeAll() } else { live.windows.closeAll() }
             live.tray?.close()
+            live.notifications?.close()
             live.session.close()
             live.requireDisplay(false)
         }
@@ -597,6 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if case .connected = phase {
                 connection.powerShell.connectionLost()
                 connection.launchers?.connectionLost()
+                connection.notifications?.connectionLost()
             }
             phase = .reconnecting(connection)
             files.connectionLost()
@@ -632,6 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 retryLaunchers = nil
                 if !settings.fullDesktop {
                     connection.installed.refresh(with: connection.powerShell)
+                    connection.notifications?.start()
                 }
             }
             if case let .desktopReset(width, height) = event, !settings.fullDesktop {
@@ -639,6 +668,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             connection.deliver(event)
         case let .tray(event): connection.tray?.handle(event)
+        case let .notification(event): connection.notifications?.handle(event)
         case let .displayRequired(required): connection.requireDisplay(required)
         }
     }
@@ -949,6 +979,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // The files a launcher opens do not make it another program.
         live.launchers?.requested(target.program, arguments: target.isForAnyPC ? arguments : target.arguments)
         return true
+    }
+
+    /// Windows only tells an app which of its notifications was clicked when that happens there.
+    private func openApp(ofNotification appID: String) {
+        guard let apps else { return }
+        Self.activateKafes()
+        if let window = apps.window(ofAppID: appID) {
+            if window.isMinimized { apps.session.send(.restore(window.id)) }
+            apps.session.send(.activateWindow(id: window.id, active: true))
+        } else if apps.canStart(appID: appID) {
+            launch(InstalledApp.program(forAppID: appID), in: apps)
+        }
     }
 
     private func requestFailed() {

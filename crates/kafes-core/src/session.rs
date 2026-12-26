@@ -30,7 +30,7 @@ use ironrdp_rail::pdu::{
     SystemCommandPdu, SystemParameterRectangle, WindowMovePdu,
 };
 use ironrdp_rdpdr_native::printer::PrintTarget;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
@@ -39,6 +39,7 @@ pub use ironrdp_rail::pdu::MoveSizeType;
 use crate::device_thread::DeviceThreads;
 use crate::drives::Devices;
 use crate::keymap::{self, CommandKey};
+use crate::notifications::{self, Message, Notification};
 use crate::trust::{ServerTrust, TrustGuard};
 use crate::windows::{
     Balloon, Change, Icon, Margins, NotifyIcon, Rect, ResizeMargins, Window, WindowModel,
@@ -188,12 +189,16 @@ pub enum Mode {
 pub struct Sharing {
     pub microphone: bool,
     pub camera: bool,
+    /// Offers a window or screen that the user picks on the Mac as another camera.
+    pub screen: bool,
     pub folder: Option<String>,
     /// Holds the Mac files opened in Windows apps, which reach them as `\\tsclient\Kafes`.
     pub files: Option<String>,
     pub printer: bool,
     /// Print jobs may finish after the RDP session and its sink have gone away.
     pub print_failed: Option<extern "C" fn()>,
+    /// Listens to the helper on the PC, which tells of the notifications of Windows apps.
+    pub notifications: bool,
 }
 
 impl Sharing {
@@ -218,7 +223,11 @@ impl Sharing {
 impl Settings {
     fn sharing(&self) -> Sharing {
         if self.insecure {
-            Sharing::default()
+            // The helper hears nothing from this Mac.
+            Sharing {
+                notifications: self.sharing.notifications,
+                ..Sharing::default()
+            }
         } else {
             self.sharing.clone()
         }
@@ -385,6 +394,12 @@ pub trait Sink: Send + 'static {
     fn move_size_ended(&mut self, id: u32);
     /// A program needs the display to stay on, such as for a video or a call, or no longer.
     fn display_required(&mut self, _required: bool) {}
+    /// A Windows app posted a notification, on a PC with the helper.
+    fn notification(&mut self, _notification: &Notification) {}
+    /// It was dismissed on the PC, or its app took it back. Also called for ones from before.
+    fn notification_removed(&mut self, _id: u32) {}
+    /// Windows does not let the helper see notifications.
+    fn notifications_denied(&mut self) {}
 }
 
 /// The handle the embedding app keeps. Dropping it ends the session.
@@ -418,7 +433,12 @@ impl Session {
             Mode::Desktop => None,
         };
         let trust = TrustGuard::new(settings.server_trust.clone());
-        let config = build_config(&settings, &trust)?;
+        let (notices, waiting_notices) = settings
+            .sharing()
+            .notifications
+            .then(|| mpsc::channel(notifications::WAITING))
+            .unzip();
+        let config = build_config(&settings, &trust, notices)?;
         let full_desktop = !config.connector().remote_application_mode;
         // Peer enrollment never reads or updates password-session certificate pins.
         let trust = settings.entra.is_none().then_some(trust);
@@ -479,7 +499,8 @@ impl Session {
             .context("unable to start the session runtime")?;
         let input = Arc::new(InputQueue::new(input));
         runtime.spawn(input.clone().run());
-        let router = Router::new(desktop, full_desktop, sink);
+        let mut router = Router::new(desktop, full_desktop, sink);
+        router.notices = waiting_notices;
         let resize_margins = router.model.resize_margins.clone();
         let work_area = router.model.work_area.clone();
         if let Some(area) = initial_work_area {
@@ -755,7 +776,11 @@ fn work_area_parameter(work_area: &Rect) -> ClientSystemParameter {
     })
 }
 
-pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::Result<Config> {
+pub(crate) fn build_config(
+    settings: &Settings,
+    trust: &TrustGuard,
+    notices: Option<mpsc::Sender<Message>>,
+) -> anyhow::Result<Config> {
     anyhow::ensure!(!settings.host.is_empty(), "the host is empty");
     anyhow::ensure!(
         settings.desktop_width != 0 && settings.desktop_height != 0,
@@ -768,6 +793,7 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
         playback,
         microphone = sharing.microphone,
         camera = sharing.camera,
+        screen = sharing.screen,
         "Devices offered to the PC"
     );
     let mut builder = ConfigBuilder::new()
@@ -823,8 +849,16 @@ pub(crate) fn build_config(settings: &Settings, trust: &TrustGuard) -> anyhow::R
                 RailSupportLevel::SUPPORTED | RailSupportLevel::LANGUAGE_IME_SYNC_SUPPORTED,
             );
     }
-    if sharing.camera {
-        builder = builder.with_dvc_setup(crate::camera::attach);
+    let (camera, screen) = (sharing.camera, sharing.screen);
+    if camera || screen {
+        builder = builder.with_dvc_setup(move |channels, sender| {
+            crate::camera::attach(channels, sender, camera, screen);
+        });
+    }
+    if let Some(notices) = notices {
+        builder = builder.with_dvc_setup(move |channels, _| {
+            notifications::attach(channels, notices.clone());
+        });
     }
     if let Some(authorization) = &settings.entra {
         // Only RDS AAD. IronRDP requires TLS, checks the enrolled peer on every
@@ -932,6 +966,8 @@ struct Router<S> {
     stale: BTreeSet<u32>,
     /// Whether a program needs the display to stay on.
     display_required: bool,
+    /// From the helper on the PC, if it may run.
+    notices: Option<mpsc::Receiver<Message>>,
     scratch: Vec<u8>,
 }
 
@@ -951,7 +987,16 @@ impl<S: Sink> Router<S> {
             sources: BTreeMap::new(),
             stale: BTreeSet::new(),
             display_required: false,
+            notices: None,
             scratch: Vec::new(),
+        }
+    }
+
+    fn apply_notice(&mut self, notice: &Message) {
+        match notice {
+            Message::Posted(notification) => self.sink.notification(notification),
+            Message::Removed(id) => self.sink.notification_removed(*id),
+            Message::Denied => self.sink.notifications_denied(),
         }
     }
 
@@ -1388,16 +1433,23 @@ async fn pump<S: Sink>(
     let mut resize_fallback_seen = false;
     let mut synchronize_by = None;
     loop {
-        let event = match synchronize_by {
-            Some(deadline) => match tokio::time::timeout_at(deadline, events.recv()).await {
-                Ok(event) => event,
-                Err(_) => {
-                    synchronize_by = None;
-                    router.drop_stale_windows();
-                    continue;
-                }
-            },
-            None => events.recv().await,
+        let next = async {
+            match synchronize_by {
+                Some(deadline) => tokio::time::timeout_at(deadline, events.recv()).await,
+                None => Ok(events.recv().await),
+            }
+        };
+        let event = tokio::select! {
+            event = next => event,
+            Some(notice) = async { router.notices.as_mut()?.recv().await } => {
+                router.apply_notice(&notice);
+                continue;
+            }
+        };
+        let Ok(event) = event else {
+            synchronize_by = None;
+            router.drop_stale_windows();
+            continue;
         };
         let Some(event) = event else { break };
         match event {
@@ -1506,7 +1558,7 @@ mod tests {
             server_trust: ServerTrust::FirstUse,
         };
         let trust = TrustGuard::new(ServerTrust::FirstUse);
-        let config = build_config(&settings, &trust).unwrap();
+        let config = build_config(&settings, &trust, None).unwrap();
         assert!(config.channels().sound);
         assert_eq!(
             config.channels().audio.latency,
@@ -1528,17 +1580,17 @@ mod tests {
         );
         assert!(config.connector().remote_application_mode);
         let apps = std::mem::replace(&mut settings.mode, Mode::Desktop);
-        let desktop = build_config(&settings, &trust).unwrap();
+        let desktop = build_config(&settings, &trust, None).unwrap();
         assert!(!desktop.connector().remote_application_mode);
         assert!(desktop.channels().sound);
         assert!(desktop.connector().alternate_shell.is_empty());
         settings.mode = apps;
         settings.audio = false;
-        let config = build_config(&settings, &trust).unwrap();
+        let config = build_config(&settings, &trust, None).unwrap();
         assert!(!config.channels().rdpdr.enabled);
         assert!(matches!(config.channels().clipboard, ClipboardType::Enable));
         settings.sharing.microphone = true;
-        let capture = build_config(&settings, &trust).unwrap();
+        let capture = build_config(&settings, &trust, None).unwrap();
         assert!(capture.channels().audio_capture && capture.channels().rdpdr.enabled);
         assert!(!capture.channels().sound);
         assert!(settings.sharing().backend().unwrap().is_none());
@@ -1546,14 +1598,14 @@ mod tests {
         settings.sharing.camera = true;
         settings.sharing.printer = true;
         settings.insecure = true;
-        let mock = build_config(&settings, &trust).unwrap();
+        let mock = build_config(&settings, &trust, None).unwrap();
         assert!(!mock.channels().audio_capture && !mock.channels().rdpdr.enabled);
         assert!(!mock.channels().rdpdr.printers && !settings.sharing().camera);
         assert!(settings.sharing().backend().unwrap().is_none());
         settings.insecure = false;
         settings.sharing = Sharing::default();
         settings.clipboard = ClipboardMode::Off;
-        let config = build_config(&settings, &trust).unwrap();
+        let config = build_config(&settings, &trust, None).unwrap();
         assert!(!config.channels().sound);
         assert!(!config.channels().audio_capture && !config.channels().rdpdr.enabled);
         assert!(matches!(
@@ -1562,7 +1614,7 @@ mod tests {
         ));
         // Opened files need the channel even when nothing else uses it.
         settings.sharing.files = Some(std::env::temp_dir().to_str().unwrap().to_owned());
-        let files = build_config(&settings, &trust).unwrap();
+        let files = build_config(&settings, &trust, None).unwrap();
         assert!(files.channels().rdpdr.enabled);
     }
 

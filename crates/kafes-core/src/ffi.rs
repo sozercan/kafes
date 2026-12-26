@@ -14,6 +14,7 @@ use ironrdp_rail::pdu::{NotifyEventMessage, SystemCommand};
 
 use crate::entra::SignIn;
 use crate::keymap::CommandKey;
+use crate::notifications::Notification;
 use crate::session::{
     ClipboardMode, Cursor, Launch, Mode, MoveSize, Session, SessionState, Settings, Sharing, Sink,
 };
@@ -37,10 +38,12 @@ pub struct KafesConfig {
     video: bool,
     microphone: bool,
     camera: bool,
+    screen: bool,
     shared_folder: *const c_char,
     opened_files: *const c_char,
     printer: bool,
     print_failed: Option<extern "C" fn()>,
+    notifications: bool,
     keyboard_layout: u32,
     insecure: bool,
     server_trust: u32,
@@ -113,6 +116,15 @@ pub struct KafesBalloon {
 }
 
 #[repr(C)]
+pub struct KafesNotification {
+    id: u32,
+    app_name: *const c_char,
+    app_id: *const c_char,
+    title: *const c_char,
+    body: *const c_char,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct KafesCallbacks {
     context: *mut c_void,
@@ -139,6 +151,9 @@ pub struct KafesCallbacks {
     balloon: Option<unsafe extern "C" fn(*mut c_void, *const KafesBalloon)>,
     display_required: Option<unsafe extern "C" fn(*mut c_void, bool)>,
     clipboard_ready: Option<unsafe extern "C" fn(*mut c_void)>,
+    notification: Option<unsafe extern "C" fn(*mut c_void, *const KafesNotification)>,
+    notification_removed: Option<unsafe extern "C" fn(*mut c_void, u32)>,
+    notifications_denied: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 /// # Safety
@@ -423,6 +438,43 @@ impl Sink for KafesCallbacks {
         if let Some(callback) = self.display_required {
             // SAFETY: plain values only.
             unsafe { callback(self.context, required) }
+        }
+    }
+
+    fn notification(&mut self, notification: &Notification) {
+        let Some(callback) = self.notification else {
+            return;
+        };
+        let texts = [
+            &notification.app_name,
+            &notification.app_id,
+            &notification.title,
+            &notification.body,
+        ]
+        .map(|text| c_text(text));
+        let [app_name, app_id, title, body] = texts.each_ref().map(|text| text.as_ptr());
+        let info = KafesNotification {
+            id: notification.id,
+            app_name,
+            app_id,
+            title,
+            body,
+        };
+        // SAFETY: `info` and the strings it points to outlive the call.
+        unsafe { callback(self.context, &raw const info) }
+    }
+
+    fn notification_removed(&mut self, id: u32) {
+        if let Some(callback) = self.notification_removed {
+            // SAFETY: plain values only.
+            unsafe { callback(self.context, id) }
+        }
+    }
+
+    fn notifications_denied(&mut self) {
+        if let Some(callback) = self.notifications_denied {
+            // SAFETY: the context outlives the session.
+            unsafe { callback(self.context) }
         }
     }
 
@@ -776,10 +828,12 @@ unsafe fn start_session(
             sharing: Sharing {
                 microphone: config.microphone,
                 camera: config.camera,
+                screen: config.screen,
                 folder: Some(text(config.shared_folder)).filter(|path| !path.is_empty()),
                 files: Some(text(config.opened_files)).filter(|path| !path.is_empty()),
                 printer: config.printer,
                 print_failed: config.print_failed,
+                notifications: config.notifications,
             },
             keyboard_layout: config.keyboard_layout,
             insecure: config.insecure,
