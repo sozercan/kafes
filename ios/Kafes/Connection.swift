@@ -502,6 +502,8 @@ final class Connection: ObservableObject {
         }
         powerShell?.userLaunched(target.program)
         track(Launch(target.program, app: program, window))
+        // The one for each connection may still wait, and would open over this.
+        settings?.startProgram = ""
         return true
     }
 
@@ -653,6 +655,7 @@ final class Connection: ObservableObject {
         launch.window?.isLaunching = true
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
+            launch.hasFailed = true
             self?.end(launch)
         }
     }
