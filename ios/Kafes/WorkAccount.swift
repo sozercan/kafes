@@ -184,16 +184,17 @@ final class WorkAccount: NSObject {
             defaults.removeObject(forKey: loginKey(settings.pc))
             return true
         }
-        // First of all: whatever cannot be saved, this PC must not be used with a password.
+        // First of all: this PC must not be used with a password, nor with another account or
+        // identity, even if the Keychain does not take the pairing.
         defaults.set(true, forKey: loginKey(settings.pc))
+        try profiles.save(for: settings, defaults: defaults)
+        defaults.set(setup, forKey: setupKey(settings.host))
         try Tailcat().rememberPairing(tunnel, host: settings.host)
         if tunnel.pendingPairing != nil {
             var capture = CaptureChoices(host: "")
             (capture.microphone, capture.camera) = (settings.microphone, settings.camera)
             capture.save(host: settings.host, tailcat: true, defaults: defaults)
         }
-        try profiles.save(for: settings, defaults: defaults)
-        defaults.set(setup, forKey: setupKey(settings.host))
         return request.remember()
     }
 
