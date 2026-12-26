@@ -71,7 +71,8 @@ fn mac_number(input: &str) -> String {
         .ok()
         .and_then(|identity| {
             let key = identity["public_key"].as_str()?.strip_prefix("nodekey:")?;
-            Some([key.get(..4)?, key.get(4..8)?, key.get(8..12)?].join(" "))
+            let parts = [0, 4, 8, 12].map(|start| key.get(start..start + 4));
+            Some(parts.into_iter().collect::<Option<Vec<_>>>()?.join(" "))
         });
     digits.unwrap_or_default()
 }
@@ -145,7 +146,7 @@ mod tests {
         let number = mac_number(&input);
         assert!(ready_status(Ok(Ok(0)), &number).is_ok());
         let timeout = ready_status(Ok(Ok(1)), &number).unwrap_err().to_string();
-        assert!(timeout.contains("allow this Mac (884d b9bb 1b03)"));
+        assert!(timeout.contains("allow this Mac (884d b9bb 1b03 0000)"));
         assert!(timeout.contains("timed out waiting for the PC"));
         assert!(timeout.contains("Mac key"));
         assert!(!timeout.contains("secret"));

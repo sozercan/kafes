@@ -27,7 +27,9 @@ impl MacKey {
     /// The part that people compare. Kafes shows the same.
     pub fn number(&self) -> String {
         let digits = &self.0[KEY.len()..];
-        format!("{} {} {}", &digits[..4], &digits[4..8], &digits[8..12])
+        [0, 4, 8, 12]
+            .map(|start| &digits[start..start + 4])
+            .join(" ")
     }
 }
 
@@ -156,7 +158,7 @@ mod tests {
             MacKey::parse(&format!("nodekey:{}", DIGITS.to_uppercase())),
             None
         );
-        assert_eq!(key().number(), "884d b9bb 1b03");
+        assert_eq!(key().number(), "884d b9bb 1b03 7495");
     }
 
     #[test]

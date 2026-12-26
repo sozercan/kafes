@@ -22,9 +22,10 @@ if [ ! -d "$libraries" ]; then
     rm "$out/$name.tar.xz"
 fi
 host=$(rustc -vV | sed -n 's/^host: //p')
-# Separated by a byte that no path has. The program has no use for the paths of this Mac.
+# Separated by a byte that no path has. The program has no use for the paths of this Mac. It takes
+# its DLLs only from System32 (0x800), and not from the folder that people downloaded it to.
 flags=$(printf '%s\037' -L "native=$libraries" -C link-self-contained=yes \
-    -C target-feature=+crt-static "--remap-path-prefix=$HOME=" "--remap-path-prefix=$root=")
+    -C target-feature=+crt-static -C link-arg=--dependent-load-flag=0x800 "--remap-path-prefix=$HOME=" "--remap-path-prefix=$root=")
 CARGO_ENCODED_RUSTFLAGS=${flags%?} \
 CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER="$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld/ld.lld" \
     cargo build --profile helper --locked -p "$1" --target "$target" --target-dir "$target_dir"

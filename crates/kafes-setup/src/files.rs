@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+use windows::Win32::UI::Shell::{
+    FOLDERID_ProgramFiles, FOLDERID_System, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+};
 use windows::core::GUID;
 
 use crate::tunnel::{self, MacKey};
@@ -25,6 +27,8 @@ pub struct Files {
     /// Why there is no tunnel.
     pub problem: PathBuf,
     pub identity: PathBuf,
+    /// The hosts file of Windows.
+    pub hosts: PathBuf,
 }
 
 impl Files {
@@ -39,6 +43,7 @@ impl Files {
             waiting: tunnel.join("waiting.txt"),
             problem: tunnel.join("problem.txt"),
             identity: tunnel.join(r"tailcat\keys\kafes.private.json"),
+            hosts: known_folder(&FOLDERID_System)?.join(r"drivers\etc\hosts"),
             folder,
             tunnel,
         })

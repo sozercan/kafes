@@ -1,5 +1,6 @@
 //! Puts Kafes Helper on the PC, and takes it off again.
 
+use std::io::{ErrorKind, Write as _};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -37,7 +38,7 @@ use windows::core::{HSTRING, Interface as _, PCWSTR, PWSTR, w};
 use windows_registry::{Key, LOCAL_MACHINE};
 
 use crate::files::{Files, known_folder};
-use crate::{NAME, Result};
+use crate::{NAME, Result, hosts};
 
 const SERVICE: &str = "KafesTunnel";
 const ACCOUNT: &str = r"NT SERVICE\KafesTunnel";
@@ -147,6 +148,7 @@ fn set_up(files: &Files, services: &Services) -> Result<()> {
         service.configure()?;
         fs::create_dir_all(&files.tunnel)?;
         protect(&files.tunnel)?;
+        name_this_pc(&files.hosts)?;
         allow_single_programs(&entry)?;
         shortcut(&files.program)?;
         service.start()
@@ -171,6 +173,7 @@ pub fn uninstall() -> Result<()> {
         unsafe { DeleteService(service.0) }?;
     }
     restore_settings()?;
+    restore_hosts(&files.hosts)?;
     // This program and its entry in Settings go last, so that people can try again.
     if files.folder.exists() {
         for entry in fs::read_dir(&files.folder)? {
@@ -259,6 +262,41 @@ fn allow_single_programs(entry: &Key) -> Result<()> {
         .create(TERMINAL_SERVER)?
         .set_u32("fDenyTSConnections", 0)?;
     Ok(())
+}
+
+/// The service does not start Tailcat without this.
+fn name_this_pc(path: &Path) -> Result<()> {
+    let mut file = read_hosts(path)?;
+    if hosts::names_this_pc(&file) {
+        return Ok(());
+    }
+    let addition = hosts::addition(&file);
+    file.extend(addition.as_bytes());
+    if !hosts::names_this_pc(&file) {
+        return Err(format!(
+            "{} says that localhost is another computer. Remove that line, then try again.",
+            path.display()
+        )
+        .into());
+    }
+    let mut file = fs::File::options().append(true).create(true).open(path)?;
+    Ok(file.write_all(addition.as_bytes())?)
+}
+
+fn restore_hosts(path: &Path) -> Result<()> {
+    let file = read_hosts(path)?;
+    let old = hosts::removal(&file);
+    if old != file {
+        fs::write(path, old)?;
+    }
+    Ok(())
+}
+
+fn read_hosts(path: &Path) -> Result<Vec<u8>> {
+    match fs::read(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        file => Ok(file?),
+    }
 }
 
 fn restore_settings() -> Result<()> {

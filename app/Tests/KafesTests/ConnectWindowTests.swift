@@ -824,7 +824,7 @@ final class ConnectWindowTests: XCTestCase {
         }
         XCTAssertNil(Tailcat.PairingCode("tcabc"))
         XCTAssertNil(Tailcat.PairingCode("tcabc#" + (try enrollment())))
-        XCTAssertEqual(Tailcat.number("nodekey:884db9bb1b0374951b46"), "884d b9bb 1b03")
+        XCTAssertEqual(Tailcat.number("nodekey:884db9bb1b0374951b46"), "884d b9bb 1b03 7495")
     }
 
     // Self-signed test issuer, with no private key.
