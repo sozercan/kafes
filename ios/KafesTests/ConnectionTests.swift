@@ -206,6 +206,87 @@ final class ConnectionTests: XCTestCase {
         wait(for: "a key") { self.keys(in: app) == 1 }
     }
 
+    /// `scripts/test-ios-windows.sh` runs this against a PC that GitHub Actions sets up.
+    func testNotepadOnRealWindows() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let host = environment["KAFES_TEST_WINDOWS_HOST"], let address = environment["KAFES_TEST_WINDOWS_ADDRESS"],
+              let identity = environment["KAFES_TEST_WINDOWS_IDENTITY"], let password = environment["KAFES_TEST_WINDOWS_PASSWORD"] else {
+            throw XCTSkip("There is no Windows PC.")
+        }
+        let window = appWindow(1000, 800)
+        // Windows asks whether to save the text once Notepad closes, so leave it open.
+        defer { connection.disconnect() }
+        connection.connect(ConnectionSettings(
+            host: host, username: "kafes", password: password, scalePercent: 100, audio: false,
+            tunnel: Tailcat.Tunnel(helper: try XCTUnwrap(Tailcat.bundledHelper), input: "\(address)\n\(identity)\n"),
+            savesPassword: false
+        ), from: window)
+        wait(for: "Windows", timeout: 300) { self.connection.phase != .connecting }
+        XCTAssertEqual(connection.phase, .connected, connection.problem?.message ?? "")
+
+        connection.launch("notepad.exe", in: window)
+        let notepad = { self.connection.apps.first { $0.title.hasSuffix("Notepad") } }
+        wait(for: "Notepad", timeout: 300) { notepad() != nil }
+        let id = try XCTUnwrap(notepad()?.id)
+        // Windows can have opened something by itself.
+        connection.show(id, in: window)
+        let app = try XCTUnwrap(connection.windows[id])
+        wait(for: "Notepad to fill the screen") {
+            app.surface?.width == 1000 && app.info.frame.cgRect == self.connection.slot(of: window)
+        }
+
+        // A new window starts with what was behind it. More than a caret has to change.
+        let before = pixels(app)
+        let canvas = RemoteCanvas(connection: connection, appWindow: window)
+        canvas.insertText("Kafes on real Windows")
+        wait(for: "the text") { zip(before, pixels(app)).filter { $0 != $1 }.count > 200 }
+        wait(for: "the change") { notepad()?.title.hasPrefix("*") == true }
+        let picture = XCTAttachment(image: image(app))
+        picture.name = "Notepad on real Windows"
+        picture.lifetime = .keepAlways
+        add(picture)
+
+        // From Windows to iOS, and back.
+        func press(_ character: Character) {
+            let key = KeyCode.key(for: character)!
+            let control = KeyCode.Modifier.control.rawValue
+            connection.key(control, pressed: true, in: window)
+            connection.key(key, pressed: true, in: window)
+            connection.key(key, pressed: false, in: window)
+            connection.key(control, pressed: false, in: window)
+        }
+        press("a")
+        press("c")
+        wait(for: "the copy") { UIPasteboard.general.string == "Kafes on real Windows" }
+        UIPasteboard.general.string = "iOS "
+        // Windows hears of it apart from the keys.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
+        press("v")
+        press("v")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
+        press("a")
+        press("c")
+        wait(for: "the paste") { UIPasteboard.general.string == "iOS iOS " }
+        XCTAssertEqual(connection.phase, .connected, connection.problem?.message ?? "")
+    }
+
+    private func pixels(_ app: RemoteWindow) -> [UInt32] {
+        guard let surface = app.surface else { return [] }
+        return (0..<surface.height).flatMap { y in (0..<surface.width).map { surface.pixel(x: $0, y: y) ?? 0 } }
+    }
+
+    private func image(_ app: RemoteWindow) -> UIImage {
+        let (width, height) = (app.surface?.width ?? 0, app.surface?.height ?? 0)
+        let data = pixels(app).withUnsafeBytes { Data($0) }
+        let image = CGDataProvider(data: data as CFData).flatMap {
+            CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                    provider: $0, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        }
+        return image.map { UIImage(cgImage: $0) } ?? UIImage()
+    }
+
     func testAPCThatDoesNotKnowTheDeviceSaysSo() throws {
         let window = appWindow(1000, 800)
         let stranger = try XCTUnwrap(TailcatTunnel.isAvailable ? TailcatTunnel.run("generate", input: nil) : "")
