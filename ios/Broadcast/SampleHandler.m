@@ -16,6 +16,8 @@
     CVPixelBufferRef _scaled;
     CVPixelBufferRef _upright;
     bool _finished;
+    // Pictures in a row that could not be used.
+    int _failures;
     // Whether this has the lock, and with it the file.
     bool _begun;
     dispatch_source_t _timer;
@@ -79,7 +81,12 @@
         NSNumber *orientation = (__bridge NSNumber *)CMGetAttachment(
             sample, (__bridge CFStringRef)RPVideoSampleOrientationKey, NULL);
         CVPixelBufferRef upright = [self fit:image orientation:orientation.unsignedIntValue];
-        if (upright) [self publish:upright];
+        if (upright && [self publish:upright]) {
+            _failures = 0;
+        } else if (++_failures == 60) {
+            // Others would go on seeing the last one.
+            [self finish:@"Kafes cannot read the pictures of this screen."];
+        }
     }
 }
 
@@ -112,10 +119,10 @@ static bool ensure(CVPixelBufferRef *buffer, size_t width, size_t height) {
     return _upright;
 }
 
-- (void)publish:(CVPixelBufferRef)image {
+- (bool)publish:(CVPixelBufferRef)image {
     size_t width = CVPixelBufferGetWidth(image), height = CVPixelBufferGetHeight(image);
     uint8_t *target = broadcast_next(_broadcast, (uint32_t)width, (uint32_t)height);
-    if (!target || CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return;
+    if (!target || CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return false;
     for (size_t plane = 0; plane < 2; plane++) {
         const uint8_t *source = CVPixelBufferGetBaseAddressOfPlane(image, plane);
         size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
@@ -123,6 +130,7 @@ static bool ensure(CVPixelBufferRef *buffer, size_t width, size_t height) {
     }
     CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
     broadcast_publish(_broadcast);
+    return true;
 }
 
 - (void)dealloc {
