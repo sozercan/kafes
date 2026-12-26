@@ -35,6 +35,15 @@ final class CaptureTests: XCTestCase {
         XCTAssertEqual(Set([direct, first, settings.filesKey]).count, 3)
     }
 
+    func testAPairingCodeIsNotTheNameOfAPC() {
+        for name in ["pc", "tc-office", "DESKTOP-1A2B3C4", "192.168.1.2", "fe80::1", "tc-a-rather-long-name.of-a-pc.example.com"] {
+            XCTAssertFalse(TailcatRoute.isAddress(name), name)
+        }
+        for code in ["tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu", "tcabc#eyJwYyI6"] {
+            XCTAssertTrue(TailcatRoute.isAddress(code), code)
+        }
+    }
+
     func testChoicesForTailcatAreSeparate() {
         let suite = "CaptureTests"
         UserDefaults().removePersistentDomain(forName: suite)

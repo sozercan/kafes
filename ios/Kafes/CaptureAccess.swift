@@ -34,6 +34,12 @@ struct CaptureChoices: Equatable {
 
 /// How to reach a PC, remembered for each.
 enum TailcatRoute {
+    /// Whether this looks like an address or a part of a pairing code, where the name of a PC
+    /// belongs. Names have no "#", and none is this long without a dot.
+    static func isAddress(_ host: String) -> Bool {
+        host.contains("#") || host.hasPrefix("tc") && host.count > 32 && !host.contains(".")
+    }
+
     static func isUsed(host: String, defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: "tailcat." + host.lowercased())
     }
