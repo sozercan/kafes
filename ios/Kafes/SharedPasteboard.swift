@@ -2,18 +2,27 @@ import CKafes
 import UIKit
 import UniformTypeIdentifiers
 
+/// The clipboard of a connection.
+@MainActor
+protocol ClipboardSession: AnyObject {
+    func offerClipboard(text: Bool, image: Bool)
+    /// nil if there is nothing to paste.
+    func answerClipboard(_ data: Data?)
+    func nextClipboardEvent() -> ClipboardEvent?
+}
+
 /// Shares what is copied with Windows. iOS asks the user before an app may read what another
 /// one copied, so this reads it only when a program in Windows pastes it.
 @MainActor
 final class SharedPasteboard {
-    private let session: CoreSession
+    private let session: any ClipboardSession
     private let pasteboard: UIPasteboard
     private let sharesImages: Bool
     /// The pasteboard as Windows last heard of it, or as it was filled from there.
     private var seen = -1
     private var observers: [NSObjectProtocol] = []
 
-    init(session: CoreSession, sharesImages: Bool, pasteboard: UIPasteboard = .general) {
+    init(session: any ClipboardSession, sharesImages: Bool, pasteboard: UIPasteboard = .general) {
         self.session = session
         self.sharesImages = sharesImages
         self.pasteboard = pasteboard
@@ -62,12 +71,12 @@ final class SharedPasteboard {
     }
 }
 
-enum ClipboardEvent {
+enum ClipboardEvent: Equatable {
     case textWanted, imageWanted
     case text(Data), image(Data)
 }
 
-extension CoreSession {
+extension CoreSession: ClipboardSession {
     func nextClipboardEvent() -> ClipboardEvent? {
         var body = Data()
         let kind = withUnsafeMutablePointer(to: &body) { body in

@@ -129,7 +129,8 @@ struct State {
     taken: VecDeque<u64>,
     /// What Windows was asked for. Only one at a time, as answers do not say what they are for.
     awaited: Option<Awaited>,
-    /// What to ask Windows for next: it was copied while an answer was awaited.
+    /// What to ask Windows for next: it was copied while an answer was awaited, or before
+    /// Windows takes requests.
     next: Option<ClipboardFormatId>,
     events: VecDeque<Event>,
 }
@@ -401,6 +402,9 @@ impl CliprdrBackend for Backend {
         if std::mem::take(&mut state.unsent) {
             self.0.offer(&state);
         }
+        if let Some(next) = state.next.take() {
+            self.0.request(&mut state, next);
+        }
     }
 
     fn on_request_format_list(&mut self) {
@@ -435,10 +439,13 @@ impl CliprdrBackend for Backend {
         let mut state = self.0.state();
         state.supersede();
         state.offered = false;
+        state.unsent = false;
         // Nobody pastes the last copy of iOS any more, which it would ask the user about.
         self.0.refuse(&mut state);
         match format {
-            Some(format) if state.awaited.is_none() => self.0.request(&mut state, format),
+            Some(format) if state.ready && state.awaited.is_none() => {
+                self.0.request(&mut state, format)
+            }
             format => state.next = format,
         }
     }
@@ -772,6 +779,30 @@ mod tests {
         assert!(sent.try_recv().is_err());
         backend.on_ready();
         assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
+    }
+
+    #[test]
+    fn what_windows_copies_while_connecting_is_asked_for_once_ready() {
+        let (mut pasteboard, _, sent) = connected(ClipboardMode::Full);
+        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        backend.on_request_format_list();
+        pasteboard.offer(true, false);
+        sent.try_iter().for_each(drop);
+        // IronRDP refuses requests until then, without an answer.
+        backend.on_remote_copy(&[ClipboardFormat::new(DIB)]);
+        backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        assert!(sent.try_recv().is_err());
+        backend.on_ready();
+        assert_eq!(asked(&sent), TEXT);
+        assert!(
+            sent.try_recv().is_err(),
+            "the older copy of iOS is not offered"
+        );
+        backend.on_format_data_response(FormatDataResponse::new_data(encode_text("new")));
+        assert_eq!(
+            pasteboard.next(),
+            Some(Event::Copied(Kind::Text, b"new".to_vec()))
+        );
     }
 
     #[test]
