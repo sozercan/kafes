@@ -192,6 +192,10 @@ mod tests {
         0xf1, 0xc0, 0x00, 0x40, 0xf6, 0x38, 0x00, 0x08, 0x79, 0x49, 0xc9, 0xc9, 0xd7, 0x5d, 0x75,
         0xd7, 0x5d, 0x75, 0xe0,
     ];
+    unsafe extern "C" {
+        fn kafes_video_test_invalidate(decoder: *mut c_void);
+    }
+
     const INTER: &[u8] = &[0, 0, 0, 1, 0x41, 0x9a, 0x20, 0x3e, 0x86, 0xc0];
 
     #[test]
@@ -275,5 +279,24 @@ mod tests {
         let frame = decoder.decode(&annex_b_to_avc(KEY)).unwrap();
         assert_eq!(frame.data()[0], 255);
         assert!(frame.data()[1] < 50 && frame.data()[2] < 50);
+    }
+
+    #[test]
+    fn video_goes_on_after_the_system_ended_its_session() {
+        if decoder_factory().is_none() {
+            return;
+        }
+        let mut decoder = Decoder::default();
+        let mut picture = Yuv420Frame::default();
+        decoder.decode_yuv420_into(KEY, &mut picture).unwrap();
+        let handle = decoder.session.as_ref().unwrap().handle;
+        // SAFETY: The decoder keeps the handle until it is reset.
+        unsafe { kafes_video_test_invalidate(handle.as_ptr()) };
+        for frame in [KEY, INTER] {
+            picture.packed_planes_mut(64, 48).0.fill(0);
+            decoder.decode_yuv420_into(frame, &mut picture).unwrap();
+            assert_eq!(picture.luma_row(47).unwrap()[63], 81);
+        }
+        assert_eq!(decoder.session.as_ref().unwrap().handle, handle);
     }
 }
