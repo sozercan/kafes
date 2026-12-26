@@ -436,6 +436,16 @@ struct ConnectView: View {
             }
             // Also counts the address that was just saved here.
             let replacements = connection.replacements[settings.host.lowercased()] ?? 0
+            // Another window can have got another PC for this name since, which gets nothing that
+            // was chosen for this one.
+            func isReplaced() -> Bool {
+                guard replacements != connection.replacements[settings.host.lowercased()] ?? 0 else { return false }
+                connection.problem = .init(
+                    title: "\(settings.host) has a new pairing",
+                    message: "Another window of Kafes replaced it. Check what you share, then connect again."
+                )
+                return true
+            }
             let refused = await capture.request()
             // Another window of this app can have connected meanwhile, or the PC is removed.
             guard connection.phase == .disconnected, !Task.isCancelled else { return }
@@ -446,14 +456,7 @@ struct ConnectView: View {
                 )
                 return
             }
-            // The other window can also have got another PC for this name, which gets nothing that was chosen for this one.
-            guard replacements == connection.replacements[settings.host.lowercased()] ?? 0 else {
-                connection.problem = .init(
-                    title: "\(settings.host) has a new pairing",
-                    message: "Another window of Kafes replaced it. Check what you share, then connect again."
-                )
-                return
-            }
+            if isReplaced() { return }
             // What a PC with a new pairing gets is saved with the pairing.
             if settings.tunnel?.pendingPairing == nil { capture.save(host: settings.host, tailcat: settings.tunnel != nil) }
             UserDefaults.standard.set(settings.clipboard.rawValue, forKey: "clipboardMode." + settings.host.lowercased())
@@ -462,7 +465,7 @@ struct ConnectView: View {
             self.signIn = signIn
             do {
                 let request = try await signIn.start(confirm: confirm)
-                guard connection.phase == .disconnected, !Task.isCancelled else { return }
+                guard connection.phase == .disconnected, !Task.isCancelled, !isReplaced() else { return }
                 connection.connect(signIn.settings, authorization: request, from: appWindow)
             } catch is CancellationError {
             } catch {
