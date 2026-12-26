@@ -1078,6 +1078,8 @@ final class Connection: ObservableObject {
             if window.isHeld, !PowerShell.isConsole(appID: appID) { release(window) }
             takeKeyboardBack()
             settle(window)
+            // The app of a tapped notification can turn out to be open.
+            if let id = window.appID, pendingApp?.id.caseInsensitiveCompare(id) == .orderedSame { openPendingApp() }
         case let .notification(event):
             notifications?.handle(event)
         }
