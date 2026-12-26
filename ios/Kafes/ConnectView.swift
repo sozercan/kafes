@@ -419,7 +419,7 @@ struct ConnectView: View {
         }
         UserDefaults.standard.set(host.trimmed, forKey: "lastHost")
         UserDefaults.standard.set(username.trimmed, forKey: "lastUsername")
-        UserDefaults.standard.set(domain.trimmed, forKey: "lastDomain")
+        UserDefaults.standard.set(signsIn ? "" : domain.trimmed, forKey: "lastDomain")
         // Of this PC, even if the form did not follow a change of its name yet.
         let isCurrent = captured == destination
         let capture = isCurrent ? capture : Self.choices(for: destination)
