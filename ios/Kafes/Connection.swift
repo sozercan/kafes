@@ -1005,8 +1005,8 @@ final class Connection: ObservableObject {
         case let .windowUpserted(info):
             if let window = windows[info.id] {
                 guard window.info != info || window.isStale else { break }
-                // The answer can have been lost with the connection.
-                if window.isStale, window.appID == nil, !isDesktop { session?.requestApplicationID(info.id) }
+                // The answer can have been lost with the connection, or another app got the same number since.
+                if window.isStale, !isDesktop { session?.requestApplicationID(info.id) }
                 window.isStale = false
                 // A window that comes back is placed again.
                 if window.info.visible == nil { window.forgetPlace() }
