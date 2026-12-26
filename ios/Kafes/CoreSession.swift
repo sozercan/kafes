@@ -46,6 +46,7 @@ enum CoreEvent {
         switch self {
         case let .pixels(_, _, _, _, bgra): return bgra.count
         case let .scroll(_, move, rows): return max(rows.count, move.paintBytes)
+        case let .cursor(.bitmap(_, _, _, _, bytes)): return bytes.count
         default: return 0
         }
     }
