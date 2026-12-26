@@ -340,6 +340,29 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue((keys(in: leftApp), keys(in: rightApp)) == before)
     }
 
+    func testADraggedWindowMovesOnceItIsLetGo() throws {
+        let (left, _, _, dragged) = try openTwo()
+        let slot = connection.slot(of: left)
+        let start = CGPoint(x: slot.minX + 300, y: slot.minY + 300)
+        let end = CGPoint(x: start.x + 40, y: start.y + 30)
+        let moved = dragged.info.frame.offset(dx: 40, dy: 30)
+        let request = CoreEvent.moveSize(id: dragged.info.id, kind: Int(KAFES_MOVE_SIZE_MOVE))
+        connection.mouseMove(to: start, in: left)
+        connection.mouseButton(.left, pressed: true, at: start, in: left)
+        connection.handle(request)
+        // Another button does not let go of it.
+        connection.mouseButton(.middle, pressed: true, at: start, in: left)
+        connection.mouseButton(.middle, pressed: false, at: start, in: left)
+        connection.mouseMove(to: end, in: left)
+        connection.mouseButton(.left, pressed: false, at: end, in: left)
+        wait(for: "the window to move") { dragged.info.frame == moved }
+        // This one came too late, and the next click is not for that window.
+        connection.handle(request)
+        click(start.x, start.y, in: left)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+        XCTAssertEqual(dragged.info.frame, moved)
+    }
+
     func testAWindowThatComesBackCannotShowAnAppTwice() throws {
         let (left, leftApp, right, rightApp) = try openTwo()
         connection.remove(right)
