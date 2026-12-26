@@ -172,7 +172,7 @@ struct LauncherView: View {
                     }
                 }
                 grid("Open an app", (Program.builtIn + Program.recent(recents)).map(\.id)) { id in
-                    let program = Program.named(id)
+                    let program = connection.program(id)
                     tile(program.title, program.symbol, program.color) { connection.launch(id, in: appWindow) }
                 }
                 if let installed = connection.installed {

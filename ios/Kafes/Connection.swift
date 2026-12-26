@@ -147,6 +147,8 @@ final class Connection: ObservableObject {
         var file: String?
         /// Windows that had this name before, for another file.
         var others: Set<UInt32> = []
+        /// No window comes for it any more.
+        var hasFailed = false
 
         init(_ program: String, app: String? = nil, _ window: AppWindow) {
             (self.program, self.app, self.window) = (program, app, window)
@@ -478,16 +480,27 @@ final class Connection: ObservableObject {
 
     // MARK: Windows apps
 
-    func launch(_ program: String, in window: AppWindow) {
-        guard let session, phase == .connected, !isDesktop else { return }
+    /// Under the name that the PC has for it.
+    func program(_ id: String) -> Program {
+        let program = Program.named(id)
+        guard !Program.builtIn.contains(where: { $0.id == program.id }),
+              let app = installed?.apps.first(where: { Program.key(of: $0.program) == program.key }) else { return program }
+        return Program(id: program.id, title: app.name, symbol: program.symbol, color: program.color)
+    }
+
+    /// Returns whether Windows was asked for it.
+    @discardableResult
+    func launch(_ program: String, in window: AppWindow) -> Bool {
+        guard let session, phase == .connected, !isDesktop else { return false }
         focus(window)
         let target = Program.launch(of: program)
         guard session.launch(target.program, arguments: target.arguments, isAppID: target.isAppID) else {
-            problem = Problem(title: "Could not open \(Program.named(program).title)", message: "The connection is busy. Try again.")
-            return
+            problem = Problem(title: "Could not open \(self.program(program).title)", message: "The connection is busy. Try again.")
+            return false
         }
         powerShell?.userLaunched(target.program)
         track(Launch(target.program, app: program, window))
+        return true
     }
 
     /// Goes straight to the app that the user connects for. Only once, but an interruption
@@ -758,14 +771,14 @@ final class Connection: ObservableObject {
         let id = window.info.id
         if let index = launches.firstIndex(where: { $0.isFor(window) }), let target = launches[index].window {
             let right = launches[index]
-            launches[index] = taken
+            if taken.hasFailed { launches.remove(at: index) } else { launches[index] = taken }
             window.launch = right
             let holder = appWindows.first { $0.windowID == id }
             if holder == nil || holder === taken.window {
                 holder?.windowID = nil
                 target.windowID = id
             }
-            taken.window?.isLaunching = true
+            if !taken.hasFailed { taken.window?.isLaunching = true }
             end(right)
         } else if let other = windows.values.first(where: { $0 !== window && $0.launch?.isFor(window) == true && $0.launch?.isFor($0) == false }) {
             let right = other.launch
@@ -951,9 +964,12 @@ final class Connection: ObservableObject {
             let index = unanswered.firstIndex { $0.program.caseInsensitiveCompare(program) == .orderedSame }
             let launch = unanswered.isEmpty ? nil : unanswered.remove(at: index ?? 0)
             guard let failure else { break }
-            if let launch { end(launch) }
+            if let launch {
+                launch.hasFailed = true
+                end(launch)
+            }
             // Each of several files gets its message.
-            later(Problem(title: "Could not open \(launch?.file.map { "“\($0)”" } ?? Program.named(program).title)", message: failure))
+            later(Problem(title: "Could not open \(launch?.file.map { "“\($0)”" } ?? self.program(launch?.app ?? program).title)", message: failure))
         case let .displayRequired(required):
             UIApplication.shared.isIdleTimerDisabled = required
         case let .desktopReset(width, height):
@@ -1027,7 +1043,8 @@ final class Connection: ObservableObject {
         case let .applicationID(id, appID):
             guard let window = windows[id] else { break }
             window.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
-            if window.isHeld, powerShell?.isConsole(appID: appID) != true { release(window) }
+            // The command can be done by now, but its console is still there for a moment.
+            if window.isHeld, !PowerShell.isConsole(appID: appID) { release(window) }
             settle(window)
         case let .notification(event):
             notifications?.handle(event)
