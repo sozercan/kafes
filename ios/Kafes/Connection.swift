@@ -318,6 +318,13 @@ final class Connection: ObservableObject {
         installed = nil
         // Another one can wait for the connection that starts now.
         if hadSession { pendingApp = nil }
+        if hadSession {
+            sharing?.invalidate()
+            sharing = nil
+            // Whether or not the next connection shares the screen. First, as the session can
+            // take a while to close, and iOS goes on with the broadcast until this.
+            kafes_screen_clear(true)
+        }
         session?.close()
         session = nil
         settings = nil
@@ -326,10 +333,6 @@ final class Connection: ObservableObject {
         phase = .disconnected
         UIApplication.shared.isIdleTimerDisabled = false
         if hadSession {
-            sharing?.invalidate()
-            sharing = nil
-            // Whether or not the next connection shares the screen.
-            kafes_screen_clear(true)
             AudioSession.stop()
             files.connectionLost()
             files.watch(false)

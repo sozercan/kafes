@@ -125,6 +125,8 @@
     } else {
         // Again on its next turn, unless there is a newer one by then: it can be the last.
         _waiting = image;
+        // Counted from now, however long this took. Else it could try 60 times in a row.
+        _published = clock_gettime_nsec_np(CLOCK_MONOTONIC);
         [self next];
     }
 }
