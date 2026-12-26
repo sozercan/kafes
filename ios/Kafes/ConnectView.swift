@@ -443,7 +443,7 @@ struct ConnectView: View {
             let replacements = connection.replacements[settings.host.lowercased()] ?? 0
             // Another window can have got another PC for this name since, which gets nothing that
             // was chosen for this one.
-            func isReplaced() -> Bool {
+            @MainActor func isReplaced() -> Bool {
                 guard replacements != connection.replacements[settings.host.lowercased()] ?? 0 else { return false }
                 connection.problem = .init(
                     title: "\(settings.host) has a new pairing",
