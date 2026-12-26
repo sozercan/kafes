@@ -329,12 +329,17 @@ struct ConnectView: View {
                 savedSetup: WorkAccount.setup(host: host), confirmReplacement: confirm
             )
         }
+        let replacements = connection.replacements[host.lowercased()]
         var changed: EntraEnrollment?
         let tunnel: Tailcat.Tunnel
         do {
             tunnel = try make { changed = $0; return false }
         } catch {
             guard let changed, await confirm(changed) else { throw error }
+            // While that question was open, another window can have got another pairing.
+            guard replacements == connection.replacements[host.lowercased()] else {
+                throw SessionError(message: "Another window of Kafes replaced the pairing. Check what you share, then connect again.")
+            }
             tunnel = try make { _ in true }
         }
         // The pairing of a work account is saved only once it works.
