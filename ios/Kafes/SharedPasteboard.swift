@@ -54,7 +54,7 @@ final class SharedPasteboard {
         while let event = session.nextClipboardEvent() {
             switch event {
             case .textWanted: session.answerClipboard(current { pasteboard.string ?? pasteboard.url?.absoluteString }.map { Data($0.utf8) })
-            case .imageWanted: session.answerClipboard(current { pasteboard.image?.pngData() })
+            case .imageWanted: session.answerClipboard(current { pasteboard.image.flatMap { Self.upright($0).pngData() } })
             case let .text(data):
                 guard let text = String(data: data, encoding: .utf8) else { break }
                 fill { pasteboard.string = text }
@@ -62,6 +62,15 @@ final class SharedPasteboard {
                 fill { pasteboard.setData(png, forPasteboardType: UTType.png.identifier) }
             }
         }
+    }
+
+    /// A photo can be stored on its side, with a note to turn it. That note is lost on the way.
+    private static func upright(_ image: UIImage) -> UIImage {
+        guard image.imageOrientation != .up else { return image }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in image.draw(at: .zero) }
     }
 
     /// iOS tells of the change before this returns, which would offer it to Windows again.
