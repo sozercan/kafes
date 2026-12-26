@@ -96,13 +96,14 @@ jobs:
           xcodebuild build -project ios/Kafes.xcodeproj -scheme Kafes -destination 'generic/platform=iOS'
           -derivedDataPath build/ios/derived -quiet CODE_SIGNING_ALLOWED=NO
 
-      # Last, so a Tailcat relay outage cannot skip the tests above.
+      # Last, so a Tailcat relay outage cannot skip the tests above. A failure there skips nothing
+      # here either.
       - name: Wait for the Windows host
-        if: matrix.windows
+        if: ${{ !cancelled() && matrix.windows }}
         run: scripts/await-artifact.sh "kafes-windows-host-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/host" windows-host
 
       - name: Use Notepad on real Windows through Tailcat
-        if: matrix.windows
+        if: ${{ !cancelled() && matrix.windows }}
         run: |
           echo "::add-mask::$(cat "$RUNNER_TEMP/host/password")"
           scripts/test-ios-windows.sh "$RUNNER_TEMP/host" "$RUNNER_TEMP/identity.json" '${{ matrix.device }}'
