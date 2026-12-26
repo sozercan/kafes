@@ -302,6 +302,8 @@ struct ConnectView: View {
             removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer, tunnel: tunnel,
             savesPassword: savesPassword, startProgram: startProgram
         )
+        // Also counts the address that was just saved here.
+        let replacements = destination.replacements
         isPreparing = true
         Task {
             defer { isPreparing = false }
@@ -314,6 +316,14 @@ struct ConnectView: View {
             }
             // Another window of this app can have connected meanwhile.
             guard connection.phase == .disconnected else { return }
+            // Or have got another PC for this name, which gets nothing that was chosen for this one.
+            guard replacements == connection.replacements[settings.host.lowercased()] ?? 0 else {
+                connection.problem = .init(
+                    title: "\(settings.host) has a new pairing",
+                    message: "Another window of Kafes replaced it. Check what you share, then connect again."
+                )
+                return
+            }
             capture.save(host: settings.host, tailcat: tunnel != nil)
             UserDefaults.standard.set(settings.clipboard.rawValue, forKey: "clipboardMode." + settings.host.lowercased())
             connection.connect(settings, from: appWindow)
