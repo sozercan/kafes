@@ -62,8 +62,9 @@ Turn on **Screen as a camera** before you connect. In a call, choose **Share Scr
 Kafes button and start the broadcast. Then choose **Share → Content from camera** in Teams and
 select **Kafes Screen**. Teams may offer this only with two cameras, so turn on **Camera** too.
 In apps without such a command, choose **Kafes Screen** in place of the camera. iOS shares
-everything on the screen, also from other apps, until you stop it in the status bar or the
-connection ends. Others see up to 1080p, without sound.
+everything on the screen, also from other apps, until you stop it or the connection ends. To stop,
+choose **Share Screen…** again and tap the button, or use the status bar in another app. Others see
+up to 1080p, without sound.
 
 - A broadcast starts only while the **Share Screen** sheet is open, or up to ten seconds after. In
   that time, one from Control Center counts too, as iOS does not tell them apart.
