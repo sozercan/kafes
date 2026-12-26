@@ -130,3 +130,8 @@ OSStatus kafes_video_decode(Decoder *decoder, const uint8_t *data, size_t length
     CFRelease(sample);
     return status ? status : picture.status;
 }
+
+// For tests: what iOS does to the session while the app is off the screen.
+void kafes_video_test_invalidate(Decoder *decoder) {
+    VTDecompressionSessionInvalidate(decoder->session);
+}
