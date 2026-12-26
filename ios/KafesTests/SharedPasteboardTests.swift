@@ -58,6 +58,20 @@ final class SharedPasteboardTests: XCTestCase {
         }
     }
 
+    func testAPhotoArrivesUpright() throws {
+        try withPasteboard { session, pasteboard, shared in
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let wide = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20), format: format).image { $0.fill(CGRect(x: 0, y: 0, width: 40, height: 20)) }
+            let photo = UIImage(cgImage: try XCTUnwrap(wide.cgImage), scale: 1, orientation: .right)
+            pasteboard.setData(try XCTUnwrap(photo.jpegData(compressionQuality: 1)), forPasteboardType: "public.jpeg")
+            session.events = [.imageWanted]
+            shared.update()
+            let sent = try XCTUnwrap(UIImage(data: try XCTUnwrap(session.answers.last ?? nil))?.cgImage)
+            XCTAssertEqual([sent.width, sent.height], [20, 40])
+        }
+    }
+
     func testACopyInWindowsDoesNotComeBack() {
         withPasteboard { session, pasteboard, shared in
             session.events = [.text(Data("b".utf8))]
