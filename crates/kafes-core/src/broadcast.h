@@ -136,9 +136,10 @@ static inline bool broadcast_begin(Broadcast *broadcast, int descriptor, Broadca
     atomic_store(&broadcast->holder, 0);
     broadcast_clear(broadcast);
     if (!(atomic_fetch_add(&broadcast->run, 1) + 1)) atomic_fetch_add(&broadcast->run, 1);
+    // In the opposite order of `broadcast_invite`, so that these are not older than the invitation.
+    uint32_t invited = atomic_exchange(&broadcast->invited, 0);
     bool isInvited = broadcast_is_soon(atomic_load(&broadcast->invited_until), now.clock)
         && broadcast_is_soon(atomic_load(&broadcast->invited_until_date), now.date);
-    uint32_t invited = atomic_exchange(&broadcast->invited, 0);
     atomic_store(&broadcast->holder, isInvited ? invited : 0);
     if (!broadcast_is_permitted(broadcast, now.clock)) {
         atomic_store(&broadcast->holder, 0);

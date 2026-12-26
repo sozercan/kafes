@@ -115,13 +115,17 @@
     CVPixelBufferRef image = _waiting;
     _waiting = NULL;
     CVPixelBufferRef upright = [self fit:image orientation:_orientation];
-    bool isPublished = upright && [self publish:upright];
-    CVPixelBufferRelease(image);
-    if (isPublished) {
+    if (upright && [self publish:upright]) {
         _failures = 0;
+        CVPixelBufferRelease(image);
     } else if (++_failures == 60) {
+        CVPixelBufferRelease(image);
         // Others would go on seeing the last one.
         [self finish:@"Kafes cannot read the pictures of this screen."];
+    } else {
+        // Again on its next turn, unless there is a newer one by then: it can be the last.
+        _waiting = image;
+        [self next];
     }
 }
 
