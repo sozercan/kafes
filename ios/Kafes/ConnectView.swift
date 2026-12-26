@@ -9,7 +9,7 @@ struct ConnectView: View {
     @AppStorage("lastDomain") private var domain = ""
     @AppStorage("mode") private var mode = ConnectionSettings.Mode.apps
     @AppStorage("audio") private var audio = true
-    @AppStorage("savesPassword") private var savesPassword = true
+    @State private var savesPassword = UserDefaults.standard.object(forKey: "savesPassword") as? Bool ?? true
     @AppStorage("scalePercent") private var scalePercent = ConnectView.defaultScale
     @AppStorage("startProgram") private var startProgram = ""
     @AppStorage("recentPrograms") private var recents = ""
@@ -101,7 +101,7 @@ struct ConnectView: View {
             }
         }
         // A password must never go to another PC or account than the one it was entered for.
-        .onChange(of: entered, initial: true) { password = savedPassword(for: entered) }
+        .onChange(of: entered, initial: true) { fillPassword(for: entered) }
         // Another window of this app can remove the PC.
         .onChange(of: connection.savedPCs) { before, now in
             if before.contains(entered), !now.contains(entered) { password = "" }
@@ -118,18 +118,25 @@ struct ConnectView: View {
         SavedPC(host: host.trimmed, username: username.trimmed, domain: domain.trimmed)
     }
 
+    private func fillPassword(for pc: SavedPC) {
+        password = savedPassword(for: pc)
+        // The choice was for the last PC. Connecting without it deletes the password of this one.
+        if !password.isEmpty { savesPassword = true }
+    }
+
     private func savedPassword(for pc: SavedPC) -> String {
         connection.savedPCs.contains(pc) && !Keychain.isPendingAccount(pc.account, defaults: .standard) ? Keychain.password(account: pc.account) ?? "" : ""
     }
 
     private func connect(to pc: SavedPC) {
         (host, username, domain) = (pc.host, pc.username, pc.domain)
-        password = savedPassword(for: pc)
+        fillPassword(for: pc)
         if password.isEmpty { focus = .password } else { connect() }
     }
 
     private func connect() {
         guard canConnect else { return }
+        UserDefaults.standard.set(savesPassword, forKey: "savesPassword")
         connection.connect(ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, savesPassword: savesPassword,
