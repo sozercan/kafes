@@ -13,13 +13,14 @@ final class WindowsNotificationsTests: XCTestCase {
 
     private var folder: URL!
     private var launches: [String] = []
+    private var acceptsLaunches = true
     private var failures: [String] = []
     private var opened: [String] = []
     private let mac = FakeNotifications()
     private var notifications: WindowsNotifications!
     private lazy var powerShell = PowerShell { [unowned self] _, arguments in
         launches.append(arguments)
-        return true
+        return acceptsLaunches
     }
 
     override func setUpWithError() throws {
@@ -67,6 +68,20 @@ final class WindowsNotificationsTests: XCTestCase {
         try? Data("too late".utf8).write(to: old)
         RunLoop.main.run(until: Date() + 0.4)
         XCTAssertEqual(failures, [])
+    }
+
+    func testARejectedLaunchIsReportedAndRetriedOnlyAfterReconnect() {
+        acceptsLaunches = false
+        notifications.start()
+        notifications.start()
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(failures.count, 1)
+        XCTAssertTrue(files.isEmpty)
+        notifications.connectionLost()
+        acceptsLaunches = true
+        notifications.start()
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertEqual(files.count, 1)
     }
 
     func testAHelperThatCannotRunIsReportedOnce() throws {

@@ -73,7 +73,9 @@ final class WindowsNotifications {
             case let .failure(error): self.failed(error.localizedDescription)
             }
         }
-        if asked { started = file }
+        // Do not stage another copy for every window. A reconnect can try again.
+        started = file
+        if !asked { report("Could not send the helper to the PC.") }
     }
 
     /// Once is enough: what stops the helper, such as a policy of the PC, stops the next one too.
