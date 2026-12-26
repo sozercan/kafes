@@ -274,6 +274,10 @@ final class Connection: ObservableObject {
         // Not before the user connects to that PC, or Windows is back, and has listed what is open.
         guard phase == .connected, let window = focused ?? appWindows.first else { return pendingApp = (id, pc) }
         guard pc == settings?.destination else { return }
+        guard !isDesktop else {
+            problem = Problem(title: "The notification is from a Windows app", message: "Switch to Windows apps to open it.")
+            return
+        }
         if let open = apps.first(where: { windows[$0.id]?.appID?.caseInsensitiveCompare(id) == .orderedSame }) {
             let shown = appWindows.first { $0.windowID == open.id }
             show(open.id, in: shown ?? window)
