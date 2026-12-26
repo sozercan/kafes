@@ -64,6 +64,9 @@ struct ConnectionSettings {
     var mode = Mode.apps
     var scalePercent = 200
     var audio = true
+    var microphone = false
+    var camera = false
+    var removesEcho = true
     var savesPassword = true
     /// What to open right after connecting, unless something is open already.
     var startProgram = ""
@@ -122,6 +125,10 @@ final class CoreSession {
             config.command_as_control = false
             config.audio = settings.audio && !settings.insecure
             config.video = true
+            // The core offers a camera only when iOS allows it, and a microphone always.
+            config.microphone = settings.microphone && !settings.insecure
+            config.remove_echo = settings.removesEcho
+            config.camera = settings.camera && !settings.insecure
             config.insecure = settings.insecure
             config.server_trust = trust.kind
             config.server_certificate_sha256 = sha256
@@ -258,6 +265,11 @@ final class CoreSession {
     func resizeDesktop(_ size: PixelSize, scalePercent: Int) -> Bool {
         guard let handle else { return false }
         return kafes_resize_desktop(handle, UInt16(size.width), UInt16(size.height), UInt32(scalePercent))
+    }
+
+    /// Stops the pictures while nobody can see them. Sound, the microphone and the camera go on.
+    func setVisible(_ visible: Bool) {
+        if let handle { kafes_set_visible(handle, visible) }
     }
 
     func networkChanged(online: Bool) {

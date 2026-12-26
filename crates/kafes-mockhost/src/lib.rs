@@ -12,7 +12,9 @@
 mod graphics;
 
 use core::num::{NonZeroU16, NonZeroUsize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::Context as _;
 use ironrdp_acceptor::RemoteAppCapabilities;
@@ -828,6 +830,7 @@ impl RdpServerDisplay for Display {
             receiver,
             next: None,
             written: desk.written.subscribe(),
+            suppressed: context.display_suppressed,
         }))
     }
 }
@@ -840,6 +843,8 @@ struct Updates {
     /// Kept here while it waits, as the server can drop the future of `next_update`.
     next: Option<(DisplayUpdate, u64)>,
     written: watch::Receiver<u64>,
+    /// Whether the client wants no pictures. They wait here until it does.
+    suppressed: Arc<AtomicBool>,
 }
 
 #[async_trait::async_trait]
@@ -851,6 +856,11 @@ impl RdpServerDisplayUpdates for Updates {
         if let Some((_, ordered)) = &self.next {
             // An error means that the mock host is gone.
             let _ = self.written.wait_for(|written| written >= ordered).await;
+        }
+        while matches!(self.next, Some((DisplayUpdate::Bitmap(_), _)))
+            && self.suppressed.load(Ordering::Relaxed)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(self.next.take().map(|(update, _)| update))
     }
@@ -1145,8 +1155,6 @@ pub mod layout {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
@@ -1164,6 +1172,7 @@ mod tests {
             receiver,
             next: None,
             written: desk.written.subscribe(),
+            suppressed: Arc::default(),
         };
 
         let id = desk.open("notepad.exe".to_owned(), None, None);
@@ -1183,5 +1192,13 @@ mod tests {
             }
         }
         assert_eq!(places, [(120, 120), (120, 120), (500, 200)]);
+
+        updates.suppressed.store(true, Ordering::Relaxed);
+        desk.repaint((0, 0, 100, 100));
+        let early = tokio::time::timeout(Duration::from_millis(100), updates.next_update());
+        assert!(early.await.is_err(), "nobody looks");
+        updates.suppressed.store(false, Ordering::Relaxed);
+        let picture = within("the picture", updates.next_update()).await;
+        assert!(matches!(picture, Ok(Some(DisplayUpdate::Bitmap(_)))));
     }
 }

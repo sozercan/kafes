@@ -898,6 +898,7 @@ session_call!(kafes_window_activate(window_id: u32, active: bool) => activate_wi
 session_call!(kafes_window_request_application_id(window_id: u32) => request_application_id);
 session_call!(kafes_window_move(window_id: u32, frame: Rect) => move_window);
 session_call!(kafes_set_work_area(work_area: Rect) => set_work_area);
+session_call!(kafes_set_visible(visible: bool) => set_visible);
 session_call!(kafes_network_changed(online: bool) => network_changed);
 session_call!(kafes_poll_clipboard() => poll_clipboard);
 

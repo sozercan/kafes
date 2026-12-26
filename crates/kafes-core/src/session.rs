@@ -685,6 +685,12 @@ impl Session {
         ]));
     }
 
+    /// Stops the pictures while nobody can see them, or asks for all of them again. Sound and
+    /// shared devices go on.
+    pub fn set_visible(&self, visible: bool) {
+        self.input.set_visible(visible);
+    }
+
     /// The Mac went online or offline, moved to another network, or woke up. An interrupted
     /// session then reconnects soon, or once the Mac is online.
     pub fn network_changed(&self, online: bool) {
@@ -871,10 +877,9 @@ pub(crate) fn build_config(
     let (camera, screen) = (sharing.camera, sharing.screen);
     #[cfg(target_os = "ios")]
     anyhow::ensure!(
-        !camera && !screen && settings.clipboard == ClipboardMode::Off,
-        "the camera, screen and clipboard cannot be shared from iOS yet"
+        !screen && settings.clipboard == ClipboardMode::Off,
+        "the screen and clipboard cannot be shared from iOS yet"
     );
-    #[cfg(not(target_os = "ios"))]
     if camera || screen {
         builder = builder.with_dvc_setup(move |channels, sender| {
             crate::camera::attach(channels, sender, camera, screen);

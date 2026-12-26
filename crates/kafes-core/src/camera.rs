@@ -69,6 +69,7 @@ enum Source {
 impl Source {
     fn descriptor(self) -> DeviceDescriptor {
         let (name, channel) = match self {
+            Self::Camera if cfg!(target_os = "ios") => ("Kafes Camera", "RDCamera_Device_0"),
             Self::Camera => ("Mac Camera", "RDCamera_Device_0"),
             Self::Screen => ("Mac Screen", "RDCamera_Device_1"),
         };
@@ -484,6 +485,7 @@ mod tests {
 
     unsafe extern "C" {
         fn kafes_camera_test_recent_frame() -> bool;
+        #[cfg(target_os = "macos")]
         fn kafes_screen_test_repeat(
             context: *mut c_void,
             pending: unsafe extern "C" fn(*mut c_void) -> bool,
@@ -529,13 +531,16 @@ mod tests {
     }
 
     /// The pictures that the session took, and how many more it has no room for.
+    #[cfg(target_os = "macos")]
     type Screen = (Vec<Vec<u8>>, usize);
 
+    #[cfg(target_os = "macos")]
     unsafe extern "C" fn wants_two(raw: *mut c_void) -> bool {
         // SAFETY: Only the frame queue of the probe uses the screen while it runs.
         unsafe { &*raw.cast::<Screen>() }.0.len() < 2
     }
 
+    #[cfg(target_os = "macos")]
     unsafe extern "C" fn keep(raw: *mut c_void, bytes: *const u8, len: usize) -> bool {
         // SAFETY: As above, and the encoder keeps its buffer during the call.
         let (frames, full) = unsafe { &mut *raw.cast::<Screen>() };
@@ -547,6 +552,7 @@ mod tests {
         true
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_screen_repeats_a_still_picture_until_the_session_has_room_for_it() {
         let mut screen: Screen = (Vec::new(), 3);

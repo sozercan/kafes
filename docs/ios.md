@@ -35,6 +35,16 @@ To see two side by side:
 The round Kafes button also has the keyboard, the open Windows apps and **Disconnect**. Drag
 it out of the way.
 
+## Calls
+
+Turn on **Microphone** and **Camera** under **Share with this PC** before you connect. Kafes
+remembers them for each PC, and iOS asks once. In Teams on the PC, choose **Kafes Camera**.
+
+- Kafes removes what the speaker plays from the microphone, so calls work without a headset.
+- The front camera is used. On an iPhone Duo it changes with the display you use.
+- The sound of a call goes on while you use another app. iOS stops the camera until you return,
+  and on some devices also while Kafes shares the screen with another app.
+
 ## Touch, trackpad and keyboard
 
 | To | Touch directly | Use as trackpad |
@@ -54,7 +64,7 @@ keyboard has Ctrl, Alt, Shift and Win for the next key you type.
 
 ## What is missing
 
-- The microphone and camera, so you can follow a Teams meeting but not take part in it.
+- Sharing the screen of the iPhone or iPad in a call.
 - The clipboard, files and the printer.
 - [Tailcat](tailcat.md) and [Microsoft Entra sign-in](entra.md).
 - Input methods that compose text, such as for Chinese or Japanese.
