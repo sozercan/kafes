@@ -9,14 +9,17 @@ use std::net::IpAddr;
 /// What Kafes Helper adds to the hosts file, and takes out again.
 const LINE: &str = "127.0.0.1 localhost # Kafes Helper";
 
-/// Whether the file has an address for `localhost`, and none that is not this PC.
+/// Whether the file has an address for `localhost`, and none that is not this PC. This reads it like
+/// Go, and so Tailcat: a name with a dot at its end, or behind another kind of space, is another one.
 pub fn names_this_pc(file: &[u8]) -> bool {
     let mut found = false;
     for line in String::from_utf8_lossy(file).lines() {
         let entry = line.split('#').next().unwrap_or_default();
-        let mut fields = entry.split_whitespace();
+        let mut fields = entry
+            .split([' ', '\t', '\r'])
+            .filter(|field| !field.is_empty());
         let address = fields.next().unwrap_or_default();
-        if !fields.any(|name| name.trim_end_matches('.').eq_ignore_ascii_case("localhost")) {
+        if !fields.any(|name| name.eq_ignore_ascii_case("localhost")) {
             continue;
         }
         if !address
@@ -63,7 +66,9 @@ mod tests {
             ("", false),
             (WINDOWS, false),
             ("127.0.0.1 localhost", true),
-            ("::1\tpc LocalHost. # mine\r\n10.0.0.1 server\r\n", true),
+            ("::1\tpc LocalHost # mine\r\n10.0.0.1 server\r\n", true),
+            ("127.0.0.1 localhost.", false),
+            ("127.0.0.1\u{a0}localhost", false),
             ("127.0.0.1 localhosts\n10.0.0.1 my.localhost\n", false),
             ("127.0.0.1 localhost\n10.0.0.1 localhost\n", false),
             ("fe80::1%3 localhost\n127.0.0.1 localhost\n", false),
