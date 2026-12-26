@@ -97,6 +97,8 @@ final class Connection: ObservableObject {
     private var session: CoreSession?
     private var pasteboard: SharedPasteboard?
     private let files: OpenedFiles
+    /// The copies that Windows was asked to open, of which some still are.
+    private var openedPaths: Set<String> = []
     /// Files to open in Windows once there is a connection.
     @Published private(set) var waitingFiles: [URL] = []
     private var sharedFolder: URL?
@@ -125,6 +127,8 @@ final class Connection: ObservableObject {
         weak var window: AppWindow?
         /// The name of the file that it opens.
         var file: String?
+        /// Windows that had this name before, for another file.
+        var others: Set<UInt32> = []
         init(_ program: String, _ window: AppWindow) { (self.program, self.window) = (program, window) }
     }
 
@@ -228,6 +232,7 @@ final class Connection: ObservableObject {
         stacking.removeAll()
         launches.removeAll()
         unanswered.removeAll()
+        openedPaths.removeAll()
         apps.removeAll()
         (active, moving, textArea, cursor) = (nil, nil, nil, .standard)
         held.removeAll()
@@ -485,7 +490,11 @@ final class Connection: ObservableObject {
                             continue
                         }
                         let launch = Launch("explorer.exe", window)
+                        let name = OpenedFiles.windowsName(url.lastPathComponent)
                         launch.file = url.lastPathComponent
+                        if self.openedPaths.insert(path).inserted {
+                            launch.others = Set(self.windows.values.filter { Self.title($0.info.title, names: name) }.map(\.info.id))
+                        }
                         self.track(launch)
                     case let .failure(error):
                         self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription))
@@ -633,7 +642,8 @@ final class Connection: ObservableObject {
         // A program can open a file in a window that it has already, such as Notepad in another tab.
         for launch in launches {
             guard let file = launch.file, let window = launch.window,
-                  let app = open.first(where: { Self.title($0.title, names: OpenedFiles.windowsName(file)) }) else { continue }
+                  let app = open.first(where: { !launch.others.contains($0.id) && Self.title($0.title, names: OpenedFiles.windowsName(file)) })
+            else { continue }
             end(launch)
             // Also if another app window shows it: the user is looking at this one.
             if window.windowID != app.id { show(app.id, in: window) }
