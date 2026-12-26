@@ -31,6 +31,21 @@ func bridge(_ connection: Connection) async throws {
     }
 }
 
+/// Ends this process a few seconds after Kafes closed its side, also if something here is stuck.
+/// Kafes does the same, but the user can quit it.
+func endWithKafes() {
+    Thread.detachNewThread {
+        while true {
+            // Also tells while there is something left to read.
+            var state = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+            if poll(&state, 1, 0) > 0, state.revents & Int16(POLLHUP) != 0 { break }
+            sleep(1)
+        }
+        sleep(3)
+        exit(1)
+    }
+}
+
 let args = CommandLine.arguments.dropFirst()
 do {
     switch args.first {
@@ -42,10 +57,18 @@ do {
         let server = try address()
         guard args.count == 2, let port = UInt16(args.last!), port > 0,
               let json = readLine() else { exit(1) }
+        // Kafes can be gone before the PC knows that the connection is over.
+        signal(SIGPIPE, SIG_IGN)
+        endWithKafes()
         let client = try TailcatClient(address: server, identity: Identity(json: json))
         let connection = try await client.connect(port: port)
         // After the ready byte stdout belongs exclusively to the RDP stream.
         try? await bridge(connection)
+        // Kafes sees the end now, and does not wait for the rest.
+        shutdown(STDOUT_FILENO, SHUT_WR)
+        await connection.close()
+        // Closing does not wait until the PC knows, which would then keep the connection.
+        try? await client.drain(timeout: .seconds(2))
         await client.close()
     default:
         exit(1)
