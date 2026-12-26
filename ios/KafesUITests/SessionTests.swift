@@ -103,16 +103,14 @@ final class SessionTests: XCTestCase {
         app.buttons["Control"].firstMatch.tap()
         keepScreenshot("keyboard")
         app.buttons["Hide keyboard"].firstMatch.tap()
-        choose("Use as Trackpad")
         canvas.swipeLeft()
         // A place, as XCTest can take the canvas for covered just after the menu went away.
         let middle = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         middle.press(forDuration: 1)
         waitForCanvas("value ENDSWITH %@", "2 shown")
-        keepScreenshot("trackpad and right click")
+        keepScreenshot("right click")
         middle.tap()
         waitForCanvas("value ENDSWITH %@", "1 shown")
-        choose("Touch Directly")
         choose("Close This App")
         XCTAssertTrue(explorer.waitForExistence(timeout: 20))
     }

@@ -354,6 +354,7 @@ final class Connection: ObservableObject {
 
     private func reset() {
         resizing?.cancel()
+        forgetFingers()
         // Switching modes can reuse the canvas, but not its held keys or gestures.
         for canvas in canvases.allObjects { canvas.releaseInput() }
         windows.removeAll()
@@ -1004,6 +1005,7 @@ final class Connection: ObservableObject {
             powerShell?.connectionLost()
             notifications?.connectionLost()
             installed?.connectionLost()
+            forgetFingers()
             // What is let go meanwhile must not stay held in Windows.
             for canvas in canvases.allObjects { canvas.releaseInput() }
             session?.releaseAll()
@@ -1148,6 +1150,10 @@ final class Connection: ObservableObject {
             if let id = window.appID, pendingApp?.id.caseInsensitiveCompare(id) == .orderedSame { openPendingApp() }
         case let .notification(event):
             notifications?.handle(event)
+        case let .touchAvailable(available):
+            if !available { forgetFingers() }
+            takesTouch = available
+            updateCanvases()
         }
     }
 
@@ -1293,15 +1299,8 @@ final class Connection: ObservableObject {
             focus(window)
         } else if holder !== window || !held.contains(button) {
             return
-        } else if button == .left, let moving, let info = windows[moving]?.info {
-            // Windows takes the frame from here. The Windows app of this app window stays where
-            // it is, and so does the size of everything. Its dialogs can be moved.
-            var frame = info.frame
-            if isMove, moving != window.windowID, let grabbed {
-                let point = self.point(position)
-                frame = frame.offset(dx: Int32(point.x) - Int32(grabbed.x), dy: Int32(point.y) - Int32(grabbed.y))
-            }
-            session.move(moving, to: frame)
+        } else if button == .left {
+            finishMove(at: point(position), in: window)
         }
         if !pressed {
             held.remove(button)
@@ -1310,6 +1309,108 @@ final class Connection: ObservableObject {
         let point = self.point(position)
         if button == .left { grabbed = pressed ? point : nil }
         session.mouseButton(button, pressed: pressed, at: point)
+    }
+
+    /// Windows takes the frame from here. The Windows app of this app window stays where it is, and
+    /// so does the size of everything. Its dialogs can be moved.
+    private func finishMove(at point: DesktopPoint, in window: AppWindow) {
+        guard let moving, let info = windows[moving]?.info else { return }
+        var frame = info.frame
+        if isMove, moving != window.windowID, let grabbed {
+            frame = frame.offset(dx: Int32(point.x) - Int32(grabbed.x), dy: Int32(point.y) - Int32(grabbed.y))
+        }
+        session?.move(moving, to: frame)
+    }
+
+    // MARK: Fingers
+
+    struct Finger {
+        let id: UInt64
+        /// A KAFES_TOUCH_* value.
+        let phase: Int
+        let position: CGPoint
+        /// Since the device started, in seconds.
+        let time: TimeInterval
+    }
+
+    /// Whether Windows acts on fingers itself, as on a tablet. Otherwise they work as a mouse.
+    private(set) var takesTouch = false
+    /// Those that are down, on all app windows.
+    private var fingers: [UInt64: (window: AppWindow, point: DesktopPoint)] = [:]
+    private var holding: Timer?
+
+    /// Returns whether this took the last finger off `window`.
+    @discardableResult
+    func touch(_ changes: [Finger], in window: AppWindow) -> Bool {
+        var sent: [KafesTouch] = []
+        var isUp = false
+        for change in changes {
+            let point = self.point(change.position)
+            if change.phase == KAFES_TOUCH_STARTED {
+                guard takesTouch, let session = session(for: window) else { continue }
+                let hit = hit(window, at: change.position)
+                guard hit != .nothing else { continue }
+                // Windows touches what is on top, so what is seen here has to be.
+                if hit == .covered, let id = window.windowID {
+                    active = id
+                    session.activate(id)
+                }
+                if fingers.isEmpty { grabbed = point }
+                focus(window)
+            } else if fingers[change.id]?.window !== window {
+                continue
+            }
+            isUp = change.phase == KAFES_TOUCH_ENDED || change.phase == KAFES_TOUCH_CANCELED
+            // During a local move Windows wants the final frame first.
+            if !isUp, moving != nil, change.phase == KAFES_TOUCH_MOVED { continue }
+            fingers[change.id] = isUp ? nil : (window, point)
+            if fingers.isEmpty {
+                finishMove(at: point, in: window)
+                (moving, grabbed) = (nil, nil)
+            }
+            sent.append(KafesTouch(id: change.id, time: UInt64(change.time * 1_000_000), x: Int32(point.x), y: Int32(point.y),
+                                   phase: UInt32(change.phase)))
+        }
+        if !sent.isEmpty { session?.touch(sent) }
+        hold()
+        return isUp && !fingers.values.contains { $0.window === window }
+    }
+
+    /// Windows takes a finger that it hears nothing of for gone, and iOS only tells of those that move.
+    private func hold() {
+        if fingers.isEmpty {
+            holding?.invalidate()
+            holding = nil
+        } else if holding == nil {
+            let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let time = UInt64(CACurrentMediaTime() * 1_000_000)
+                    self.session?.touch(self.fingers.map { id, finger in
+                        KafesTouch(id: id, time: time, x: Int32(finger.point.x), y: Int32(finger.point.y),
+                                   phase: UInt32(KAFES_TOUCH_MOVED))
+                    })
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            holding = timer
+        }
+    }
+
+    /// Takes back what the fingers on `window` do.
+    func cancelFingers(in window: AppWindow) {
+        touch(fingers.filter { $0.value.window === window }.map { id, finger in
+            Finger(id: id, phase: Int(KAFES_TOUCH_CANCELED), position: CGPoint(x: Int(finger.point.x), y: Int(finger.point.y)),
+                   time: CACurrentMediaTime())
+        }, in: window)
+    }
+
+    /// The next connection knows of none.
+    private func forgetFingers() {
+        takesTouch = false
+        fingers.removeAll()
+        hold()
+        session?.forgetTouches()
     }
 
     /// The buttons that are down in Windows.

@@ -33,6 +33,8 @@ enum CoreEvent {
     /// In answer to `requestApplicationID`.
     case applicationID(window: UInt32, id: String)
     case notification(WindowsNotificationEvent)
+    /// Whether Windows takes fingers now, or only a mouse.
+    case touchAvailable(Bool)
 
     init(state: UInt32, message: String) {
         switch Int(state) {
@@ -284,6 +286,9 @@ final class CoreSession {
         callbacks.display_required = { context, required in
             CoreSession.relay(context).post(.displayRequired(required))
         }
+        callbacks.touch_available = { context, available in
+            CoreSession.relay(context).post(.touchAvailable(available))
+        }
         callbacks.move_size = { context, id, kind, _, _, _, _, _, _ in
             CoreSession.relay(context).post(.moveSize(id: id, kind: Int(kind)))
         }
@@ -415,6 +420,14 @@ final class CoreSession {
 
     func mouseButton(_ button: MouseButton, pressed: Bool, at point: DesktopPoint) {
         if let handle { kafes_mouse_button(handle, point.x, point.y, button.rawValue, pressed) }
+    }
+
+    func touch(_ touches: [KafesTouch]) {
+        if let handle { kafes_touch(handle, touches, touches.count) }
+    }
+
+    func forgetTouches() {
+        if let handle { kafes_touches_forget(handle) }
     }
 
     func wheel(vertical: Bool, units: Int16) {

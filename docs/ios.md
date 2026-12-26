@@ -110,19 +110,18 @@ drive redirection, and Windows apps rather than the desktop.
 Microsoft's page in the browser sheet of iOS. Company Portal is not supported. A shortcut cannot
 connect with a work account, but can open apps once Kafes is connected.
 
-## Touch, trackpad and keyboard
+## Touch, mouse and keyboard
 
-| To | Touch directly | Use as trackpad |
-| --- | --- | --- |
-| Click | Tap | Tap, at the pointer |
-| Right-click | Touch and hold, or tap with two fingers | The same |
-| Drag | Touch and hold, then move | The same |
-| Scroll | Swipe | Swipe with two fingers |
-| Zoom the picture | Pinch | Pinch |
-| Move around while zoomed in | Swipe with two fingers | Move the pointer |
+Windows acts as on a tablet: your fingers go to the Windows app, which decides what they do. A swipe
+scrolls a page and draws in Paint, touching and holding is a right-click, and two fingers zoom where
+the app can do that. While the on-screen keyboard covers a part of the app, two fingers move the
+picture instead.
 
 A mouse, a trackpad and Apple Pencil work too. When an iPhone Duo is partly folded like a
 laptop, Windows is above the fold and a trackpad below it.
+
+If a PC takes no touch, your fingers work as its mouse: tap to click, swipe to scroll, touch and hold
+to right-click or, when you then move, to drag. Two fingers zoom the picture.
 
 With a hardware keyboard, ⌘ is Ctrl and the left ⌥ key is Alt. The bar above the on-screen
 keyboard has Ctrl, Alt, Shift and Win for the next key you type.
@@ -130,7 +129,6 @@ keyboard has Ctrl, Alt, Shift and Win for the next key you type.
 ## What is missing
 
 - Input methods that compose text, such as for Chinese or Japanese.
-- Multi-touch in Windows. Touches work as a mouse.
 - iOS stops Kafes soon after you leave it. It reconnects when you return.
 
 ## Test

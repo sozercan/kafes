@@ -17,6 +17,7 @@ use crate::keymap::CommandKey;
 use crate::notifications::Notification;
 use crate::session::{
     ClipboardMode, Cursor, Launch, Mode, MoveSize, Session, SessionState, Settings, Sharing, Sink,
+    Touch, TouchPhase,
 };
 use crate::trust::ServerTrust;
 use crate::windows::{Balloon, Icon, NotifyIcon, Rect, Window};
@@ -156,6 +157,17 @@ pub struct KafesCallbacks {
     notification: Option<unsafe extern "C" fn(*mut c_void, *const KafesNotification)>,
     notification_removed: Option<unsafe extern "C" fn(*mut c_void, u32)>,
     notifications_denied: Option<unsafe extern "C" fn(*mut c_void)>,
+    touch_available: Option<unsafe extern "C" fn(*mut c_void, bool)>,
+}
+
+/// See `include/kafes.h`.
+#[repr(C)]
+pub struct KafesTouch {
+    id: u64,
+    time: u64,
+    x: i32,
+    y: i32,
+    phase: u32,
 }
 
 /// # Safety
@@ -440,6 +452,13 @@ impl Sink for KafesCallbacks {
         if let Some(callback) = self.display_required {
             // SAFETY: plain values only.
             unsafe { callback(self.context, required) }
+        }
+    }
+
+    fn touch_available(&mut self, available: bool) {
+        if let Some(callback) = self.touch_available {
+            // SAFETY: plain values only.
+            unsafe { callback(self.context, available) }
         }
     }
 
@@ -862,6 +881,39 @@ pub unsafe extern "C" fn kafes_session_free(session: *mut Session) {
 
 /// # Safety
 ///
+/// `touches` has `count` entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_touch(
+    session: Option<&mut Session>,
+    touches: *const KafesTouch,
+    count: usize,
+) {
+    let Some(session) = session else { return };
+    if touches.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller.
+    let touches = unsafe { std::slice::from_raw_parts(touches, count) };
+    let touches: Vec<Touch> = touches
+        .iter()
+        .map(|touch| Touch {
+            id: touch.id,
+            phase: match touch.phase {
+                0 => TouchPhase::Started,
+                1 => TouchPhase::Moved,
+                2 => TouchPhase::Ended,
+                _ => TouchPhase::Canceled,
+            },
+            x: touch.x,
+            y: touch.y,
+            time: touch.time,
+        })
+        .collect();
+    session.touch(&touches);
+}
+
+/// # Safety
+///
 /// See `include/kafes.h`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kafes_session_launch(
@@ -891,6 +943,7 @@ macro_rules! session_call {
 session_call!(kafes_mouse_move(x: u16, y: u16) => mouse_move);
 session_call!(kafes_mouse_button(x: u16, y: u16, button: u8, pressed: bool) => mouse_button);
 session_call!(kafes_mouse_wheel(vertical: bool, units: i16) => mouse_wheel);
+session_call!(kafes_touches_forget() => forget_touches);
 session_call!(kafes_key(mac_key_code: u16, pressed: bool) => key);
 session_call!(kafes_keyboard_layout(layout: u32) => keyboard_layout);
 session_call!(kafes_release_all() => release_all);
