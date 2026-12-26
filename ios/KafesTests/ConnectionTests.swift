@@ -244,6 +244,9 @@ final class ConnectionTests: XCTestCase {
         func text() -> [UInt32] {
             (50..<70).flatMap { y in (4..<180).map { app.surface?.pixel(x: $0, y: y) ?? 0 } }
         }
+        // Windows drops what is typed before Notepad is there.
+        wait(for: "the empty page") { text().filter { $0 == 0xFFFFFF }.count > 3000 }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
         let before = text()
         let canvas = RemoteCanvas(connection: connection, appWindow: window)
         canvas.insertText("Kafes on real Windows")
