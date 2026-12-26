@@ -112,6 +112,8 @@ final class Connection: ObservableObject {
     private var requestedDesktop: PixelSize?
     /// Programs that were asked for and have no window yet, in that order.
     private var launches: [Launch] = []
+    /// Those that Windows has yet to answer. It does so in their order.
+    private var unanswered: [Launch] = []
     /// What Windows was last told that maximized windows cover.
     private var workArea: CGRect?
     private var background = UIBackgroundTaskIdentifier.invalid
@@ -121,6 +123,8 @@ final class Connection: ObservableObject {
     private final class Launch {
         let program: String
         weak var window: AppWindow?
+        /// The name of the file that it opens.
+        var file: String?
         init(_ program: String, _ window: AppWindow) { (self.program, self.window) = (program, window) }
     }
 
@@ -223,6 +227,7 @@ final class Connection: ObservableObject {
         windows.removeAll()
         stacking.removeAll()
         launches.removeAll()
+        unanswered.removeAll()
         apps.removeAll()
         (active, moving, textArea, cursor) = (nil, nil, nil, .standard)
         held.removeAll()
@@ -454,7 +459,9 @@ final class Connection: ObservableObject {
                             self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: "The connection is busy. Try again."))
                             continue
                         }
-                        self.track(Launch("explorer.exe", window))
+                        let launch = Launch("explorer.exe", window)
+                        launch.file = url.lastPathComponent
+                        self.track(launch)
                     case let .failure(error):
                         self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription))
                     }
@@ -500,6 +507,7 @@ final class Connection: ObservableObject {
 
     private func track(_ launch: Launch) {
         launches.append(launch)
+        unanswered.append(launch)
         launch.window?.isLaunching = true
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
@@ -714,6 +722,7 @@ final class Connection: ObservableObject {
             }
         case .reconnecting:
             phase = .interrupted
+            unanswered.removeAll()
             files.connectionLost()
             // What is let go meanwhile must not stay held in Windows.
             for canvas in canvases.allObjects { canvas.releaseInput() }
@@ -752,11 +761,12 @@ final class Connection: ObservableObject {
         case let .serverTrusted(trust):
             if let settings, !settings.insecure { ServerTrustStore(defaults: defaults).remember(trust, host: settings.host) }
         case let .launchResult(program, failure):
+            let index = unanswered.firstIndex { $0.program.caseInsensitiveCompare(program) == .orderedSame }
+            let launch = unanswered.isEmpty ? nil : unanswered.remove(at: index ?? 0)
             guard let failure else { break }
-            if let launch = launches.first(where: { $0.program.caseInsensitiveCompare(program) == .orderedSame }) ?? launches.first {
-                end(launch)
-            }
-            problem = Problem(title: "Could not open \(Program.named(program).title)", message: failure)
+            if let launch { end(launch) }
+            // Each of several files gets its message.
+            later(Problem(title: "Could not open \(launch?.file.map { "“\($0)”" } ?? Program.named(program).title)", message: failure))
         case let .displayRequired(required):
             UIApplication.shared.isIdleTimerDisabled = required
         case let .desktopReset(width, height):
