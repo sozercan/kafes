@@ -6,8 +6,9 @@ struct ConnectView: View {
 
     /// Saved only to connect: a pasted pairing code is here for a moment, and it is a secret.
     @State private var host = UserDefaults.standard.string(forKey: "lastHost") ?? ""
-    @AppStorage("lastUsername") private var username = ""
-    @AppStorage("lastDomain") private var domain = ""
+    // Editing the account in another scene must not replace this scene’s login.
+    @State private var username = UserDefaults.standard.string(forKey: "lastUsername") ?? ""
+    @State private var domain = UserDefaults.standard.string(forKey: "lastDomain") ?? ""
     @AppStorage("mode") private var mode = ConnectionSettings.Mode.apps
     @AppStorage("audio") private var audio = true
     @State private var savesPassword = UserDefaults.standard.object(forKey: "savesPassword") as? Bool ?? true
@@ -290,6 +291,8 @@ struct ConnectView: View {
             return
         }
         UserDefaults.standard.set(host.trimmed, forKey: "lastHost")
+        UserDefaults.standard.set(username.trimmed, forKey: "lastUsername")
+        UserDefaults.standard.set(domain.trimmed, forKey: "lastDomain")
         // Of this PC, even if the form did not follow a change of its name yet.
         let isCurrent = captured == destination
         let capture = isCurrent ? capture : Self.choices(for: destination)
