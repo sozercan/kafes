@@ -332,6 +332,8 @@ final class Connection: ObservableObject {
     func switchMode() {
         guard var settings, let window = focused ?? appWindows.first else { return }
         settings.mode = isDesktop ? .apps : .desktop
+        // The desktop shows its own.
+        settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
         connect(settings, from: window)
     }
 
