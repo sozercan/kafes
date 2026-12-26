@@ -127,7 +127,13 @@ struct ConnectView: View {
                 }
             }
             .navigationTitle("Kafes")
-            .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { folder = try? $0.get() }
+            .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
+                switch result {
+                case let .success(url): folder = url
+                case let .failure(error):
+                    connection.problem = .init(title: "Could not choose the folder", message: error.localizedDescription)
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Connect", systemImage: "play.fill", action: connect).disabled(!canConnect)
