@@ -226,7 +226,12 @@ struct ConnectView: View {
                 }
                 if let signIn {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: signIn.cancel) }
-                    ToolbarItem(placement: .bottomBar) { Text(signIn.status).font(.footnote).foregroundStyle(.secondary) }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let signIn {
+                    Text(signIn.status).font(.footnote).multilineTextAlignment(.center)
+                        .padding().frame(maxWidth: .infinity).background(.bar)
                 }
             }
             .alert(
@@ -410,6 +415,8 @@ struct ConnectView: View {
 
     private func connect() {
         guard canConnect else { return }
+        // The keyboard would hide what to do on the PC.
+        focus = nil
         UserDefaults.standard.set(savesPassword, forKey: "savesPassword")
         guard !TailcatRoute.isAddress(host.trimmed) else {
             connection.problem = .init(

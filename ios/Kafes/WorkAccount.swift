@@ -25,7 +25,7 @@ final class WorkAccount: NSObject {
 
     var status: String {
         guard let number = settings.tunnel?.macNumber else { return "Signing in…" }
-        return "If Kafes Helper asks on the PC, allow this device: \(number)"
+        return "Waiting for the PC. If Kafes Helper asks there, allow this device: \(number). For a Tailcat server of your own, choose Copy Key of This Device and add the key to its allowed ones."
     }
 
     /// Throws `CancellationError` if the user stops it here, which needs no message.
