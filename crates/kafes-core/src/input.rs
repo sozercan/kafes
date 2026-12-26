@@ -31,24 +31,23 @@ impl Input {
     }
 }
 
-/// If `next` can take the place of `last`: the time since the frame before both.
+/// If `next` can take the place of `last`: the time since the frame before both. Each can have
+/// several frames, as iOS tells of all positions between two pictures at once.
 fn replaced_by(last: &TouchEventPdu, next: &TouchEventPdu) -> Option<u64> {
-    let ([last], [next]) = (&last.frames[..], &next.frames[..]) else {
-        return None;
-    };
-    let moves = |frame: &TouchFrame| {
-        let mut contacts = frame.contacts.iter();
+    let moves = |event: &TouchEventPdu| {
+        let mut contacts = event.frames.iter().flat_map(|frame| &frame.contacts);
         contacts.all(|contact| is_steady(contact.contact_flags))
     };
+    // Fingers that only move are the same ones in each frame.
     let ids = |frame: &TouchFrame| -> BTreeSet<u8> {
-        frame
-            .contacts
-            .iter()
-            .map(|contact| contact.contact_id)
-            .collect()
+        let contacts = frame.contacts.iter();
+        contacts.map(|contact| contact.contact_id).collect()
     };
-    (moves(last) && moves(next) && ids(last) == ids(next))
-        .then(|| last.frame_offset.saturating_add(next.frame_offset))
+    let (before, after) = (last.frames.first()?, next.frames.first()?);
+    (moves(last) && moves(next) && ids(before) == ids(after)).then(|| {
+        let skipped = last.frames.iter().map(|frame| frame.frame_offset);
+        skipped.fold(after.frame_offset, u64::saturating_add)
+    })
 }
 
 struct State {
@@ -310,20 +309,26 @@ mod tests {
         touch(2, TouchPhase::Started, 90, 8000);
         touch(1, TouchPhase::Moved, 4, 9000);
         touch(1, TouchPhase::Ended, 5, 9500);
+        // Several positions at once, twice.
+        for (first, time) in [(10, 10_000), (20, 13_000)] {
+            builder.push(2, TouchPhase::Moved, first, 5, None, time);
+            builder.push(2, TouchPhase::Moved, first + 1, 5, None, time + 1000);
+            input.push(Input::Event(RdpInputEvent::Touch(
+                builder.take_event(time + 1000).unwrap(),
+            )));
+        }
         let state = input.state.lock().unwrap();
         let frames: Vec<_> = state
             .pending
             .iter()
-            .map(|item| match item {
-                Input::Event(RdpInputEvent::Touch(event)) => {
-                    let frame = &event.frames[0];
-                    let first = frame
-                        .contacts
-                        .iter()
-                        .find(|contact| contact.contact_id == 0);
-                    (first.unwrap().x, frame.contacts.len(), frame.frame_offset)
-                }
+            .flat_map(|item| match item {
+                Input::Event(RdpInputEvent::Touch(event)) => &event.frames,
                 _ => panic!("only fingers wait"),
+            })
+            .map(|frame| {
+                let contacts = frame.contacts.iter();
+                let first = contacts.min_by_key(|contact| contact.contact_id);
+                (first.unwrap().x, frame.contacts.len(), frame.frame_offset)
             })
             .collect();
         assert_eq!(
@@ -333,7 +338,9 @@ mod tests {
                 (3, 1, 6000),
                 (3, 2, 1000),
                 (4, 2, 1000),
-                (4, 2, 500)
+                (4, 2, 500),
+                (20, 1, 3500),
+                (21, 1, 1000)
             ]
         );
     }

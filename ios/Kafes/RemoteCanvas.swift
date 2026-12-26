@@ -116,6 +116,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             // A swipe in the last one does not go on in this one.
             momentum = .zero
         }
+        // Only fingers that work as a mouse zoom the picture.
+        if connection.takesTouch, viewport.zoom != 1 { viewport.fit() }
         viewport.source = picture.source
         viewport.reach = picture.reach
         // Another app, or another place for this one: do not leave the pointer in the old one.
@@ -259,8 +261,6 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             guard connection.takesTouch else { return }
             becomeFirstResponder()
             isPointerShown = false
-            // Those chosen on the bar go with the first finger, and up with the last.
-            if pressedModifiers.isEmpty { pressModifiers([]) }
         }
         let changes = fingers.flatMap { finger in
             // Everything between two pictures, for a smooth line.
@@ -269,14 +269,17 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
                                   position: viewport.desktop($0.preciseLocation(in: self)), time: $0.timestamp)
             }
         }
-        if connection.touch(changes.sorted { $0.time < $1.time }, in: appWindow) { releaseModifiers() }
+        // The modifiers chosen on the bar go down with the first finger, and up with the last.
+        let isDone = connection.touch(changes.sorted { $0.time < $1.time }, in: appWindow) {
+            if pressedModifiers.isEmpty { pressModifiers([]) }
+        }
+        if isDone { releaseModifiers() }
     }
 
     /// Kafes needs none of its own once Windows takes fingers, except to show the rest of a picture
     /// that does not fit, such as above the keyboard.
     private func chooseGestures() {
         let takesTouch = connection.takesTouch
-        if takesTouch, viewport.zoom != 1 { viewport.fit() }
         for gesture in mouseGestures where gesture.isEnabled == takesTouch { gesture.isEnabled = !takesTouch }
         let pans = !takesTouch || viewport.canPan
         if twoFingers.isEnabled != pans { twoFingers.isEnabled = pans }

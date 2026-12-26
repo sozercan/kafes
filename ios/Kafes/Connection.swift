@@ -1135,7 +1135,7 @@ final class Connection: ObservableObject {
             for canvas in canvases.allObjects { canvas.textAreaChanged() }
         case let .moveSize(id, kind):
             // On a slow connection the release can have gone out before the request arrived.
-            guard kind == KAFES_MOVE_SIZE_ENDED || held.contains(.left) else { break }
+            guard kind == KAFES_MOVE_SIZE_ENDED || held.contains(.left) || !fingers.isEmpty else { break }
             moving = kind == KAFES_MOVE_SIZE_ENDED ? nil : id
             isMove = kind == KAFES_MOVE_SIZE_MOVE
             if moving == nil { arrange() }
@@ -1339,9 +1339,10 @@ final class Connection: ObservableObject {
     private var fingers: [UInt64: (window: AppWindow, point: DesktopPoint)] = [:]
     private var holding: Timer?
 
-    /// Returns whether this took the last finger off `window`.
+    /// Returns whether this took the last finger off `window`. Calls `first` before the first one there
+    /// goes to Windows, which does not get those beside the picture.
     @discardableResult
-    func touch(_ changes: [Finger], in window: AppWindow) -> Bool {
+    func touch(_ changes: [Finger], in window: AppWindow, first: () -> Void = {}) -> Bool {
         var sent: [KafesTouch] = []
         var isUp = false
         for change in changes {
@@ -1357,6 +1358,7 @@ final class Connection: ObservableObject {
                 }
                 if fingers.isEmpty { grabbed = point }
                 focus(window)
+                if !fingers.values.contains(where: { $0.window === window }) { first() }
             } else if fingers[change.id]?.window !== window {
                 continue
             }
