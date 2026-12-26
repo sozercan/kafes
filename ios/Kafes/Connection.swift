@@ -259,7 +259,10 @@ final class Connection: ObservableObject {
 
     func remove(_ window: AppWindow) {
         appWindows.removeAll { $0 === window }
-        // SwiftUI can keep it for a while.
+        // SwiftUI can bring it back after another window took its app.
+        window.windowID = nil
+        window.restoring = nil
+        window.isLaunching = false
         if focused === window { focused = appWindows.first }
         if holder === window, !held.isEmpty {
             session?.releaseAll()
