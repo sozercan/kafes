@@ -175,12 +175,11 @@ final class InstalledApps: ObservableObject {
     /// Reads the list once per connection. Call this only while a Windows app is open: Windows
     /// signs a session out soon after its last program ends, and PowerShell must not be that one.
     func refresh(with powerShell: PowerShell) {
-        guard !requested, !settings.insecure, let folder = settings.openedFiles else { return }
+        guard !requested, !answered, !settings.insecure, let folder = settings.openedFiles else { return }
         // A list can arrive after Kafes stopped waiting for it, which this removes.
         let file = PowerShell.file("installed-apps-", ".json", in: folder)
         requested = powerShell.run(Self.script(writingTo: file.lastPathComponent), file: file,
                                    limit: Self.sizeLimit, timeout: Self.timeout) { [weak self] result in
-            if case .success = result { self?.answered = true }
             do { try self?.take(result.get()) }
             catch { NSLog("Kafes: could not list the installed apps: %@", error.localizedDescription) }
         }
@@ -188,11 +187,12 @@ final class InstalledApps: ObservableObject {
 
     /// Windows may never have got the request. A late answer to it still counts.
     func connectionLost() {
-        if !answered { requested = false }
+        requested = false
     }
 
     private func take(_ data: Data) throws {
         let list = try InstalledApp.list(from: data)
+        answered = true
         guard !list.isEmpty, list != apps else { return }
         apps = list
         defaults.set(try PropertyListEncoder().encode(list), forKey: Self.key(for: settings))
