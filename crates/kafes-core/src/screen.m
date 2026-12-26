@@ -35,6 +35,8 @@ API_AVAILABLE(macos(14.0))
 @interface KafesScreen () <SCStreamDelegate, SCStreamOutput>
 - (void)share:(SCContentFilter *)filter;
 - (void)declined;
+// On _frames. A stream can still deliver pictures while it stops.
+@property(nonatomic, weak) SCStream *receiving;
 @end
 
 // The picker is shared by the whole app. Everything here runs on cameraQueue,
@@ -152,11 +154,26 @@ static __weak KafesScreen *sharing;
     if (!_filter) [self show:@"Nothing is shared from the Mac"];
 }
 
+// On _frames. Do not repeat the last picture even if drawing the note fails.
+- (void)forgetPicture {
+    CVPixelBufferRelease(_latest);
+    _latest = NULL;
+}
+
+- (void)forgetStream {
+    _stream = nil;
+    _filter = nil;
+    dispatch_async(_frames, ^{
+        self.receiving = nil;
+        self->_blank = false;
+        [self forgetPicture];
+    });
+}
+
 - (void)ended:(NSError *)error {
     if (self.stopped || !_stream) return;
     NSLog(@"Kafes screen sharing ended: %@", error.localizedDescription);
-    _stream = nil;
-    _filter = nil;
+    [self forgetStream];
     [self show:@"The Mac stopped sharing"];
 }
 
@@ -200,13 +217,13 @@ static __weak KafesScreen *sharing;
         return;
     }
     _stream = stream;
+    dispatch_async(_frames, ^{ self.receiving = stream; });
     [stream startCaptureWithCompletionHandler:^(NSError *failure) {
         if (!failure) return;
         NSLog(@"Kafes cannot share the screen: %@", failure.localizedDescription);
         dispatch_async(cameraQueue(), ^{
             if (self.stopped || stream != self->_stream) return;
-            self->_stream = nil;
-            self->_filter = nil;
+            [self forgetStream];
             [self ask];
         });
     }];
@@ -220,6 +237,7 @@ static __weak KafesScreen *sharing;
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample
         ofType:(SCStreamOutputType)type {
+    if (stream != self.receiving || self.stopped) return;
     CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
     if (type != SCStreamOutputTypeScreen || !attachments || !CFArrayGetCount(attachments)) return;
     NSDictionary *frame = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
@@ -227,9 +245,10 @@ static __weak KafesScreen *sharing;
     // Do not keep showing what is no longer there.
     bool blank = status == SCFrameStatusBlank || status == SCFrameStatusSuspended;
     if (blank && !_blank) {
-        _blank = true;
+        [self forgetPicture];
         // At once, so that it cannot cover a picture that comes after it.
         CVPixelBufferRef image = [self draw:@"Nothing to show from the Mac"];
+        _blank = image != NULL;
         [self took:image];
         CVPixelBufferRelease(image);
     }
