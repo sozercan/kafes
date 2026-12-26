@@ -1,5 +1,6 @@
 //! Puts Kafes Helper on the PC, and takes it off again.
 
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
@@ -14,7 +15,9 @@ use windows::Win32::Security::{
     DACL_SECURITY_INFORMATION, LookupAccountNameW, PROTECTED_DACL_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, PSID, SID_NAME_USE, SetFileSecurityW,
 };
-use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_DELETE_ON_CLOSE, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile,
 };
@@ -62,6 +65,21 @@ pub fn is_installed() -> bool {
     Files::new().is_ok_and(|files| files.program.exists()) && LOCAL_MACHINE.open(UNINSTALL).is_ok()
 }
 
+const SETUP_LOCK: &str = "setup.lock";
+
+/// Keep the same lock file until the last waiting installer or uninstaller closes it.
+fn setup_lock(files: &Files) -> Result<fs::File> {
+    fs::create_dir_all(&files.folder)?;
+    let file = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+        .open(files.folder.join(SETUP_LOCK))?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// Installs this copy over any other one. The address and the allowed Macs stay.
 pub fn install() -> Result<()> {
     let edition = LOCAL_MACHINE
@@ -74,8 +92,7 @@ pub fn install() -> Result<()> {
         unpack(TAILCAT).ok_or("This copy of Kafes Helper is incomplete. Download it again.")?;
     let files = Files::new()?;
     let services = Services::open()?;
-    fs::create_dir_all(&files.folder)?;
-    let _lock = files.lock("setup.lock")?;
+    let _lock = setup_lock(&files)?;
     // Write the new programs before the tunnel of an old version stops.
     let program = fs::read(env::current_exe()?)?;
     for (path, content) in [(&files.tailcat, tailcat), (&files.program, program)] {
@@ -130,7 +147,9 @@ fn set_up(files: &Files, services: &Services) -> Result<()> {
 /// Removes everything but Remote Desktop itself, which something else may need by now.
 pub fn uninstall() -> Result<()> {
     let files = Files::new()?;
-    if let Some(service) = Services::open()?.find()? {
+    let services = Services::open()?;
+    let lock = setup_lock(&files)?;
+    if let Some(service) = services.find()? {
         service.stop()?;
         // SAFETY: The handle is open.
         unsafe { DeleteService(service.0) }?;
@@ -142,7 +161,7 @@ pub fn uninstall() -> Result<()> {
             let path = entry?.path();
             if path.is_dir() {
                 fs::remove_dir_all(path)?;
-            } else if path != files.program {
+            } else if path != files.program && path != files.folder.join(SETUP_LOCK) {
                 discard(&path)?;
             }
         }
@@ -150,6 +169,7 @@ pub fn uninstall() -> Result<()> {
     let _ = fs::remove_file(shortcut_path()?);
     discard(&files.program)?;
     let _ = LOCAL_MACHINE.remove_tree(UNINSTALL);
+    drop(lock);
     let _ = fs::remove_dir(&files.folder);
     Ok(())
 }
