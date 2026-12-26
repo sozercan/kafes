@@ -92,7 +92,9 @@ final class Connection: ObservableObject {
     private(set) var windows: [UInt32: RemoteWindow] = [:]
     /// Topmost first.
     private var stacking: [UInt32] = []
-    private var active: UInt32?
+    /// The window that has the keyboard in Windows, and the last one that was not a console of Kafes.
+    private(set) var active: UInt32?
+    private var lastActive: UInt32?
     private(set) var cursor = RemoteCursor.standard
     /// The focused text control or caret.
     private(set) var textArea: CGRect?
@@ -328,7 +330,7 @@ final class Connection: ObservableObject {
         unanswered.removeAll()
         openedPaths.removeAll()
         apps.removeAll()
-        (active, moving, textArea, cursor) = (nil, nil, nil, .standard)
+        (active, lastActive, moving, textArea, cursor) = (nil, nil, nil, nil, .standard)
         held.removeAll()
         for window in appWindows {
             window.windowID = nil
@@ -1042,6 +1044,8 @@ final class Connection: ObservableObject {
             painted(id, move.region, isNew: false)
         case let .activeWindow(id):
             active = id
+            if let id, windows[id]?.isHeld != true { lastActive = id }
+            takeKeyboardBack()
         case let .zOrder(ids):
             stacking = ids
             windowsChanged()
@@ -1062,6 +1066,7 @@ final class Connection: ObservableObject {
             window.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
             // The command can be done by now, but its console is still there for a moment.
             if window.isHeld, !PowerShell.isConsole(appID: appID) { release(window) }
+            takeKeyboardBack()
             settle(window)
         case let .notification(event):
             notifications?.handle(event)
@@ -1080,6 +1085,15 @@ final class Connection: ObservableObject {
             // Without an answer, or if the console stayed, the user can deal with it.
             if let window, window.isHeld { self?.release(window) }
         }
+    }
+
+    /// The console of a command from Kafes takes the keyboard when it opens, and keeps it after it is
+    /// hidden, for as long as the command runs. What the user types would go there.
+    private func takeKeyboardBack() {
+        guard let id = active, let console = windows[id], console.isHeld, let appID = console.appID, PowerShell.isConsole(appID: appID),
+              let last = lastActive, windows[last] != nil else { return }
+        active = last
+        session?.activate(last)
     }
 
     private func release(_ window: RemoteWindow) {
