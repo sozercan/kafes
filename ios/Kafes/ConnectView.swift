@@ -282,6 +282,7 @@ struct ConnectView: View {
             guard let preparing, before.contains(preparing), !now.contains(preparing) else { return }
             preparation?.cancel()
             signIn?.cancel()
+            if let replacement { answer(replacement, false) }
         }
         // Another window of this app connected, which this must not replace.
         .onDisappear {
@@ -433,16 +434,17 @@ struct ConnectView: View {
             }
             // Also counts the address that was just saved here.
             let replacements = connection.replacements[settings.host.lowercased()] ?? 0
-            if let refused = await capture.request() {
+            let refused = await capture.request()
+            // Another window of this app can have connected meanwhile, or the PC is removed.
+            guard connection.phase == .disconnected, !Task.isCancelled else { return }
+            if let refused {
                 connection.problem = .init(
                     title: "Kafes cannot use the \(refused)",
                     message: "Allow it in Settings → Apps → Kafes, or do not share it with this PC."
                 )
                 return
             }
-            // Another window of this app can have connected meanwhile.
-            guard connection.phase == .disconnected, !Task.isCancelled else { return }
-            // Or have got another PC for this name, which gets nothing that was chosen for this one.
+            // The other window can also have got another PC for this name, which gets nothing that was chosen for this one.
             guard replacements == connection.replacements[settings.host.lowercased()] ?? 0 else {
                 connection.problem = .init(
                     title: "\(settings.host) has a new pairing",
