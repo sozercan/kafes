@@ -342,6 +342,11 @@ final class ConnectionTests: XCTestCase {
         click(-50, 300, in: first)
         click(500, 760, in: first)
         XCTAssertTrue(connection.focused === second, "nothing was pressed")
+        // A key is for the desktop also without a click, and goes on for as long as it is held.
+        connection.key(0x39, pressed: true, in: first)
+        XCTAssertTrue(connection.repeatKey(0x39, for: first.windowID, in: first))
+        connection.key(0x39, pressed: false, in: first)
+        connection.focus(second)
         // The pointer cannot go further than the screen.
         click(1000, 300, in: first)
         XCTAssertTrue(connection.focused === first)
