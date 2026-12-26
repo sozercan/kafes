@@ -52,6 +52,6 @@ final class WindowsSessionsTests: XCTestCase {
         XCTAssertEqual(results, ["[] false"])
 
         XCTAssertTrue(WindowsSessions.signOutHere(folder: folder, with: powerShell, completion: note))
-        XCTAssertTrue(try XCTUnwrap(arguments.last).contains("logoff $session "))
+        XCTAssertTrue(try XCTUnwrap(arguments.last).contains("logoff $session 2>&1 | Out-Null; if ($LASTEXITCODE) { throw "))
     }
 }

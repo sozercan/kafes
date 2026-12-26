@@ -36,14 +36,18 @@ struct WindowsSessions: Equatable {
     ) -> Bool {
         let ids = sessions.sorted().map(String.init).joined(separator: ",")
         return run("""
-        $others = @(foreach ($id in $others) { if ($id -in \(ids)) { logoff $id 2>&1 | Out-Null;
-        if ($LASTEXITCODE) { throw ('Windows answered with error ' + $LASTEXITCODE + '.') } } else { $id } });
+        $others = @(foreach ($id in $others) { if ($id -in \(ids)) { \(logoff("$id")) } else { $id } });
         """, folder: folder, with: powerShell, completion: completion)
     }
 
     /// Signs out of the connected session, which ends the connection. Only a failure gets an answer.
     static func signOutHere(folder: URL, with powerShell: PowerShell, completion: @escaping Completion) -> Bool {
-        run("logoff $session 2>&1 | Out-Null;", folder: folder, with: powerShell, completion: completion)
+        run(logoff("$session"), folder: folder, with: powerShell, completion: completion)
+    }
+
+    private static func logoff(_ session: String) -> String {
+        "logoff \(session) 2>&1 | Out-Null; "
+            + "if ($LASTEXITCODE) { throw ('Windows answered with error ' + $LASTEXITCODE + '.') };"
     }
 
     private static func run(

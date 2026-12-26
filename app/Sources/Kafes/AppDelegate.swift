@@ -197,7 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case retrying(ConnectionSettings, DispatchWorkItem)
         case connecting(Connection), connected(Connection), reconnecting(Connection)
     }
-    /// Other sessions the user did not want to sign out of, by account. Kafes asks once for each.
+    /// Other sessions the user did not want to sign out of, by PC and account. Kafes asks once for each.
     private var keptSessions: [String: Set<UInt32>] = [:]
     private var phase = Phase.disconnected {
         didSet { startMenu.invalidate() }
@@ -695,8 +695,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func offerSignOut(_ sessions: WindowsSessions, folder: URL, in live: Connection) {
-        let account = live.settings.accountKey
-        let others = sessions.others.subtracting(keptSessions[account] ?? [])
+        let pc = live.settings.filesKey
+        let others = sessions.others.subtracting(keptSessions[pc] ?? [])
         // A new session would get no notifications either while there is another.
         let here = sessions.others.isEmpty && !sessions.getsNotifications && live.settings.notifications
         guard here || !others.isEmpty else { return }
@@ -722,7 +722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         alert.addButton(withTitle: here ? "Not Now" : "Keep Session")
         alert.addButton(withTitle: here ? "Sign Out of Windows Apps" : "Sign Out of Other Session").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else {
-            keptSessions[account, default: []].formUnion(others)
+            keptSessions[pc, default: []].formUnion(others)
             return
         }
         let done: WindowsSessions.Completion = { [weak self, weak live] result in
