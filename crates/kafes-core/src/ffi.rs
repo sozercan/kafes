@@ -905,6 +905,56 @@ session_call!(kafes_poll_clipboard() => poll_clipboard);
 /// # Safety
 ///
 /// See `include/kafes.h`.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_clipboard_next(
+    session: Option<&mut Session>,
+    context: *mut c_void,
+    body: extern "C" fn(*mut c_void, *const u8, usize),
+) -> u32 {
+    use crate::clipboard::pasteboard::{Event, Kind};
+    match session
+        .and_then(Session::pasteboard)
+        .and_then(|pasteboard| pasteboard.next())
+    {
+        None => 0,
+        Some(Event::Wanted(Kind::Text)) => 1,
+        Some(Event::Wanted(Kind::Image)) => 2,
+        Some(Event::Copied(kind, data)) => {
+            body(context, data.as_ptr(), data.len());
+            if kind == Kind::Text { 3 } else { 4 }
+        }
+    }
+}
+
+/// # Safety
+///
+/// `data` is NULL or valid for `len` bytes. See `include/kafes.h`.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kafes_clipboard_answer(
+    session: Option<&mut Session>,
+    data: *const u8,
+    len: usize,
+) {
+    if let Some(pasteboard) = session.and_then(Session::pasteboard) {
+        // SAFETY: guaranteed by the caller.
+        let data = (!data.is_null()).then(|| unsafe { std::slice::from_raw_parts(data, len) });
+        pasteboard.answer(data);
+    }
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn kafes_clipboard_offer(session: Option<&mut Session>, text: bool, image: bool) {
+    if let Some(pasteboard) = session.and_then(Session::pasteboard) {
+        pasteboard.offer(text, image);
+    }
+}
+
+/// # Safety
+///
+/// See `include/kafes.h`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kafes_text(session: Option<&mut Session>, utf8: *const c_char) {
     if let Some(session) = session {

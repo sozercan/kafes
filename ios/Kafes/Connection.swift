@@ -91,6 +91,7 @@ final class Connection: ObservableObject {
     private var isMove = false
 
     private var session: CoreSession?
+    private var pasteboard: SharedPasteboard?
     private var columns = Columns(side: 0)
     /// The first one shows the full desktop.
     @Published private(set) var appWindows: [AppWindow] = []
@@ -160,6 +161,11 @@ final class Connection: ObservableObject {
                 settings: settings, trust: settings.insecure ? .firstUse : ServerTrustStore(defaults: defaults).trust(host: settings.host),
                 desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(slot(of: window))
             ) { [weak self] in self?.handle($0) }
+            if let session, settings.clipboard != .off, !settings.insecure {
+                let pasteboard = SharedPasteboard(session: session, sharesImages: settings.clipboard == .textAndImages)
+                session.onClipboardReady = { [weak pasteboard] in pasteboard?.update() }
+                self.pasteboard = pasteboard
+            }
         } catch {
             finish(Problem(title: "Could not connect to \(settings.host)", message: error.localizedDescription))
         }
@@ -173,6 +179,7 @@ final class Connection: ObservableObject {
     private func finish(_ problem: Problem?) {
         // Also one that could not start, as its sound did before it.
         let hadSession = settings != nil
+        pasteboard = nil
         session?.close()
         session = nil
         settings = nil
@@ -604,6 +611,7 @@ final class Connection: ObservableObject {
             // The attempts to reconnect can run out while iOS keeps the app from running.
             if wasSuspended, phase == .interrupted {
                 wasSuspended = false
+                pasteboard = nil
                 session?.close()
                 session = nil
                 reset()

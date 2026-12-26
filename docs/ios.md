@@ -45,6 +45,15 @@ remembers them for each PC, and iOS asks once. In Teams on the PC, choose **Kafe
 - The sound of a call goes on while you use another app. iOS stops the camera until you return,
   and on some devices also while Kafes shares the screen with another app.
 
+## Copy and paste
+
+Copy on one side and paste on the other. **Clipboard** on the connection form is **Text only**
+for each PC until you choose **Text and images** or **Off**.
+
+iOS asks before Kafes may read what another app copied. Kafes reads it only when you paste in
+Windows. To stop the question, choose **Settings → Apps → Kafes → Paste from Other Apps → Allow**.
+What you copy on the iPhone or iPad stays out of the clipboard history of Windows.
+
 ## Touch, trackpad and keyboard
 
 | To | Touch directly | Use as trackpad |
@@ -65,7 +74,7 @@ keyboard has Ctrl, Alt, Shift and Win for the next key you type.
 ## What is missing
 
 - Sharing the screen of the iPhone or iPad in a call.
-- The clipboard, files and the printer.
+- Files and the printer.
 - [Tailcat](tailcat.md) and [Microsoft Entra sign-in](entra.md).
 - Input methods that compose text, such as for Chinese or Japanese.
 - Multi-touch in Windows. Touches work as a mouse.
