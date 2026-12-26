@@ -750,6 +750,8 @@ final class Connection: ObservableObject {
             }
             held.insert(button)
             holder = window
+            // The press takes it there, so that the wheel works without another move.
+            pointed = window
             focus(window)
         } else if holder !== window || !held.contains(button) {
             return
