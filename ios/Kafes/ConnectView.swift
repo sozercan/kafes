@@ -250,7 +250,8 @@ struct ConnectView: View {
         .onChange(of: entered, initial: true) {
             fillPassword(for: entered)
             staysSignedIn = WorkAccount.staysSignedIn(entered)
-            if WorkAccount.isUsed(for: entered) { usesWorkAccount = true }
+            // Another account on the same PC can have connected directly since.
+            if WorkAccount.isUsed(for: entered) { (usesTailcat, usesWorkAccount) = (true, true) }
         }
         // Another window of this app can remove the PC.
         .onChange(of: connection.savedPCs) { before, now in
@@ -401,7 +402,7 @@ struct ConnectView: View {
         address = connection.unsavedPairing(for: pc.host, username: isWorkAccount ? nil : pc.username) ?? ""
         usesWorkAccount = isWorkAccount || !address.isEmpty
         addressHost = pc.host
-        usesTailcat = !address.isEmpty || TailcatRoute.isUsed(host: pc.host)
+        usesTailcat = usesWorkAccount || TailcatRoute.isUsed(host: pc.host)
         staysSignedIn = WorkAccount.staysSignedIn(pc)
         fillPassword(for: pc)
         if password.isEmpty, !signsIn { focus = .password } else { connect() }
