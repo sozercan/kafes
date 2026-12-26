@@ -1,4 +1,5 @@
 import CKafes
+import IOSurface
 import XCTest
 @testable import Kafes
 
@@ -238,13 +239,17 @@ final class ConnectionTests: XCTestCase {
             app.surface?.width == 1000 && app.info.frame.cgRect == self.connection.slot(of: window)
         }
 
-        // A new window starts with what was behind it. More than a caret has to change.
-        let before = pixels(app)
+        // A new window starts with what was behind it. More than a caret has to change where the
+        // text goes. All of the window would take so long to read that no picture could arrive.
+        func text() -> [UInt32] {
+            (50..<70).flatMap { y in (4..<180).map { app.surface?.pixel(x: $0, y: y) ?? 0 } }
+        }
+        let before = text()
         let canvas = RemoteCanvas(connection: connection, appWindow: window)
         canvas.insertText("Kafes on real Windows")
-        wait(for: "the text") { zip(before, pixels(app)).filter { $0 != $1 }.count > 200 }
+        wait(for: "the text") { zip(before, text()).filter { $0 != $1 }.count > 200 }
         wait(for: "the change") { notepad()?.title.hasPrefix("*") == true }
-        let picture = XCTAttachment(image: image(app))
+        let picture = XCTAttachment(image: try XCTUnwrap(image(app)))
         picture.name = "Notepad on real Windows"
         picture.lifetime = .keepAlways
         add(picture)
@@ -273,21 +278,16 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(connection.phase, .connected, connection.problem?.message ?? "")
     }
 
-    private func pixels(_ app: RemoteWindow) -> [UInt32] {
-        guard let surface = app.surface else { return [] }
-        return (0..<surface.height).flatMap { y in (0..<surface.width).map { surface.pixel(x: $0, y: y) ?? 0 } }
-    }
-
-    private func image(_ app: RemoteWindow) -> UIImage {
-        let (width, height) = (app.surface?.width ?? 0, app.surface?.height ?? 0)
-        let data = pixels(app).withUnsafeBytes { Data($0) }
-        let image = CGDataProvider(data: data as CFData).flatMap {
-            CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+    private func image(_ app: RemoteWindow) -> UIImage? {
+        guard let pixels = app.surface?.storage, pixels.lock(options: .readOnly, seed: nil) == 0 else { return nil }
+        let data = Data(bytes: pixels.baseAddress, count: pixels.bytesPerRow * pixels.height)
+        pixels.unlock(options: .readOnly, seed: nil)
+        return CGDataProvider(data: data as CFData).flatMap {
+            CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: pixels.bytesPerRow,
                     space: CGColorSpaceCreateDeviceRGB(),
                     bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
                     provider: $0, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        }
-        return image.map { UIImage(cgImage: $0) } ?? UIImage()
+        }.map { UIImage(cgImage: $0) }
     }
 
     func testAPCThatDoesNotKnowTheDeviceSaysSo() throws {
