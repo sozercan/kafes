@@ -945,7 +945,7 @@ mod tests {
             .build_rdpdr_backend()
             .unwrap();
         let names: Vec<_> = product.initial_drives().iter().map(|d| d.name()).collect();
-        assert_eq!(names, ["Mac", "Kafes"]);
+        assert_eq!(names, [FOLDER_NAME, "Kafes"]);
         let (mut backend, drives) = product.into_parts();
         let [mac, kafes] = [drives[0].device_id(), drives[1].device_id()];
         let mut opens = |drive, name| {
