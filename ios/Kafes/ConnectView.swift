@@ -379,9 +379,11 @@ struct ConnectView: View {
 
     private func connect(to pc: SavedPC) {
         (host, username, domain) = (pc.host, pc.username, pc.domain)
-        usesWorkAccount = WorkAccount.isUsed(for: pc)
+        let isWorkAccount = WorkAccount.isUsed(for: pc)
         // A new pairing that did not work yet is what the user wants, and not the one before it.
-        address = usesWorkAccount ? connection.unsavedPairing(for: pc.host) ?? "" : ""
+        // It is only for work accounts, so one that has a password here keeps what works for it.
+        address = connection.unsavedPairing(for: pc.host, username: isWorkAccount ? nil : pc.username) ?? ""
+        usesWorkAccount = isWorkAccount || !address.isEmpty
         addressHost = pc.host
         usesTailcat = !address.isEmpty || TailcatRoute.isUsed(host: pc.host)
         staysSignedIn = WorkAccount.staysSignedIn(pc)
