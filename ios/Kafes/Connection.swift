@@ -950,6 +950,7 @@ final class Connection: ObservableObject {
                 window.isStale = true
             }
             workArea = nil
+            lastActive = nil
             active = nil
             moving = nil
         case let .ended(message):
@@ -1020,6 +1021,7 @@ final class Connection: ObservableObject {
             windows[id] = nil
             stacking.removeAll { $0 == id }
             if active == id { active = nil }
+            if lastActive == id { lastActive = nil }
             if moving == id { moving = nil }
             windowsChanged()
         case let .pixels(id, width, height, region, bgra):
@@ -1044,8 +1046,10 @@ final class Connection: ObservableObject {
             guard let surface = windows[id]?.surface, surface.scroll(move, rows: rows) else { break }
             painted(id, move.region, isNew: false)
         case let .activeWindow(id):
+            // The new window may not be listed or identified yet. Remember the one losing
+            // the keyboard now that we know whether it was a console.
+            if let previous = active, previous != id, windows[previous]?.isHeld == false { lastActive = previous }
             active = id
-            if let id, windows[id]?.isHeld != true { lastActive = id }
             takeKeyboardBack()
         case let .zOrder(ids):
             stacking = ids
@@ -1092,7 +1096,7 @@ final class Connection: ObservableObject {
     /// hidden, for as long as the command runs. What the user types would go there.
     private func takeKeyboardBack() {
         guard let id = active, let console = windows[id], console.isHeld, let appID = console.appID, PowerShell.isConsole(appID: appID),
-              let last = lastActive, windows[last] != nil else { return }
+              let last = lastActive, last != id, windows[last]?.isStale == false else { return }
         active = last
         session?.activate(last)
     }

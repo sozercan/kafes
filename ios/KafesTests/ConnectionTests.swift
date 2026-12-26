@@ -684,6 +684,32 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    func testAConsoleCanTakeFocusBeforeWindowsListsIt() throws {
+        try withSilentPrograms { _, _ in
+            arrive(9001)
+            connection.handle(.activeWindow(9001))
+            connection.handle(.activeWindow(9002))
+            arrive(9002)
+            connection.windows[9002]?.isHeld = true
+            connection.handle(.applicationID(window: 9002, id: #"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"#))
+            XCTAssertEqual(connection.active, 9001)
+        }
+    }
+
+    func testAnAppIdentifiedAfterTakingFocusGetsTheKeyboardBack() throws {
+        try withSilentPrograms { _, _ in
+            arrive(9001)
+            connection.windows[9001]?.isHeld = true
+            connection.handle(.activeWindow(9001))
+            identify(9001)
+            arrive(9002)
+            connection.windows[9002]?.isHeld = true
+            connection.handle(.activeWindow(9002))
+            connection.handle(.applicationID(window: 9002, id: #"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"#))
+            XCTAssertEqual(connection.active, 9001)
+        }
+    }
+
     func testNoWindowGoesToAnAppWindowThatIsClosed() throws {
         try withSilentPrograms { left, right in
             arrive(9002)
