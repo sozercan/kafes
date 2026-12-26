@@ -505,7 +505,7 @@ final class Connection: ObservableObject {
                   let target = appWindows.contains(where: { $0 === window }) ? window : focused else { return }
             settings?.startProgram = ""
             // The user can have chosen another one by now.
-            if settings?.alwaysOpensStartProgram == true || apps.isEmpty && launches.isEmpty { launch(program, in: target) }
+            if apps.isEmpty, launches.isEmpty { launch(program, in: target) }
         }
     }
 
@@ -547,7 +547,7 @@ final class Connection: ObservableObject {
         waitingFiles = []
         guard !urls.isEmpty else { return }
         // They are what the user wants now, also if the program was about to start.
-        if !settings.alwaysOpensStartProgram { self.settings?.startProgram = "" }
+        self.settings?.startProgram = ""
         window.isLaunching = true
         files.open(urls, account: settings.filesKey) { [weak self, weak session] paths in
             MainActor.assumeIsolated {
@@ -894,8 +894,7 @@ final class Connection: ObservableObject {
             arrange()
             if !isDesktop { files.watch(true) }
             openPendingApp()
-            // What a shortcut asked for opens in any case.
-            if waitingFiles.isEmpty || self.settings?.alwaysOpensStartProgram == true { openStartProgram() }
+            if waitingFiles.isEmpty { openStartProgram() }
             if isDesktop, !waitingFiles.isEmpty {
                 // They stay for the next connection.
                 problem = Problem(title: "Files open in Windows apps", message: "Switch to Windows apps to open what is waiting.")
@@ -908,6 +907,7 @@ final class Connection: ObservableObject {
             files.connectionLost()
             powerShell?.connectionLost()
             notifications?.connectionLost()
+            installed?.connectionLost()
             // What is let go meanwhile must not stay held in Windows.
             for canvas in canvases.allObjects { canvas.releaseInput() }
             session?.releaseAll()
