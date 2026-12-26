@@ -188,6 +188,29 @@ final class ConnectionTests: XCTestCase {
         wait(for: "the other app to close") { self.connection.windows[app] == nil }
     }
 
+    /// A third window of Kafes shares the first column, so its app covers the other one there.
+    func testAPressRaisesTheAppThatIsSeen() throws {
+        let (first, third) = (appWindow(1000, 800), { _ = self.appWindow(1000, 800); return self.appWindow(1000, 800) }())
+        try connect(.apps, first)
+        XCTAssertEqual(connection.slot(of: third), connection.slot(of: first))
+        connection.launch("explorer.exe", in: first)
+        wait(for: "the app below") {
+            first.windowID.flatMap { self.connection.windows[$0] }?.info.frame.cgRect == self.connection.slot(of: first)
+        }
+        connection.launch("notepad.exe", in: third)
+        wait(for: "the app above") {
+            third.windowID.flatMap { self.connection.windows[$0] }?.info.frame.cgRect.midX == self.connection.slot(of: third).midX
+        }
+        let (below, above) = (try XCTUnwrap(first.windowID), try XCTUnwrap(third.windowID))
+        wait(for: "their order") { self.connection.apps.map(\.id) == [above, below] }
+        // Where the upper one has its close box.
+        let frame = try XCTUnwrap(connection.windows[above]?.info.frame.cgRect)
+        click(frame.maxX - 10, frame.minY + 10, in: first)
+        wait(for: "the app to come up") { self.connection.apps.map(\.id) == [below, above] }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+        XCTAssertNotNil(connection.windows[above], "it was not clicked")
+    }
+
     func testTheDesktopFollowsTheScreen() throws {
         let window = appWindow(1000, 700)
         try connect(.desktop, window)
