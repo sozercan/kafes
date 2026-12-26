@@ -1,4 +1,5 @@
 import CKafes
+import CryptoKit
 import Foundation
 
 enum CoreEvent {
@@ -108,6 +109,10 @@ struct ConnectionSettings {
         guard let tunnel else { return accountKey }
         let address = String(tunnel.input.prefix { $0 != "\n" })
         return accountKey + "\n" + (TailcatTunnel.run("validate", input: address) ?? address)
+    }
+    /// The same for what iOS keeps outside of Kafes, such as notifications. It names nothing.
+    var destination: String {
+        SHA256.hash(data: Data(filesKey.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 }
 
