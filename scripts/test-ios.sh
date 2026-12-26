@@ -21,8 +21,9 @@ surfaces=$!
 KAFES_MOCK_KEEP=1 "$host" "$keeping" &
 keeper=$!
 tailcat=
+sampler=
 keys=$(mktemp -d)
-trap 'kill "$plain" "$surfaces" "$keeper" $tailcat 2>/dev/null || true; rm -rf "$keys"' EXIT INT TERM
+trap 'kill "$plain" "$surfaces" "$keeper" $tailcat $sampler 2>/dev/null || true; rm -rf "$keys"' EXIT INT TERM
 
 rm -rf "$result"
 mkdir -p build/ios
@@ -62,6 +63,22 @@ elif [ "${CI:-}" = true ]; then
 else
     echo "warning: Testing without Tailcat, which needs Go."
 fi
+# One look at what each app that a test started does after a while: a connection that hangs says
+# nothing by itself.
+samples="$root/build/ios/screenshots/samples"
+mkdir -p "$samples"
+(
+    while sleep 4; do
+        for app in $(pgrep -f '/Kafes\.app/Kafes( |$)'); do
+            case $(ps -o etime= -p "$app" | tr -d ' ') in
+                00:2[5-9] | 00:3[0-9])
+                    [ -e "$samples/$app.txt" ] || sample "$app" 1 -mayDie -file "$samples/$app.txt" > /dev/null 2>&1 || true
+                    ;;
+            esac
+        done
+    done
+) &
+sampler=$!
 # The mock hosts take one session at a time.
 xcodebuild test -project ios/Kafes.xcodeproj -scheme Kafes -destination "platform=iOS Simulator,name=$device" \
     -derivedDataPath build/ios/derived -resultBundlePath "$result" -parallel-testing-enabled NO
