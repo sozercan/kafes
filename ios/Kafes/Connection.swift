@@ -1031,7 +1031,8 @@ final class Connection: ObservableObject {
     }
 
     private func identify(_ window: RemoteWindow) {
-        guard !isDesktop, !window.info.isTransient, window.info.ownerID == 0 else { return }
+        // Some programs own their main window with one that Windows does not list.
+        guard !isDesktop, !window.info.isTransient, root(of: window.info.id) == window.info.id else { return }
         session?.requestApplicationID(window.info.id)
         // PowerShell opens a console for a moment, which must not take over the screen.
         guard powerShell?.isRunning == true else { return }
