@@ -64,7 +64,8 @@ static inline BroadcastTime broadcast_time(void) {
 }
 
 static inline bool broadcast_is_soon(uint64_t until, uint64_t now) {
-    return now <= until && until <= now + 2 * BroadcastInvitation;
+    // Both are whole seconds, which have begun already.
+    return now < until && until <= now + 2 * BroadcastInvitation;
 }
 
 // Returns NULL if it fails. The descriptor is for the lock.

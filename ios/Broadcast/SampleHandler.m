@@ -37,6 +37,10 @@
     if (!_begun) return [self finish:@"Choose Share Screen in Kafes while it is connected, and start from there."];
     if (VTPixelTransferSessionCreate(NULL, &_scaler) || VTPixelRotationSessionCreate(NULL, &_turner))
         return [self finish:@"Kafes could not start to share the screen."];
+    // The colors that the app says they have. The screen can have others.
+    VTSessionSetProperty(_scaler, kVTPixelTransferPropertyKey_DestinationColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
+    VTSessionSetProperty(_scaler, kVTPixelTransferPropertyKey_DestinationTransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2);
+    VTSessionSetProperty(_scaler, kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
     // There can be no pictures for a while, such as when nothing on the screen changes.
     _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
     dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC, NSEC_PER_SEC / 10);

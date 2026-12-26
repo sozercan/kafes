@@ -77,9 +77,9 @@ static BroadcastTime at(uint64_t clock) {
 - (void)testAnInvitationEndsByItself {
     broadcast_permit(_app, 100);
     broadcast_invite(_app, true, at(100));
-    XCTAssertFalse([self beginAt:100 + BroadcastInvitation + 1]);
+    XCTAssertFalse([self beginAt:100 + BroadcastInvitation]);
     broadcast_invite(_app, true, at(100));
-    XCTAssertTrue([self beginAt:100 + BroadcastInvitation]);
+    XCTAssertTrue([self beginAt:100 + BroadcastInvitation - 1]);
 }
 
 - (void)testAnInvitationDoesNotOutliveARestart {
