@@ -750,8 +750,9 @@ final class Connection: ObservableObject {
                 openWaitingFiles()
             }
         case .reconnecting:
+            // Every attempt reports this. Launches made in between are still to come.
+            if phase != .interrupted { unanswered.removeAll() }
             phase = .interrupted
-            unanswered.removeAll()
             files.connectionLost()
             // What is let go meanwhile must not stay held in Windows.
             for canvas in canvases.allObjects { canvas.releaseInput() }
