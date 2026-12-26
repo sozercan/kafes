@@ -19,6 +19,8 @@ struct ConnectView: View {
     @State private var folder: URL?
     @State private var printer = false
     @State private var choosesFolder = false
+    /// The PC that the user chooses the folder for. Another window can change the PC meanwhile.
+    @State private var folderHost = ""
     @State private var capture = CaptureChoices(host: "")
     @State private var capturedHost = ""
     /// While iOS asks for the microphone or the camera.
@@ -113,7 +115,7 @@ struct ConnectView: View {
                     if capture.microphone { Toggle("Remove echo", isOn: $removesEcho) }
                     Toggle("Camera", isOn: $capture.camera)
                     LabeledContent("Folder") {
-                        Button(folder?.lastPathComponent ?? "Choose…") { choosesFolder = true }
+                        Button(folder?.lastPathComponent ?? "Choose…") { (folderHost, choosesFolder) = (host.trimmed, true) }
                         if folder != nil {
                             Button("Remove Folder", systemImage: "xmark.circle.fill") { folder = nil }
                                 .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
@@ -129,7 +131,7 @@ struct ConnectView: View {
             .navigationTitle("Kafes")
             .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
                 switch result {
-                case let .success(url): folder = url
+                case let .success(url): if folderHost == host.trimmed { folder = url }
                 case let .failure(error):
                     connection.problem = .init(title: "Could not choose the folder", message: error.localizedDescription)
                 }
