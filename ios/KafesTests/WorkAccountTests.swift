@@ -35,6 +35,26 @@ final class WorkAccountTests: XCTestCase {
         XCTAssertThrowsError(try WorkAccount.verified("me", for: self.settings(client: UUID().uuidString), defaults: defaults))
     }
 
+    func testAPCKeepsItsAccountEvenIfThePairingIsNotSaved() throws {
+        let defaults = emptyDefaults()
+        var settings = try settings()
+        settings.microphone = true
+        settings.tunnel?.pendingPairing = "tcnew"
+        settings.entraProfiles = try WorkAccount.verified("me", for: settings, defaults: defaults)
+
+        let locked = Tailcat(save: { _, _ in throw SessionError(message: "The Keychain is locked.") })
+        XCTAssertThrowsError(try WorkAccount.save(settings, defaults: defaults, tailcat: locked))
+        XCTAssertTrue(WorkAccount.isUsed(for: settings.pc, defaults: defaults), "a password is not used instead")
+        XCTAssertEqual(WorkAccount.setup(host: settings.host, defaults: defaults), settings.entraSetup)
+        XCTAssertThrowsError(try WorkAccount.verified("someone else", for: settings, defaults: defaults))
+        XCTAssertFalse(CaptureChoices(host: settings.host, tailcat: true, defaults: defaults).microphone, "the old pairing is still there")
+
+        var secrets: [String: String] = [:]
+        try WorkAccount.save(settings, defaults: defaults, tailcat: Tailcat(save: { secrets[$0] = $1 }))
+        XCTAssertEqual(secrets, ["Server desk-42": "tcnew"])
+        XCTAssertTrue(CaptureChoices(host: settings.host, tailcat: true, defaults: defaults).microphone)
+    }
+
     func testRemovingAPCForgetsItsAccount() throws {
         let defaults = emptyDefaults()
         let settings = try settings()

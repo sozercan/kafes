@@ -180,22 +180,27 @@ final class WorkAccount: NSObject {
     /// Windows accepted the account, so this is the time to save it. Returns whether the sign-in
     /// could be saved, if it should be.
     static func remember(_ settings: ConnectionSettings, _ request: EntraRequest?, defaults: UserDefaults) throws -> Bool {
-        guard let tunnel = settings.tunnel, let setup = tunnel.entraSetup, let profiles = settings.entraProfiles, let request else {
+        guard settings.entraSetup != nil, settings.entraProfiles != nil, let request else {
             defaults.removeObject(forKey: loginKey(settings.pc))
             return true
         }
+        try save(settings, defaults: defaults)
+        return request.remember()
+    }
+
+    static func save(_ settings: ConnectionSettings, defaults: UserDefaults, tailcat: Tailcat = Tailcat()) throws {
+        guard let tunnel = settings.tunnel, let setup = tunnel.entraSetup, let profiles = settings.entraProfiles else { return }
         // First of all: this PC must not be used with a password, nor with another account or
         // identity, even if the Keychain does not take the pairing.
         defaults.set(true, forKey: loginKey(settings.pc))
         try profiles.save(for: settings, defaults: defaults)
         defaults.set(setup, forKey: setupKey(settings.host))
-        try Tailcat().rememberPairing(tunnel, host: settings.host)
+        try tailcat.rememberPairing(tunnel, host: settings.host)
         if tunnel.pendingPairing != nil {
             var capture = CaptureChoices(host: "")
             (capture.microphone, capture.camera) = (settings.microphone, settings.camera)
             capture.save(host: settings.host, tailcat: true, defaults: defaults)
         }
-        return request.remember()
     }
 
     static func forget(_ pc: SavedPC, defaults: UserDefaults) throws {
