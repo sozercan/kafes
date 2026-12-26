@@ -80,6 +80,8 @@ final class Connection: ObservableObject {
     /// The Windows apps that are open, the most recently used first.
     @Published private(set) var apps: [RemoteWindowInfo] = []
     @Published private(set) var savedPCs: [SavedPC]
+    /// How often each PC got a new Tailcat address. It can be another PC since.
+    @Published var replacements: [String: Int] = [:]
     private(set) var settings: ConnectionSettings?
     private(set) var windows: [UInt32: RemoteWindow] = [:]
     /// Topmost first.

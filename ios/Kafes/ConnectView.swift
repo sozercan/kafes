@@ -4,7 +4,8 @@ struct ConnectView: View {
     let appWindow: AppWindow
     @EnvironmentObject private var connection: Connection
 
-    @AppStorage("lastHost") private var host = ""
+    /// Saved only to connect: a pasted pairing code is here for a moment, and it is a secret.
+    @State private var host = UserDefaults.standard.string(forKey: "lastHost") ?? ""
     @AppStorage("lastUsername") private var username = ""
     @AppStorage("lastDomain") private var domain = ""
     @AppStorage("mode") private var mode = ConnectionSettings.Mode.apps
@@ -26,7 +27,7 @@ struct ConnectView: View {
     /// While iOS asks for the microphone or the camera.
     @State private var isPreparing = false
     /// What the choices below `capture` were loaded for.
-    @State private var captured = Captured(host: "", tailcat: false, address: "")
+    @State private var captured = Captured(host: "", tailcat: false, address: "", replacements: 0)
     @State private var addressHost = ""
 
     private struct Captured: Equatable {
@@ -34,10 +35,13 @@ struct ConnectView: View {
         let tailcat: Bool
         /// One that was just entered can lead to another PC with the same name.
         let address: String
+        /// So can one that another window of this app saved.
+        let replacements: Int
     }
 
     private var destination: Captured {
-        Captured(host: host.trimmed, tailcat: usesTailcat, address: usesTailcat ? address.trimmed : "")
+        Captured(host: host.trimmed, tailcat: usesTailcat, address: usesTailcat ? address.trimmed : "",
+                 replacements: connection.replacements[host.trimmed.lowercased()] ?? 0)
     }
 
     /// What the user shared with the PC before. A new one gets nothing without being asked for.
@@ -195,6 +199,7 @@ struct ConnectView: View {
             addressHost = host.trimmed
             if captured != destination { loadSharing() }
         }
+        .onChange(of: connection.replacements) { if captured != destination { loadSharing() } }
     }
 
     private func loadSharing() {
@@ -229,7 +234,10 @@ struct ConnectView: View {
         if tunnel.macNumber != nil { TailcatRoute.setUnpaired(true, host: host) }
         TailcatRoute.setUsed(true, host: host)
         // The address is saved now, and what the last PC with this name got is not for this one.
-        if !address.trimmed.isEmpty { CaptureChoices(host: "").save(host: host, tailcat: true) }
+        if !address.trimmed.isEmpty {
+            CaptureChoices(host: "").save(host: host, tailcat: true)
+            connection.replacements[host.lowercased(), default: 0] += 1
+        }
         address = ""
         return tunnel
     }
@@ -270,6 +278,14 @@ struct ConnectView: View {
     private func connect() {
         guard canConnect else { return }
         UserDefaults.standard.set(savesPassword, forKey: "savesPassword")
+        guard !TailcatRoute.isAddress(host.trimmed) else {
+            connection.problem = .init(
+                title: "That is not the name of a PC",
+                message: "The pairing code looks incomplete. Copy all of it, and paste it here again."
+            )
+            return
+        }
+        UserDefaults.standard.set(host.trimmed, forKey: "lastHost")
         // Of this PC, even if the form did not follow a change of its name yet.
         let isCurrent = captured == destination
         let capture = isCurrent ? capture : Self.choices(for: destination)
