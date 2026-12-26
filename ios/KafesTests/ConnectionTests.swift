@@ -47,13 +47,12 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(condition(), "Timed out waiting for \(what()). \(connection.problem?.message ?? "")", file: file, line: line)
     }
 
-    private func connect(_ mode: ConnectionSettings.Mode, graphics: Bool = false, keeping: Bool = false, opening program: String = "", always: Bool = false, _ window: AppWindow) throws {
+    private func connect(_ mode: ConnectionSettings.Mode, graphics: Bool = false, keeping: Bool = false, opening program: String = "", _ window: AppWindow) throws {
         let variable = graphics ? "KAFES_TEST_GRAPHICS_HOST" : keeping ? "KAFES_TEST_KEEPING_HOST" : "KAFES_TEST_HOST"
         guard let host = ProcessInfo.processInfo.environment[variable] else {
             throw XCTSkip("Set \(variable) to the address of a mock host.")
         }
-        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", mode: mode, startProgram: program,
-                                                 alwaysOpensStartProgram: always, insecure: true), from: window)
+        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", mode: mode, startProgram: program, insecure: true), from: window)
         wait(for: "the connection") { self.connection.phase == .connected }
     }
 
@@ -156,12 +155,6 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(window.windowID, first)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
         XCTAssertEqual(connection.apps.count, 1)
-
-        // A shortcut names a program, which opens beside it.
-        connection.disconnect()
-        try connect(.apps, keeping: true, opening: "notepad.exe", always: true, window)
-        wait(for: "the program of the shortcut") { self.connection.apps.contains { $0.title.hasPrefix("notepad.exe") } }
-        XCTAssertEqual(connection.apps.count, 2)
     }
 
     func testTheStartProgramWaitsForAReplacementWindow() throws {

@@ -152,8 +152,8 @@ extension ConnectionSettings {
         settings.removesEcho = defaults.object(forKey: "removesEcho") as? Bool ?? true
         settings.clipboard = (defaults.object(forKey: "clipboardMode." + pc.host.lowercased()) as? Int).flatMap(ClipboardMode.init) ?? .text
         settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
-        settings.alwaysOpensStartProgram = program != nil
-        settings.startProgram = program ?? defaults.string(forKey: "startProgram") ?? ""
+        // The shortcut opens its own one, also if something else is open.
+        settings.startProgram = program == nil ? defaults.string(forKey: "startProgram") ?? "" : ""
         if tailcat {
             settings.tunnel = try Tailcat().tunnel(host: pc.host, address: "", isUnpaired: TailcatRoute.isUnpaired(host: pc.host, defaults: defaults))
         }
@@ -162,8 +162,9 @@ extension ConnectionSettings {
 }
 
 extension Connection {
-    /// For a shortcut, which never ends one connection to make another. Returns once connected,
-    /// so that the next action of the shortcut can go on from there.
+    /// For a shortcut, which never ends one connection to make another. Returns once connected
+    /// and once Windows was asked for the program, so that the next action of the shortcut can go
+    /// on from there.
     func run(on pc: SavedPC, program: String?) async throws {
         // The app may just have been started for this.
         for _ in 0..<50 where appWindows.isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
@@ -173,14 +174,17 @@ extension Connection {
                 throw SessionError(message: "Kafes is connected to \(settings.host) as \(settings.username). Disconnect from it first.")
             }
             try checkMode(for: program)
-            try await untilConnected(to: pc)
-            try checkMode(for: program)
-            if let program { launch(program, in: window) }
         } else {
             connect(try .saved(for: pc, program: program), from: window)
-            try await untilConnected(to: pc)
-            try checkMode(for: program)
         }
+        try await untilConnected(to: pc)
+        try checkMode(for: program)
+        guard let program else { return }
+        // The user can have closed it meanwhile.
+        guard let target = appWindows.contains(where: { $0 === window }) ? window : focused ?? appWindows.first else {
+            throw SessionError(message: "Kafes has no window for \(Program.named(program).title).")
+        }
+        launch(program, in: target)
     }
 
     /// The user can also change to the desktop while a shortcut waits.

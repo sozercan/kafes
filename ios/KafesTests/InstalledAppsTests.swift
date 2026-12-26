@@ -26,6 +26,37 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertEqual(offered.filter { $0.program.title.contains("Teams") }.map(\.program.title), ["Teams"])
     }
 
+    func testTheListIsAskedForAgainOnlyIfItWasLost() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var settings = ConnectionSettings(host: "Office", username: "me", password: "")
+        settings.openedFiles = folder
+        let installed = InstalledApps(for: settings, defaults: emptyDefaults())
+        var requests: [String] = []
+        let powerShell = PowerShell { _, arguments in
+            requests.append(arguments)
+            return true
+        }
+        installed.refresh(with: powerShell)
+        installed.refresh(with: powerShell)
+        XCTAssertEqual(requests.count, 1)
+        powerShell.connectionLost()
+        installed.connectionLost()
+        installed.refresh(with: powerShell)
+        XCTAssertEqual(requests.count, 2)
+
+        let start = try XCTUnwrap(requests[1].range(of: #"\\tsclient\Kafes\"#)).upperBound
+        let file = folder.appendingPathComponent(String(requests[1][start...].prefix { $0 != "'" }))
+        try Data(#"[{"Name":"Word","AppID":"Word"}]"#.utf8).write(to: file)
+        let deadline = Date(timeIntervalSinceNow: 30)
+        while installed.apps.isEmpty, Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+        XCTAssertEqual(installed.apps.map(\.name), ["Word"])
+        installed.connectionLost()
+        installed.refresh(with: powerShell)
+        XCTAssertEqual(requests.count, 2, "it has the list")
+    }
+
     func testTheHelperIsInTheApp() throws {
         let helper = try XCTUnwrap(WindowsNotifications.bundledHelper())
         XCTAssertEqual(helper.prefix(2), Data("MZ".utf8))

@@ -151,6 +151,7 @@ final class InstalledApps: ObservableObject {
     private let settings: ConnectionSettings
     private let defaults: UserDefaults
     private var requested = false
+    private var answered = false
 
     init(for settings: ConnectionSettings, defaults: UserDefaults = .standard) {
         self.settings = settings
@@ -179,9 +180,15 @@ final class InstalledApps: ObservableObject {
         let file = PowerShell.file("installed-apps-", ".json", in: folder)
         requested = powerShell.run(Self.script(writingTo: file.lastPathComponent), file: file,
                                    limit: Self.sizeLimit, timeout: Self.timeout) { [weak self] result in
+            if case .success = result { self?.answered = true }
             do { try self?.take(result.get()) }
             catch { NSLog("Kafes: could not list the installed apps: %@", error.localizedDescription) }
         }
+    }
+
+    /// Windows may never have got the request. A late answer to it still counts.
+    func connectionLost() {
+        if !answered { requested = false }
     }
 
     private func take(_ data: Data) throws {
