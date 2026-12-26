@@ -80,7 +80,7 @@ final class WorkAccount: NSObject {
     /// Runs what blocks elsewhere. Nothing can stop the core, which may wait for minutes until
     /// somebody allows the device. After `cancel`, this leaves it to end by itself, and what it
     /// used goes away then.
-    private func work<Value: Sendable>(_ body: @escaping @Sendable () throws -> Value) async throws -> Value {
+    func work<Value: Sendable>(_ body: @escaping @Sendable () throws -> Value) async throws -> Value {
         try checkCancelled()
         let task = Task.detached(priority: .userInitiated) { try body() }
         defer { stopWaiting = nil }
