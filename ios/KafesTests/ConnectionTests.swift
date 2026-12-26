@@ -628,6 +628,20 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    func testAFailureNamesWhatDidNotOpen() throws {
+        try withSilentPrograms { left, right in
+            // Before the answers of the mock host, which come here later.
+            connection.handle(.launchResult(program: "silent1.exe", failure: nil))
+            connection.handle(.launchResult(program: "SILENT2.EXE", failure: "It is not there."))
+            XCTAssertTrue(left.isLaunching)
+            XCTAssertFalse(right.isLaunching)
+            wait(for: "the message") { self.connection.problem != nil }
+            XCTAssertTrue(connection.problem?.title.lowercased().contains("silent2") == true)
+            connection.problem = nil
+            arrive(9001)
+        }
+    }
+
     func testNoWindowGoesToAnAppWindowThatIsClosed() throws {
         try withSilentPrograms { left, right in
             arrive(9002)
