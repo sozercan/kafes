@@ -642,6 +642,16 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    func testAFailedProgramWaitsForNoOtherWindow() throws {
+        try withSilentPrograms { left, right in
+            // The window of the second one is taken for the first, which then fails.
+            arrive(9002)
+            connection.handle(.launchResult(program: "silent1.exe", failure: "It is not there."))
+            identify(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [nil, 9002])
+        }
+    }
+
     func testNoWindowGoesToAnAppWindowThatIsClosed() throws {
         try withSilentPrograms { left, right in
             arrive(9002)

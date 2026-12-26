@@ -36,7 +36,8 @@ struct Program: Identifiable {
     }
 
     /// The same however the user or the PC wrote it.
-    var key: String { Self.target(of: id).name.lowercased() }
+    var key: String { Self.key(of: id) }
+    static func key(of id: String) -> String { target(of: id).name.lowercased() }
 
     /// How RemoteApp starts it. Only packaged apps start by their ID. With another one, such as
     /// that of Word, Windows gives up after ten seconds. File Explorer can start those.
