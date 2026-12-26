@@ -202,7 +202,10 @@ final class Connection: ObservableObject {
             Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: settings.pc.account)
         }
         if settings.screen {
-            let timer = Timer(timeInterval: 5, repeats: true) { _ in kafes_screen_connected() }
+            let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+                // There is none while it waits for an app window to start again. The broadcast then ends by itself.
+                MainActor.assumeIsolated { if self?.session != nil { kafes_screen_connected() } }
+            }
             // Also while the user scrolls.
             RunLoop.main.add(timer, forMode: .common)
             sharing = timer
