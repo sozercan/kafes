@@ -690,7 +690,9 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         if key.keyCode == .keyboardRightAlt { rightOptionHeld = false }
         guard heldKeys[key.keyCode] != nil else {
             // Without its modifier, a key that repeats would do something else.
-            if (0xE0...0xE7).contains(key.keyCode.rawValue) { releaseHeldKeys() }
+            if let modifier = KeyCode.modifier(key.keyCode), heldKeys.values.contains(where: { $0.modifiers.contains(modifier) }) {
+                releaseHeldKeys()
+            }
             return false
         }
         releaseHeldKeys()
