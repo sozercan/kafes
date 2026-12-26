@@ -36,6 +36,8 @@ dispatch_queue_t cameraQueue(void);
 - (NSString *)prepareEncoder;
 // On _frames.
 - (void)submit:(CVPixelBufferRef)image;
+// Whether the user still shares what the last picture shows.
+- (bool)isCurrent;
 // On any thread.
 - (void)request;
 @end
