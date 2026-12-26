@@ -172,7 +172,7 @@ final class Connection: ObservableObject {
     }
 
     private func finish(_ problem: Problem?) {
-        session?.close()
+        session?.close(waits: phase == .connected)
         session = nil
         settings = nil
         reset()
@@ -594,7 +594,7 @@ final class Connection: ObservableObject {
             // The attempts to reconnect can run out while iOS keeps the app from running.
             if wasSuspended, phase == .interrupted {
                 wasSuspended = false
-                session?.close()
+                session?.close(waits: phase == .connected)
                 session = nil
                 reset()
                 start()

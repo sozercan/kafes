@@ -218,13 +218,19 @@ final class CoreSession {
     }
 
     /// Ends the session. No event is delivered afterwards. Every session must be closed.
-    func close() {
+    /// `waits` until nothing of the session is left, so that the next one has the devices to itself.
+    /// One that is not connected has none, and can be busy for seconds with the certificate of the PC.
+    func close(waits: Bool) {
         relay.handler = nil
         // Wake a producer that waits for the main thread before joining its thread.
         relay.budget.cancel()
         if let handle {
             self.handle = nil
-            kafes_session_free(handle)
+            guard !waits else { return kafes_session_free(handle) }
+            DispatchQueue.global(qos: .userInitiated).async { [relay] in
+                // The core can call back until this returns.
+                withExtendedLifetime(relay) { kafes_session_free(handle) }
+            }
         }
     }
 
