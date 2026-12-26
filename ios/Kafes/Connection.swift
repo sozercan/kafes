@@ -416,7 +416,8 @@ final class Connection: ObservableObject {
             held.removeAll()
             moving = nil
         }
-        for launch in launches where launch.window === window { launch.window = focused }
+        // Also those whose window came: it can turn out to be for another one, which still waits.
+        for launch in launches + windows.values.compactMap(\.launch) where launch.window === window { launch.window = focused }
         // Another one may show the desktop now.
         followSizes()
         arrange()

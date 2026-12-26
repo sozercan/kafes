@@ -628,6 +628,18 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    func testNoWindowGoesToAnAppWindowThatIsClosed() throws {
+        try withSilentPrograms { left, right in
+            arrive(9002)
+            connection.remove(left)
+            identify(9002)
+            XCTAssertEqual(right.windowID, 9002)
+            arrive(9001)
+            identify(9001)
+            XCTAssertEqual(right.windowID, 9001, "the other one is in the list of open apps")
+        }
+    }
+
     func testAProgramCanBeKnownBeforeItsTitle() throws {
         try withSilentPrograms { left, right in
             arrive(9002, title: "")
