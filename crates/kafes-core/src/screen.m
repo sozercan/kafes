@@ -214,6 +214,9 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     uint64_t _seen;
     // The broadcast that the last picture is from, or 0 for a note.
     uint32_t _run;
+    // For pictures of the last size.
+    CVPixelBufferPoolRef _pool;
+    uint32_t _poolWidth, _poolHeight;
 #endif
     bool _sent;
     // Requests of Windows without a picture. Briefly -1 when the picture comes first.
@@ -396,6 +399,31 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     [super shutdown];
     if (_broadcast) broadcast_close(_broadcast, _lock);
     _broadcast = NULL;
+    CVPixelBufferPoolRelease(_pool);
+    _pool = NULL;
+}
+
+- (CVPixelBufferRef)bufferOfWidth:(uint32_t)width height:(uint32_t)height CF_RETURNS_RETAINED {
+    if (!_pool || width != _poolWidth || height != _poolHeight) {
+        CVPixelBufferPoolRelease(_pool);
+        _pool = NULL;
+        NSDictionary *attributes = @{
+            (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
+            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            (__bridge NSString *)kCVPixelBufferWidthKey: @(width),
+            (__bridge NSString *)kCVPixelBufferHeightKey: @(height),
+        };
+        if (CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attributes, &_pool)) return NULL;
+        _poolWidth = width;
+        _poolHeight = height;
+    }
+    CVPixelBufferRef image = NULL;
+    if (CVPixelBufferPoolCreatePixelBuffer(NULL, _pool, &image)) return NULL;
+    // As the extension made them.
+    CVBufferSetAttachment(image, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(image, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(image, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    return image;
 }
 
 // On _frames.
@@ -424,10 +452,8 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     uint32_t width, height;
     const uint8_t *pixels = broadcast_last(_broadcast, &sequence, &width, &height);
     if (!pixels || sequence == _seen) return;
-    NSDictionary *attributes = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
-    CVPixelBufferRef image = NULL;
-    if (CVPixelBufferCreate(NULL, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            (__bridge CFDictionaryRef)attributes, &image)) return;
+    CVPixelBufferRef image = [self bufferOfWidth:width height:height];
+    if (!image) return;
     if (CVPixelBufferLockBaseAddress(image, 0)) {
         CVPixelBufferRelease(image);
         return;
