@@ -276,7 +276,7 @@ struct ConnectView: View {
         (host, username, domain) = (pc.host, pc.username, pc.domain)
         address = ""
         usesTailcat = TailcatRoute.isUsed(host: pc.host)
-        password = savedPassword(for: pc)
+        fillPassword(for: pc)
         if password.isEmpty { focus = .password } else { connect() }
     }
 
