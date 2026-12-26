@@ -29,7 +29,7 @@ use windows::Win32::UI::Shell::{IsUserAnAdmin, SHELLEXECUTEINFOW, ShellExecuteEx
 use windows::Win32::UI::WindowsAndMessaging::{
     IDCANCEL, SW_SHOWNORMAL, SendMessageW, SetForegroundWindow,
 };
-use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{Error, HRESULT, HSTRING, Owned, PCWSTR, PWSTR, w};
 use windows_registry::LOCAL_MACHINE;
 
 use crate::files::Files;
@@ -318,17 +318,28 @@ fn copy(window: HWND, text: &str) -> Result<()> {
     let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // SAFETY: The memory has the size of the text. Windows owns it once it is on the clipboard.
     unsafe {
-        let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(&text[..]))?;
-        std::ptr::copy_nonoverlapping(text.as_ptr(), GlobalLock(memory).cast(), text.len());
-        let _ = GlobalUnlock(memory);
-        let mark = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4)?;
-        OpenClipboard(Some(window))?;
+        let memory = Owned::new(GlobalAlloc(GMEM_MOVEABLE, size_of_val(&text[..]))?);
+        let target = GlobalLock(*memory);
+        if target.is_null() {
+            return Err(Error::from_thread().into());
+        }
+        std::ptr::copy_nonoverlapping(text.as_ptr(), target.cast(), text.len());
+        let _ = GlobalUnlock(*memory);
+        let mark = Owned::new(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4)?);
         // The address is a secret. Keep it out of the clipboard history and the cloud, which
         // Windows does once this format has any data.
         let private = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
-        let result = EmptyClipboard()
-            .and_then(|()| SetClipboardData(private, Some(HANDLE(mark.0))))
-            .and_then(|_| SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0))));
+        if private == 0 {
+            return Err(Error::from_thread().into());
+        }
+        OpenClipboard(Some(window))?;
+        let result = EmptyClipboard().and_then(|()| {
+            SetClipboardData(private, Some(HANDLE(mark.0)))?;
+            std::mem::forget(mark);
+            SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0)))?;
+            std::mem::forget(memory);
+            Ok(())
+        });
         let _ = CloseClipboard();
         result?;
     }
