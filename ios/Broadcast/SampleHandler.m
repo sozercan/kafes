@@ -21,6 +21,12 @@
     // Whether this has the lock, and with it the file.
     bool _begun;
     dispatch_source_t _timer;
+    // The last picture of iOS, until it is its turn, and how to turn it.
+    CVPixelBufferRef _waiting;
+    CGImagePropertyOrientation _orientation;
+    // When the last turn was, and whether the next one is set.
+    uint64_t _published;
+    bool _scheduled;
 }
 
 - (void)broadcastStartedWithSetupInfo:(NSDictionary<NSString *, NSObject *> *)setupInfo {
@@ -63,6 +69,8 @@
 - (void)end {
     @synchronized(self) {
         _finished = true;
+        CVPixelBufferRelease(_waiting);
+        _waiting = NULL;
         if (_timer) dispatch_source_cancel(_timer);
         _timer = nil;
         if (!_broadcast) return;
@@ -80,13 +88,48 @@
         if (!broadcast_is_permitted(_broadcast, broadcast_clock())) return [self finish:@"Kafes is no longer connected to that PC."];
         NSNumber *orientation = (__bridge NSNumber *)CMGetAttachment(
             sample, (__bridge CFStringRef)RPVideoSampleOrientationKey, NULL);
-        CVPixelBufferRef upright = [self fit:image orientation:orientation.unsignedIntValue];
-        if (upright && [self publish:upright]) {
-            _failures = 0;
-        } else if (++_failures == 60) {
-            // Others would go on seeing the last one.
-            [self finish:@"Kafes cannot read the pictures of this screen."];
-        }
+        CVPixelBufferRetain(image);
+        CVPixelBufferRelease(_waiting);
+        _waiting = image;
+        _orientation = orientation.unsignedIntValue;
+        [self next];
+    }
+}
+
+// iOS can bring 60 pictures a second, of which the app takes 30, and only while Windows has the
+// camera open. The last one always gets its turn, as a still screen makes no other.
+- (void)next {
+    if (!_waiting || _finished) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    // A little less than the time for one, or an early picture would wait for the one after it.
+    uint64_t due = _published + (broadcast_is_read(_broadcast, broadcast_clock()) ? NSEC_PER_SEC / 33 : NSEC_PER_SEC);
+    if (now < due) {
+        if (_scheduled) return;
+        _scheduled = true;
+        __weak SampleHandler *weak = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, due - now),
+                       dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ [weak turn]; });
+        return;
+    }
+    _published = now;
+    CVPixelBufferRef image = _waiting;
+    _waiting = NULL;
+    CVPixelBufferRef upright = [self fit:image orientation:_orientation];
+    bool isPublished = upright && [self publish:upright];
+    CVPixelBufferRelease(image);
+    if (isPublished) {
+        _failures = 0;
+    } else if (++_failures == 60) {
+        // Others would go on seeing the last one.
+        [self finish:@"Kafes cannot read the pictures of this screen."];
+    }
+}
+
+- (void)turn {
+    @synchronized(self) {
+        _scheduled = false;
+        [self check];
+        [self next];
     }
 }
 
@@ -134,6 +177,7 @@ static bool ensure(CVPixelBufferRef *buffer, size_t width, size_t height) {
 }
 
 - (void)dealloc {
+    CVPixelBufferRelease(_waiting);
     CVPixelBufferRelease(_scaled);
     CVPixelBufferRelease(_upright);
     if (_scaler) CFRelease(_scaler);

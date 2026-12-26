@@ -27,6 +27,8 @@ typedef struct {
     _Atomic uint64_t invited_until, invited_until_date;
     // When the app last said that its connection goes on, in seconds of `broadcast_clock`.
     _Atomic uint64_t alive;
+    // When the app last looked for a picture, in seconds of `broadcast_clock`.
+    _Atomic uint64_t read;
     // Whether there may be pictures, and whether they are being erased.
     _Atomic uint32_t used, clearing;
     struct {
@@ -153,6 +155,12 @@ static inline void broadcast_end(Broadcast *broadcast) {
     broadcast_clear(broadcast);
 }
 
+// Whether Windows has the camera open. Else a picture now and then will do.
+static inline bool broadcast_is_read(Broadcast *broadcast, uint64_t now) {
+    uint64_t read = atomic_load(&broadcast->read);
+    return read <= now + 1 && now <= read + 2;
+}
+
 // Where the next picture goes. The app does not read there until `broadcast_publish`.
 static inline uint8_t *broadcast_next(Broadcast *broadcast, uint32_t width, uint32_t height) {
     if (!width || !height || width > BroadcastWidth || height > BroadcastHeight || width % 2 || height % 2) return NULL;
@@ -204,6 +212,10 @@ static inline void broadcast_invite(Broadcast *broadcast, bool invited, Broadcas
     atomic_store(&broadcast->invited_until, invited ? now.clock + BroadcastInvitation : 0);
     atomic_store(&broadcast->invited_until_date, invited ? now.date + BroadcastInvitation : 0);
     atomic_store(&broadcast->invited, invited ? atomic_load(&broadcast->permit) : 0);
+}
+
+static inline void broadcast_read(Broadcast *broadcast, uint64_t now) {
+    atomic_store(&broadcast->read, now);
 }
 
 // The number of the broadcast that runs now, or 0. A picture of another one must not be used.

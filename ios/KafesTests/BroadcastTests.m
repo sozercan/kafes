@@ -153,6 +153,15 @@ static BroadcastTime at(uint64_t clock) {
     XCTAssertFalse(broadcast_is_intact(_app, sequence));
 }
 
+- (void)testPicturesAreForWhoeverReads {
+    XCTAssertFalse(broadcast_is_read(_extension, 100));
+    broadcast_read(_app, 100);
+    XCTAssertTrue(broadcast_is_read(_extension, 102));
+    XCTAssertFalse(broadcast_is_read(_extension, 103));
+    // From before a restart.
+    XCTAssertFalse(broadcast_is_read(_extension, 10));
+}
+
 - (void)testTheLockAloneIsNoBroadcast {
     XCTAssertTrue([self start]);
     uint32_t first = broadcast_live(_app, _appLock, 100);
