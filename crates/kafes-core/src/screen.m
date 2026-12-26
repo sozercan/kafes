@@ -403,6 +403,10 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 
 - (void)send {
     if (!_latest || self.stopped || _encodingFailed || !self.pending(self.context)) return;
+#if !TARGET_OS_OSX
+    // The next look replaces a picture from a broadcast that has ended meanwhile.
+    if (_live && !broadcast_is_live(_broadcast, _lock, broadcast_clock())) return;
+#endif
     [self submit:_latest];
     _sent = _delivered;
     if (_delivered) _wanted--;
