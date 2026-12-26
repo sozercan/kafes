@@ -49,9 +49,9 @@ final class OpenedFilesTests: XCTestCase {
     }
 
     func testPCsWithTheSameNameDoNotShareCopies() throws {
-        func settings(serverKey: String?) -> ConnectionSettings {
+        func settings(serverKey: String?, address: String = "tcfirst") -> ConnectionSettings {
             let helper = URL(fileURLWithPath: "/unused")
-            let tunnel = serverKey.map { Tailcat.Tunnel(helper: helper, input: "secret", serverKey: $0) }
+            let tunnel = serverKey.map { Tailcat.Tunnel(helper: helper, input: address + "\n{}\n", serverKey: $0) }
             return ConnectionSettings(host: "PC", username: "me", password: "", domain: "", commandAsControl: true,
                                       insecure: false, tunnel: tunnel)
         }
@@ -61,7 +61,9 @@ final class OpenedFilesTests: XCTestCase {
             let copies = try FileManager.default.contentsOfDirectory(atPath: files.folder(for: key).path)
             XCTAssertEqual(copies.count, 1, "only its own")
         }
-        XCTAssertEqual(settings(serverKey: "nodekey:1").filesKey, keys[1], "also with a new address")
+        let moved = settings(serverKey: "nodekey:1", address: "tcsecond")
+        XCTAssertNotEqual(moved.tunnel?.input, settings(serverKey: "nodekey:1").tunnel?.input)
+        XCTAssertEqual(moved.filesKey, keys[1], "a new address of the same server")
         XCTAssertEqual(keys[0], settings(serverKey: nil).accountKey, "copies from before stay in use")
     }
 
