@@ -827,6 +827,16 @@ fn tailcat_reconnect() {
         input: format!("{address}\n{identity}\n"),
     });
     exercise_reconnect(&host, config);
+
+    // The mock host takes one connection at a time, so this one waits for the end of the tunnel.
+    let (sender, events) = channel();
+    let _session = Session::start(settings(host.port, None), ChannelSink(sender)).unwrap();
+    wait_until(
+        &events,
+        &mut Screen::default(),
+        "the PC to be free again",
+        |screen| screen.connected,
+    );
 }
 
 /// Real Windows through a real Tailcat server, as the `real-windows` workflow sets up.

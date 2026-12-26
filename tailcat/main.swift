@@ -42,10 +42,17 @@ do {
         let server = try address()
         guard args.count == 2, let port = UInt16(args.last!), port > 0,
               let json = readLine() else { exit(1) }
+        // Kafes can be gone before the PC knows that the connection is over.
+        signal(SIGPIPE, SIG_IGN)
         let client = try TailcatClient(address: server, identity: Identity(json: json))
         let connection = try await client.connect(port: port)
         // After the ready byte stdout belongs exclusively to the RDP stream.
         try? await bridge(connection)
+        // Kafes sees the end now, and does not wait for the rest.
+        shutdown(STDOUT_FILENO, SHUT_WR)
+        await connection.close()
+        // Closing does not wait until the PC knows, which would then keep the connection.
+        try? await client.drain(timeout: .seconds(2))
         await client.close()
     default:
         exit(1)
