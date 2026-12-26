@@ -1677,7 +1677,12 @@ mod tests {
             }
             assert_eq!(devices.initial_drives().len(), usize::from(folder));
             if let Some(drive) = devices.initial_drives().first() {
-                assert_eq!(drive.name(), "Mac");
+                let name = if cfg!(target_os = "ios") {
+                    "Files"
+                } else {
+                    "Mac"
+                };
+                assert_eq!(drive.name(), name);
             }
         }
     }
