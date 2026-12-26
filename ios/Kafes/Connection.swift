@@ -546,7 +546,7 @@ final class Connection: ObservableObject {
         waitingFiles = []
         guard !urls.isEmpty else { return }
         // They are what the user wants now, also if the program was about to start.
-        self.settings?.startProgram = ""
+        if !settings.alwaysOpensStartProgram { self.settings?.startProgram = "" }
         window.isLaunching = true
         files.open(urls, account: settings.filesKey) { [weak self, weak session] paths in
             MainActor.assumeIsolated {
@@ -890,14 +890,13 @@ final class Connection: ObservableObject {
             arrange()
             if !isDesktop { files.watch(true) }
             openPendingApp()
-            if waitingFiles.isEmpty {
-                openStartProgram()
-            } else if isDesktop {
+            // What a shortcut asked for opens in any case.
+            if waitingFiles.isEmpty || self.settings?.alwaysOpensStartProgram == true { openStartProgram() }
+            if isDesktop, !waitingFiles.isEmpty {
                 // They stay for the next connection.
                 problem = Problem(title: "Files open in Windows apps", message: "Switch to Windows apps to open what is waiting.")
-            } else {
-                openWaitingFiles()
             }
+            openWaitingFiles()
         case .reconnecting:
             // Every attempt reports this. Launches made in between are still to come.
             if phase != .interrupted { unanswered.removeAll() }
