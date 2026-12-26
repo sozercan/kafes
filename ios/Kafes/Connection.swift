@@ -231,6 +231,7 @@ final class Connection: ObservableObject {
         guard session != nil else { return }
         session?.releaseAll()
         held.removeAll()
+        moving = nil
         session?.setVisible(false)
         guard background == .invalid else { return }
         background = UIApplication.shared.beginBackgroundTask(withName: "Windows connection") { [weak self] in
@@ -286,6 +287,7 @@ final class Connection: ObservableObject {
         if holder === window, !held.isEmpty {
             session?.releaseAll()
             held.removeAll()
+            moving = nil
         }
         for launch in launches where launch.window === window { launch.window = focused }
         // Another one may show the desktop now.
@@ -681,6 +683,8 @@ final class Connection: ObservableObject {
             textArea = area?.cgRect
             for canvas in canvases.allObjects { canvas.textAreaChanged() }
         case let .moveSize(id, kind):
+            // On a slow connection the release can have gone out before the request arrived.
+            guard kind == KAFES_MOVE_SIZE_ENDED || held.contains(.left) else { break }
             moving = kind == KAFES_MOVE_SIZE_ENDED ? nil : id
             isMove = kind == KAFES_MOVE_SIZE_MOVE
             if moving == nil { arrange() }
@@ -765,6 +769,8 @@ final class Connection: ObservableObject {
             if pointed === window { pointed = nil }
             return
         }
+        // During a local move Windows wants the final frame before the next pointer position.
+        guard moving == nil else { return }
         pointed = window
         session.mouseMove(point(position))
     }
@@ -786,7 +792,7 @@ final class Connection: ObservableObject {
             focus(window)
         } else if holder !== window || !held.contains(button) {
             return
-        } else if let moving, let info = windows[moving]?.info {
+        } else if button == .left, let moving, let info = windows[moving]?.info {
             // Windows takes the frame from here. The Windows app of this app window stays where
             // it is, and so does the size of everything. Its dialogs can be moved.
             var frame = info.frame
@@ -796,9 +802,12 @@ final class Connection: ObservableObject {
             }
             session.move(moving, to: frame)
         }
-        if !pressed { held.remove(button) }
+        if !pressed {
+            held.remove(button)
+            if button == .left { moving = nil }
+        }
         let point = self.point(position)
-        grabbed = pressed ? point : nil
+        if button == .left { grabbed = pressed ? point : nil }
         session.mouseButton(button, pressed: pressed, at: point)
     }
 
