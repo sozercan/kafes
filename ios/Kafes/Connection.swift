@@ -282,7 +282,8 @@ final class Connection: ObservableObject {
         if let open = apps.first(where: { windows[$0.id]?.appID?.caseInsensitiveCompare(id) == .orderedSame }) {
             let shown = appWindows.first { $0.windowID == open.id }
             show(open.id, in: shown ?? window)
-        } else if InstalledApp.isPackaged(id) || installed?.apps.contains(where: { $0.id.lowercased() == id.lowercased() }) == true {
+        } else if InstalledApp.isPackaged(id) || InstalledApp.builtInPrograms[id.lowercased()] != nil
+            || installed?.apps.contains(where: { $0.id.lowercased() == id.lowercased() }) == true {
             launch(InstalledApp.program(forAppID: id), in: window)
         } else if installed?.answered == false {
             // The list says how to start it.
@@ -680,6 +681,17 @@ final class Connection: ObservableObject {
         }
     }
 
+    /// A program can have one window only, such as Teams. When it is open already, no other comes.
+    private func showOpen(_ launch: Launch) {
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self, launches.contains(where: { $0 === launch }), let window = launch.window,
+                  let open = apps.first(where: { windows[$0.id].map(launch.isFor) == true }) else { return }
+            end(launch)
+            if window.windowID != open.id { show(open.id, in: window) }
+        }
+    }
+
     private func end(_ launch: Launch) {
         launches.removeAll { $0 === launch || $0.window == nil }
         if let window = launch.window { window.isLaunching = launches.contains { $0.window === window } }
@@ -989,7 +1001,10 @@ final class Connection: ObservableObject {
             if powerShell?.completed(program, failure: failure) == true { break }
             let index = unanswered.firstIndex { $0.program.caseInsensitiveCompare(program) == .orderedSame }
             let launch = unanswered.isEmpty ? nil : unanswered.remove(at: index ?? 0)
-            guard let failure else { break }
+            guard let failure else {
+                if let launch { showOpen(launch) }
+                break
+            }
             if let launch {
                 launch.hasFailed = true
                 end(launch)

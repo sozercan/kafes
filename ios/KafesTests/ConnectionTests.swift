@@ -652,6 +652,21 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    func testAProgramThatIsOpenAndBringsNoOtherWindowIsShown() throws {
+        try withSilentPrograms { left, right in
+            arrive(9001)
+            identify(9001)
+            connection.showLauncher(in: left)
+            XCTAssertTrue(connection.launch("silent1.exe", in: left))
+            XCTAssertNil(left.windowID, "another window can still come")
+            wait(for: "the open one") { left.windowID == 9001 }
+            XCTAssertFalse(left.isLaunching)
+            XCTAssertTrue(right.isLaunching)
+            arrive(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+    }
+
     func testATappedNotificationWaitsForItsPC() throws {
         let window = appWindow(1000, 800)
         let host = try XCTUnwrap(ProcessInfo.processInfo.environment["KAFES_TEST_HOST"])
