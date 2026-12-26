@@ -102,6 +102,10 @@ struct ConnectView: View {
         }
         // A password must never go to another PC or account than the one it was entered for.
         .onChange(of: entered, initial: true) { password = savedPassword(for: entered) }
+        // Another window of this app can remove the PC.
+        .onChange(of: connection.savedPCs) { before, now in
+            if before.contains(entered), !now.contains(entered) { password = "" }
+        }
     }
 
     private var startPrograms: [Program] {
