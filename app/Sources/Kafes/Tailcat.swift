@@ -107,7 +107,7 @@ struct Tailcat {
     /// Kafes Helper shows the same part of the key.
     static func number(_ publicKey: String) -> String {
         let digits = publicKey.dropFirst("nodekey:".count)
-        return stride(from: 0, to: 12, by: 4).map { digits.dropFirst($0).prefix(4) }.joined(separator: " ")
+        return stride(from: 0, to: 16, by: 4).map { digits.dropFirst($0).prefix(4) }.joined(separator: " ")
     }
 
     func rememberPairing(_ tunnel: Tunnel, host: String) throws {

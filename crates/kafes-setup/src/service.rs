@@ -29,10 +29,12 @@ use windows_registry::LOCAL_MACHINE;
 
 use crate::files::Files;
 use crate::tunnel::{self, MacKey};
-use crate::{NAME, Result};
+use crate::{NAME, Result, hosts};
 
 const LOOK: Duration = Duration::from_millis(500);
 const RETRY: Duration = Duration::from_secs(5);
+/// The most Macs that can wait for an answer. Somebody with the pairing code can make up any number.
+const MAX_WAITING: usize = 20;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -110,6 +112,11 @@ enum Event {
 
 /// Runs Tailcat until the service stops or the allowed Macs change.
 fn serve(files: &Files) -> Result<()> {
+    if !fs::read(&files.hosts).is_ok_and(|file| hosts::names_this_pc(&file)) {
+        return Err(
+            "The hosts file of Windows has no safe entry for localhost. Open KafesHelperSetup.exe again.".into(),
+        );
+    }
     if !files.identity.exists() {
         // A fixed relay region keeps the address the same from now on.
         let made = tailcat(files)
@@ -159,7 +166,7 @@ fn follow(files: &Files, child: &mut Child, allowed: &[MacKey]) -> Result<()> {
                 let _ = fs::remove_file(&files.problem);
             }
             // The same Mac can try many times.
-            Ok(Event::Refused(key)) if waiting.contains(&key) => {}
+            Ok(Event::Refused(key)) if waiting.contains(&key) || waiting.len() == MAX_WAITING => {}
             Ok(Event::Refused(key)) => {
                 waiting.push(key);
                 Files::replace(&files.waiting, &tunnel::list(&waiting))?;

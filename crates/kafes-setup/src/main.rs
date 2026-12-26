@@ -8,6 +8,8 @@
 mod commands;
 #[cfg(windows)]
 mod files;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod hosts;
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]

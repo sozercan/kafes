@@ -33,14 +33,37 @@ jobs:
           tool: cargo-audit
       - run: cargo audit
 
+  setup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: scripts/build-setup.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kafes-helper-setup
+          path: build/setup/KafesHelperSetup.exe
+          overwrite: true
+          retention-days: 1
+
   windows:
+    needs: setup
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Analyze Windows scripts without running setup
         shell: powershell
         run: Invoke-ScriptAnalyzer -Path windows -Recurse -Severity ParseError,Error -EnableExit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kafes-helper-setup
+          path: ${{ runner.temp }}/setup
+      - name: Set up Kafes Helper, connect through it and remove it
+        shell: pwsh
+        run: scripts/test-setup.ps1 "$env:RUNNER_TEMP\setup\KafesHelperSetup.exe"
 
   # GitHub often has no macOS runner free right away, and a run waits for its
   # slowest one. Two macOS jobs of about the same length: this one, and the

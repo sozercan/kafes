@@ -20,15 +20,13 @@ Helper** on the PC. To sign in with a work account, see [Microsoft Entra sign-in
 Windows may take about 40 seconds to show apps the first time. Later, sign out of the PC before
 you connect: while you are signed in there, Windows 11 may not open apps on your Mac.
 
-If the PC allowed your Mac but Kafes still cannot reach Remote Desktop, run `nslookup localhost` on
-the PC. The Tailcat 0.6.0 in Kafes Helper [asks the DNS server for that
-name](https://github.com/tailscale/tailcat/issues/108), and cannot reach Remote Desktop on a network
-whose server does not know it.
-
 Kafes Helper replaces `setup.ps1`: it turns on Remote Desktop, lets it start single apps, and
 keeps a private tunnel open that starts with Windows. The tunnel runs under an account of its own
 with few rights. The Windows firewall stays as it is, so you can keep Remote Desktop closed to
-the network.
+the network. Kafes Helper also adds `127.0.0.1 localhost` to the hosts file of Windows. Without it,
+Tailcat 0.6.0 [asks the DNS server for that
+name](https://github.com/tailscale/tailcat/issues/108), and the wrong answer would send your
+connection to another computer.
 
 Open **Kafes Helper** from the Windows Start menu to pair another Mac or to remove the Macs you
 allowed. To update it, open a newer download while you are at the PC; your Macs stay allowed.
@@ -65,11 +63,14 @@ You can run a Tailcat server of your own instead.
    For an existing server, keep its saved key and add the Mac to its allowlist.
    For a new server, replace `nodekey:…` below with the copied value and run
    these commands in PowerShell. `--fixed-region` pins the relay region so
-   the saved address still works after a restart. Arrange for the second
+   the saved address still works after a restart. The first command makes
+   sure that Tailcat 0.6.0 connects to this PC, and not to what the DNS
+   server calls `localhost`; run it as an administrator. Arrange for the last
    command to run at startup under the same account so the server is
    available before sign-in.
 
    ```powershell
+   Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`r`n127.0.0.1 localhost"
    tailcat genkey --key=kafes --fixed-region
    tailcat serve --key=kafes --allow=nodekey:… 3389
    ```
