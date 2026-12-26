@@ -103,6 +103,8 @@ pub fn install() -> Result<()> {
     if let Some(service) = &existing {
         restart = service.state()?.dwCurrentState != SERVICE_STOPPED;
         service.stop()?;
+        // The next tunnel writes it again once it is open, which `pairing-code` waits for.
+        let _ = fs::remove_file(&files.address);
     }
     let result = set_up(&files, &services);
     // After a failed update, the PC may only be in reach through this tunnel.

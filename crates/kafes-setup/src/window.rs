@@ -22,8 +22,8 @@ use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOG_ELEMENTS, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG,
     TASKDIALOGCONFIG_0, TD_INFORMATION_ICON, TD_SHIELD_ICON, TD_WARNING_ICON, TDE_CONTENT,
     TDE_MAIN_INSTRUCTION, TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_CAN_BE_MINIMIZED,
-    TDF_SIZE_TO_CONTENT, TDM_ENABLE_BUTTON, TDM_SET_ELEMENT_TEXT, TDN_BUTTON_CLICKED, TDN_TIMER,
-    TaskDialogIndirect,
+    TDF_SIZE_TO_CONTENT, TDM_ENABLE_BUTTON, TDM_SET_ELEMENT_TEXT, TDN_BUTTON_CLICKED, TDN_CREATED,
+    TDN_TIMER, TaskDialogIndirect,
 };
 use windows::Win32::UI::Shell::{IsUserAnAdmin, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -177,11 +177,7 @@ fn pair(files: &Files) -> Result<()> {
         }
         .show(Some(window))?;
         if answer == PROCEED || answer == SIGN_OUT {
-            files.change_allowed(|allowed| {
-                if !allowed.contains(&key) {
-                    allowed.push(key);
-                }
-            })?;
+            files.allow(key)?;
             if answer == SIGN_OUT {
                 // Apps with unsaved work can still ask about it.
                 // SAFETY: The call has no other requirements.
@@ -194,6 +190,7 @@ fn pair(files: &Files) -> Result<()> {
     };
     let events = |window: HWND, event: Event| {
         match event {
+            Event::Created => update(window),
             Event::Tick => {
                 update(window);
                 if !asking.replace(true) {
@@ -205,9 +202,11 @@ fn pair(files: &Files) -> Result<()> {
             }
             Event::Click(COPY) => {
                 let address = fs::read_to_string(&files.address).unwrap_or_default();
-                let (pc, user, domain) = this_pc();
-                let code = tunnel::pairing_code(&address, &pc, &user, &domain);
-                match copy(window, &code) {
+                if address.is_empty() {
+                    update(window);
+                    return false;
+                }
+                match copy(window, &pairing_code(&address)) {
                     Ok(()) => copied.set(true),
                     Err(error) => failed(&error.to_string()),
                 }
@@ -269,8 +268,8 @@ fn status(files: &Files, ready: bool, allowed: usize, copied: bool) -> (String, 
     (format!("{macs} can connect to this PC"), text)
 }
 
-/// The name of the PC, its user and their domain, for the fields of Kafes.
-fn this_pc() -> (String, String, String) {
+/// With the name of the PC, its user and their domain, for the fields of Kafes.
+pub fn pairing_code(address: &str) -> String {
     let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
     // This process may run as another administrator. Windows notes who signed in.
     let mut session = 0;
@@ -286,8 +285,8 @@ fn this_pc() -> (String, String, String) {
     let (user, domain) = tunnel::account(&name, &pc);
     // Kafes asks Tailcat for the port in the name of the PC.
     match service::remote_desktop_port() {
-        3389 => (pc, user, domain),
-        port => (format!("{pc}:{port}"), user, domain),
+        3389 => tunnel::pairing_code(address, &pc, &user, &domain),
+        port => tunnel::pairing_code(address, &format!("{pc}:{port}"), &user, &domain),
     }
 }
 
@@ -372,6 +371,7 @@ fn enable(window: HWND, button: i32, enabled: bool) {
 }
 
 enum Event {
+    Created,
     /// Five times a second.
     Tick,
     Click(i32),
@@ -472,6 +472,7 @@ unsafe extern "system" fn callback(
     let events = unsafe { &*(data as *const Option<Events<'_>>) };
     let Some(events) = events else { return S_OK };
     let closes = match notification {
+        TDN_CREATED => events(window, Event::Created),
         TDN_TIMER => events(window, Event::Tick),
         TDN_BUTTON_CLICKED => events(window, Event::Click(value.0 as i32)),
         _ => true,
