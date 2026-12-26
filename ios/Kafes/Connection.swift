@@ -432,6 +432,8 @@ final class Connection: ObservableObject {
         let urls = waitingFiles
         waitingFiles = []
         guard !urls.isEmpty else { return }
+        // They are what the user wants now, also if the program was about to start.
+        self.settings?.startProgram = ""
         window.isLaunching = true
         files.open(urls, account: settings.accountKey) { [weak self, weak session] paths in
             MainActor.assumeIsolated {
@@ -708,8 +710,6 @@ final class Connection: ObservableObject {
                 // They stay for the next connection.
                 problem = Problem(title: "Files open in Windows apps", message: "Switch to Windows apps to open what is waiting.")
             } else {
-                // They are what the user connected for, also after an interruption.
-                self.settings?.startProgram = ""
                 openWaitingFiles()
             }
         case .reconnecting:
