@@ -105,3 +105,4 @@ keyboard has Ctrl, Alt, Shift and Win for the next key you type.
 
 `scripts/test-ios.sh 'iPhone Duo'` runs the tests in a simulator against a fake Windows PC and
 keeps screenshots in `build/ios`.
+GitHub Actions also uses Notepad on a real Windows PC through Tailcat.

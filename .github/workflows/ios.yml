@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &paths
       - '.cargo/**'
+      - '.github/actions/windows-host/**'
       - '.github/workflows/ios.yml'
       - 'Cargo.*'
       - 'app/Sources/**'
@@ -12,6 +13,7 @@ on:
       - 'rust-toolchain.toml'
       - 'scripts/*ios*'
       - 'scripts/build-tailcat*.sh'
+      - 'windows/setup.ps1'
   push:
     branches: [main]
     paths: *paths
@@ -23,6 +25,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GO_VERSION: '1.27.4'
+
 jobs:
   test:
     strategy:
@@ -32,6 +37,7 @@ jobs:
           - device: iPad Pro 13-inch (M5)
             runner: macos-26
             xcode: '26.6'
+            windows: true
           # Only Xcode 27 has this simulator. Its runners can be hard to get.
           - device: iPhone Duo
             runner: xcode-27
@@ -39,7 +45,12 @@ jobs:
     name: ${{ matrix.device }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    permissions:
+      contents: read
+      # Reads the windows-host job's artifact and status while both run.
+      actions: read
     env:
+      GH_TOKEN: ${{ github.token }}
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_DEV_STRIP: none
@@ -52,8 +63,25 @@ jobs:
       # For Tailcat.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27.4'
+          go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: scripts/build-tailcat*.sh
+
+      # The windows-host job serves Remote Desktop only to this key. Share it first, so that
+      # Windows is ready by the time the tests below finish.
+      - name: Make a Tailcat key for real Windows
+        if: matrix.windows
+        run: |
+          scripts/build-tailcat.sh
+          mkdir -p "$RUNNER_TEMP/mac"
+          build/tailcat/KafesTailcat generate > "$RUNNER_TEMP/identity.json"
+          plutil -extract public_key raw "$RUNNER_TEMP/identity.json" > "$RUNNER_TEMP/mac/key"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.windows
+        with:
+          name: kafes-mac-key-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mac/key
+          retention-days: 1
 
       - name: Clippy for iOS
         run: |
@@ -68,11 +96,24 @@ jobs:
           xcodebuild build -project ios/Kafes.xcodeproj -scheme Kafes -destination 'generic/platform=iOS'
           -derivedDataPath build/ios/derived -quiet CODE_SIGNING_ALLOWED=NO
 
+      # Last, so a Tailcat relay outage cannot skip the tests above.
+      - name: Wait for the Windows host
+        if: matrix.windows
+        run: scripts/await-artifact.sh "kafes-windows-host-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/host" windows-host
+
+      - name: Use Notepad on real Windows through Tailcat
+        if: matrix.windows
+        run: |
+          echo "::add-mask::$(cat "$RUNNER_TEMP/host/password")"
+          scripts/test-ios-windows.sh "$RUNNER_TEMP/host" "$RUNNER_TEMP/identity.json" '${{ matrix.device }}'
+
       - name: Export the screenshots
         if: always()
-        run: >-
-          xcrun xcresulttool export attachments --path 'build/ios/${{ matrix.device }}.xcresult'
-          --output-path build/ios/screenshots || true
+        run: |
+          for result in '${{ matrix.device }}' windows; do
+            xcrun xcresulttool export attachments --path "build/ios/$result.xcresult" \
+              --output-path "build/ios/screenshots/$result" || true
+          done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -80,3 +121,28 @@ jobs:
           name: ios-screenshots-${{ matrix.runner }}
           path: build/ios/screenshots
           retention-days: 7
+
+  # A real Windows PC for the iPad above, which only that job can reach.
+  windows-host:
+    runs-on: windows-2025
+    # It waits for a Mac, and then for the tests there.
+    timeout-minutes: 270
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/windows-host
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          job: iPad Pro 13-inch (M5)
+          minutes: '90'
+      - name: Tailcat and Remote Desktop logs
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-Content "$env:RUNNER_TEMP\tailcat.err" -ErrorAction SilentlyContinue | Select-Object -Last 100
+          Get-WinEvent -LogName 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational' -MaxEvents 30 -ErrorAction SilentlyContinue |
+            Format-Table TimeCreated, Id, Message -Wrap
