@@ -923,6 +923,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             insecure: false,
             clipboard: ClipboardMode(rawValue: UInt32(clamping: clipboardMenu.indexOfSelectedItem)) ?? .text,
             audio: Preference.audio.isOn(in: defaults),
+            removeEcho: Preference.removeEcho.isOn(in: defaults),
             video: Preference.video.isOn(in: defaults),
             notifications: Preference.windowsNotifications.isOn(in: defaults),
             sharing: DeviceSharing(

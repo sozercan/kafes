@@ -37,6 +37,7 @@ pub struct KafesConfig {
     audio: bool,
     video: bool,
     microphone: bool,
+    remove_echo: bool,
     camera: bool,
     screen: bool,
     shared_folder: *const c_char,
@@ -824,6 +825,7 @@ unsafe fn start_session(
                 _ => ClipboardMode::Off,
             },
             audio: config.audio,
+            remove_echo: config.remove_echo,
             video: config.video,
             sharing: Sharing {
                 microphone: config.microphone,

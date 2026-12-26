@@ -48,7 +48,11 @@ Disconnect and change the settings before starting a new session.
   Allow access when macOS asks. You can change the permissions in
   **System Settings → Privacy & Security**. You can share the microphone with
   playback off. If Windows doesn't list a recording device, try reconnecting
-  with playback enabled. Use headphones to avoid echo. The camera uses the
+  with playback enabled. Kafes removes the
+  sound that the Mac plays from the microphone, so that calls work without
+  headphones. macOS turns other apps down while Windows records. To record the
+  microphone as it is, turn off **Remove echo from the microphone** in Settings.
+  The camera uses the
   Mac's default device, sends up to 1080p if the camera and the Windows app
   support it, and requires hardware H.264 encoding.
 - **Mac screen as a camera** (macOS 14 and later). Windows apps get another

@@ -164,6 +164,8 @@ pub struct Settings {
     /// main thread, where the pasteboard lives.
     pub clipboard: ClipboardMode,
     pub audio: bool,
+    /// Records the microphone without the sound of the default output device.
+    pub remove_echo: bool,
     pub video: bool,
     pub sharing: Sharing,
     /// Windows keyboard layout or 0 to keep the server's choice.
@@ -820,6 +822,7 @@ pub(crate) fn build_config(
         .with_sound(playback)
         .with_audio_latency(Duration::from_millis(60))
         .with_audio_capture(sharing.microphone)
+        .with_voice_processing(settings.remove_echo)
         // Keep the Remote Audio handshake even for recording without playback.
         .with_rdpdr(playback || sharing.microphone || sharing.backend()?.is_some())
         .with_ports(false)
@@ -1551,6 +1554,7 @@ mod tests {
             command_key: CommandKey::Control,
             clipboard: ClipboardMode::Text,
             audio: true,
+            remove_echo: true,
             video: false,
             sharing: Sharing::default(),
             keyboard_layout: 0x0407,
@@ -1593,6 +1597,10 @@ mod tests {
         let capture = build_config(&settings, &trust, None).unwrap();
         assert!(capture.channels().audio_capture && capture.channels().rdpdr.enabled);
         assert!(!capture.channels().sound);
+        assert!(capture.channels().audio.voice_processing);
+        settings.remove_echo = false;
+        let raw = build_config(&settings, &trust, None).unwrap();
+        assert!(raw.channels().audio_capture && !raw.channels().audio.voice_processing);
         assert!(settings.sharing().backend().unwrap().is_none());
 
         settings.sharing.camera = true;

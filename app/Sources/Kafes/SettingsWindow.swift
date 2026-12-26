@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage(Preference.commandAsControl.rawValue) private var commandAsControl = true
     @AppStorage(Preference.macTextShortcuts.rawValue) private var macTextShortcuts = true
     @AppStorage(Preference.audio.rawValue) private var audio = true
+    @AppStorage(Preference.removeEcho.rawValue) private var removeEcho = true
     @AppStorage(Preference.video.rawValue) private var video = true
     @AppStorage(Preference.windowsNotifications.rawValue) private var windowsNotifications = false
 
@@ -53,6 +54,10 @@ struct SettingsView: View {
             }
             Section {
                 Toggle("Play Windows audio on this Mac", isOn: $audio)
+                Toggle(isOn: $removeEcho) {
+                    Text("Remove echo from the microphone")
+                    Text("For calls without headphones. Other Mac apps play more quietly while Windows records.")
+                }
                 Toggle("Hardware H.264 decoding", isOn: $video)
             } header: {
                 Text("Audio and Video")
