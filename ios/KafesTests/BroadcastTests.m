@@ -29,7 +29,7 @@
 // As the user does in the sheet of the app.
 - (bool)start {
     broadcast_permit(_app, 100);
-    broadcast_invite(_app, true);
+    broadcast_invite(_app, true, 100);
     return broadcast_begin(_extension, _extensionLock, 100);
 }
 
@@ -38,7 +38,7 @@
     broadcast_permit(_app, 100);
     // From Control Center.
     XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100));
-    broadcast_invite(_app, true);
+    broadcast_invite(_app, true, 100);
     XCTAssertFalse(broadcast_is_live(_app, _appLock, 100));
     XCTAssertTrue(broadcast_begin(_extension, _extensionLock, 100));
     XCTAssertTrue(broadcast_is_live(_app, _appLock, 100));
@@ -60,10 +60,18 @@
 
 - (void)testACountdownForTheLastConnectionStartsNothing {
     broadcast_permit(_app, 100);
-    broadcast_invite(_app, true);
+    broadcast_invite(_app, true, 100);
     broadcast_revoke(_app);
     broadcast_permit(_app, 100);
     XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100));
+}
+
+- (void)testAnInvitationEndsByItself {
+    broadcast_permit(_app, 100);
+    broadcast_invite(_app, true, 100);
+    XCTAssertFalse(broadcast_begin(_extension, _extensionLock, 100 + BroadcastInvitation + 1));
+    broadcast_invite(_app, true, 100);
+    XCTAssertTrue(broadcast_begin(_extension, _extensionLock, 100 + BroadcastInvitation));
 }
 
 - (void)testABroadcastEndsWithoutTheApp {
@@ -75,7 +83,7 @@
     // The app comes back too late for this one, but the user can start another.
     broadcast_beat(_app, 100 + BroadcastPatience);
     XCTAssertFalse(broadcast_is_permitted(_extension, 100 + BroadcastPatience));
-    broadcast_invite(_app, true);
+    broadcast_invite(_app, true, 100 + BroadcastPatience);
     XCTAssertTrue(broadcast_begin(_extension, _extensionLock, 100 + BroadcastPatience));
 }
 
