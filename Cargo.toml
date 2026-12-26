@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kafes-core", "crates/kafes-helper", "crates/kafes-mockhost"]
+members = ["crates/kafes-core", "crates/kafes-helper", "crates/kafes-mockhost", "crates/kafes-setup"]
 
 [workspace.package]
 version = "0.0.1"

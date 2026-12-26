@@ -62,8 +62,9 @@ You can also [build Kafes from source](docs/building.md).
 
 ### 2. Set up Windows
 
-Do this once on the PC. Copy [`windows/setup.ps1`](windows/setup.ps1) to it and run it in
-an administrator PowerShell:
+Do this once on the PC. To reach it from anywhere, install
+[Kafes Helper](docs/tailcat.md) and skip the rest of this step. For a PC on your own network,
+copy [`windows/setup.ps1`](windows/setup.ps1) to it and run it in an administrator PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File setup.ps1
@@ -74,9 +75,8 @@ installs nothing, and `setup.ps1 -Undo` removes the RemoteApp settings again. If
 prefer to import them by hand, [`windows/enable-remoteapp.reg`](windows/enable-remoteapp.reg)
 holds the same two settings.
 
-Then **sign out of the PC**. Windows allows one session per user, so connecting from
-Kafes takes over a session you have open at the PC's own screen or in another Remote
-Desktop app.
+Then **sign out of the PC**. While you are signed in at its own screen, Windows 11 may not
+open apps on your Mac, and Windows sends no notifications to it.
 
 ### 3. Connect
 

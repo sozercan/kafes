@@ -31,8 +31,8 @@ final class EntraRequest {
         var error = [CChar](repeating: 0, count: 512)
         let capacity = error.count
         guard let handle = kafes_entra_begin(
-            host, username, setup, redirect, broker, tunnel.helper.path, tunnel.input, remember, savedProfile,
-            &error, capacity
+            host, username, setup, redirect, broker, tunnel.helper.path, tunnel.input, tunnel.macNumber != nil,
+            remember, savedProfile, &error, capacity
         ) else {
             throw SessionError(message: String(cString: error))
         }

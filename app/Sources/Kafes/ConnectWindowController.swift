@@ -73,7 +73,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private lazy var route = NSSegmentedControl(labels: ["Direct", "Tailcat"], trackingMode: .selectOne,
                                                 target: self, action: #selector(routeChanged))
     private let addressField = NSSecureTextField()
-    private lazy var addressRow = fieldRow("Tailcat", symbol: "lock", field: addressField, placeholder: "tc… address")
+    private lazy var addressRow = fieldRow("Tailcat", symbol: "lock", field: addressField, placeholder: "Pairing code")
     private lazy var copyKey = NSButton(title: "Copy Mac key", target: self, action: #selector(copyPublicKey))
     private let usernameField = NSTextField()
     private let passwordField = NSSecureTextField()
@@ -210,7 +210,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         copyKey.controlSize = .small
         copyKey.toolTip = "Copy this Mac’s public key for the Tailcat server’s allowlist."
         addressRow.addArrangedSubview(copyKey)
-        addressField.toolTip = "Paste the secret Tailcat address from the Windows PC. Kafes saves it in Keychain."
+        addressField.toolTip = "Paste the pairing code from Kafes Helper on the PC, or the address of a Tailcat server. Kafes saves it in Keychain."
         entraBox.toolTip = EntraMode.current?.browserStatus
         rememberBox.toolTip = "Save a Microsoft renewal credential in Keychain for this PC and account."
         forgetButton.controlSize = .small
@@ -456,6 +456,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     /// Windows accepted this account, so offer it again.
     func remember(_ settings: ConnectionSettings) {
         guard !settings.insecure else { return }
+        // A direct connection says nothing about the pairing.
+        if settings.tunnel != nil { defaults.removeObject(forKey: Self.unpairedKey(settings.host)) }
         SavedPC(host: settings.host, username: settings.username, domain: settings.domain).save(in: defaults)
         updateSavedPCs()
         sizeToFit()
@@ -467,6 +469,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private var address: String { addressField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var routeKey: String { "tailcat." + host.lowercased() }
     private var setupKey: String { "entraSetup." + host.lowercased() }
+    /// Set for a PC with a new saved address and no connection since. It may still have to allow this Mac.
+    private static func unpairedKey(_ host: String) -> String { "tailcatUnpaired." + host.lowercased() }
 
     private var usingTailcat: Bool { route.selectedSegment == 1 }
     private var usingEntra: Bool { usingTailcat && entraBox.state == .on }
@@ -630,7 +634,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             retryPasswordLookup = nil
         }
         let saved = usingEntra ? defaults.string(forKey: setupKey) != nil : defaults.object(forKey: routeKey) != nil
-        addressField.placeholderString = saved ? "Saved in Keychain" : "tc… address"
+        addressField.placeholderString = saved ? "Saved in Keychain" : "Pairing code"
         updateOptions()
     }
 
@@ -827,6 +831,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     func controlTextDidChange(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
         if field === passwordField { retryPasswordLookup = nil; return }
+        if field === addressField || field === hostField, let code = Tailcat.PairingCode(field.stringValue) {
+            return fill(code)
+        }
         if field === addressField {
             addressHost = host.isEmpty ? nil : host
             return loadDeviceSharing()
@@ -869,6 +876,26 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             loadSavePasswordChoice()
             loadSavedPassword()
         }
+    }
+
+    private func fill(_ code: Tailcat.PairingCode) {
+        // The PC names its Windows account, not the work account for Microsoft Entra.
+        let entra = usingEntra
+        let keepsUser = code.user.isEmpty || entra && !username.isEmpty
+        fillAccount(SavedPC(host: code.pc, username: keepsUser ? username : code.user, domain: entra ? "" : code.domain))
+        launchers.removeAll { !$0.isForAnyPC && !$0.matches(host: host, username: username, domain: domain) }
+        route.selectedSegment = 1
+        if entra {
+            entraBox.state = .on
+            choseEntra = true
+        }
+        updateRoute()
+        addressField.stringValue = code.address
+        addressHost = host
+        loadDeviceSharing()
+        updateSavedPCs()
+        show(status: "\(entra ? "Sign in" : "Enter your Windows password and connect"). The PC then asks to allow this Mac.")
+        window?.makeFirstResponder(usernameField.stringValue.isEmpty ? usernameField : passwordField)
     }
 
     func fill(host: String, username: String, password: String) {
@@ -939,7 +966,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             return
         }
         if settings.host.contains("#") || (settings.host.hasPrefix("tc") && !settings.host.contains(".") && settings.host.count >= 54) {
-            show(status: "Enter the Windows name in PC and paste the secret address in the Tailcat field.")
+            show(status: "Enter the Windows name in PC and paste the pairing code in the Tailcat field.")
             return
         }
         guard allowCapture(.audio, control: microphoneSwitch, name: "Microphone"),
@@ -970,8 +997,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             if defaults.bool(forKey: routeKey) { defaults.set(false, forKey: routeKey) }
             return nil
         }
-        let tunnel = try tailcat.tunnel(host: host, address: address, useEntra: usingEntra,
-                                        savedSetup: defaults.string(forKey: setupKey), confirmReplacement: confirmReplacement)
+        let tunnel = try tailcat.tunnel(host: host, address: address, isUnpaired: defaults.bool(forKey: Self.unpairedKey(host)),
+                                        useEntra: usingEntra, savedSetup: defaults.string(forKey: setupKey),
+                                        confirmReplacement: confirmReplacement)
+        // An Entra pairing is only saved once it works, so a retry without it is for the old one.
+        if tunnel.macNumber != nil, tunnel.pendingPairing == nil { defaults.set(true, forKey: Self.unpairedKey(host)) }
         defaults.set(true, forKey: routeKey)
         addressField.stringValue = ""
         // A blank retry after failed Entra enrollment goes back to the saved peer.

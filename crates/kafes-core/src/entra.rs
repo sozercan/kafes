@@ -152,7 +152,10 @@ impl Authorization {
 
     pub(crate) fn for_session(&self, settings: &Settings) -> anyhow::Result<Arc<EntraAuthSession>> {
         ensure!(
-            settings.tailcat.as_ref() == Some(&self.target.tunnel)
+            settings
+                .tailcat
+                .as_ref()
+                .is_some_and(|tunnel| tunnel.is_same_peer(&self.target.tunnel))
                 && !settings.insecure
                 && settings.password.is_empty()
                 && settings.domain.is_none()
@@ -498,6 +501,7 @@ mod tests {
     fn test_tunnel() -> Tunnel {
         Tunnel {
             helper: "/unused".into(),
+            pairing: false,
             input: "unused".into(),
         }
     }
@@ -989,6 +993,8 @@ mod tests {
         assert!(config.certificate_validation_callback().is_none());
         assert!(authorization.is_current());
         settings.mode = Mode::Desktop;
+        // How long to wait for the PC is no part of the sign-in.
+        settings.tailcat.as_mut().unwrap().pairing = true;
         let desktop = crate::session::build_config(&settings, &trust, None).unwrap();
         assert!(!desktop.connector().remote_application_mode);
         assert!(desktop.connector().enable_tls);

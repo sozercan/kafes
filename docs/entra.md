@@ -21,13 +21,14 @@ bundle ID in the plug-in's
 
 ## Sign in with a Tailcat address
 
-1. Enable RemoteApp and [allow the Mac key on the Tailcat server](tailcat.md).
-   Run Tailcat directly on the Windows PC or VM. Get its secret `tc…` address
-   from that PC or a trusted administrator and transfer it privately.
-2. Choose **Tailcat** and **Sign in with Microsoft Entra**. In **PC**, enter
-   the Windows computer name, with a port if needed (for example, `DESK-42:3390`).
-   Enter your primary work email in **User name**.
-3. Paste the ordinary `tc…` address into **Tailcat** and click **Sign In**.
+1. [Install Kafes Helper on the PC](tailcat.md#set-up-the-pc) and transfer its pairing code
+   privately. You can also run your own Tailcat server directly on the Windows PC or VM.
+   Get its secret `tc…` address from that PC or a trusted administrator.
+2. Choose **Tailcat** and **Sign in with Microsoft Entra**. Enter your primary
+   work email in **User name**.
+3. Paste the pairing code into **Tailcat**, which also fills in **PC**, and click
+   **Sign In**. For your own server, enter the Windows computer name in **PC**, with
+   a port if needed (for example, `DESK-42:3390`), and paste the `tc…` address.
    Use the same work account in the Microsoft sign-in window. No PowerShell
    pairing script or certificate export is required.
 

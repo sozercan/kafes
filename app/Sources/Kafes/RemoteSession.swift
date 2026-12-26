@@ -356,7 +356,8 @@ final class RemoteSession: RemoteControl {
                 notifications: settings.notifications && !settings.fullDesktop,
                 keyboard_layout: layout, insecure: settings.insecure,
                 server_trust: settings.serverTrust.kind, server_certificate_sha256: sha256,
-                tailcat_helper: helper, tailcat_input: input, entra: authorization?.handle
+                tailcat_helper: helper, tailcat_input: input, tailcat_pairing: settings.tunnel?.macNumber != nil,
+                entra: authorization?.handle
             )
             return kafes_session_new(&config, nil, &callbacks, &errorBuffer, errorCapacity)
         }

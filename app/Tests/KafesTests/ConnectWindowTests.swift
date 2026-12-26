@@ -735,6 +735,7 @@ final class ConnectWindowTests: XCTestCase {
         let input = try XCTUnwrap(first.tunnel?.input)
         XCTAssertTrue(input.hasPrefix(sample + "\n"))
         XCTAssertTrue(input.contains(key))
+        XCTAssertEqual(first.tunnel?.macNumber, Tailcat.number(key))
         XCTAssertEqual(secrets.count, 2)
         let prefs = try XCTUnwrap(defaults.persistentDomain(forName: suite))
         for value in secrets.values { XCTAssertFalse(prefs.description.contains(value)) }
@@ -749,9 +750,81 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(attempts.count, 2)
         let second = try XCTUnwrap(attempts.last)
         XCTAssertTrue(second.tunnel?.input == input)
+        // The first attempt can end before anybody allowed this Mac.
+        XCTAssertEqual(second.tunnel?.macNumber, Tailcat.number(key))
         XCTAssertEqual(second.sharing, DeviceSharing(camera: true))
         XCTAssertEqual(controller.takeLaunchers(for: second), [target])
+        // Nor does it matter that Kafes was quit since.
+        let restarted = ConnectWindowController(
+            defaults: defaults, keychain: keychain, tailcat: tailcat,
+            prompts: .init(status: { _ in .authorized }, request: { _, _ in XCTFail("it may use the camera") })
+        )
+        defer { restarted.close() }
+        var retry: ConnectionSettings?
+        restarted.onConnect = { retry = $0 }
+        restarted.fill(host: host, username: "me", password: "typed")
+        // Nor that the PC accepted a direct connection.
+        var direct = second
+        direct.tunnel = nil
+        restarted.remember(direct)
+        restarted.connectClicked()
+        XCTAssertEqual(retry?.tunnel?.macNumber, Tailcat.number(key))
+        controller.remember(second)
+        controller.connectClicked()
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertNil(attempts.last?.tunnel?.macNumber)
         XCTAssertEqual(try tailcat.publicKey(), key)
+    }
+
+    // The code is what crates/kafes-setup/src/tunnel.rs makes.
+    func testPairingCodeFillsTheForm() throws {
+        let suite = "KafesTest-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let details = Data(#"{"pc":"DESK-42","user":"Zoë","domain":"CORP"}"#.utf8).base64EncodedString()
+        for label in ["PC", "Tailcat"] {
+            let controller = ConnectWindowController(
+                defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound }),
+                tailcat: Tailcat(helper: URL(fileURLWithPath: "/unused"), read: { _ in nil }, save: { _, _ in })
+            )
+            defer { controller.close() }
+            let content = try XCTUnwrap(controller.window?.contentView)
+            func field(_ name: String) throws -> NSTextField {
+                try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == name })
+            }
+            let route = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSSegmentedControl }.first)
+            controller.fill(host: "", username: "other", password: "typed")
+            if label == "Tailcat" {
+                route.selectedSegment = 1
+                route.sendAction(route.action, to: route.target)
+            }
+            let matching = ProgramLaunchers.Target(host: "desk-42", username: "Zoë", domain: "CORP", program: "two.exe")
+            controller.restoreLaunchers([.init(host: "old-pc", username: "other", domain: "", program: "one.exe"), matching])
+            let pasted = try field(label)
+            pasted.stringValue = " tcabc#\(details)\n"
+            controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: pasted))
+            XCTAssertEqual(route.selectedSegment, 1)
+            XCTAssertEqual(controller.pendingLauncher, matching, "the old PC’s launcher no longer applies")
+            XCTAssertEqual(try field("PC").stringValue, "DESK-42")
+            XCTAssertEqual(try field("Tailcat").stringValue, "tcabc")
+            XCTAssertEqual(try field("User name").stringValue, "Zoë")
+            XCTAssertEqual(try field("Domain").stringValue, "CORP")
+            XCTAssertEqual(try field("Password").stringValue, "")
+
+            let entra = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }
+                .first { $0.title == "Sign in with Microsoft Entra" })
+            entra.performClick(nil)
+            try field("User name").stringValue = "zoe@corp.example"
+            let address = try field("Tailcat")
+            address.stringValue = "tcabc#\(details)"
+            controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
+            XCTAssertEqual(entra.state, .on)
+            XCTAssertEqual(try field("User name").stringValue, "zoe@corp.example")
+            XCTAssertEqual(address.stringValue, "tcabc")
+        }
+        XCTAssertNil(Tailcat.PairingCode("tcabc"))
+        XCTAssertNil(Tailcat.PairingCode("tcabc#" + (try enrollment())))
+        XCTAssertEqual(Tailcat.number("nodekey:884db9bb1b0374951b46"), "884d b9bb 1b03")
     }
 
     // Self-signed test issuer, with no private key.
@@ -1503,7 +1576,7 @@ final class ConnectWindowTests: XCTestCase {
         })
         options.performClick(nil)
         XCTAssertNil(field("Entra setup"))
-        XCTAssertEqual(address.placeholderString, "tc… address")
+        XCTAssertEqual(address.placeholderString, "Pairing code")
         address.stringValue = sample
         controller.connectClicked()
         let plain = try XCTUnwrap(attempts.popLast())

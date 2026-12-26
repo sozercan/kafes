@@ -31,6 +31,21 @@ func bridge(_ connection: Connection) async throws {
     }
 }
 
+/// Tailcat itself gives up after ten seconds. Somebody may need longer to allow this Mac.
+func connect(_ server: TailcatAddress, _ identity: Identity, _ port: UInt16, _ limit: Duration)
+    async throws -> (TailcatClient, Connection)
+{
+    let deadline = ContinuousClock.now + limit
+    while true {
+        let client = try TailcatClient(address: server, identity: identity)
+        do {
+            return (client, try await client.connect(port: port, timeout: deadline - .now))
+        } catch TailcatError.timeout where .now < deadline {
+            await client.close()
+        }
+    }
+}
+
 let args = CommandLine.arguments.dropFirst()
 do {
     switch args.first {
@@ -40,10 +55,9 @@ do {
         print(try address().parse().serverPublicKey.rawValue)
     case "connect":
         let server = try address()
-        guard args.count == 2, let port = UInt16(args.last!), port > 0,
+        guard args.count == 3, let port = UInt16(args[args.startIndex + 1]), port > 0, let limit = Int(args.last!),
               let json = readLine() else { exit(1) }
-        let client = try TailcatClient(address: server, identity: Identity(json: json))
-        let connection = try await client.connect(port: port)
+        let (client, connection) = try await connect(server, Identity(json: json), port, .seconds(limit))
         // After the ready byte stdout belongs exclusively to the RDP stream.
         try? await bridge(connection)
         await client.close()

@@ -838,6 +838,7 @@ fn tailcat_reconnect() {
     // Neither attempt can succeed by dialing the logical name directly.
     config.host = format!("pc.invalid:{}", host.port);
     config.tailcat = Some(kafes_core::tailcat::Tunnel {
+        pairing: false,
         helper,
         input: format!("{address}\n{identity}\n"),
     });
@@ -863,6 +864,7 @@ fn real_windows_starts_notepad_through_tailcat() {
     config.password = var("KAFES_TEST_WINDOWS_PASSWORD");
     config.insecure = false;
     config.tailcat = Some(kafes_core::tailcat::Tunnel {
+        pairing: true,
         helper,
         input: format!("{}\n{identity}\n", var("KAFES_TEST_TAILCAT_ADDRESS")),
     });

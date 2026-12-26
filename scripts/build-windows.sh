@@ -1,16 +1,18 @@
 #!/bin/sh
-# Builds build/helper/KafesHelper.exe, which Kafes runs on the PC. Rust's own linker makes
-# Windows programs on a Mac, and Rust publishes the import libraries that rustup leaves out.
+# Usage: build-windows.sh PACKAGE PROGRAM FOLDER
+# Builds a program for the PC. Rust's own linker makes Windows programs on a Mac, and Rust
+# publishes the import libraries that rustup leaves out.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-out="$root/build/helper"
+out="$root/build/windows"
 target=x86_64-pc-windows-gnullvm
+target_dir=${CARGO_TARGET_DIR:-target}
 rust=1.94.1
 name=rust-mingw-$rust-$target
 libraries="$out/$name/rust-mingw/lib/rustlib/$target/lib/self-contained"
-mkdir -p "$out"
+mkdir -p "$out" "$3"
 if [ ! -d "$libraries" ]; then
     curl --fail --silent --show-error --location --retry 3 \
         --output "$out/$name.tar.xz" "https://static.rust-lang.org/dist/$name.tar.xz"
@@ -25,5 +27,5 @@ flags=$(printf '%s\037' -L "native=$libraries" -C link-self-contained=yes \
     -C target-feature=+crt-static "--remap-path-prefix=$HOME=" "--remap-path-prefix=$root=")
 CARGO_ENCODED_RUSTFLAGS=${flags%?} \
 CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER="$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld/ld.lld" \
-    cargo build --profile helper --locked -p kafes-helper --target "$target"
-cp "target/$target/helper/KafesHelper.exe" "$out/"
+    cargo build --profile helper --locked -p "$1" --target "$target" --target-dir "$target_dir"
+cp "$target_dir/$target/helper/$2.exe" "$3/"

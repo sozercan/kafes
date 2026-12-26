@@ -63,12 +63,15 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy --locked -p kafes-helper --target x86_64-pc-windows-gnullvm -- -D warnings
+          cargo clippy --locked -p kafes-helper -p kafes-setup --target x86_64-pc-windows-gnullvm -- -D warnings
 
       - name: Rust tests
         run: |
           cargo test --workspace --locked
           cargo test --locked -p ironrdp-egfx --lib
+
+      - name: Build Kafes Helper for the PC
+        run: scripts/build-setup.sh
 
       - name: Standalone Entra broker checks
         run: |
