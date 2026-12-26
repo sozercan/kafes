@@ -68,6 +68,7 @@ fi
 # One look at what each app that a test started does after a while: a connection that hangs says
 # nothing by itself.
 samples="$root/build/ios/screenshots/samples"
+rm -rf "$samples"
 mkdir -p "$samples"
 (
     while sleep 4; do
