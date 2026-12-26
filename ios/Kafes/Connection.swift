@@ -114,8 +114,9 @@ final class Connection: ObservableObject {
     @Published private(set) var installed: InstalledApps?
     private var powerShell: PowerShell?
     private var notifications: WindowsNotifications?
-    /// The app of a notification that the user tapped while the connection was interrupted.
-    private var pendingApp: String?
+    /// The app of a notification that the user tapped before its PC was connected, or while the
+    /// connection was interrupted.
+    private var pendingApp: (id: String, pc: String)?
     private var columns = Columns(side: 0)
     /// The first one shows the full desktop.
     @Published private(set) var appWindows: [AppWindow] = []
@@ -241,8 +242,8 @@ final class Connection: ObservableObject {
         self.installed = installed
         guard settings.notifications, notifications == nil else { return }
         notifications = WindowsNotifications(
-            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(),
-            onOpen: { [weak self] id in MainActor.assumeIsolated { self?.openApp(id: id) } },
+            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(pc: settings.accountKey),
+            onOpen: { _ in },
             onFailure: { [weak self] reason in
                 MainActor.assumeIsolated {
                     self?.problem = Problem(title: "Windows notifications are not available", message: reason)
@@ -252,20 +253,22 @@ final class Connection: ObservableObject {
     }
 
     private func openPendingApp() {
-        guard let id = pendingApp else { return }
+        guard let (id, pc) = pendingApp else { return }
         pendingApp = nil
+        guard pc == settings?.accountKey else { return }
         Task { [weak self, weak session] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard let self, let session, self.session === session else { return }
-            openApp(id: id)
+            openApp(id: id, on: pc)
         }
     }
 
     /// Shows the app of a notification, or starts it.
-    private func openApp(id: String) {
-        guard let window = focused ?? appWindows.first, !id.isEmpty else { return }
-        // Not before Windows is back and has listed what is open.
-        guard phase == .connected else { return pendingApp = id }
+    func openApp(id: String, on pc: String) {
+        guard !id.isEmpty else { return }
+        // Not before the user connects to that PC, or Windows is back, and has listed what is open.
+        guard phase == .connected, let window = focused ?? appWindows.first else { return pendingApp = (id, pc) }
+        guard pc == settings?.accountKey else { return }
         if let open = apps.first(where: { windows[$0.id]?.appID?.caseInsensitiveCompare(id) == .orderedSame }) {
             let shown = appWindows.first { $0.windowID == open.id }
             show(open.id, in: shown ?? window)
@@ -285,7 +288,8 @@ final class Connection: ObservableObject {
         pasteboard = nil
         endCommands()
         installed = nil
-        pendingApp = nil
+        // Another one can wait for the connection that starts now.
+        if hadSession { pendingApp = nil }
         session?.close()
         session = nil
         settings = nil
