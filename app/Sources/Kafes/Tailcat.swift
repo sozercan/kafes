@@ -7,6 +7,8 @@ struct Tailcat {
     struct Tunnel {
         let helper: URL
         let input: String
+        /// The public key of the server, which tells apart PCs that go by the same name.
+        var serverKey: String?
         var entraSetup: String?
         var pendingPairing: String?
         var previousDevice: EntraEnrollment?
@@ -68,7 +70,7 @@ struct Tailcat {
         if !useEntra, !address.isEmpty { try save(account, value) }
         // A cancelled sign-in or failed TLS handshake must leave a working pairing intact.
         return Tunnel(
-            helper: helper, input: server + "\n" + client.json + "\n", entraSetup: setup,
+            helper: helper, input: server + "\n" + client.json + "\n", serverKey: serverKey, entraSetup: setup,
             pendingPairing: useEntra && !address.isEmpty ? value : nil, previousDevice: previous
         )
     }

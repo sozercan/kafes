@@ -469,7 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         var settings = settings
         settings.openedFiles = nil
         if Preference.macFiles.isOn(), !settings.insecure, !settings.fullDesktop {
-            do { settings.openedFiles = try files.folder(for: settings.accountKey) }
+            do { settings.openedFiles = try files.folder(for: settings.filesKey) }
             catch { NSLog("Kafes: could not share opened files: %@", error.localizedDescription) }
         }
         do {
@@ -961,7 +961,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return alert("Kafes does not share Mac files with this PC.",
                          "Turn on Settings → Open Mac files in Windows apps, then connect again.")
         }
-        files.open(target.files, account: live.settings.accountKey) { [weak self, weak live] paths in
+        files.open(target.files, account: live.settings.filesKey) { [weak self, weak live] paths in
             guard let self, let live, self.connection === live else { return }
             var sent = true
             for (file, path) in zip(target.files, paths) {
@@ -980,7 +980,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard let live = connection, let folder = live.settings.openedFiles, !live.isPasting else { return NSSound.beep() }
         live.isPasting = true
         let actions = live.session.userInput.actions
-        files.open(dropped, account: live.settings.accountKey) { [weak self, weak live] paths in
+        files.open(dropped, account: live.settings.filesKey) { [weak self, weak live] paths in
             guard let self, let live, self.connection === live else { return }
             do {
                 let paths = try paths.map { try $0.get() }

@@ -715,6 +715,9 @@ final class ConnectWindowTests: XCTestCase {
         let input = try XCTUnwrap(first.tunnel?.input)
         XCTAssertTrue(input.hasPrefix(sample + "\n"))
         XCTAssertTrue(input.contains(key))
+        // Its files are kept apart by the key of the server, not by the secret address.
+        XCTAssertTrue(first.tunnel?.serverKey?.hasPrefix("nodekey:") == true)
+        XCTAssertFalse(first.filesKey.contains(sample))
         XCTAssertEqual(secrets.count, 2)
         let prefs = try XCTUnwrap(defaults.persistentDomain(forName: suite))
         for value in secrets.values { XCTAssertFalse(prefs.description.contains(value)) }
