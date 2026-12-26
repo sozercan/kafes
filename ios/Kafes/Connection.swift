@@ -254,6 +254,8 @@ final class Connection: ObservableObject {
     func add(_ window: AppWindow) {
         guard !appWindows.contains(where: { $0 === window }) else { return }
         appWindows.append(window)
+        // The connection may have outlasted its last scene while the first program was waiting.
+        if appWindows.count == 1, phase == .connected { openStartProgram() }
         if phase == .interrupted, session == nil { return startAgain() }
         // A new app window takes a Windows app that no other shows.
         if window.windowID == nil { window.windowID = nextApp() }
