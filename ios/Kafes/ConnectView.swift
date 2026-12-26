@@ -261,7 +261,9 @@ struct ConnectView: View {
             if let code = Tailcat.PairingCode(host) { return fill(code) }
             // An address belongs to the PC it was entered for.
             if addressHost.lowercased() != host.lowercased() {
-                address = connection.unsavedPairing(for: host) ?? ""
+                // Another user of the PC goes on with what works for them.
+                let user = username.trimmed.isEmpty ? nil : username.trimmed
+                address = connection.unsavedPairing(for: host, username: user) ?? ""
                 if !address.isEmpty { (usesTailcat, usesWorkAccount) = (true, true) }
             }
             // Never silently switch from a tunnel to a direct connection.
