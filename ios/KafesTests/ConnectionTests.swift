@@ -652,6 +652,20 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    func testATappedNotificationWaitsForItsPC() throws {
+        let window = appWindow(1000, 800)
+        let host = try XCTUnwrap(ProcessInfo.processInfo.environment["KAFES_TEST_HOST"])
+        let pc = ConnectionSettings(host: host, username: "kafes", password: "").accountKey
+        // iOS started Kafes for the tap, or the user connects to another PC first.
+        for (tapped, opens) in [(pc, true), ("me@another", false)] {
+            connection.openApp(id: "Contoso.Notes_1abc!Main", on: tapped)
+            try connect(.apps, window)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
+            XCTAssertEqual(!connection.apps.isEmpty, opens, tapped)
+            closePrograms()
+        }
+    }
+
     func testNoWindowGoesToAnAppWindowThatIsClosed() throws {
         try withSilentPrograms { left, right in
             arrive(9002)
