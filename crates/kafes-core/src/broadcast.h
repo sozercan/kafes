@@ -21,6 +21,8 @@ typedef struct {
     _Atomic uint32_t permit, permits, holder;
     // The permit that the user is about to use, from the sheet in the app, or 0.
     _Atomic uint32_t invited;
+    // Until when that is so, in seconds of `broadcast_clock`.
+    _Atomic uint64_t invited_until;
     // When the app last said that its connection goes on, in seconds of `broadcast_clock`.
     _Atomic uint64_t alive;
     // Whether there may be pictures, and whether they are being erased.
@@ -36,6 +38,9 @@ typedef struct {
 // How long a broadcast goes on without a word from the app: iOS ended or suspended it, and nobody
 // sees the pictures. A lock would tell sooner, but iOS ends an app that is suspended with one.
 enum { BroadcastPatience = 60 };
+
+// How long an invitation is good for, which includes the countdown of iOS.
+enum { BroadcastInvitation = 10 };
 
 // The same for both processes.
 static inline uint64_t broadcast_clock(void) {
@@ -97,7 +102,9 @@ static inline bool broadcast_is_permitted(Broadcast *broadcast, uint64_t now) {
 static inline bool broadcast_begin(Broadcast *broadcast, int descriptor, uint64_t now) {
     if (flock(descriptor, LOCK_EX)) return false;
     broadcast_clear(broadcast);
-    atomic_store(&broadcast->holder, atomic_exchange(&broadcast->invited, 0));
+    uint64_t until = atomic_load(&broadcast->invited_until);
+    uint32_t invited = atomic_exchange(&broadcast->invited, 0);
+    atomic_store(&broadcast->holder, now <= until && until <= now + 2 * BroadcastInvitation ? invited : 0);
     if (!broadcast_is_permitted(broadcast, now)) {
         flock(descriptor, LOCK_UN);
         return false;
@@ -151,11 +158,14 @@ static inline void broadcast_revoke(Broadcast *broadcast) {
     atomic_store(&broadcast->permit, 0);
 }
 
-// Whether the next broadcast is one that the user is about to start in the app.
-static inline void broadcast_invite(Broadcast *broadcast, bool invited) {
+// Whether the next broadcast is one that the user is about to start in the app. Call this again
+// and again for as long as that is so: it ends by itself, also if iOS suspends the app.
+static inline void broadcast_invite(Broadcast *broadcast, bool invited, uint64_t now) {
+    atomic_store(&broadcast->invited_until, invited ? now + BroadcastInvitation : 0);
     atomic_store(&broadcast->invited, invited ? atomic_load(&broadcast->permit) : 0);
 }
 
+// Not while the app itself sweeps, which takes the same lock.
 static inline bool broadcast_is_live(Broadcast *broadcast, int descriptor, uint64_t now) {
     if (flock(descriptor, LOCK_SH | LOCK_NB)) return errno == EWOULDBLOCK && broadcast_is_permitted(broadcast, now);
     flock(descriptor, LOCK_UN);

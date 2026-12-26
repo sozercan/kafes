@@ -8,6 +8,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #else
 #include "broadcast.h"
+#include <pthread.h>
 #endif
 #include <stdatomic.h>
 
@@ -110,6 +111,22 @@ static __weak KafesScreen *sharing;
 static NSString *const StartNote = @"Choose Share Screen in Kafes on the iPhone or iPad";
 static NSString *const EndNote = @"The iPhone or iPad stopped sharing";
 
+// Only one of these at a time, or a sweep would look like a broadcast that runs.
+static pthread_mutex_t probing = PTHREAD_MUTEX_INITIALIZER;
+
+static bool isLive(Broadcast *broadcast, int lock) {
+    pthread_mutex_lock(&probing);
+    bool live = broadcast_is_live(broadcast, lock, broadcast_clock());
+    pthread_mutex_unlock(&probing);
+    return live;
+}
+
+static void sweep(Broadcast *broadcast, int lock) {
+    pthread_mutex_lock(&probing);
+    broadcast_sweep(broadcast, lock);
+    pthread_mutex_unlock(&probing);
+}
+
 bool kafes_screen_available(void) {
     @autoreleasepool { return broadcast_path() != nil; }
 }
@@ -128,7 +145,7 @@ static void withBroadcast(void (^body)(Broadcast *, int)) {
 void kafes_screen_clear(bool end) {
     withBroadcast(^(Broadcast *broadcast, int lock) {
         if (end) broadcast_revoke(broadcast);
-        broadcast_sweep(broadcast, lock);
+        sweep(broadcast, lock);
     });
 }
 
@@ -143,7 +160,7 @@ void kafes_screen_connected(void) {
 }
 
 void kafes_screen_invite(bool invited) {
-    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_invite(broadcast, invited); });
+    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_invite(broadcast, invited, broadcast_clock()); });
 }
 
 #endif
@@ -350,20 +367,21 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 // On _frames.
 - (void)look {
     if (self.stopped) return;
-    bool live = broadcast_is_live(_broadcast, _lock, broadcast_clock());
+    bool live = isLive(_broadcast, _lock);
     if (live != _live) {
         _live = live;
         if (!live) {
             // Also if there is no memory for the note.
             CVPixelBufferRelease(_latest);
             _latest = NULL;
-            broadcast_sweep(_broadcast, _lock);
+            sweep(_broadcast, _lock);
             CVPixelBufferRef note = [self draw:EndNote];
             [self took:note];
             CVPixelBufferRelease(note);
         }
     }
-    if (!live) return;
+    // Windows gets the newest one when it can take one.
+    if (!live || !self.pending(self.context)) return;
     uint64_t sequence;
     uint32_t width, height;
     const uint8_t *pixels = broadcast_last(_broadcast, &sequence, &width, &height);
@@ -405,7 +423,7 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     if (!_latest || self.stopped || _encodingFailed || !self.pending(self.context)) return;
 #if !TARGET_OS_OSX
     // The next look replaces a picture from a broadcast that has ended meanwhile.
-    if (_live && !broadcast_is_live(_broadcast, _lock, broadcast_clock())) return;
+    if (_live && !isLive(_broadcast, _lock)) return;
 #endif
     [self submit:_latest];
     _sent = _delivered;

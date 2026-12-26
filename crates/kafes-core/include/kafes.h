@@ -491,7 +491,7 @@ void kafes_screen_clear(bool end);
 void kafes_screen_connected(void);
 /*
  * Only on iOS. Whether the user is about to start a broadcast for this connection. It is good for
- * one, and any other start is refused.
+ * one, and any other start is refused. Call this every second, as it ends by itself after ten.
  */
 void kafes_screen_invite(bool invited);
 
