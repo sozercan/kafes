@@ -1,0 +1,150 @@
+import SwiftUI
+
+struct ConnectView: View {
+    let appWindow: AppWindow
+    @EnvironmentObject private var connection: Connection
+
+    @AppStorage("lastHost") private var host = ""
+    @AppStorage("lastUsername") private var username = ""
+    @AppStorage("lastDomain") private var domain = ""
+    @AppStorage("mode") private var mode = ConnectionSettings.Mode.apps
+    @AppStorage("audio") private var audio = true
+    @State private var savesPassword = UserDefaults.standard.object(forKey: "savesPassword") as? Bool ?? true
+    @AppStorage("scalePercent") private var scalePercent = ConnectView.defaultScale
+    @AppStorage("startProgram") private var startProgram = ""
+    @AppStorage("recentPrograms") private var recents = ""
+    @State private var password = ""
+    @FocusState private var focus: Field?
+
+    private enum Field { case host, username, password, domain }
+
+    /// Text on an iPhone is read from closer than on an iPad, but its pixels are also smaller.
+    static let defaultScale = UIDevice.current.userInterfaceIdiom == .pad ? 200 : 250
+
+    private var canConnect: Bool { !host.trimmed.isEmpty && !username.trimmed.isEmpty && !password.isEmpty }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !connection.savedPCs.isEmpty {
+                    Section("Saved PCs") {
+                        ForEach(connection.savedPCs, id: \.self) { pc in
+                            Button { connect(to: pc) } label: {
+                                LabeledContent {
+                                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(.tint)
+                                } label: {
+                                    Label {
+                                        Text(pc.host).foregroundStyle(Color.primary)
+                                        Text(pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)")
+                                    } icon: {
+                                        Image(systemName: "pc")
+                                    }
+                                }
+                            }
+                            .swipeActions {
+                                Button("Remove", role: .destructive) {
+                                    connection.forget(pc)
+                                    if pc == entered { password = "" }
+                                }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    TextField("Name or address", text: $host)
+                        .keyboardType(.URL)
+                        .focused($focus, equals: .host)
+                        .onSubmit { focus = .username }
+                        .submitLabel(.next)
+                    TextField("User name", text: $username)
+                        .textContentType(.username)
+                        .focused($focus, equals: .username)
+                        .onSubmit { focus = .password }
+                        .submitLabel(.next)
+                    SecureField("Password", text: $password)
+                        .textContentType(.password)
+                        .focused($focus, equals: .password)
+                        .onSubmit(connect)
+                        .submitLabel(.go)
+                    TextField("Domain (optional)", text: $domain)
+                        .focused($focus, equals: .domain)
+                    Toggle("Save password in Keychain", isOn: $savesPassword)
+                } header: {
+                    Text("Windows PC")
+                } footer: {
+                    Text("Set up the PC with setup.ps1 from the Kafes repository first, and sign out of it.")
+                }
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                Section {
+                    Picker("Show", selection: $mode) {
+                        Text("Windows apps").tag(ConnectionSettings.Mode.apps)
+                        Text("Windows desktop").tag(ConnectionSettings.Mode.desktop)
+                    }
+                    if mode == .apps {
+                        Picker("Open", selection: $startProgram) {
+                            Text("Choose later").tag("")
+                            ForEach(startPrograms) { Text($0.title).tag($0.id) }
+                        }
+                    }
+                    Picker("Size of text and buttons", selection: $scalePercent) {
+                        ForEach([150, 200, 250, 300], id: \.self) { Text("\($0)%").tag($0) }
+                    }
+                    Toggle("Play sound", isOn: $audio)
+                }
+            }
+            .navigationTitle("Kafes")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Connect", systemImage: "play.fill", action: connect).disabled(!canConnect)
+                }
+            }
+        }
+        // A password must never go to another PC or account than the one it was entered for.
+        .onChange(of: entered, initial: true) { fillPassword(for: entered) }
+        // Another window of this app can remove the PC.
+        .onChange(of: connection.savedPCs) { before, now in
+            if before.contains(entered), !now.contains(entered) { password = "" }
+        }
+    }
+
+    private var startPrograms: [Program] {
+        let offered = Program.builtIn + Program.recent(recents)
+        let isOffered = startProgram.isEmpty || offered.contains { $0.id == startProgram }
+        return isOffered ? offered : offered + [Program.named(startProgram)]
+    }
+
+    private var entered: SavedPC {
+        SavedPC(host: host.trimmed, username: username.trimmed, domain: domain.trimmed)
+    }
+
+    private func fillPassword(for pc: SavedPC) {
+        password = savedPassword(for: pc)
+        // The choice was for the last PC. Connecting without it deletes the password of this one.
+        if !password.isEmpty { savesPassword = true }
+    }
+
+    private func savedPassword(for pc: SavedPC) -> String {
+        connection.savedPCs.contains(pc) && !Keychain.isPendingAccount(pc.account, defaults: .standard) ? Keychain.password(account: pc.account) ?? "" : ""
+    }
+
+    private func connect(to pc: SavedPC) {
+        (host, username, domain) = (pc.host, pc.username, pc.domain)
+        fillPassword(for: pc)
+        if password.isEmpty { focus = .password } else { connect() }
+    }
+
+    private func connect() {
+        guard canConnect else { return }
+        UserDefaults.standard.set(savesPassword, forKey: "savesPassword")
+        connection.connect(ConnectionSettings(
+            host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
+            mode: mode, scalePercent: scalePercent, audio: audio, savesPassword: savesPassword,
+            startProgram: startProgram
+        ), from: appWindow)
+    }
+}
+
+private extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}

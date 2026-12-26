@@ -1,3 +1,4 @@
-# The oldest macOS the app supports.
+# The oldest macOS and iOS the apps support.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "13.0"
+IPHONEOS_DEPLOYMENT_TARGET = "17.0"

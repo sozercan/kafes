@@ -11,7 +11,7 @@ use ironrdp::cliprdr::pdu::{
     FileContentsRequest, FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
 };
 use ironrdp::core::IntoOwned;
-use ironrdp_cliprdr_native::MacClipboard;
+pub(crate) use ironrdp_cliprdr_native::MacClipboard as NativeClipboard;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardMode {
@@ -64,7 +64,7 @@ pub(crate) fn open(
     mode: ClipboardMode,
     sender: RdpInputSender,
     waker: ClipboardWaker,
-) -> Option<(MacClipboard, Box<dyn CliprdrBackendFactory + Send>)> {
+) -> Option<(NativeClipboard, Box<dyn CliprdrBackendFactory + Send>)> {
     if mode == ClipboardMode::Off {
         return None;
     }
@@ -72,7 +72,7 @@ pub(crate) fn open(
         mode,
         sender: sender.clone(),
     };
-    let native = MacClipboard::with_waker(proxy, move || waker.wake())
+    let native = NativeClipboard::with_waker(proxy, move || waker.wake())
         .inspect_err(|error| tracing::warn!(%error, "Clipboard unavailable"))
         .ok()?;
     let factory = native.backend_factory();

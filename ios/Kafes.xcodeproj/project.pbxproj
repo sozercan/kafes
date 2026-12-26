@@ -1,0 +1,527 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5740B56506B2ABF5F2F9C020 /* DeliveryBudget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22E420E888D529F6230C0D38 /* DeliveryBudget.swift */; };
+		2DD59B4EA1CC5814E52B6E10 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6936A56B171316498AB71BB6 /* Keychain.swift */; };
+		37543146C57D01C836CF5229 /* RemoteWindowInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 678E05B456ED67FB3979D53E /* RemoteWindowInfo.swift */; };
+		3C46447C2A033EE4BAA8D9D4 /* SavedPC.swift in Sources */ = {isa = PBXBuildFile; fileRef = A222DD506905786F6A990AA8 /* SavedPC.swift */; };
+		851AD1FFAA7AC0D53394D793 /* ScrollDelta.swift in Sources */ = {isa = PBXBuildFile; fileRef = A23D62D8F45BF80114FD2375 /* ScrollDelta.swift */; };
+		B5498C51BDECE2E85F2014F9 /* ScrollMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1237D02A12300E4AACAFED8B /* ScrollMotion.swift */; };
+		9FF78C88A7D8E16DE70278EF /* ServerTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */; };
+		6D6D1509E1D28E996D1E5DFF /* WindowSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1429636FDDE67536001E201 /* WindowSurface.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		BF21D21649F0B47ED5E51B19 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1F5FAEF81062233EC24E6BBC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1071ACE0FD5E301BF7FBB3D5;
+			remoteInfo = Kafes;
+		};
+		FBC1805E705D98A2E4DF8175 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1F5FAEF81062233EC24E6BBC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1071ACE0FD5E301BF7FBB3D5;
+			remoteInfo = Kafes;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		22E420E888D529F6230C0D38 /* DeliveryBudget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeliveryBudget.swift; path = ../app/Sources/Kafes/DeliveryBudget.swift; sourceTree = SOURCE_ROOT; };
+		6936A56B171316498AB71BB6 /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Keychain.swift; path = ../app/Sources/Kafes/Keychain.swift; sourceTree = SOURCE_ROOT; };
+		678E05B456ED67FB3979D53E /* RemoteWindowInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RemoteWindowInfo.swift; path = ../app/Sources/Kafes/RemoteWindowInfo.swift; sourceTree = SOURCE_ROOT; };
+		A222DD506905786F6A990AA8 /* SavedPC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SavedPC.swift; path = ../app/Sources/Kafes/SavedPC.swift; sourceTree = SOURCE_ROOT; };
+		A23D62D8F45BF80114FD2375 /* ScrollDelta.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScrollDelta.swift; path = ../app/Sources/Kafes/ScrollDelta.swift; sourceTree = SOURCE_ROOT; };
+		1237D02A12300E4AACAFED8B /* ScrollMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScrollMotion.swift; path = ../app/Sources/Kafes/ScrollMotion.swift; sourceTree = SOURCE_ROOT; };
+		A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServerTrust.swift; path = ../app/Sources/Kafes/ServerTrust.swift; sourceTree = SOURCE_ROOT; };
+		F1429636FDDE67536001E201 /* WindowSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WindowSurface.swift; path = ../app/Sources/Kafes/WindowSurface.swift; sourceTree = SOURCE_ROOT; };
+		E6D5E6FD25D984CC3EA7B970 /* Kafes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Kafes.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		2FC03072F255815771F1CE88 /* KafesTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KafesTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A53EA1AD23C051D3C47DBBCB /* KafesUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KafesUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4BB8C001AE81838B032F1BC3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		1D9D83CDA07E8A998AA8883F /* Kafes */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Kafes; sourceTree = "<group>"; };
+		C14A26CD4CF809A31B32C23E /* KafesTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = KafesTests; sourceTree = "<group>"; };
+		295EF9A50C0B15769282CF30 /* KafesUITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = KafesUITests; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		7A0BE7D1F22D8813A8E3A48D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		574676912971462D2803E176 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FDB84B3DB70FC5BDEB448DF3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		5E5D0D49F9BC0A0E4C11795B = {
+			isa = PBXGroup;
+			children = (
+				1D9D83CDA07E8A998AA8883F /* Kafes */,
+				110489ADF85E5EE52656D2FD /* Shared with the Mac app */,
+				C14A26CD4CF809A31B32C23E /* KafesTests */,
+				295EF9A50C0B15769282CF30 /* KafesUITests */,
+				4BB8C001AE81838B032F1BC3 /* Info.plist */,
+				0A917E137B982622B3F74CC7 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		110489ADF85E5EE52656D2FD /* Shared with the Mac app */ = {
+			isa = PBXGroup;
+			children = (
+				22E420E888D529F6230C0D38 /* DeliveryBudget.swift */,
+				6936A56B171316498AB71BB6 /* Keychain.swift */,
+				678E05B456ED67FB3979D53E /* RemoteWindowInfo.swift */,
+				A222DD506905786F6A990AA8 /* SavedPC.swift */,
+				A23D62D8F45BF80114FD2375 /* ScrollDelta.swift */,
+				1237D02A12300E4AACAFED8B /* ScrollMotion.swift */,
+				A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */,
+				F1429636FDDE67536001E201 /* WindowSurface.swift */,
+			);
+			name = "Shared with the Mac app";
+			sourceTree = "<group>";
+		};
+		0A917E137B982622B3F74CC7 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E6D5E6FD25D984CC3EA7B970 /* Kafes.app */,
+				2FC03072F255815771F1CE88 /* KafesTests.xctest */,
+				A53EA1AD23C051D3C47DBBCB /* KafesUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		1071ACE0FD5E301BF7FBB3D5 /* Kafes */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6E7962D83B18CB245694A1B2 /* Build configuration list for PBXNativeTarget "Kafes" */;
+			buildPhases = (
+				15618AC43F2B49FC3F8D5AAD /* Build the Rust core */,
+				B1FC2924F52D8330728DC77A /* Sources */,
+				7A0BE7D1F22D8813A8E3A48D /* Frameworks */,
+				EB5FAF425206F92910DE6BA7 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				1D9D83CDA07E8A998AA8883F /* Kafes */,
+			);
+			name = Kafes;
+			productName = Kafes;
+			productReference = E6D5E6FD25D984CC3EA7B970 /* Kafes.app */;
+			productType = "com.apple.product-type.application";
+		};
+		1728606B5B88781E8092A4FF /* KafesTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7133347E0F0C0C0D2F37006D /* Build configuration list for PBXNativeTarget "KafesTests" */;
+			buildPhases = (
+				09B940EA9E6A433B2D7A86DD /* Sources */,
+				574676912971462D2803E176 /* Frameworks */,
+				2E5C322EF495300F3079BE4D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5B2D9EFDD7F67EB9705A52A3 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				C14A26CD4CF809A31B32C23E /* KafesTests */,
+			);
+			name = KafesTests;
+			productName = KafesTests;
+			productReference = 2FC03072F255815771F1CE88 /* KafesTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		AAAB96ED3745DEE4C635A903 /* KafesUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 29F325C95CD10FD851760ED8 /* Build configuration list for PBXNativeTarget "KafesUITests" */;
+			buildPhases = (
+				347AAC291CEAEAE15BEE7989 /* Sources */,
+				FDB84B3DB70FC5BDEB448DF3 /* Frameworks */,
+				1D6236BFF548333A98353B14 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F6331B9E217750B617FBF03E /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				295EF9A50C0B15769282CF30 /* KafesUITests */,
+			);
+			name = KafesUITests;
+			productName = KafesUITests;
+			productReference = A53EA1AD23C051D3C47DBBCB /* KafesUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		1F5FAEF81062233EC24E6BBC /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					AAAB96ED3745DEE4C635A903 = {
+						TestTargetID = 1071ACE0FD5E301BF7FBB3D5;
+					};
+					1728606B5B88781E8092A4FF = {
+						TestTargetID = 1071ACE0FD5E301BF7FBB3D5;
+					};
+				};
+			};
+			buildConfigurationList = 2397D749107CB659EB6C9890 /* Build configuration list for PBXProject "Kafes" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 5E5D0D49F9BC0A0E4C11795B;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 0A917E137B982622B3F74CC7 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				1071ACE0FD5E301BF7FBB3D5 /* Kafes */,
+				1728606B5B88781E8092A4FF /* KafesTests */,
+				AAAB96ED3745DEE4C635A903 /* KafesUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		EB5FAF425206F92910DE6BA7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2E5C322EF495300F3079BE4D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1D6236BFF548333A98353B14 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		15618AC43F2B49FC3F8D5AAD /* Build the Rust core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Build the Rust core";
+			outputPaths = (
+				"$(KAFES_CORE_LIB_DIR)/libkafes_core.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "exec \"$SRCROOT/../scripts/build-ios-core.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B1FC2924F52D8330728DC77A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5740B56506B2ABF5F2F9C020 /* DeliveryBudget.swift in Sources */,
+				2DD59B4EA1CC5814E52B6E10 /* Keychain.swift in Sources */,
+				37543146C57D01C836CF5229 /* RemoteWindowInfo.swift in Sources */,
+				3C46447C2A033EE4BAA8D9D4 /* SavedPC.swift in Sources */,
+				851AD1FFAA7AC0D53394D793 /* ScrollDelta.swift in Sources */,
+				B5498C51BDECE2E85F2014F9 /* ScrollMotion.swift in Sources */,
+				9FF78C88A7D8E16DE70278EF /* ServerTrust.swift in Sources */,
+				6D6D1509E1D28E996D1E5DFF /* WindowSurface.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		09B940EA9E6A433B2D7A86DD /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		347AAC291CEAEAE15BEE7989 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5B2D9EFDD7F67EB9705A52A3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1071ACE0FD5E301BF7FBB3D5 /* Kafes */;
+			targetProxy = BF21D21649F0B47ED5E51B19 /* PBXContainerItemProxy */;
+		};
+		F6331B9E217750B617FBF03E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1071ACE0FD5E301BF7FBB3D5 /* Kafes */;
+			targetProxy = FBC1805E705D98A2E4DF8175 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		B1BC8DB65BE6167C12CFC7DE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.0.1;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../app/Sources/CKafes/include";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		BEEE82632526CD2A2C524FC3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.0.1;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../app/Sources/CKafes/include";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		90C7043F27BA9E4B8A8E2210 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				INFOPLIST_FILE = Info.plist;
+				"KAFES_CORE_LIB_DIR[sdk=iphoneos*]" = "$(SRCROOT)/../target/aarch64-apple-ios/release";
+				"KAFES_CORE_LIB_DIR[sdk=iphonesimulator*]" = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				LIBRARY_SEARCH_PATHS = "$(KAFES_CORE_LIB_DIR)";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lkafes_core",
+					"-lz",
+					"-liconv",
+					"-framework",
+					"AVFAudio",
+					"-framework",
+					"AVFoundation",
+					"-framework",
+					"AudioToolbox",
+					"-framework",
+					"CoreAudio",
+					"-framework",
+					"CoreFoundation",
+					"-framework",
+					"CoreMedia",
+					"-framework",
+					"CoreVideo",
+					"-framework",
+					"Foundation",
+					"-framework",
+					"Security",
+					"-framework",
+					"SystemConfiguration",
+					"-framework",
+					"VideoToolbox",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.kafes.Kafes;
+			};
+			name = Debug;
+		};
+		11E0EB02959B662B380AA21C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				INFOPLIST_FILE = Info.plist;
+				"KAFES_CORE_LIB_DIR[sdk=iphoneos*]" = "$(SRCROOT)/../target/aarch64-apple-ios/release";
+				"KAFES_CORE_LIB_DIR[sdk=iphonesimulator*]" = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				LIBRARY_SEARCH_PATHS = "$(KAFES_CORE_LIB_DIR)";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lkafes_core",
+					"-lz",
+					"-liconv",
+					"-framework",
+					"AVFAudio",
+					"-framework",
+					"AVFoundation",
+					"-framework",
+					"AudioToolbox",
+					"-framework",
+					"CoreAudio",
+					"-framework",
+					"CoreFoundation",
+					"-framework",
+					"CoreMedia",
+					"-framework",
+					"CoreVideo",
+					"-framework",
+					"Foundation",
+					"-framework",
+					"Security",
+					"-framework",
+					"SystemConfiguration",
+					"-framework",
+					"VideoToolbox",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.kafes.Kafes;
+			};
+			name = Release;
+		};
+		543261717C7990CDF09A27B1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.kafes.KafesTests;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Kafes.app/Kafes";
+			};
+			name = Debug;
+		};
+		71D63264FEE8ED87F72F22CA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.kafes.KafesTests;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Kafes.app/Kafes";
+			};
+			name = Release;
+		};
+		6181EC00B40B78C15F7CA147 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = dev.kafes.KafesUITests;
+				TEST_TARGET_NAME = Kafes;
+			};
+			name = Debug;
+		};
+		8FF14266B5741C803C00FEA5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = dev.kafes.KafesUITests;
+				TEST_TARGET_NAME = Kafes;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2397D749107CB659EB6C9890 /* Build configuration list for PBXProject "Kafes" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B1BC8DB65BE6167C12CFC7DE /* Debug */,
+				BEEE82632526CD2A2C524FC3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		6E7962D83B18CB245694A1B2 /* Build configuration list for PBXNativeTarget "Kafes" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				90C7043F27BA9E4B8A8E2210 /* Debug */,
+				11E0EB02959B662B380AA21C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7133347E0F0C0C0D2F37006D /* Build configuration list for PBXNativeTarget "KafesTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				543261717C7990CDF09A27B1 /* Debug */,
+				71D63264FEE8ED87F72F22CA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		29F325C95CD10FD851760ED8 /* Build configuration list for PBXNativeTarget "KafesUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6181EC00B40B78C15F7CA147 /* Debug */,
+				8FF14266B5741C803C00FEA5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 1F5FAEF81062233EC24E6BBC /* Project object */;
+}

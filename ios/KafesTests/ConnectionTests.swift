@@ -1,0 +1,400 @@
+import CKafes
+import XCTest
+@testable import Kafes
+
+/// Runs the whole app below its views against the mock host, as `scripts/test-ios.sh` does.
+@MainActor
+final class ConnectionTests: XCTestCase {
+    private var connection: Connection!
+
+    // Not async: the main queue, which delivers the updates, would wait for them to end.
+    nonisolated override func setUp() {
+        MainActor.assumeIsolated {
+            let suite = "ConnectionTests"
+            UserDefaults().removePersistentDomain(forName: suite)
+            connection = Connection(defaults: UserDefaults(suiteName: suite)!)
+        }
+    }
+
+    nonisolated override func tearDown() {
+        MainActor.assumeIsolated { closePrograms() }
+    }
+
+    /// One of the mock hosts keeps them for the next connection.
+    private func closePrograms() {
+        for app in connection.apps {
+            let window = AppWindow()
+            connection.add(window)
+            connection.show(app.id, in: window)
+            connection.closeApp(in: window)
+        }
+        if connection.phase == .connected, !connection.isDesktop {
+            wait(for: "the programs to close") { self.connection.apps.isEmpty }
+        }
+        connection.disconnect()
+    }
+
+    /// The runner for iPhone Duo can take seconds for each picture, where others take a fraction
+    /// of one.
+    private func wait(for what: @autoclosure () -> String, timeout: TimeInterval = 90, _ condition: () -> Bool,
+                      file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        XCTAssertTrue(condition(), "Timed out waiting for \(what()). \(connection.problem?.message ?? "")", file: file, line: line)
+    }
+
+    private func connect(_ mode: ConnectionSettings.Mode, graphics: Bool = false, keeping: Bool = false, opening program: String = "", _ window: AppWindow) throws {
+        let variable = graphics ? "KAFES_TEST_GRAPHICS_HOST" : keeping ? "KAFES_TEST_KEEPING_HOST" : "KAFES_TEST_HOST"
+        guard let host = ProcessInfo.processInfo.environment[variable] else {
+            throw XCTSkip("Set \(variable) to the address of a mock host.")
+        }
+        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", mode: mode, startProgram: program, insecure: true), from: window)
+        wait(for: "the connection") { self.connection.phase == .connected }
+    }
+
+    private func appWindow(_ width: CGFloat, _ height: CGFloat) -> AppWindow {
+        let window = AppWindow()
+        connection.add(window)
+        connection.resize(window, to: PixelSize(width: width, height: height))
+        return window
+    }
+
+    private func click(_ x: CGFloat, _ y: CGFloat, _ button: MouseButton = .left, in window: AppWindow) {
+        let point = CGPoint(x: x, y: y)
+        connection.mouseMove(to: point, in: window)
+        connection.mouseButton(button, pressed: true, at: point, in: window)
+        connection.mouseButton(button, pressed: false, at: point, in: window)
+    }
+
+    func testTwoAppsInTwoWindows() throws { try exerciseApps(graphics: false) }
+    func testTwoAppsInTwoWindowsWithTheirOwnSurfaces() throws { try exerciseApps(graphics: true) }
+
+    private func exerciseApps(graphics: Bool) throws {
+        let (left, right) = (appWindow(1200, 1600), appWindow(1100, 1600))
+        try connect(.apps, graphics: graphics, left)
+
+        connection.launch("explorer.exe", in: left)
+        wait(for: "the first app") { left.windowID != nil }
+        connection.launch("notepad.exe", in: right)
+        wait(for: "the second app") { right.windowID != nil }
+        XCTAssertNotEqual(left.windowID, right.windowID)
+        let explorer = try XCTUnwrap(left.windowID.flatMap { connection.windows[$0] })
+        let notepad = try XCTUnwrap(right.windowID.flatMap { connection.windows[$0] })
+
+        // The one that can be resized fills its column. The other is centered in its own.
+        wait(for: "the apps to take their places") {
+            explorer.info.frame.cgRect == self.connection.slot(of: left)
+                && notepad.info.frame.cgRect.midX == self.connection.slot(of: right).midX
+        }
+        XCTAssertEqual(notepad.info.frame.width, 640)
+        wait(for: """
+            the pictures: \(explorer.surface?.width ?? 0) wide, \(String(notepad.surface?.pixel(x: 630, y: 10) ?? 0, radix: 16)) \
+            in \(notepad.info.frame)
+            """) {
+            explorer.surface?.width == 1200
+                && shows(notepad, x: 630, y: 10, color: 0xD93025)
+        }
+
+        // The full width of the first app is drawn, not cut off by the second.
+        wait(for: "the close box of the first app") { shows(explorer, x: 1190, y: 10, color: 0xD93025) }
+
+        // A menu belongs to the app window of its owner.
+        let slot = connection.slot(of: left)
+        click(slot.minX + 300, slot.minY + 300, .right, in: left)
+        wait(for: "the menu") { self.connection.picture(for: left).windows.count == 2 }
+        XCTAssertEqual(connection.picture(for: right).windows.count, 1)
+        XCTAssertTrue(connection.focused === left)
+        click(slot.minX + 100, slot.minY + 900, in: left)
+        wait(for: "the menu to close") { self.connection.picture(for: left).windows.count == 1 }
+
+        // One that reaches out of the column can still be seen.
+        XCTAssertEqual(connection.picture(for: left).reach, slot)
+        click(slot.maxX - 50, slot.maxY - 50, .right, in: left)
+        wait(for: "the menu at the edge") { self.connection.picture(for: left).windows.count == 2 }
+        XCTAssertGreaterThan(connection.picture(for: left).reach.maxY, slot.maxY)
+        XCTAssertEqual(connection.picture(for: left).source, slot)
+        click(slot.minX + 100, slot.minY + 900, in: left)
+        wait(for: "that menu to close") { self.connection.picture(for: left).windows.count == 1 }
+
+        // Another size, as when an iPhone Duo is closed, moves only the app shown there.
+        let other = notepad.info.frame
+        connection.resize(left, to: PixelSize(width: 1400, height: 900))
+        wait(for: "the new size") { explorer.surface?.width == 1400 && explorer.surface?.height == 900 }
+        XCTAssertEqual(notepad.info.frame, other)
+
+        // Swapping what the two app windows show swaps their places.
+        connection.show(notepad.info.id, in: left)
+        XCTAssertEqual(right.windowID, explorer.info.id)
+        wait(for: "the apps to swap") {
+            explorer.info.frame.cgRect == self.connection.slot(of: right)
+                && notepad.info.frame.cgRect.midX == self.connection.slot(of: left).midX
+        }
+
+        connection.closeApp(in: left)
+        wait(for: "the app to close") { left.windowID == nil }
+        XCTAssertEqual(right.windowID, explorer.info.id)
+    }
+
+    func testAnAppCanOpenByItselfAndFillTheScreen() throws {
+        let window = appWindow(1000, 800)
+        try connect(.apps, keeping: true, opening: "explorer.exe", window)
+        XCTAssertTrue(window.isLaunching)
+        wait(for: "the app") { window.windowID.flatMap { self.connection.windows[$0]?.surface }?.width == 1000 }
+        XCTAssertEqual(connection.picture(for: window).source, CGRect(x: 0, y: 0, width: 1000, height: 800))
+        wait(for: "the end of the launch") { !window.isLaunching }
+
+        // What is still open the next time is shown instead of opened twice.
+        let first = window.windowID
+        connection.disconnect()
+        try connect(.apps, keeping: true, opening: "explorer.exe", window)
+        wait(for: "the same app") { window.windowID != nil && !window.isLaunching }
+        XCTAssertEqual(window.windowID, first)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
+        XCTAssertEqual(connection.apps.count, 1)
+    }
+
+    func testTheStartProgramWaitsForAReplacementWindow() throws {
+        let first = appWindow(1000, 800)
+        try connect(.apps, opening: "explorer.exe", first)
+        connection.remove(first)
+        let replacement = appWindow(1000, 800)
+        wait(for: "the program in the new window") { replacement.windowID != nil }
+        XCTAssertEqual(connection.apps.count, 1)
+    }
+
+    func testANewWindowTakesAnAppThatNoneShows() throws {
+        let first = appWindow(1000, 800)
+        try connect(.apps, first)
+        connection.launch("notepad.exe", in: first)
+        wait(for: "an app") { first.windowID != nil }
+        let notepad = first.windowID
+        connection.showLauncher(in: first)
+        XCTAssertNil(first.windowID)
+        let second = appWindow(1000, 800)
+        XCTAssertEqual(second.windowID, notepad)
+    }
+
+    /// The Windows app of one app window can be behind the margin of another one.
+    func testTheMarginOfASmallAppBelongsToNoOther() throws {
+        let (small, other) = (appWindow(1600, 900), appWindow(1000, 800))
+        try connect(.apps, small)
+        connection.launch("notepad.exe", in: small)
+        wait(for: "the small app") { small.windowID != nil }
+        connection.launch("explorer.exe", in: other)
+        wait(for: "the other app") {
+            other.windowID.flatMap { self.connection.windows[$0] }?.info.frame.cgRect == self.connection.slot(of: other)
+        }
+        let app = try XCTUnwrap(other.windowID)
+        let slot = connection.slot(of: other)
+        // The close box of the other app.
+        click(slot.maxX - 10, slot.minY + 10, in: small)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+        XCTAssertEqual(other.windowID, app)
+        XCTAssertTrue(connection.focused === other)
+        click(slot.maxX - 10, slot.minY + 10, in: other)
+        wait(for: "the other app to close") { self.connection.windows[app] == nil }
+    }
+
+    /// A third window of Kafes shares the first column, so its app covers the other one there.
+    func testAPressRaisesTheAppThatIsSeen() throws {
+        let (first, third) = (appWindow(1000, 800), { _ = self.appWindow(1000, 800); return self.appWindow(1000, 800) }())
+        try connect(.apps, first)
+        XCTAssertEqual(connection.slot(of: third), connection.slot(of: first))
+        connection.launch("explorer.exe", in: first)
+        wait(for: "the app below") {
+            first.windowID.flatMap { self.connection.windows[$0] }?.info.frame.cgRect == self.connection.slot(of: first)
+        }
+        connection.launch("notepad.exe", in: third)
+        wait(for: "the app above") {
+            third.windowID.flatMap { self.connection.windows[$0] }?.info.frame.cgRect.midX == self.connection.slot(of: third).midX
+        }
+        let (below, above) = (try XCTUnwrap(first.windowID), try XCTUnwrap(third.windowID))
+        wait(for: "their order") { self.connection.apps.map(\.id) == [above, below] }
+        // Where the upper one has its close box.
+        let frame = try XCTUnwrap(connection.windows[above]?.info.frame.cgRect)
+        click(frame.maxX - 10, frame.minY + 10, in: first)
+        wait(for: "the app to come up") { self.connection.apps.map(\.id) == [below, above] }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+        XCTAssertNotNil(connection.windows[above], "it was not clicked")
+    }
+
+    func testTheDesktopFollowsTheScreen() throws {
+        let window = appWindow(1000, 700)
+        try connect(.desktop, window)
+        wait(for: "the desktop") { self.connection.windows[0]?.surface?.width == 1000 }
+        XCTAssertEqual(connection.picture(for: window).source, CGRect(x: 0, y: 0, width: 1000, height: 700))
+        connection.resize(window, to: PixelSize(width: 1400, height: 900))
+        wait(for: "the new size") {
+            self.connection.windows[0]?.surface?.width == 1400 && self.connection.windows[0]?.surface?.height == 900
+        }
+        XCTAssertEqual(connection.phase, .connected)
+    }
+
+    func testKeysReachWindows() throws {
+        let window = appWindow(1000, 800)
+        try connect(.apps, window)
+        connection.launch("explorer.exe", in: window)
+        wait(for: "the app") {
+            window.windowID.flatMap { self.connection.windows[$0]?.surface }?.width == 1000
+        }
+        let app = try XCTUnwrap(window.windowID.flatMap { connection.windows[$0] })
+        let canvas = RemoteCanvas(connection: connection, appWindow: window)
+        func squares() -> Int { keys(in: app) }
+        XCTAssertEqual(squares(), 0)
+        canvas.insertText("é")
+        wait(for: "text") { squares() == 1 }
+        XCTAssertEqual(squares(), 1)
+        canvas.insertText("\n")
+        wait(for: "Return") { squares() == 2 }
+        XCTAssertEqual(squares(), 2)
+        canvas.deleteBackward()
+        wait(for: "Delete") { squares() == 3 }
+        XCTAssertEqual(squares(), 3)
+
+        // Ctrl on the bar is a key of its own, for the next key only.
+        canvas.perform(.modifier(.control))
+        XCTAssertEqual(canvas.sticky, [.control])
+        canvas.insertText("c")
+        wait(for: "Ctrl and C") { squares() == 5 }
+        XCTAssertEqual(squares(), 5)
+        XCTAssertEqual(canvas.sticky, [])
+        canvas.insertText("c")
+        wait(for: "C alone") { squares() == 6 }
+        XCTAssertEqual(squares(), 6)
+
+        canvas.perform(.modifier(.control))
+        connection.disconnect()
+        XCTAssertTrue(canvas.sticky.isEmpty)
+    }
+
+    /// Whether a pixel has `color`, give or take what a lossy codec changes.
+    private func shows(_ app: RemoteWindow, x: Int, y: Int, color: UInt32) -> Bool {
+        guard let pixel = app.surface?.pixel(x: x, y: y) else { return false }
+        return [0, 8, 16].allSatisfy { shift in
+            abs(Int((pixel >> shift) & 0xFF) - Int((color >> shift) & 0xFF)) <= 16
+        }
+    }
+
+    /// The mock host draws a square for each key a window got. Looks at the middle of each.
+    private func keys(in app: RemoteWindow) -> Int {
+        (0..<20).prefix { shows(app, x: 18 + 16 * $0, y: 46, color: 0x333A45) }.count
+    }
+
+    /// Opens a program in each window, and waits until they fill their columns.
+    private func openTwo() throws -> (AppWindow, RemoteWindow, AppWindow, RemoteWindow) {
+        let (left, right) = (appWindow(1000, 800), appWindow(1000, 800))
+        try connect(.apps, left)
+        // The first window to arrive belongs to the first request, not to the first app window.
+        connection.launch("explorer.exe", in: right)
+        connection.launch("explorer.exe", in: left)
+        wait(for: "both apps") { left.windowID != nil && right.windowID != nil }
+        let (first, second) = (try XCTUnwrap(right.windowID), try XCTUnwrap(left.windowID))
+        XCTAssertLessThan(first, second)
+        let shown = (left, try XCTUnwrap(connection.windows[second]), right, try XCTUnwrap(connection.windows[first]))
+        wait(for: "their pictures") {
+            shows(shown.1, x: 990, y: 10, color: 0xD93025) && shows(shown.3, x: 990, y: 10, color: 0xD93025)
+        }
+        return shown
+    }
+
+    func testKeysGoToTheAppThatIsShown() throws {
+        let (left, leftApp, right, rightApp) = try openTwo()
+        // Without a click before, Windows still has another one active.
+        for (window, app) in [(left, leftApp), (right, rightApp), (left, leftApp)] {
+            let before = (keys(in: leftApp), keys(in: rightApp))
+            RemoteCanvas(connection: connection, appWindow: window).insertText("a")
+            wait(for: "the key") { (self.keys(in: leftApp), self.keys(in: rightApp)) != before }
+            XCTAssertEqual(keys(in: app), (app === leftApp ? before.0 : before.1) + 1)
+        }
+        // The list of programs types nowhere.
+        connection.showLauncher(in: right)
+        let before = (keys(in: leftApp), keys(in: rightApp))
+        RemoteCanvas(connection: connection, appWindow: right).insertText("a")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+        XCTAssertTrue((keys(in: leftApp), keys(in: rightApp)) == before)
+    }
+
+    func testAWindowThatComesBackCannotShowAnAppTwice() throws {
+        let (left, leftApp, right, rightApp) = try openTwo()
+        connection.remove(right)
+        let replacement = appWindow(1000, 800)
+        XCTAssertEqual(replacement.windowID, rightApp.info.id)
+        connection.add(right)
+        XCTAssertNil(right.windowID)
+        XCTAssertEqual(left.windowID, leftApp.info.id)
+        XCTAssertEqual(replacement.windowID, rightApp.info.id)
+    }
+
+    func testAHeldKeyStaysWithItsApp() throws {
+        let (left, leftApp, right, rightApp) = try openTwo()
+        let space: UInt16 = 0x39
+        connection.key(space, pressed: true, in: left)
+        wait(for: "the key") { self.keys(in: leftApp) == 1 }
+        XCTAssertTrue(connection.repeatKey(space, for: leftApp.info.id, in: left))
+        wait(for: "the key again") { self.keys(in: leftApp) == 2 }
+        // The user goes on in the other one, or it takes the place of the first.
+        connection.focus(right)
+        XCTAssertFalse(connection.repeatKey(space, for: leftApp.info.id, in: left))
+        connection.show(rightApp.info.id, in: left)
+        XCTAssertFalse(connection.repeatKey(space, for: leftApp.info.id, in: left))
+        connection.key(space, pressed: false, in: left)
+    }
+
+    func testTheTrackpadStartsInItsOwnWindow() throws {
+        let (left, _, right, _) = try openTwo()
+        try checkTrackpad(in: left)
+        try checkTrackpad(in: right)
+    }
+
+    private func checkTrackpad(in window: AppWindow) throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let screen = UIWindow(windowScene: scene)
+        let canvas = RemoteCanvas(connection: connection, appWindow: window)
+        canvas.touchMode = .trackpad
+        canvas.frame = CGRect(x: 0, y: 0, width: 500, height: 400)
+        screen.addSubview(canvas)
+        screen.isHidden = false
+        defer { screen.isHidden = true }
+        wait(for: "the picture") { canvas.accessibilityValue?.hasPrefix("1000×800") == true }
+        canvas.tapPointer(.right)
+        wait(for: "the menu") { self.connection.picture(for: window).windows.count == 2 }
+        XCTAssertTrue(connection.focused === window)
+    }
+
+    func testTheMarginOfTheDesktopIsNotItsEdge() throws {
+        let (first, second) = (appWindow(1000, 700), appWindow(1000, 700))
+        try connect(.desktop, first)
+        wait(for: "the desktop") { self.connection.windows[0]?.surface?.width == 1000 }
+        connection.focus(second)
+        click(-50, 300, in: first)
+        click(500, 760, in: first)
+        XCTAssertTrue(connection.focused === second, "nothing was pressed")
+        // A key is for the desktop also without a click, and goes on for as long as it is held.
+        connection.key(0x39, pressed: true, in: first)
+        XCTAssertTrue(connection.repeatKey(0x39, for: first.windowID, in: first))
+        connection.key(0x39, pressed: false, in: first)
+        connection.focus(second)
+        // The pointer cannot go further than the screen.
+        click(1000, 300, in: first)
+        XCTAssertTrue(connection.focused === first)
+    }
+
+    func testTheDesktopMovesToAnotherWindow() throws {
+        let (first, second) = (appWindow(1000, 700), appWindow(1200, 900))
+        try connect(.desktop, second)
+        wait(for: "the desktop") { self.connection.windows[0]?.surface?.width == 1000 }
+        XCTAssertTrue(connection.desktopWindow === first)
+        connection.remove(first)
+        wait(for: "the size of the other window") { self.connection.windows[0]?.surface?.width == 1200 }
+        XCTAssertFalse(connection.picture(for: second).windows.isEmpty)
+    }
+
+    func testAFailureEndsTheConnection() {
+        let window = appWindow(1000, 800)
+        connection.connect(ConnectionSettings(host: "127.0.0.1:1", username: "kafes", password: "kafes", insecure: true), from: window)
+        wait(for: "the failure", timeout: 60) { self.connection.phase == .disconnected }
+        XCTAssertNotNil(connection.problem)
+    }
+}
