@@ -192,8 +192,14 @@ impl Shared {
     /// The first list, which Windows waits for even if it is empty. Call with the state locked.
     fn announce(&self, state: &mut State) {
         state.unsent = false;
-        state.offered = true;
-        (self.send)(ClipboardMessage::SendInitiateCopy(state.formats()));
+        // Even a retry must finish the handshake, but a newer copy in Windows takes priority.
+        let formats = if state.copies == 0 || state.offered {
+            state.offered = true;
+            state.formats()
+        } else {
+            Vec::new()
+        };
+        (self.send)(ClipboardMessage::SendInitiateCopy(formats));
     }
 
     /// Refuses everything that waits for the app. Call with the state locked.
@@ -815,6 +821,23 @@ mod tests {
             pasteboard.next(),
             Some(Event::Copied(Kind::Text, b"new".to_vec()))
         );
+    }
+
+    #[test]
+    fn retrying_the_first_list_does_not_replace_a_newer_windows_copy() {
+        let (mut pasteboard, _, sent) = connected(ClipboardMode::Full);
+        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        pasteboard.offer(true, false);
+        backend.on_request_format_list();
+        assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
+        backend.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        backend.on_format_list_response(false);
+        assert!(ids(sent.try_recv().unwrap()).is_empty());
+        backend.on_ready();
+        assert_eq!(asked(&sent), TEXT);
+        backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        assert_eq!(answered(&sent), None);
+        assert_eq!(pasteboard.next(), None);
     }
 
     #[test]
