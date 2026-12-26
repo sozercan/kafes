@@ -258,7 +258,8 @@ final class Connection: ObservableObject {
     }
 
     private func openPendingApp() {
-        guard let (id, pc) = pendingApp else { return }
+        // The list of apps can come during an interruption, after which this runs again.
+        guard phase == .connected, let (id, pc) = pendingApp else { return }
         pendingApp = nil
         guard pc == settings?.destination else { return }
         Task { [weak self, weak session] in
