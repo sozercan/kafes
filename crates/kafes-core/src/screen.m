@@ -132,7 +132,6 @@ bool kafes_screen_available(void) {
     @autoreleasepool { return broadcast_path() != nil; }
 }
 
-// On cameraQueue.
 static void useBroadcast(void (^body)(Broadcast *, int)) {
     NSString *path = broadcast_path();
     int lock;
@@ -142,15 +141,28 @@ static void useBroadcast(void (^body)(Broadcast *, int)) {
     broadcast_close(broadcast, lock);
 }
 
+// In the order of the calls. Not on cameraQueue: a camera can take a second to stop, and the end of
+// a connection must not wait for that.
+static dispatch_queue_t broadcastQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
+            DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
+        queue = dispatch_queue_create("dev.kafes.broadcast", attr);
+    });
+    return queue;
+}
+
 static void withBroadcast(void (^body)(Broadcast *, int)) {
-    dispatch_async(cameraQueue(), ^{ useBroadcast(body); });
+    dispatch_async(broadcastQueue(), ^{ useBroadcast(body); });
 }
 
 // A broadcast ends itself within a second or two, but iOS can end its process before that is
 // done. If another one runs by then, its connection goes on with this.
 static void sweepAgain(int attempts) {
     if (!attempts) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), cameraQueue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), broadcastQueue(), ^{
         useBroadcast(^(Broadcast *broadcast, int lock) {
             if (!sweep(broadcast, lock)) sweepAgain(attempts - 1);
         });
@@ -179,7 +191,7 @@ void kafes_screen_connected(void) {
 }
 
 void kafes_screen_invite(bool invited) {
-    // Now, and not once a camera has started or stopped on that queue.
+    // Now, and not once this is its turn.
     BroadcastTime now = broadcast_time();
     withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_invite(broadcast, invited, now); });
 }
@@ -389,6 +401,7 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 // On _frames.
 - (void)look {
     if (self.stopped) return;
+    broadcast_read(_broadcast, broadcast_clock());
     uint32_t run = liveRun(_broadcast, _lock);
     if (run != _run) {
         if (_run) {

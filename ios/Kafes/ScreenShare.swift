@@ -23,7 +23,7 @@ struct ScreenShare: View {
                         .background(.tint, in: Circle())
                         .accessibilityLabel("Start or stop sharing")
                     Text("Tap the button and start the broadcast. Then choose **Kafes Screen** as the camera in the call.")
-                    Text("Others can see everything on this screen, including notifications, until you stop it here or in the status bar. Without sound or the microphone in Kafes, sharing ends a minute after you leave Kafes.")
+                    Text("Others can see everything on this screen, including notifications, until you stop it here or in the status bar. Without sound or the microphone in Kafes, iOS pauses Kafes some time after you leave it, and sharing ends a minute later.")
                         .foregroundStyle(.secondary)
                 }
                 .multilineTextAlignment(.center)
