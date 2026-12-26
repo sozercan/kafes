@@ -71,6 +71,13 @@ struct ConnectionSettings {
         Keychain.account(host: host, username: username, domain: domain).lowercased()
     }
 
+    /// Which PC gets the copies of the files opened there. Directly and through Tailcat, the same
+    /// name can lead to different ones.
+    var filesKey: String {
+        guard let tunnel else { return accountKey }
+        return accountKey + "\n" + (tunnel.serverKey ?? tunnel.input)
+    }
+
     /// A retry may reuse the settings after an app permission has changed.
     func allowedSharing(
         status: (AVMediaType) -> AVAuthorizationStatus = AVCaptureDevice.authorizationStatus
