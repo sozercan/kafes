@@ -269,6 +269,9 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     private var momentum = CGPoint.zero
     private var lastTap: (time: TimeInterval, position: CGPoint)?
     private var isDragging = false
+    private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+    /// Whether the two fingers on the screen have zoomed, so that Windows does not scroll as well.
+    private var hasPinched = false
 
     private func addGestures() {
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
@@ -280,7 +283,6 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         let pan2 = UIPanGestureRecognizer(target: self, action: #selector(pannedWithTwo(_:)))
         pan2.minimumNumberOfTouches = 2
         pan2.maximumNumberOfTouches = 2
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
         for gesture in [tap, rightTap, press, pan, pan2, pinch] {
             // Pointers and the Pencil press buttons themselves.
             gesture.allowedTouchTypes = [UITouch.TouchType.direct.rawValue as NSNumber]
@@ -393,16 +395,20 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     }
 
     @objc private func pannedWithTwo(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .began { hasPinched = pinch.state == .began || pinch.state == .changed }
         if viewport.canPan, touchMode == .direct {
             viewport.pan(by: gesture.translation(in: self))
             gesture.setTranslation(.zero, in: self)
             setNeedsFrame()
+        } else if hasPinched {
+            gesture.setTranslation(.zero, in: self)
         } else {
             scroll(with: gesture)
         }
     }
 
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+        if gesture.state == .began { hasPinched = true }
         guard gesture.numberOfTouches > 1 else { return }
         viewport.zoom(by: gesture.scale, around: gesture.location(in: self))
         gesture.scale = 1
