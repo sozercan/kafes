@@ -666,6 +666,24 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    func testAConsoleOfKafesDoesNotKeepTheKeyboard() throws {
+        try withSilentPrograms { _, _ in
+            arrive(9001)
+            connection.handle(.activeWindow(9001))
+            arrive(9002)
+            // It can be anything until Windows says what it is.
+            connection.windows[9002].map { $0.isHeld = true }
+            connection.handle(.activeWindow(9002))
+            XCTAssertEqual(connection.active, 9002)
+            connection.handle(.applicationID(window: 9002, id: #"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"#))
+            XCTAssertEqual(connection.active, 9001)
+            // The user starts another program meanwhile, which gets it.
+            connection.handle(.applicationID(window: 9002, id: #"C:\Programs\silent2.exe"#))
+            connection.handle(.activeWindow(9002))
+            XCTAssertEqual(connection.active, 9002)
+        }
+    }
+
     func testNoWindowGoesToAnAppWindowThatIsClosed() throws {
         try withSilentPrograms { left, right in
             arrive(9002)
