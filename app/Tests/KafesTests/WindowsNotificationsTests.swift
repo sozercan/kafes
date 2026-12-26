@@ -151,6 +151,7 @@ final class WindowsNotificationsTests: XCTestCase {
             )))
             handle(.applicationID(window: id, id: id == 4 ? "Other" : "Chat!App"))
         }
+        XCTAssertEqual(running.window(ofAppID: "chat!app")?.isMinimized, false, "no stacking order yet")
         handle(.zOrder([4, 3, 1, 2]))
         XCTAssertEqual(running.window(ofAppID: "chat!app")?.id, 1)
         handle(.windowDeleted(1))

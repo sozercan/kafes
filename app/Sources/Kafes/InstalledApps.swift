@@ -80,8 +80,10 @@ struct RunningApps {
         // Windows does not know every app that sends a notification, nor does Kafes every window's.
         guard !appID.isEmpty else { return nil }
         let open = windows.values.filter { $0.info.keepsDockAppOpen && $0.appID.lowercased() == appID.lowercased() }.map(\.info)
-        let shown = stacking.lazy.compactMap { id in open.first { $0.id == id && !$0.isMinimized } }.first
-        return shown ?? open.max { $0.id < $1.id }
+        let visible = open.filter { !$0.isMinimized }
+        let shown = stacking.lazy.compactMap { id in visible.first { $0.id == id } }.first
+        // Window updates can arrive before their stacking order.
+        return shown ?? (visible.isEmpty ? open : visible).max { $0.id < $1.id }
     }
 
     var apps: [(appID: String, name: String)] {
