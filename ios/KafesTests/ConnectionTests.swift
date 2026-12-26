@@ -303,6 +303,17 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue((keys(in: leftApp), keys(in: rightApp)) == before)
     }
 
+    func testAWindowThatComesBackCannotShowAnAppTwice() throws {
+        let (left, leftApp, right, rightApp) = try openTwo()
+        connection.remove(right)
+        let replacement = appWindow(1000, 800)
+        XCTAssertEqual(replacement.windowID, rightApp.info.id)
+        connection.add(right)
+        XCTAssertNil(right.windowID)
+        XCTAssertEqual(left.windowID, leftApp.info.id)
+        XCTAssertEqual(replacement.windowID, rightApp.info.id)
+    }
+
     func testAHeldKeyStaysWithItsApp() throws {
         let (left, leftApp, right, rightApp) = try openTwo()
         let space: UInt16 = 0x39
