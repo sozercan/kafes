@@ -78,12 +78,17 @@ static inline void broadcast_clear(Broadcast *broadcast) {
 
 // MARK: The extension
 
+// Whether the app said lately that its connection goes on.
+static inline bool broadcast_is_attended(Broadcast *broadcast, uint64_t now) {
+    uint64_t alive = atomic_load(&broadcast->alive);
+    // A word from the future is from before a restart, unless it has just come.
+    return alive <= now + 5 && now < alive + BroadcastPatience;
+}
+
 // Whether the connection that the broadcast is for goes on.
 static inline bool broadcast_is_permitted(Broadcast *broadcast, uint64_t now) {
     uint32_t permit = atomic_load(&broadcast->permit);
-    uint64_t alive = atomic_load(&broadcast->alive);
-    // A word from the future is from before a restart, unless it has just come.
-    return permit && permit == atomic_load(&broadcast->holder) && alive <= now + 5 && now < alive + BroadcastPatience;
+    return permit && permit == atomic_load(&broadcast->holder) && broadcast_is_attended(broadcast, now);
 }
 
 // Starts the broadcast that the user chose in the app, for the connection of then. False if there
@@ -118,15 +123,26 @@ static inline void broadcast_publish(Broadcast *broadcast) {
 
 // MARK: The app
 
+static inline uint32_t broadcast_new_permit(Broadcast *broadcast) {
+    uint32_t next = atomic_fetch_add(&broadcast->permits, 1) + 1;
+    return next ? next : 1;
+}
+
 // Call every few seconds while the connection goes on.
-static inline void broadcast_beat(Broadcast *broadcast, uint64_t now) { atomic_store(&broadcast->alive, now); }
+static inline void broadcast_beat(Broadcast *broadcast, uint64_t now) {
+    // After too long without this, a broadcast is over for good, even if the extension did not
+    // notice yet. The connection can have another one.
+    if (atomic_load(&broadcast->permit) && !broadcast_is_attended(broadcast, now)) {
+        atomic_store(&broadcast->invited, 0);
+        atomic_store(&broadcast->permit, broadcast_new_permit(broadcast));
+    }
+    atomic_store(&broadcast->alive, now);
+}
 
 // Lets a broadcast begin for a connection. One that was for an earlier connection does not count.
 static inline void broadcast_permit(Broadcast *broadcast, uint64_t now) {
     broadcast_beat(broadcast, now);
-    if (atomic_load(&broadcast->permit)) return;
-    uint32_t next = atomic_fetch_add(&broadcast->permits, 1) + 1;
-    atomic_store(&broadcast->permit, next ? next : 1);
+    if (!atomic_load(&broadcast->permit)) atomic_store(&broadcast->permit, broadcast_new_permit(broadcast));
 }
 
 // For when the connection is over. The extension notices within a second, and the app at once.

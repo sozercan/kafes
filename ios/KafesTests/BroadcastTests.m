@@ -72,8 +72,19 @@
     XCTAssertFalse(broadcast_is_permitted(_extension, 100 + BroadcastPatience));
     // The clock starts over with the device.
     XCTAssertFalse(broadcast_is_permitted(_extension, 10));
+    // The app comes back too late for this one, but the user can start another.
     broadcast_beat(_app, 100 + BroadcastPatience);
-    XCTAssertTrue(broadcast_is_permitted(_extension, 100 + BroadcastPatience));
+    XCTAssertFalse(broadcast_is_permitted(_extension, 100 + BroadcastPatience));
+    broadcast_invite(_app, true);
+    XCTAssertTrue(broadcast_begin(_extension, _extensionLock, 100 + BroadcastPatience));
+}
+
+- (void)testABroadcastGoesOnWithTheApp {
+    XCTAssertTrue([self start]);
+    for (uint64_t now = 100; now < 400; now += 5) {
+        XCTAssertTrue(broadcast_is_permitted(_extension, now));
+        broadcast_beat(_app, now);
+    }
 }
 
 - (void)testNothingStaysOfABroadcastThatWasKilled {
