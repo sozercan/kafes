@@ -466,7 +466,8 @@ final class Connection: ObservableObject {
                     self.later(Problem(title: "Could not open “\(names)”", message: "The connection ended first. Open it again."))
                     return
                 }
-                window.isLaunching = false
+                // Another program can still be on its way.
+                window.isLaunching = self.launches.contains { $0.window === window }
                 // The app window can be closed by now.
                 guard let window = self.appWindows.contains(where: { $0 === window }) ? window : self.focused else { return }
                 for (url, path) in zip(urls, paths) {

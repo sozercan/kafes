@@ -174,7 +174,11 @@ struct LauncherView: View {
                 Button("Open Files…", systemImage: "doc") { choosesFiles = true }
                     .buttonStyle(.bordered)
                     .fileImporter(isPresented: $choosesFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) {
-                        connection.open((try? $0.get()) ?? [], in: appWindow)
+                        switch $0 {
+                        case let .success(urls): connection.open(urls, in: appWindow)
+                        case let .failure(error):
+                            connection.problem = .init(title: "Could not open the files", message: error.localizedDescription)
+                        }
                     }
                 HStack {
                     TextField("Program name or path", text: $program)
