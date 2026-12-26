@@ -296,16 +296,27 @@ final class OpenedFiles {
     }
 
     private func leaveUnfinished(_ index: Int, version: Version) {
-        guard entries[index].unfinished != version else { return }
-        entries[index].unfinished = version
-        try? save()
-        var copy = url(of: entries[index])
+        let entry = entries[index]
+        guard entry.unfinished != version else { return }
+        var copy = url(of: entry)
         #if os(iOS)
         // The user cannot get into the folder that this is in.
-        let reachable = Self.freeName(beside: entries[index].original)
-        if (try? Self.copyData(from: copy, to: reachable)) != nil { copy = reachable }
+        let reachable = Self.freeName(beside: entry.original)
+        do {
+            try Self.copyData(from: copy, to: reachable)
+        } catch {
+            // Such as without room, which can also leave a part of it. The next tries may still work.
+            if (error as? POSIXError)?.code != .EEXIST { try? FileManager.default.removeItem(at: reachable) }
+            let isKnown = failed[entry.id]?.version == version
+            failed[entry.id] = (version, Date())
+            if !isKnown { report(.notSaved(name: entry.original.lastPathComponent, copy: copy, reason: error.localizedDescription)) }
+            return
+        }
+        copy = reachable
         #endif
-        report(.unfinished(name: entries[index].original.lastPathComponent, copy: copy))
+        entries[index].unfinished = version
+        try? save()
+        report(.unfinished(name: entry.original.lastPathComponent, copy: copy))
     }
 
     private func report(_ problem: Problem) {
