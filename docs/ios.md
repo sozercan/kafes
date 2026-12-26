@@ -11,8 +11,11 @@ The app runs on iOS and iPadOS 17 or later.
 
 1. [Set up Windows](../README.md#2-set-up-windows) first.
 2. Open `ios/Kafes.xcodeproj` in Xcode.
-3. Select the **Kafes** target, then **Signing & Capabilities**, and choose your team.
-   If Xcode says the bundle ID is taken, change it.
+3. Select the **Kafes** target, then **Signing & Capabilities**, and choose your team. Do the
+   same for the **Broadcast** target, which shares the screen in calls. If Xcode says the bundle ID
+   is taken, change `KAFES_BUNDLE_ID` in the **Build Settings** of the project. Both targets share
+   the app group `group.` followed by that ID. If Xcode cannot register it by itself, add it for
+   both under **App Groups**.
 4. Connect your iPad or iPhone, choose it at the top of the window and click **Run**.
 
 Xcode builds the Rust core by itself. With a free Apple account the app stops opening after
@@ -52,6 +55,20 @@ remembers them for each PC, and iOS asks once. In Teams on the PC, choose **Kafe
 - The front camera is used. On an iPhone Duo it changes with the display you use.
 - The sound of a call goes on while you use another app. iOS stops the camera until you return,
   and on some devices also while Kafes shares the screen with another app.
+
+### Share the screen of the device
+
+Turn on **Screen as a camera** before you connect. In a call, choose **Share Screen…** from the
+Kafes button and start the broadcast. Then choose **Share → Content from camera** in Teams and
+select **Kafes Screen**. Teams may offer this only with two cameras, so turn on **Camera** too.
+In apps without such a command, choose **Kafes Screen** in place of the camera. iOS shares
+everything on the screen, also from other apps, until you stop it in the status bar or the
+connection ends. Others see up to 1080p, without sound.
+
+- A broadcast starts only while the **Share Screen** sheet is open, or up to ten seconds after. In
+  that time, one from Control Center counts too, as iOS does not tell them apart.
+- Without **Play sound** or **Microphone**, iOS suspends Kafes soon after you leave it. The picture
+  that others see then stands still, and the broadcast ends after a minute.
 
 ## Copy and paste
 
@@ -111,7 +128,6 @@ keyboard has Ctrl, Alt, Shift and Win for the next key you type.
 
 ## What is missing
 
-- Sharing the screen of the iPhone or iPad in a call.
 - Input methods that compose text, such as for Chinese or Japanese.
 - Multi-touch in Windows. Touches work as a mouse.
 - iOS stops Kafes soon after you leave it. It reconnects when you return.

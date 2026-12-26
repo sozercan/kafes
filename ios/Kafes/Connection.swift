@@ -116,6 +116,8 @@ final class Connection: ObservableObject {
     /// Files to open in Windows once there is a connection.
     @Published private(set) var waitingFiles: [URL] = []
     private var sharedFolder: URL?
+    /// Keeps a broadcast of the screen going while there is a connection.
+    private var sharing: Timer?
     /// The apps on the connected PC.
     @Published private(set) var installed: InstalledApps?
     private var powerShell: PowerShell?
@@ -198,6 +200,15 @@ final class Connection: ObservableObject {
         // Also if the connection fails.
         if !settings.savesPassword, !settings.insecure, settings.entraSetup == nil {
             Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: settings.pc.account)
+        }
+        if settings.screen {
+            let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+                // There is none while it waits for an app window to start again. The broadcast then ends by itself.
+                MainActor.assumeIsolated { if self?.session != nil { kafes_screen_connected() } }
+            }
+            // Also while the user scrolls.
+            RunLoop.main.add(timer, forMode: .common)
+            sharing = timer
         }
         self.settings = settings
         // Access lasts until the connection ends.
@@ -308,8 +319,15 @@ final class Connection: ObservableObject {
         pasteboard = nil
         endCommands()
         installed = nil
-        // Another one can wait for the connection that starts now.
-        if hadSession { pendingApp = nil }
+        if hadSession {
+            // One from before can wait for the connection that starts now.
+            pendingApp = nil
+            sharing?.invalidate()
+            sharing = nil
+            // Whether or not the next connection shares the screen. First, as the session can
+            // take a while to close, and iOS goes on with the broadcast until this.
+            kafes_screen_clear(true)
+        }
         session?.close()
         session = nil
         settings = nil
@@ -416,6 +434,7 @@ final class Connection: ObservableObject {
 
     func becameActive() {
         Keychain.reconcileSavedAccounts(defaults: defaults)
+        kafes_screen_clear(false)
         endBackgroundTask()
         if isHidden { session?.setVisible(true) }
         isHidden = false
@@ -967,6 +986,7 @@ final class Connection: ObservableObject {
             // Every attempt reports this. Launches made in between are still to come.
             if phase != .interrupted { unanswered.removeAll() }
             phase = .interrupted
+            kafes_screen_invite(false)
             files.connectionLost()
             powerShell?.connectionLost()
             notifications?.connectionLost()

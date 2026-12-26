@@ -90,7 +90,10 @@ typedef struct {
     /* Keep the sound of the default output device out of the microphone. */
     bool remove_echo;
     bool camera;
-    /* A window or screen that the user picks on the Mac, as another camera. Needs macOS 14. */
+    /*
+     * A window or screen that the user picks on the Mac, as another camera. Needs macOS 14. On iOS,
+     * what the broadcast extension of the app puts in the app group that Info.plist names.
+     */
     bool screen;
     /* Absolute path to one read/write directory, or NULL/empty to disable. */
     const char *shared_folder;
@@ -478,6 +481,19 @@ void kafes_set_print_handler(void (*print)(const char *path));
  * owns the descriptor, and closes it in the end. Give the root folder as the tailcat_helper.
  */
 void kafes_set_tunnel_handler(void (*connect)(int descriptor, uint16_t port, uint32_t seconds));
+
+/*
+ * Only on iOS. Clears the pictures that the broadcast extension left when iOS ended it. One that
+ * runs goes on, unless `end` is set: it was for a connection that is over.
+ */
+void kafes_screen_clear(bool end);
+/* Only on iOS. Call every few seconds while a connection shares the screen, or its broadcast ends. */
+void kafes_screen_connected(void);
+/*
+ * Only on iOS. Whether the user is about to start a broadcast for this connection. It is good for
+ * one, and any other start is refused. Call this every second, as it ends by itself after ten.
+ */
+void kafes_screen_invite(bool invited);
 
 /* Sends log lines at `level` ("error", "warn", "info", "debug", "trace") to stderr. Call once. */
 void kafes_init_logging(const char *level);
