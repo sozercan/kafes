@@ -60,7 +60,8 @@ What you copy on the iPhone or iPad stays out of the clipboard history of Window
   with Kafes in another app. What Windows saves goes back to the original. If the original changed
   as well, the Windows version goes to **On My iPhone → Kafes** (or **On My iPad**) in the Files app.
 - **Share a folder:** choose it under **Share with this PC** before you connect. Windows finds it as
-  `\\tsclient\Files`, and can read, change and delete what is in it.
+  `\\tsclient\Files`, and can read, change and delete what is in it. Do not change the same file from
+  another app or device meanwhile, such as one in iCloud Drive: one of the changes can be lost.
 - **Print:** turn on **Printer**, and choose **Kafes Printer** in Windows. The print sheet of iOS
   then opens, where you can also save the document as a PDF.
 
