@@ -311,6 +311,16 @@ static NSData *annexB(CMSampleBufferRef sample) {
 
 - (void)submit:(CVPixelBufferRef)image {
     NSString *failure = [self encode:image];
+#if TARGET_OS_IOS
+    // iOS ends the encoder of an app that leaves the screen. Another one starts with a key frame.
+    if (failure && !self.stopped) {
+        VTCompressionSessionInvalidate(_encoder);
+        CFRelease(_encoder);
+        _encoder = NULL;
+        _forceKey = true;
+        failure = [self prepareEncoder] ?: [self encode:image];
+    }
+#endif
     if (failure) {
         _encodingFailed = true;
         dispatch_async(cameraQueue(), ^{ [self fail:failure]; });
