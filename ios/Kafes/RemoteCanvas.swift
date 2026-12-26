@@ -125,7 +125,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         viewport.source = picture.source
         viewport.reach = picture.reach
         // Another app, or another place for this one: do not leave the pointer in the old one.
-        if isPointerShown, !picture.source.isEmpty, !picture.reach.contains(position) { centerPointer() }
+        if isPointerShown, !picture.source.isEmpty, presenters.isEmpty || !picture.reach.contains(position) { centerPointer() }
         for window in picture.windows where window.info.isTransient && presenters[window.info.id] == nil {
             // A menu near the edge can open out of view.
             if let menu = window.info.visible?.cgRect { viewport.reveal(menu, margin: 0) }

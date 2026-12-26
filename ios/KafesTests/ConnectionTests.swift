@@ -319,10 +319,15 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testTheTrackpadStartsInItsOwnWindow() throws {
-        let (_, _, right, _) = try openTwo()
+        let (left, _, right, _) = try openTwo()
+        try checkTrackpad(in: left)
+        try checkTrackpad(in: right)
+    }
+
+    private func checkTrackpad(in window: AppWindow) throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let screen = UIWindow(windowScene: scene)
-        let canvas = RemoteCanvas(connection: connection, appWindow: right)
+        let canvas = RemoteCanvas(connection: connection, appWindow: window)
         canvas.touchMode = .trackpad
         canvas.frame = CGRect(x: 0, y: 0, width: 500, height: 400)
         screen.addSubview(canvas)
@@ -330,8 +335,8 @@ final class ConnectionTests: XCTestCase {
         defer { screen.isHidden = true }
         wait(for: "the picture") { canvas.accessibilityValue?.hasPrefix("1000×800") == true }
         canvas.tapPointer(.right)
-        wait(for: "the menu") { self.connection.picture(for: right).windows.count == 2 }
-        XCTAssertTrue(connection.focused === right)
+        wait(for: "the menu") { self.connection.picture(for: window).windows.count == 2 }
+        XCTAssertTrue(connection.focused === window)
     }
 
     func testTheMarginOfTheDesktopIsNotItsEdge() throws {
