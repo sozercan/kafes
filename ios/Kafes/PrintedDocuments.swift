@@ -23,7 +23,9 @@ final class PrintedDocuments {
                 try FileManager.default.createDirectory(at: PrintedDocuments.folder, withIntermediateDirectories: true)
                 try FileManager.default.copyItem(at: URL(fileURLWithPath: String(cString: path)), to: document)
             } catch {
-                NSLog("Kafes could not keep a printed document: \(error.localizedDescription)")
+                // The file of the core goes away now, so only Windows can bring it again.
+                let reason = error.localizedDescription
+                DispatchQueue.main.async { MainActor.assumeIsolated { Connection.shared.printingFailed(reason) } }
                 return
             }
             DispatchQueue.main.async { MainActor.assumeIsolated { PrintedDocuments.shared.add(document) } }
@@ -31,7 +33,10 @@ final class PrintedDocuments {
     }
 
     private func add(_ document: URL) {
-        guard UIPrintInteractionController.canPrint(document) else { return remove(document) }
+        guard UIPrintInteractionController.canPrint(document) else {
+            remove(document)
+            return Connection.shared.printingFailed("iOS cannot read it.")
+        }
         waiting.append(document)
         showNext()
     }

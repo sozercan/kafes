@@ -508,6 +508,10 @@ final class Connection: ObservableObject {
         }
     }
 
+    func printingFailed(_ reason: String) {
+        later(Problem(title: "Could not print a document from Windows", message: "\(reason) Print it again in Windows."))
+    }
+
     private func later(_ problem: Problem) {
         laterProblems.append(problem)
         showNextProblem()
