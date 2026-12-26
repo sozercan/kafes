@@ -121,6 +121,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         if shown != appWindow.windowID {
             shown = appWindow.windowID
             viewport.fit()
+            // A swipe in the last one does not go on in this one.
+            momentum = .zero
         }
         viewport.source = picture.source
         viewport.reach = picture.reach
