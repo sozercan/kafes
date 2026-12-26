@@ -689,8 +689,11 @@ final class Connection: ObservableObject {
         if settings.savesPassword {
             // What was to be deleted goes first, or it would take this one with it later.
             Keychain.reconcileSavedAccounts(defaults: defaults)
-            if !Keychain.isPendingAccount(settings.pc.account, defaults: defaults) {
-                Keychain.save(password: settings.password, account: settings.pc.account)
+            let saved = !Keychain.isPendingAccount(settings.pc.account, defaults: defaults)
+                && Keychain.save(password: settings.password, account: settings.pc.account)
+            // Each reconnection comes here, also with a locked screen, which locks the Keychain.
+            if !saved, UIApplication.shared.isProtectedDataAvailable {
+                problem = Problem(title: "Could not save the password", message: "Windows is connected. Keychain could not save the password for \(settings.host).")
             }
         }
     }
