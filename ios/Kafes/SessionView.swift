@@ -51,7 +51,8 @@ struct SessionView: View {
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .sheet(isPresented: $sharesScreen) { ScreenShare() }
-        .onChange(of: connection.phase) { _, phase in if phase != .connected { sharesScreen = false } }
+        // A broadcast goes on while the connection comes back, and this can stop it.
+        .onChange(of: connection.phase) { _, phase in if phase != .connected, phase != .interrupted { sharesScreen = false } }
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -93,7 +94,7 @@ struct SessionView: View {
                 }
             }
             Section {
-                if connection.settings?.screen == true, connection.phase == .connected {
+                if connection.settings?.screen == true, connection.phase == .connected || connection.phase == .interrupted {
                     Button("Share Screen…", systemImage: "rectangle.inset.filled.badge.record") { sharesScreen = true }
                 }
                 // There are two columns. More windows, which iOS can open, have to share the first.

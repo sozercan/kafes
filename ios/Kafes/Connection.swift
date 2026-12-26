@@ -316,9 +316,9 @@ final class Connection: ObservableObject {
         pasteboard = nil
         endCommands()
         installed = nil
-        // Another one can wait for the connection that starts now.
-        if hadSession { pendingApp = nil }
         if hadSession {
+            // One from before can wait for the connection that starts now.
+            pendingApp = nil
             sharing?.invalidate()
             sharing = nil
             // Whether or not the next connection shares the screen. First, as the session can
