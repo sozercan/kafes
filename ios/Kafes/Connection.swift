@@ -105,6 +105,10 @@ final class Connection: ObservableObject {
     private var isMove = false
 
     private var session: CoreSession?
+    /// The sign-in with a work account, which a new connection to the same PC can use too.
+    private var authorization: EntraRequest?
+    /// The pairing code of a connection that did not succeed, for another try.
+    private var unsaved: (host: String, username: String, pairing: String)?
     private var pasteboard: SharedPasteboard?
     private let files: OpenedFiles
     /// The copies that Windows was asked to open, of which some still are.
@@ -182,16 +186,17 @@ final class Connection: ObservableObject {
 
     // MARK: Connecting
 
-    func connect(_ settings: ConnectionSettings, from window: AppWindow) {
+    func connect(_ settings: ConnectionSettings, authorization: EntraRequest? = nil, from window: AppWindow) {
         // The question about another certificate was for the last one.
         if problem?.retry != nil { problem = nil }
         disconnect()
+        self.authorization = authorization
         focused = window
         if !settings.insecure {
             AudioSession.start(playback: settings.audio, microphone: settings.microphone, removesEcho: settings.removesEcho)
         }
         // Also if the connection fails.
-        if !settings.savesPassword, !settings.insecure {
+        if !settings.savesPassword, !settings.insecure, settings.entraSetup == nil {
             Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: settings.pc.account)
         }
         self.settings = settings
@@ -218,6 +223,7 @@ final class Connection: ObservableObject {
         do {
             session = try CoreSession(
                 settings: settings, trust: settings.insecure ? .firstUse : ServerTrustStore(defaults: defaults).trust(host: settings.host),
+                authorization: authorization,
                 desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(slot(of: window))
             ) { [weak self] in self?.handle($0) }
             if !isDesktop { startCommands(settings) }
@@ -298,6 +304,7 @@ final class Connection: ObservableObject {
     private func finish(_ problem: Problem?) {
         // Also one that could not start, as its sound did before it.
         let hadSession = settings != nil
+        if let settings { unsaved = settings.tunnel?.pendingPairing.map { (settings.host, settings.username, $0) } }
         pasteboard = nil
         endCommands()
         installed = nil
@@ -306,6 +313,7 @@ final class Connection: ObservableObject {
         session?.close()
         session = nil
         settings = nil
+        authorization = nil
         reset()
         phase = .disconnected
         UIApplication.shared.isIdleTimerDisabled = false
@@ -348,10 +356,16 @@ final class Connection: ObservableObject {
     /// Windows cannot change this while connected.
     func switchMode() {
         guard var settings, let window = focused ?? appWindows.first else { return }
+        // Keep the connection, as another one could not start.
+        guard authorization?.isCurrent != false else {
+            problem = Problem(title: "Sign in again to switch",
+                              message: "The sign-in to \(settings.host) expired. Disconnect, then connect again.")
+            return
+        }
         settings.mode = isDesktop ? .apps : .desktop
         // The desktop shows its own.
         settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
-        connect(settings, from: window)
+        connect(settings, authorization: authorization, from: window)
     }
 
     /// Accepts the certificate the user was asked about.
@@ -360,7 +374,19 @@ final class Connection: ObservableObject {
         connect(settings, from: window)
     }
 
+    /// With a user name, only if it was for that one.
+    func unsavedPairing(for host: String, username: String? = nil) -> String? {
+        guard let unsaved, unsaved.host.lowercased() == host.lowercased(),
+              username == nil || unsaved.username.lowercased() == username?.lowercased() else { return nil }
+        return unsaved.pairing
+    }
+
     func forget(_ pc: SavedPC) {
+        do { try WorkAccount.forget(pc, defaults: defaults) } catch {
+            // Keep the PC while its sign-in is still there, to try again.
+            problem = Problem(title: "Could not remove \(pc.host)", message: error.localizedDescription)
+            return
+        }
         pc.remove(from: defaults)
         // Tries again later if the Keychain is locked. Until then, the password is not used.
         Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: pc.account)
@@ -965,6 +991,11 @@ final class Connection: ObservableObject {
             // The attempts to reconnect can run out while iOS keeps the app from running.
             if wasSuspended, phase == .interrupted {
                 wasSuspended = false
+                guard authorization?.isCurrent != false else {
+                    finish(Problem(title: "Sign in again",
+                                   message: "The sign-in to \(settings?.host ?? "the PC") expired while Kafes was not on the screen."))
+                    break
+                }
                 pasteboard = nil
                 // The commands go on with the next one, which has to know what notifications
                 // are there from this one.
@@ -1123,9 +1154,19 @@ final class Connection: ObservableObject {
         guard let settings, !settings.insecure else { return }
         // A direct connection says nothing about the pairing.
         if settings.tunnel != nil { TailcatRoute.setUnpaired(false, host: settings.host, defaults: defaults) }
+        do {
+            if try !WorkAccount.remember(settings, authorization, defaults: defaults) {
+                problem = Problem(title: "Could not save the Microsoft sign-in", message: "Windows is connected. You need to sign in again next time.")
+            }
+            self.settings?.tunnel?.pendingPairing = nil
+        } catch {
+            problem = Problem(title: "Could not save this PC", message: error.localizedDescription)
+        }
         settings.pc.save(in: defaults)
         savedPCs = SavedPC.all(in: defaults)
         KafesShortcuts.updateAppShortcutParameters()
+        // A work account has no password here. One from before still belongs to the same account.
+        guard settings.entraSetup == nil else { return }
         if settings.savesPassword {
             // What was to be deleted goes first, or it would take this one with it later.
             Keychain.reconcileSavedAccounts(defaults: defaults)

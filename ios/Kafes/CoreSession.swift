@@ -95,6 +95,8 @@ struct ConnectionSettings {
     /// `nil` to connect directly.
     var tunnel: Tailcat.Tunnel?
     var savesPassword = true
+    /// Who signed in with a work account. Saved once Windows accepts it.
+    var entraProfiles: EntraProfiles?
     /// What to open right after connecting, unless something is open already.
     var startProgram = ""
     /// No Network Level Authentication. Only for the mock host.
@@ -150,8 +152,12 @@ final class CoreSession {
         set { relay.clipboardReady = newValue }
     }
 
-    init(settings: ConnectionSettings, trust: ServerTrust, desktop: PixelSize, workArea: KafesRect,
-         handler: @escaping Handler) throws {
+    init(settings: ConnectionSettings, trust: ServerTrust, authorization: EntraRequest? = nil, desktop: PixelSize,
+         workArea: KafesRect, handler: @escaping Handler) throws {
+        guard settings.entraSetup == authorization?.setup else {
+            throw SessionError(message: "Microsoft Entra sign-in is incomplete.")
+        }
+        defer { withExtendedLifetime(authorization) {} }
         relay.handler = handler
         var callbacks = Self.callbacks(for: relay)
         var message = [CChar](repeating: 0, count: 512)
@@ -180,6 +186,7 @@ final class CoreSession {
             config.tailcat_helper = helper
             config.tailcat_input = tunnel
             config.tailcat_pairing = settings.tunnel?.macNumber != nil
+            config.entra = authorization?.handle
             config.printer = settings.printer && !settings.insecure
             config.notifications = settings.notifications
             // The core offers a camera only when iOS allows it, and a microphone always.
