@@ -1,0 +1,69 @@
+import XCTest
+@testable import Kafes
+
+final class InstalledAppsTests: XCTestCase {
+    private func emptyDefaults() -> UserDefaults {
+        let suite = "InstalledAppsTests"
+        UserDefaults().removePersistentDomain(forName: suite)
+        return UserDefaults(suiteName: suite)!
+    }
+
+    func testTheListOfAPCStaysForShortcuts() throws {
+        let defaults = emptyDefaults()
+        let pc = SavedPC(host: "Office", username: "me", domain: "")
+        pc.save(in: defaults)
+        let json = #"[{"Name":"Word","AppID":"Microsoft.Office.WINWORD.EXE.15"},{"Name":"Microsoft Teams","AppID":"MSTeams_8wekyb3d8bbwe!MSTeams"}]"#
+        let apps = try InstalledApp.list(from: Data(json.utf8))
+        XCTAssertEqual(apps.map(\.name).sorted(), ["Microsoft Teams", "Word"])
+        let account = ConnectionSettings(host: "office", username: "ME", password: "").accountKey
+        defaults.set(try PropertyListEncoder().encode(apps), forKey: "installedApps." + account)
+
+        let offered = ShortcutApp.all(in: defaults)
+        XCTAssertEqual(Set(offered.map(\.id)).count, offered.count, "each app is there once")
+        let word = try XCTUnwrap(offered.first { $0.program.title == "Word" })
+        XCTAssertEqual(word.program.id, #"shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15"#)
+        XCTAssertTrue(Program.target(of: word.program.id).isAppID)
+        XCTAssertEqual(offered.filter { $0.program.title.contains("Teams") }.map(\.program.title), ["Teams"])
+    }
+
+    func testTheListIsAskedForAgainOnlyIfItWasLost() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var settings = ConnectionSettings(host: "Office", username: "me", password: "")
+        settings.openedFiles = folder
+        let installed = InstalledApps(for: settings, defaults: emptyDefaults())
+        var requests: [String] = []
+        let powerShell = PowerShell { _, arguments in
+            requests.append(arguments)
+            return true
+        }
+        installed.refresh(with: powerShell)
+        installed.refresh(with: powerShell)
+        XCTAssertEqual(requests.count, 1)
+        powerShell.connectionLost()
+        installed.connectionLost()
+        installed.refresh(with: powerShell)
+        XCTAssertEqual(requests.count, 2)
+
+        let start = try XCTUnwrap(requests[1].range(of: #"\\tsclient\Kafes\"#)).upperBound
+        let file = folder.appendingPathComponent(String(requests[1][start...].prefix { $0 != "'" }))
+        try Data(#"[{"Name":"Word","AppID":"Word"}]"#.utf8).write(to: file)
+        let deadline = Date(timeIntervalSinceNow: 30)
+        while installed.apps.isEmpty, Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+        XCTAssertEqual(installed.apps.map(\.name), ["Word"])
+        installed.connectionLost()
+        installed.refresh(with: powerShell)
+        XCTAssertEqual(requests.count, 2, "it has the list")
+    }
+
+    func testTheHelperIsInTheApp() throws {
+        let helper = try XCTUnwrap(WindowsNotifications.bundledHelper())
+        XCTAssertEqual(helper.prefix(2), Data("MZ".utf8))
+    }
+
+    @MainActor func testAShortcutNeedsASavedPassword() {
+        let pc = SavedPC(host: "no-such-pc.invalid", username: "nobody", domain: "")
+        XCTAssertThrowsError(try ConnectionSettings.saved(for: pc, program: nil, defaults: emptyDefaults()))
+    }
+}

@@ -35,10 +35,39 @@ struct Program: Identifiable {
         return (id, id.contains("_") && id.contains("!") && !id.contains(where: { "\\/ ".contains($0) }))
     }
 
+    /// The same however the user or the PC wrote it.
+    var key: String { Self.key(of: id) }
+    static func key(of id: String) -> String { target(of: id).name.lowercased() }
+
+    /// How RemoteApp starts it. Only packaged apps start by their ID. With another one, such as
+    /// that of Word, Windows gives up after ten seconds. File Explorer can start those.
+    static func launch(of id: String) -> (program: String, arguments: String, isAppID: Bool) {
+        let (name, isAppID) = target(of: id)
+        guard isAppID, !InstalledApp.isPackaged(name) else { return (name, "", isAppID) }
+        // Its command line needs quotes around commas and spaces. No ID can end them early.
+        return ("explorer.exe", "\"" + id.replacingOccurrences(of: "\"", with: "") + "\"", false)
+    }
+
+    /// Whether a window of the app with this ID can come from starting `program`. Windows has an
+    /// ID or a path for each, and other IDs for some of its own programs.
+    static func isSame(_ program: String, as appID: String) -> Bool {
+        func name(_ path: String) -> String {
+            let file = path.split(whereSeparator: { "\\/".contains($0) }).last.map(String.init) ?? path
+            return file.hasSuffix(".exe") ? String(file.dropLast(4)) : file
+        }
+        let (program, id) = (target(of: program).name.lowercased(), appID.lowercased())
+        if program == id { return true }
+        // Two programs in different folders can have the same name.
+        func isFull(_ path: String) -> Bool { path.hasPrefix(#"\\"#) || path.dropFirst().hasPrefix(#":\"#) }
+        let builtIn = InstalledApp.builtInPrograms[id]
+        if isFull(program), isFull(id) || builtIn != nil { return false }
+        return name(program) == name(builtIn ?? id)
+    }
+
     /// Without those that are offered anyway, and each once however it was entered.
     static func recent(_ stored: String) -> [Program] {
-        var seen = Set(builtIn.map { $0.id.lowercased() })
-        return stored.split(separator: "\n").map { named(String($0)) }.filter { seen.insert($0.id.lowercased()).inserted }
+        var seen = Set(builtIn.map(\.key))
+        return stored.split(separator: "\n").map { named(String($0)) }.filter { seen.insert($0.key).inserted }
     }
 
     static func recents(_ stored: String, adding id: String) -> String {

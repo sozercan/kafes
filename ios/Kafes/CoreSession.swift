@@ -1,4 +1,5 @@
 import CKafes
+import CryptoKit
 import Foundation
 
 enum CoreEvent {
@@ -29,6 +30,9 @@ enum CoreEvent {
     /// Windows left a move or resize of this window to the app, or ended it: a
     /// KAFES_MOVE_SIZE_* value.
     case moveSize(id: UInt32, kind: Int)
+    /// In answer to `requestApplicationID`.
+    case applicationID(window: UInt32, id: String)
+    case notification(WindowsNotificationEvent)
 
     init(state: UInt32, message: String) {
         switch Int(state) {
@@ -84,6 +88,10 @@ struct ConnectionSettings {
     /// Windows can read and change everything in it while connected.
     var folder: URL?
     var printer = false
+    /// The notifications of all Windows apps, with a helper that runs on the PC.
+    var notifications = false
+    /// The copies of files that Windows apps work on. Set while connected.
+    var openedFiles: URL?
     /// `nil` to connect directly.
     var tunnel: Tailcat.Tunnel?
     var savesPassword = true
@@ -101,6 +109,10 @@ struct ConnectionSettings {
         guard let tunnel else { return accountKey }
         let address = String(tunnel.input.prefix { $0 != "\n" })
         return accountKey + "\n" + (TailcatTunnel.run("validate", input: address) ?? address)
+    }
+    /// The same for what iOS keeps outside of Kafes, such as notifications. It names nothing.
+    var destination: String {
+        SHA256.hash(data: Data(filesKey.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -138,9 +150,8 @@ final class CoreSession {
         set { relay.clipboardReady = newValue }
     }
 
-    /// `openedFiles` holds the copies that Windows apps work on.
     init(settings: ConnectionSettings, trust: ServerTrust, desktop: PixelSize, workArea: KafesRect,
-         openedFiles: URL? = nil, handler: @escaping Handler) throws {
+         handler: @escaping Handler) throws {
         relay.handler = handler
         var callbacks = Self.callbacks(for: relay)
         var message = [CChar](repeating: 0, count: 512)
@@ -170,6 +181,7 @@ final class CoreSession {
             config.tailcat_input = tunnel
             config.tailcat_pairing = settings.tunnel?.macNumber != nil
             config.printer = settings.printer && !settings.insecure
+            config.notifications = settings.notifications
             // The core offers a camera only when iOS allows it, and a microphone always.
             config.microphone = settings.microphone && !settings.insecure
             config.remove_echo = settings.removesEcho
@@ -182,7 +194,7 @@ final class CoreSession {
         }
         handle = create(host: settings.host, username: settings.username, password: settings.password,
                         domain: settings.domain, sha256: trust.sha256,
-                        folder: settings.folder?.path, files: openedFiles?.path,
+                        folder: settings.folder?.path, files: settings.openedFiles?.path,
                         helper: settings.tunnel?.helper.path, tunnel: settings.tunnel?.input)
         guard handle != nil else {
             relay.handler = nil
@@ -265,6 +277,22 @@ final class CoreSession {
         callbacks.move_size = { context, id, kind, _, _, _, _, _, _ in
             CoreSession.relay(context).post(.moveSize(id: id, kind: Int(kind)))
         }
+        callbacks.application_id = { context, window, id in
+            CoreSession.relay(context).post(.applicationID(window: window, id: CoreSession.string(id)))
+        }
+        callbacks.notification = { context, notification in
+            guard let notification = notification?.pointee else { return }
+            CoreSession.relay(context).post(.notification(.posted(WindowsNotification(
+                id: notification.id, appName: CoreSession.string(notification.app_name), appID: CoreSession.string(notification.app_id),
+                title: CoreSession.string(notification.title), body: CoreSession.string(notification.body)
+            ))))
+        }
+        callbacks.notification_removed = { context, id in
+            CoreSession.relay(context).post(.notification(.removed(id)))
+        }
+        callbacks.notifications_denied = { context in
+            CoreSession.relay(context).post(.notification(.denied))
+        }
         callbacks.clipboard_ready = { context in
             let relay = CoreSession.relay(context)
             DispatchQueue.main.async { MainActor.assumeIsolated { relay.clipboardReady?() } }
@@ -304,6 +332,11 @@ final class CoreSession {
 
     func activate(_ id: UInt32) {
         if let handle { kafes_window_activate(handle, id, true) }
+    }
+
+    /// Asks which app a window belongs to.
+    func requestApplicationID(_ id: UInt32) {
+        if let handle { kafes_window_request_application_id(handle, id) }
     }
 
     func command(_ id: UInt32, _ command: Int) {

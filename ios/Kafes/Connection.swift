@@ -21,6 +21,12 @@ final class RemoteWindow {
     /// Whether this is from before the connection was lost. Windows may have closed or changed
     /// it since, so it takes no input until Windows lists or paints it again.
     var isStale = false
+    /// An app user model ID or a path, once Windows told it.
+    var appID: String?
+    /// Whether this waits for the ID: it can be the console of a command that Kafes runs.
+    var isHeld = false
+    /// The launch that this was taken for.
+    fileprivate var launch: Connection.Launch?
 
     /// Ask again, in the same column or another one.
     func forgetPlace() {
@@ -86,7 +92,9 @@ final class Connection: ObservableObject {
     private(set) var windows: [UInt32: RemoteWindow] = [:]
     /// Topmost first.
     private var stacking: [UInt32] = []
-    private var active: UInt32?
+    /// The window that has the keyboard in Windows, and the last one that was not a console of Kafes.
+    private(set) var active: UInt32?
+    private var lastActive: UInt32?
     private(set) var cursor = RemoteCursor.standard
     /// The focused text control or caret.
     private(set) var textArea: CGRect?
@@ -104,6 +112,13 @@ final class Connection: ObservableObject {
     /// Files to open in Windows once there is a connection.
     @Published private(set) var waitingFiles: [URL] = []
     private var sharedFolder: URL?
+    /// The apps on the connected PC.
+    @Published private(set) var installed: InstalledApps?
+    private var powerShell: PowerShell?
+    private var notifications: WindowsNotifications?
+    /// The app of a notification that the user tapped before its PC was connected, or while the
+    /// connection was interrupted.
+    private var pendingApp: (id: String, pc: String)?
     private var columns = Columns(side: 0)
     /// The first one shows the full desktop.
     @Published private(set) var appWindows: [AppWindow] = []
@@ -124,15 +139,30 @@ final class Connection: ObservableObject {
     private var wasSuspended = false
     private var isHidden = false
 
-    private final class Launch {
+    @MainActor
+    fileprivate final class Launch {
+        /// What Windows was asked to start, which it names if that fails.
         let program: String
+        /// What the user asked for, if its window can be told by that.
+        let app: String?
         weak var window: AppWindow?
         /// The name of the file that it opens.
         var file: String?
         /// Windows that had this name before, for another file.
         var others: Set<UInt32> = []
-        init(_ program: String, _ window: AppWindow) { (self.program, self.window) = (program, window) }
+        /// No window comes for it any more.
+        var hasFailed = false
+
+        init(_ program: String, app: String? = nil, _ window: AppWindow) {
+            (self.program, self.app, self.window) = (program, app, window)
+        }
+
+        func isFor(_ window: RemoteWindow) -> Bool {
+            guard let app, let id = window.appID, !id.isEmpty else { return false }
+            return Program.isSame(app, as: id)
+        }
     }
+
 
     init(defaults: UserDefaults = .standard, files: OpenedFiles = OpenedFiles()) {
         self.defaults = defaults
@@ -171,7 +201,7 @@ final class Connection: ObservableObject {
     }
 
     private func start() {
-        guard let settings, let window = isDesktop ? desktopWindow : focused ?? appWindows.first else { return }
+        guard var settings, let window = isDesktop ? desktopWindow : focused ?? appWindows.first else { return }
         columns = Columns(side: 0)
         for size in appWindows.map(\.size) { _ = columns.fit(size) }
         let screen = UIScreen.main.nativeBounds.size
@@ -180,17 +210,17 @@ final class Connection: ObservableObject {
         requestedDesktop = desktop
         phase = .connecting
         workArea = slot(of: window)
-        var openedFiles: URL?
+        settings.openedFiles = nil
         if !isDesktop, !settings.insecure {
-            do { openedFiles = try files.folder(for: settings.filesKey) }
+            do { settings.openedFiles = try files.folder(for: settings.filesKey) }
             catch { NSLog("Kafes could not share opened files: \(error.localizedDescription)") }
         }
         do {
             session = try CoreSession(
                 settings: settings, trust: settings.insecure ? .firstUse : ServerTrustStore(defaults: defaults).trust(host: settings.host),
-                desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(slot(of: window)),
-                openedFiles: openedFiles
+                desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(slot(of: window))
             ) { [weak self] in self?.handle($0) }
+            if !isDesktop { startCommands(settings) }
             if let session, settings.clipboard != .off, !settings.insecure {
                 let pasteboard = SharedPasteboard(session: session, sharesImages: settings.clipboard == .textAndImages)
                 session.onClipboardReady = { [weak pasteboard] in pasteboard?.update() }
@@ -198,6 +228,65 @@ final class Connection: ObservableObject {
             }
         } catch {
             finish(Problem(title: "Could not connect to \(settings.host)", message: error.localizedDescription))
+        }
+    }
+
+    /// What Kafes runs on the PC by itself, once a Windows app is open.
+    private func startCommands(_ settings: ConnectionSettings) {
+        let powerShell = self.powerShell ?? PowerShell { [weak self] program, arguments in
+            MainActor.assumeIsolated { self?.session?.launch(program, arguments: arguments) ?? false }
+        }
+        self.powerShell = powerShell
+        // A new one asks this connection for the list, and starts with the last one.
+        let installed = InstalledApps(for: settings, defaults: defaults)
+        // Siri knows the apps by name.
+        installed.onChange = { [weak self] in
+            KafesShortcuts.updateAppShortcutParameters()
+            MainActor.assumeIsolated { self?.openPendingApp() }
+        }
+        self.installed = installed
+        guard settings.notifications, notifications == nil else { return }
+        notifications = WindowsNotifications(
+            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(pc: settings.destination),
+            onOpen: { _ in },
+            onFailure: { [weak self] reason in
+                MainActor.assumeIsolated {
+                    self?.problem = Problem(title: "Windows notifications are not available", message: reason)
+                }
+            }
+        )
+    }
+
+    private func openPendingApp() {
+        // The list of apps can come during an interruption, after which this runs again.
+        guard phase == .connected, let (id, pc) = pendingApp else { return }
+        pendingApp = nil
+        guard pc == settings?.destination else { return }
+        Task { [weak self, weak session] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, let session, self.session === session else { return }
+            openApp(id: id, on: pc)
+        }
+    }
+
+    /// Shows the app of a notification, or starts it.
+    func openApp(id: String, on pc: String) {
+        guard !id.isEmpty else { return }
+        // Not before the user connects to that PC, or Windows is back, and has listed what is open.
+        guard phase == .connected, let window = focused ?? appWindows.first else { return pendingApp = (id, pc) }
+        guard pc == settings?.destination else { return }
+        guard !isDesktop else {
+            problem = Problem(title: "The notification is from a Windows app", message: "Switch to Windows apps to open it.")
+            return
+        }
+        if let open = apps.first(where: { windows[$0.id]?.appID?.caseInsensitiveCompare(id) == .orderedSame }) {
+            let shown = appWindows.first { $0.windowID == open.id }
+            show(open.id, in: shown ?? window)
+        } else if InstalledApp.isPackaged(id) || installed?.apps.contains(where: { $0.id.lowercased() == id.lowercased() }) == true {
+            launch(InstalledApp.program(forAppID: id), in: window)
+        } else if installed?.answered == false {
+            // The list says how to start it.
+            pendingApp = (id, pc)
         }
     }
 
@@ -210,6 +299,10 @@ final class Connection: ObservableObject {
         // Also one that could not start, as its sound did before it.
         let hadSession = settings != nil
         pasteboard = nil
+        endCommands()
+        installed = nil
+        // Another one can wait for the connection that starts now.
+        if hadSession { pendingApp = nil }
         session?.close()
         session = nil
         settings = nil
@@ -226,6 +319,12 @@ final class Connection: ObservableObject {
         if let problem { self.problem = problem }
     }
 
+    private func endCommands() {
+        notifications?.close()
+        notifications = nil
+        powerShell = nil
+    }
+
     private func reset() {
         resizing?.cancel()
         // Switching modes can reuse the canvas, but not its held keys or gestures.
@@ -236,7 +335,7 @@ final class Connection: ObservableObject {
         unanswered.removeAll()
         openedPaths.removeAll()
         apps.removeAll()
-        (active, moving, textArea, cursor) = (nil, nil, nil, .standard)
+        (active, lastActive, moving, textArea, cursor) = (nil, nil, nil, nil, .standard)
         held.removeAll()
         for window in appWindows {
             window.windowID = nil
@@ -250,6 +349,8 @@ final class Connection: ObservableObject {
     func switchMode() {
         guard var settings, let window = focused ?? appWindows.first else { return }
         settings.mode = isDesktop ? .apps : .desktop
+        // The desktop shows its own.
+        settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
         connect(settings, from: window)
     }
 
@@ -315,6 +416,8 @@ final class Connection: ObservableObject {
         // A new app window takes a Windows app that no other shows.
         if window.windowID == nil { window.windowID = nextApp() }
         arrange()
+        // A tap on a notification can come first.
+        if phase == .connected { openPendingApp() }
     }
 
     /// The last attempt to reconnect can have failed while there was no app window to size a new
@@ -336,7 +439,8 @@ final class Connection: ObservableObject {
             held.removeAll()
             moving = nil
         }
-        for launch in launches where launch.window === window { launch.window = focused }
+        // Also those whose window came: it can turn out to be for another one, which still waits.
+        for launch in launches + windows.values.compactMap(\.launch) where launch.window === window { launch.window = focused }
         // Another one may show the desktop now.
         followSizes()
         arrange()
@@ -397,15 +501,29 @@ final class Connection: ObservableObject {
 
     // MARK: Windows apps
 
-    func launch(_ program: String, in window: AppWindow) {
-        guard let session, phase == .connected, !isDesktop else { return }
+    /// Under the name that the PC has for it.
+    func program(_ id: String) -> Program {
+        let program = Program.named(id)
+        guard !Program.builtIn.contains(where: { $0.id == program.id }),
+              let app = installed?.apps.first(where: { Program.key(of: $0.program) == program.key }) else { return program }
+        return Program(id: program.id, title: app.name, symbol: program.symbol, color: program.color)
+    }
+
+    /// Returns whether Windows was asked for it.
+    @discardableResult
+    func launch(_ program: String, in window: AppWindow) -> Bool {
+        guard let session, phase == .connected, !isDesktop else { return false }
         focus(window)
-        let target = Program.target(of: program)
-        guard session.launch(target.name, isAppID: target.isAppID) else {
-            problem = Problem(title: "Could not open \(Program.named(program).title)", message: "The connection is busy. Try again.")
-            return
+        let target = Program.launch(of: program)
+        guard session.launch(target.program, arguments: target.arguments, isAppID: target.isAppID) else {
+            problem = Problem(title: "Could not open \(self.program(program).title)", message: "The connection is busy. Try again.")
+            return false
         }
-        track(Launch(target.name, window))
+        powerShell?.userLaunched(target.program)
+        track(Launch(target.program, app: program, window))
+        // The one for each connection may still wait, and would open over this.
+        settings?.startProgram = ""
+        return true
     }
 
     /// Goes straight to the app that the user connects for. Only once, but an interruption
@@ -556,6 +674,7 @@ final class Connection: ObservableObject {
         launch.window?.isLaunching = true
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
+            launch.hasFailed = true
             self?.end(launch)
         }
     }
@@ -602,7 +721,7 @@ final class Connection: ObservableObject {
 
     private func isApp(_ window: RemoteWindow) -> Bool {
         let info = window.info
-        return !info.isTransient && (info.visible != nil || info.isMinimized) && !info.title.isEmpty && root(of: info.id) == info.id
+        return !window.isHeld && !info.isTransient && (info.visible != nil || info.isMinimized) && !info.title.isEmpty && root(of: info.id) == info.id
     }
 
     private func nextApp() -> UInt32? {
@@ -650,12 +769,49 @@ final class Connection: ObservableObject {
             // Also if another app window shows it: the user is looking at this one.
             if window.windowID != app.id { show(app.id, in: window) }
         }
+        var taken: [RemoteWindow] = []
         for app in open where !app.isMinimized && !known.contains(app.id)
             && !appWindows.contains(where: { $0.windowID == app.id }) {
             let launch = launches.first { $0.window != nil }
             let target = launch?.window ?? appWindows.first { $0.windowID == nil } ?? focused ?? appWindows.first
             target?.windowID = app.id
-            if let launch { end(launch) }
+            if let launch, let window = windows[app.id] {
+                window.launch = launch
+                end(launch)
+                taken.append(window)
+            }
+        }
+        // The ID can have come before the title.
+        taken.forEach(settle)
+        arrange()
+    }
+
+    /// Windows says which app a window belongs to only once the window is there. If it was for
+    /// another launch than the one it was taken for, they change places, whether the other one
+    /// still waits or got the wrong window as well. A window that the user has put elsewhere since
+    /// stays there.
+    private func settle(_ window: RemoteWindow) {
+        guard let taken = window.launch, !taken.isFor(window) else { return }
+        let id = window.info.id
+        if let index = launches.firstIndex(where: { $0.isFor(window) }), let target = launches[index].window {
+            let right = launches[index]
+            if taken.hasFailed { launches.remove(at: index) } else { launches[index] = taken }
+            window.launch = right
+            let holder = appWindows.first { $0.windowID == id }
+            if holder == nil || holder === taken.window {
+                holder?.windowID = nil
+                target.windowID = id
+            }
+            if !taken.hasFailed { taken.window?.isLaunching = true }
+            end(right)
+        } else if let other = windows.values.first(where: { $0 !== window && $0.launch?.isFor(window) == true && $0.launch?.isFor($0) == false }) {
+            let right = other.launch
+            (window.launch, other.launch) = (right, taken)
+            if let first = taken.window, let second = right?.window, first.windowID == id, second.windowID == other.info.id {
+                (first.windowID, second.windowID) = (other.info.id, id)
+            }
+        } else {
+            return
         }
         arrange()
     }
@@ -727,7 +883,7 @@ final class Connection: ObservableObject {
         var order: [UInt32: Int] = [:]
         for (index, id) in stacking.enumerated() { order[id] = index }
         let shown = windows.values.filter { window in
-            guard let visible = window.info.visible, window.surface != nil else { return false }
+            guard let visible = window.info.visible, window.surface != nil, !window.isHeld else { return false }
             // Windows closes menus and tooltips when it loses the connection.
             if window.isStale, window.info.isTransient { return false }
             if root(of: window.info.id) == id { return true }
@@ -774,19 +930,21 @@ final class Connection: ObservableObject {
             followSizes()
             arrange()
             if !isDesktop { files.watch(true) }
-            if waitingFiles.isEmpty {
-                openStartProgram()
-            } else if isDesktop {
+            openPendingApp()
+            if waitingFiles.isEmpty { openStartProgram() }
+            if isDesktop, !waitingFiles.isEmpty {
                 // They stay for the next connection.
                 problem = Problem(title: "Files open in Windows apps", message: "Switch to Windows apps to open what is waiting.")
-            } else {
-                openWaitingFiles()
             }
+            openWaitingFiles()
         case .reconnecting:
             // Every attempt reports this. Launches made in between are still to come.
             if phase != .interrupted { unanswered.removeAll() }
             phase = .interrupted
             files.connectionLost()
+            powerShell?.connectionLost()
+            notifications?.connectionLost()
+            installed?.connectionLost()
             // What is let go meanwhile must not stay held in Windows.
             for canvas in canvases.allObjects { canvas.releaseInput() }
             session?.releaseAll()
@@ -796,6 +954,7 @@ final class Connection: ObservableObject {
                 window.isStale = true
             }
             workArea = nil
+            lastActive = nil
             active = nil
             moving = nil
         case let .ended(message):
@@ -807,6 +966,8 @@ final class Connection: ObservableObject {
             if wasSuspended, phase == .interrupted {
                 wasSuspended = false
                 pasteboard = nil
+                // The commands go on with the next one, which has to know what notifications
+                // are there from this one.
                 session?.close()
                 session = nil
                 reset()
@@ -824,12 +985,16 @@ final class Connection: ObservableObject {
         case let .serverTrusted(trust):
             if let settings, !settings.insecure { ServerTrustStore(defaults: defaults).remember(trust, host: settings.host) }
         case let .launchResult(program, failure):
+            if powerShell?.completed(program, failure: failure) == true { break }
             let index = unanswered.firstIndex { $0.program.caseInsensitiveCompare(program) == .orderedSame }
             let launch = unanswered.isEmpty ? nil : unanswered.remove(at: index ?? 0)
             guard let failure else { break }
-            if let launch { end(launch) }
+            if let launch {
+                launch.hasFailed = true
+                end(launch)
+            }
             // Each of several files gets its message.
-            later(Problem(title: "Could not open \(launch?.file.map { "“\($0)”" } ?? Program.named(program).title)", message: failure))
+            later(Problem(title: "Could not open \(launch?.file.map { "“\($0)”" } ?? self.program(launch?.app ?? program).title)", message: failure))
         case let .displayRequired(required):
             UIApplication.shared.isIdleTimerDisabled = required
         case let .desktopReset(width, height):
@@ -840,18 +1005,27 @@ final class Connection: ObservableObject {
         case let .windowUpserted(info):
             if let window = windows[info.id] {
                 guard window.info != info || window.isStale else { break }
+                // The answer can have been lost with the connection, or another app got the same number since.
+                if window.isStale, !isDesktop { session?.requestApplicationID(info.id) }
                 window.isStale = false
                 // A window that comes back is placed again.
                 if window.info.visible == nil { window.forgetPlace() }
                 window.info = info
             } else {
-                windows[info.id] = RemoteWindow(info)
+                let window = RemoteWindow(info)
+                windows[info.id] = window
+                identify(window)
             }
             windowsChanged()
+            if info.visible != nil, !info.isTransient, !isDesktop, let powerShell {
+                installed?.refresh(with: powerShell)
+                notifications?.start()
+            }
         case let .windowDeleted(id):
             windows[id] = nil
             stacking.removeAll { $0 == id }
             if active == id { active = nil }
+            if lastActive == id { lastActive = nil }
             if moving == id { moving = nil }
             windowsChanged()
         case let .pixels(id, width, height, region, bgra):
@@ -876,7 +1050,11 @@ final class Connection: ObservableObject {
             guard let surface = windows[id]?.surface, surface.scroll(move, rows: rows) else { break }
             painted(id, move.region, isNew: false)
         case let .activeWindow(id):
+            // The new window may not be listed or identified yet. Remember the one losing
+            // the keyboard now that we know whether it was a console.
+            if let previous = active, previous != id, windows[previous]?.isHeld == false { lastActive = previous }
             active = id
+            takeKeyboardBack()
         case let .zOrder(ids):
             stacking = ids
             windowsChanged()
@@ -892,7 +1070,46 @@ final class Connection: ObservableObject {
             moving = kind == KAFES_MOVE_SIZE_ENDED ? nil : id
             isMove = kind == KAFES_MOVE_SIZE_MOVE
             if moving == nil { arrange() }
+        case let .applicationID(id, appID):
+            guard let window = windows[id] else { break }
+            window.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+            // The command can be done by now, but its console is still there for a moment.
+            if window.isHeld, !PowerShell.isConsole(appID: appID) { release(window) }
+            takeKeyboardBack()
+            settle(window)
+            // The app of a tapped notification can turn out to be open.
+            if let id = window.appID, pendingApp?.id.caseInsensitiveCompare(id) == .orderedSame { openPendingApp() }
+        case let .notification(event):
+            notifications?.handle(event)
         }
+    }
+
+    private func identify(_ window: RemoteWindow) {
+        // Some programs own their main window with one that Windows does not list.
+        guard !isDesktop, !window.info.isTransient, root(of: window.info.id) == window.info.id else { return }
+        session?.requestApplicationID(window.info.id)
+        // PowerShell opens a console for a moment, which must not take over the screen.
+        guard powerShell?.isRunning == true else { return }
+        window.isHeld = true
+        Task { [weak self, weak window] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            // Without an answer, or if the console stayed, the user can deal with it.
+            if let window, window.isHeld { self?.release(window) }
+        }
+    }
+
+    /// The console of a command from Kafes takes the keyboard when it opens, and keeps it after it is
+    /// hidden, for as long as the command runs. What the user types would go there.
+    private func takeKeyboardBack() {
+        guard let id = active, let console = windows[id], console.isHeld, let appID = console.appID, PowerShell.isConsole(appID: appID),
+              let last = lastActive, last != id, windows[last]?.isStale == false else { return }
+        active = last
+        session?.activate(last)
+    }
+
+    private func release(_ window: RemoteWindow) {
+        window.isHeld = false
+        if windows[window.info.id] === window { windowsChanged() }
     }
 
     private func painted(_ id: UInt32, _ region: KafesRect, isNew: Bool) {
@@ -908,6 +1125,7 @@ final class Connection: ObservableObject {
         if settings.tunnel != nil { TailcatRoute.setUnpaired(false, host: settings.host, defaults: defaults) }
         settings.pc.save(in: defaults)
         savedPCs = SavedPC.all(in: defaults)
+        KafesShortcuts.updateAppShortcutParameters()
         if settings.savesPassword {
             // What was to be deleted goes first, or it would take this one with it later.
             Keychain.reconcileSavedAccounts(defaults: defaults)

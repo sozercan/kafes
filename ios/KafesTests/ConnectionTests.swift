@@ -577,6 +577,184 @@ final class ConnectionTests: XCTestCase {
         connection.key(space, pressed: false, in: left)
     }
 
+    // MARK: Windows that come in another order than their programs were started
+
+    /// Starts a program in each of two app windows, and gives the test their windows to make.
+    private func withSilentPrograms(_ body: (_ left: AppWindow, _ right: AppWindow) -> Void) throws {
+        let (left, right) = (appWindow(1000, 800), appWindow(1000, 800))
+        try connect(.apps, left)
+        connection.launch("silent1.exe", in: left)
+        connection.launch("silent2.exe", in: right)
+        XCTAssertTrue(left.isLaunching && right.isLaunching)
+        body(left, right)
+        XCTAssertFalse(left.isLaunching || right.isLaunching)
+        for id: UInt32 in [9001, 9002] { connection.handle(.windowDeleted(id)) }
+    }
+
+    private func arrive(_ id: UInt32, title: String = "Silent") {
+        let frame = KafesRect(x: 10, y: 10, width: 300, height: 200)
+        connection.handle(.windowUpserted(RemoteWindowInfo(
+            id: id, ownerID: 0, style: 0x10CF_0000, extendedStyle: 0, showState: 5, title: title, frame: frame, visible: frame
+        )))
+    }
+
+    /// Windows says that a window belongs to the program with the same number.
+    private func identify(_ id: UInt32) {
+        connection.handle(.applicationID(window: id, id: #"C:\Programs\silent"# + "\(id - 9000).exe"))
+    }
+
+    func testAWindowGoesWhereItsProgramWasStarted() throws {
+        try withSilentPrograms { left, right in
+            arrive(9002)
+            XCTAssertEqual(left.windowID, 9002, "it is taken for the first one")
+            identify(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [nil, 9002])
+            XCTAssertTrue(left.isLaunching)
+            XCTAssertFalse(right.isLaunching)
+            arrive(9001)
+            identify(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+    }
+
+    func testWindowsChangePlacesOnceTheirProgramsAreKnown() throws {
+        try withSilentPrograms { left, right in
+            arrive(9002)
+            arrive(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9002, 9001])
+            identify(9002)
+            identify(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+    }
+
+    func testAFailureNamesWhatDidNotOpen() throws {
+        try withSilentPrograms { left, right in
+            // Before the answers of the mock host, which come here later.
+            connection.handle(.launchResult(program: "silent1.exe", failure: nil))
+            connection.handle(.launchResult(program: "SILENT2.EXE", failure: "It is not there."))
+            XCTAssertTrue(left.isLaunching)
+            XCTAssertFalse(right.isLaunching)
+            wait(for: "the message") { self.connection.problem != nil }
+            XCTAssertTrue(connection.problem?.title.lowercased().contains("silent2") == true)
+            connection.problem = nil
+            arrive(9001)
+        }
+    }
+
+    func testAFailedProgramWaitsForNoOtherWindow() throws {
+        try withSilentPrograms { left, right in
+            // The window of the second one is taken for the first, which then fails.
+            arrive(9002)
+            connection.handle(.launchResult(program: "silent1.exe", failure: "It is not there."))
+            identify(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [nil, 9002])
+        }
+    }
+
+    func testATappedNotificationWaitsForItsPC() throws {
+        let window = appWindow(1000, 800)
+        let host = try XCTUnwrap(ProcessInfo.processInfo.environment["KAFES_TEST_HOST"])
+        let pc = ConnectionSettings(host: host, username: "kafes", password: "").destination
+        // iOS started Kafes for the tap, or the user connects to another PC first.
+        for (tapped, opens) in [(pc, true), ("me@another", false)] {
+            connection.openApp(id: "Contoso.Notes_1abc!Main", on: tapped)
+            try connect(.apps, window)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
+            XCTAssertEqual(!connection.apps.isEmpty, opens, tapped)
+            closePrograms()
+        }
+    }
+
+    func testAConsoleOfKafesDoesNotKeepTheKeyboard() throws {
+        try withSilentPrograms { _, _ in
+            arrive(9001)
+            connection.handle(.activeWindow(9001))
+            arrive(9002)
+            // It can be anything until Windows says what it is.
+            connection.windows[9002].map { $0.isHeld = true }
+            connection.handle(.activeWindow(9002))
+            XCTAssertEqual(connection.active, 9002)
+            connection.handle(.applicationID(window: 9002, id: #"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"#))
+            XCTAssertEqual(connection.active, 9001)
+            // The user starts another program meanwhile, which gets it.
+            connection.handle(.applicationID(window: 9002, id: #"C:\Programs\silent2.exe"#))
+            connection.handle(.activeWindow(9002))
+            XCTAssertEqual(connection.active, 9002)
+        }
+    }
+
+    func testAConsoleCanTakeFocusBeforeWindowsListsIt() throws {
+        try withSilentPrograms { _, _ in
+            arrive(9001)
+            connection.handle(.activeWindow(9001))
+            connection.handle(.activeWindow(9002))
+            arrive(9002)
+            connection.windows[9002]?.isHeld = true
+            connection.handle(.applicationID(window: 9002, id: #"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"#))
+            XCTAssertEqual(connection.active, 9001)
+        }
+    }
+
+    func testAnAppIdentifiedAfterTakingFocusGetsTheKeyboardBack() throws {
+        try withSilentPrograms { _, _ in
+            arrive(9001)
+            connection.windows[9001]?.isHeld = true
+            connection.handle(.activeWindow(9001))
+            identify(9001)
+            arrive(9002)
+            connection.windows[9002]?.isHeld = true
+            connection.handle(.activeWindow(9002))
+            connection.handle(.applicationID(window: 9002, id: #"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"#))
+            XCTAssertEqual(connection.active, 9001)
+        }
+    }
+
+    func testNoWindowGoesToAnAppWindowThatIsClosed() throws {
+        try withSilentPrograms { left, right in
+            arrive(9002)
+            connection.remove(left)
+            identify(9002)
+            XCTAssertEqual(right.windowID, 9002)
+            arrive(9001)
+            identify(9001)
+            XCTAssertEqual(right.windowID, 9001, "the other one is in the list of open apps")
+        }
+    }
+
+    func testAProgramCanBeKnownBeforeItsTitle() throws {
+        try withSilentPrograms { left, right in
+            arrive(9002, title: "")
+            identify(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [nil, nil])
+            arrive(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [nil, 9002])
+            arrive(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+    }
+
+    func testWindowsStayWhereTheUserPutThem() throws {
+        try withSilentPrograms { left, right in
+            arrive(9002)
+            connection.show(9002, in: right)
+            identify(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [nil, 9002])
+            arrive(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+        connection.disconnect()
+        for window in connection.appWindows { connection.remove(window) }
+        try withSilentPrograms { left, right in
+            arrive(9002)
+            arrive(9001)
+            connection.show(9002, in: right)
+            identify(9002)
+            identify(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+    }
+
     func testTheTrackpadStartsInItsOwnWindow() throws {
         let (left, _, right, _) = try openTwo()
         try checkTrackpad(in: left)
