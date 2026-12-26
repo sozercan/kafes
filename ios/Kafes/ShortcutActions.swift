@@ -55,7 +55,7 @@ struct ShortcutApp: AppEntity {
             }
             var seen = Set<String>()
             // The PC has better names than those made from what the user typed.
-            return (Program.builtIn + installed + programs).filter { seen.insert($0.id.lowercased()).inserted }
+            return (Program.builtIn + installed + programs).filter { seen.insert($0.key).inserted }
                 .map { ShortcutApp(pc: pc, program: $0) }
         }
     }
@@ -172,14 +172,21 @@ extension Connection {
             guard !settings.insecure, settings.pc == pc else {
                 throw SessionError(message: "Kafes is connected to \(settings.host) as \(settings.username). Disconnect from it first.")
             }
-            guard program == nil || settings.mode == .apps else {
-                throw SessionError(message: "Kafes shows the desktop of \(settings.host). Switch to Windows apps first.")
-            }
+            try checkMode(for: program)
             try await untilConnected(to: pc)
+            try checkMode(for: program)
             if let program { launch(program, in: window) }
         } else {
             connect(try .saved(for: pc, program: program), from: window)
             try await untilConnected(to: pc)
+            try checkMode(for: program)
+        }
+    }
+
+    /// The user can also change to the desktop while a shortcut waits.
+    private func checkMode(for program: String?) throws {
+        guard program == nil || !isDesktop else {
+            throw SessionError(message: "Kafes shows the desktop of \(settings?.host ?? "the PC"). Switch to Windows apps first.")
         }
     }
 

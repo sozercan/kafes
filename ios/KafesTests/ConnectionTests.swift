@@ -584,6 +584,90 @@ final class ConnectionTests: XCTestCase {
         connection.key(space, pressed: false, in: left)
     }
 
+    // MARK: Windows that come in another order than their programs were started
+
+    /// Starts a program in each of two app windows, and gives the test their windows to make.
+    private func withSilentPrograms(_ body: (_ left: AppWindow, _ right: AppWindow) -> Void) throws {
+        let (left, right) = (appWindow(1000, 800), appWindow(1000, 800))
+        try connect(.apps, left)
+        connection.launch("silent1.exe", in: left)
+        connection.launch("silent2.exe", in: right)
+        XCTAssertTrue(left.isLaunching && right.isLaunching)
+        body(left, right)
+        XCTAssertFalse(left.isLaunching || right.isLaunching)
+        for id: UInt32 in [9001, 9002] { connection.handle(.windowDeleted(id)) }
+    }
+
+    private func arrive(_ id: UInt32, title: String = "Silent") {
+        let frame = KafesRect(x: 10, y: 10, width: 300, height: 200)
+        connection.handle(.windowUpserted(RemoteWindowInfo(
+            id: id, ownerID: 0, style: 0x10CF_0000, extendedStyle: 0, showState: 5, title: title, frame: frame, visible: frame
+        )))
+    }
+
+    /// Windows says that a window belongs to the program with the same number.
+    private func identify(_ id: UInt32) {
+        connection.handle(.applicationID(window: id, id: #"C:\Programs\silent"# + "\(id - 9000).exe"))
+    }
+
+    func testAWindowGoesWhereItsProgramWasStarted() throws {
+        try withSilentPrograms { left, right in
+            arrive(9002)
+            XCTAssertEqual(left.windowID, 9002, "it is taken for the first one")
+            identify(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [nil, 9002])
+            XCTAssertTrue(left.isLaunching)
+            XCTAssertFalse(right.isLaunching)
+            arrive(9001)
+            identify(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+    }
+
+    func testWindowsChangePlacesOnceTheirProgramsAreKnown() throws {
+        try withSilentPrograms { left, right in
+            arrive(9002)
+            arrive(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9002, 9001])
+            identify(9002)
+            identify(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+    }
+
+    func testAProgramCanBeKnownBeforeItsTitle() throws {
+        try withSilentPrograms { left, right in
+            arrive(9002, title: "")
+            identify(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [nil, nil])
+            arrive(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [nil, 9002])
+            arrive(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+    }
+
+    func testWindowsStayWhereTheUserPutThem() throws {
+        try withSilentPrograms { left, right in
+            arrive(9002)
+            connection.show(9002, in: right)
+            identify(9002)
+            XCTAssertEqual([left.windowID, right.windowID], [nil, 9002])
+            arrive(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+        connection.disconnect()
+        for window in connection.appWindows { connection.remove(window) }
+        try withSilentPrograms { left, right in
+            arrive(9002)
+            arrive(9001)
+            connection.show(9002, in: right)
+            identify(9002)
+            identify(9001)
+            XCTAssertEqual([left.windowID, right.windowID], [9001, 9002])
+        }
+    }
+
     func testTheTrackpadStartsInItsOwnWindow() throws {
         let (left, _, right, _) = try openTwo()
         try checkTrackpad(in: left)

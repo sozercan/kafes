@@ -38,6 +38,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertTrue(Program.isSame(#"C:\Tools\Editor.exe"#, as: #"c:\tools\editor.exe"#))
         XCTAssertFalse(Program.isSame(#"C:\Tools\Editor.exe"#, as: #"D:\Tools\Editor.exe"#))
         XCTAssertFalse(Program.isSame("explorer.exe", as: "Microsoft.Office.WINWORD.EXE.15"))
+        XCTAssertFalse(Program.isSame(#"C:\Tools\Notepad.exe"#, as: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"))
     }
 
     func testNames() {
@@ -53,5 +54,6 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(Program.recents("a.exe\nb.exe", adding: "B.EXE"), "B.EXE\na.exe")
         XCTAssertEqual(Program.recents("a.exe", adding: "EXPLORER.EXE"), "a.exe")
         XCTAssertEqual(Program.recents("a.exe", adding: "MSTeams_8wekyb3d8bbwe!MSTeams"), "a.exe")
+        XCTAssertEqual(Program.recent("Contoso.Notes_1abc!Main\n" + #"shell:AppsFolder\Contoso.Notes_1abc!Main"#).count, 1)
     }
 }

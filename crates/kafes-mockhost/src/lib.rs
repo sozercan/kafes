@@ -940,7 +940,8 @@ impl SvcProcessor for RailChannel {
                     desk.send_orders(vec![order]);
                 } else if name == "snapbar.exe" {
                     desk.show_snap_bar();
-                } else {
+                } else if !name.starts_with("silent") {
+                    // Tests make the windows of silent programs themselves.
                     desk.open(format!("{name} (Kafes mock host)"), None, None);
                 }
                 return Ok(vec![SvcMessage::from(RailPdu::ExecuteResult(
