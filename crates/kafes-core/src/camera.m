@@ -304,9 +304,18 @@ static NSData *annexB(CMSampleBufferRef sample) {
         return @"encoder did not finish a frame within a second";
     if (dropped || self.stopped) return nil;
     if (!frame) return [NSString stringWithFormat:@"encoder produced no usable frame (%d)", (int)encoded];
+    // It can have ended while the encoder worked. Windows cannot use the next one without this one.
+    if (![self isCurrent]) {
+        _forceKey = true;
+        return nil;
+    }
     _delivered = _deliver(_context, frame.bytes, frame.length);
     _forceKey = !_delivered;
     return nil;
+}
+
+- (bool)isCurrent {
+    return true;
 }
 
 - (void)submit:(CVPixelBufferRef)image {

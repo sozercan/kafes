@@ -1,6 +1,10 @@
 #import <XCTest/XCTest.h>
 #include "broadcast.h"
 
+static BroadcastTime at(uint64_t clock) {
+    return (BroadcastTime){clock, 1000000 + clock};
+}
+
 // The two ends open the file on their own, as the app and its extension do.
 @interface BroadcastTests : XCTestCase
 @end
@@ -27,13 +31,13 @@
 }
 
 - (bool)beginAt:(uint64_t)now {
-    return broadcast_lock(_extensionLock) && broadcast_begin(_extension, _extensionLock, now);
+    return broadcast_lock(_extensionLock) && broadcast_begin(_extension, _extensionLock, at(now));
 }
 
 // As the user does in the sheet of the app.
 - (bool)start {
     broadcast_permit(_app, 100);
-    broadcast_invite(_app, true, 100);
+    broadcast_invite(_app, true, at(100));
     return [self beginAt:100];
 }
 
@@ -42,7 +46,7 @@
     broadcast_permit(_app, 100);
     // From Control Center.
     XCTAssertFalse([self beginAt:100]);
-    broadcast_invite(_app, true, 100);
+    broadcast_invite(_app, true, at(100));
     XCTAssertFalse(broadcast_live(_app, _appLock, 100));
     XCTAssertTrue([self beginAt:100]);
     XCTAssertTrue(broadcast_live(_app, _appLock, 100));
@@ -64,7 +68,7 @@
 
 - (void)testACountdownForTheLastConnectionStartsNothing {
     broadcast_permit(_app, 100);
-    broadcast_invite(_app, true, 100);
+    broadcast_invite(_app, true, at(100));
     broadcast_revoke(_app);
     broadcast_permit(_app, 100);
     XCTAssertFalse([self beginAt:100]);
@@ -72,10 +76,18 @@
 
 - (void)testAnInvitationEndsByItself {
     broadcast_permit(_app, 100);
-    broadcast_invite(_app, true, 100);
+    broadcast_invite(_app, true, at(100));
     XCTAssertFalse([self beginAt:100 + BroadcastInvitation + 1]);
-    broadcast_invite(_app, true, 100);
+    broadcast_invite(_app, true, at(100));
     XCTAssertTrue([self beginAt:100 + BroadcastInvitation]);
+}
+
+- (void)testAnInvitationDoesNotOutliveARestart {
+    broadcast_permit(_app, 100);
+    broadcast_invite(_app, true, at(100));
+    // The clock is where it was, a minute later.
+    BroadcastTime restarted = {100, at(100).date + 60};
+    XCTAssertFalse(broadcast_lock(_extensionLock) && broadcast_begin(_extension, _extensionLock, restarted));
 }
 
 - (void)testABroadcastEndsWithoutTheApp {
@@ -87,7 +99,7 @@
     // The app comes back too late for this one, but the user can start another.
     broadcast_beat(_app, 100 + BroadcastPatience);
     XCTAssertFalse(broadcast_is_permitted(_extension, 100 + BroadcastPatience));
-    broadcast_invite(_app, true, 100 + BroadcastPatience);
+    broadcast_invite(_app, true, at(100 + BroadcastPatience));
     XCTAssertTrue([self beginAt:100 + BroadcastPatience]);
 }
 
@@ -107,7 +119,7 @@
     uint32_t width, height;
     const uint8_t *pixels = broadcast_last(_app, &sequence, &width, &height);
     // Not while it runs.
-    broadcast_sweep(_app, _appLock);
+    XCTAssertFalse(broadcast_sweep(_app, _appLock));
     XCTAssertEqual(pixels[0], 7);
     broadcast_close(_extension, _extensionLock);
     _extension = NULL;

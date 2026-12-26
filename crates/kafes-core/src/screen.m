@@ -121,31 +121,46 @@ static uint32_t liveRun(Broadcast *broadcast, int lock) {
     return run;
 }
 
-static void sweep(Broadcast *broadcast, int lock) {
+static bool sweep(Broadcast *broadcast, int lock) {
     pthread_mutex_lock(&probing);
-    broadcast_sweep(broadcast, lock);
+    bool swept = broadcast_sweep(broadcast, lock);
     pthread_mutex_unlock(&probing);
+    return swept;
 }
 
 bool kafes_screen_available(void) {
     @autoreleasepool { return broadcast_path() != nil; }
 }
 
+// On cameraQueue.
+static void useBroadcast(void (^body)(Broadcast *, int)) {
+    NSString *path = broadcast_path();
+    int lock;
+    Broadcast *broadcast = path ? broadcast_open(path.fileSystemRepresentation, &lock) : NULL;
+    if (!broadcast) return;
+    body(broadcast, lock);
+    broadcast_close(broadcast, lock);
+}
+
 static void withBroadcast(void (^body)(Broadcast *, int)) {
-    dispatch_async(cameraQueue(), ^{
-        NSString *path = broadcast_path();
-        int lock;
-        Broadcast *broadcast = path ? broadcast_open(path.fileSystemRepresentation, &lock) : NULL;
-        if (!broadcast) return;
-        body(broadcast, lock);
-        broadcast_close(broadcast, lock);
+    dispatch_async(cameraQueue(), ^{ useBroadcast(body); });
+}
+
+// A broadcast ends itself within a second or two, but iOS can end its process before that is
+// done. If another one runs by then, its connection goes on with this.
+static void sweepAgain(int attempts) {
+    if (!attempts) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), cameraQueue(), ^{
+        useBroadcast(^(Broadcast *broadcast, int lock) {
+            if (!sweep(broadcast, lock)) sweepAgain(attempts - 1);
+        });
     });
 }
 
 void kafes_screen_clear(bool end) {
     withBroadcast(^(Broadcast *broadcast, int lock) {
         if (end) broadcast_revoke(broadcast);
-        sweep(broadcast, lock);
+        if (!sweep(broadcast, lock) && end) sweepAgain(5);
     });
 }
 
@@ -164,7 +179,9 @@ void kafes_screen_connected(void) {
 }
 
 void kafes_screen_invite(bool invited) {
-    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_invite(broadcast, invited, broadcast_clock()); });
+    // Now, and not once a camera has started or stopped on that queue.
+    BroadcastTime now = broadcast_time();
+    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_invite(broadcast, invited, now); });
 }
 
 #endif
@@ -431,12 +448,18 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     if (!_latest || self.stopped || _encodingFailed || !self.pending(self.context)) return;
 #if !TARGET_OS_OSX
     // The next look replaces a picture from a broadcast that has ended meanwhile.
-    if (_run && liveRun(_broadcast, _lock) != _run) return;
+    if (![self isCurrent]) return;
 #endif
     [self submit:_latest];
     _sent = _delivered;
     if (_delivered) _wanted--;
 }
+
+#if !TARGET_OS_OSX
+- (bool)isCurrent {
+    return !_run || liveRun(_broadcast, _lock) == _run;
+}
+#endif
 
 - (void)request {
     dispatch_async(_frames, ^{

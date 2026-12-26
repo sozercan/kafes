@@ -23,8 +23,8 @@ typedef struct {
     _Atomic uint32_t run;
     // The permit that the user is about to use, from the sheet in the app, or 0.
     _Atomic uint32_t invited;
-    // Until when that is so, in seconds of `broadcast_clock`.
-    _Atomic uint64_t invited_until;
+    // Until when that is so, on both clocks of `BroadcastTime`.
+    _Atomic uint64_t invited_until, invited_until_date;
     // When the app last said that its connection goes on, in seconds of `broadcast_clock`.
     _Atomic uint64_t alive;
     // Whether there may be pictures, and whether they are being erased.
@@ -49,6 +49,20 @@ static inline uint64_t broadcast_clock(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (uint64_t)now.tv_sec;
+}
+
+// The clock above starts over with the device, and the file stays. So an invitation from before
+// could look like a new one, if it did not have a date too.
+typedef struct {
+    uint64_t clock, date;
+} BroadcastTime;
+
+static inline BroadcastTime broadcast_time(void) {
+    return (BroadcastTime){broadcast_clock(), (uint64_t)time(NULL)};
+}
+
+static inline bool broadcast_is_soon(uint64_t until, uint64_t now) {
+    return now <= until && until <= now + 2 * BroadcastInvitation;
 }
 
 // Returns NULL if it fails. The descriptor is for the lock.
@@ -115,15 +129,16 @@ static inline bool broadcast_lock(int descriptor) {
 
 // Starts the broadcast that the user chose in the app, for the connection of then. False if there
 // is none, or if it is over. Gives the lock back then.
-static inline bool broadcast_begin(Broadcast *broadcast, int descriptor, uint64_t now) {
+static inline bool broadcast_begin(Broadcast *broadcast, int descriptor, BroadcastTime now) {
     // One that was killed left its own.
     atomic_store(&broadcast->holder, 0);
     broadcast_clear(broadcast);
     if (!(atomic_fetch_add(&broadcast->run, 1) + 1)) atomic_fetch_add(&broadcast->run, 1);
-    uint64_t until = atomic_load(&broadcast->invited_until);
+    bool isInvited = broadcast_is_soon(atomic_load(&broadcast->invited_until), now.clock)
+        && broadcast_is_soon(atomic_load(&broadcast->invited_until_date), now.date);
     uint32_t invited = atomic_exchange(&broadcast->invited, 0);
-    atomic_store(&broadcast->holder, now <= until && until <= now + 2 * BroadcastInvitation ? invited : 0);
-    if (!broadcast_is_permitted(broadcast, now)) {
+    atomic_store(&broadcast->holder, isInvited ? invited : 0);
+    if (!broadcast_is_permitted(broadcast, now.clock)) {
         atomic_store(&broadcast->holder, 0);
         flock(descriptor, LOCK_UN);
         return false;
@@ -185,8 +200,9 @@ static inline void broadcast_revoke(Broadcast *broadcast) {
 
 // Whether the next broadcast is one that the user is about to start in the app. Call this again
 // and again for as long as that is so: it ends by itself, also if iOS suspends the app.
-static inline void broadcast_invite(Broadcast *broadcast, bool invited, uint64_t now) {
-    atomic_store(&broadcast->invited_until, invited ? now + BroadcastInvitation : 0);
+static inline void broadcast_invite(Broadcast *broadcast, bool invited, BroadcastTime now) {
+    atomic_store(&broadcast->invited_until, invited ? now.clock + BroadcastInvitation : 0);
+    atomic_store(&broadcast->invited_until_date, invited ? now.date + BroadcastInvitation : 0);
     atomic_store(&broadcast->invited, invited ? atomic_load(&broadcast->permit) : 0);
 }
 
@@ -201,11 +217,12 @@ static inline uint32_t broadcast_live(Broadcast *broadcast, int descriptor, uint
     return 0;
 }
 
-// Clears what is left of a broadcast that iOS ended. One that runs clears it itself.
-static inline void broadcast_sweep(Broadcast *broadcast, int descriptor) {
-    if (flock(descriptor, LOCK_EX | LOCK_NB)) return;
+// Clears what is left of a broadcast that iOS ended. False if one runs, which clears it itself.
+static inline bool broadcast_sweep(Broadcast *broadcast, int descriptor) {
+    if (flock(descriptor, LOCK_EX | LOCK_NB)) return false;
     broadcast_end(broadcast);
     flock(descriptor, LOCK_UN);
+    return true;
 }
 
 // The last picture, or NULL. Copy it, and then ask `broadcast_is_intact` whether it stayed whole.
