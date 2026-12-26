@@ -72,6 +72,28 @@ final class SharedPasteboardTests: XCTestCase {
         }
     }
 
+    func testACopyInWindowsWaitsWhileTheAppIsAway() {
+        let pasteboard = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let session = Session()
+        var isAway = false
+        let shared = SharedPasteboard(session: session, sharesImages: true, pasteboard: pasteboard, isAway: { isAway })
+        for copiesHere in [false, true] {
+            pasteboard.string = "before"
+            shared.look()
+            isAway = true
+            session.events = [.text(Data("first".utf8)), .textWanted, .text(Data("from Windows".utf8))]
+            shared.update()
+            XCTAssertEqual(session.answers, [nil], "iOS would not let it read")
+            XCTAssertEqual(pasteboard.string, "before")
+            if copiesHere { pasteboard.string = "newer" }
+            isAway = false
+            shared.look()
+            XCTAssertEqual(pasteboard.string, copiesHere ? "newer" : "from Windows")
+            session.answers = []
+        }
+    }
+
     func testACopyInWindowsDoesNotComeBack() {
         withPasteboard { session, pasteboard, shared in
             session.events = [.text(Data("b".utf8))]

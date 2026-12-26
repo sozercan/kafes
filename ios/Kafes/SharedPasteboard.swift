@@ -21,16 +21,22 @@ final class SharedPasteboard {
     /// The pasteboard as Windows last heard of it, or as it was filled from there.
     private var seen = -1
     private var isFilling = false
+    /// iOS lets an app in the background neither read nor change the pasteboard.
+    private let isAway: () -> Bool
+    /// What was copied in Windows meanwhile.
+    private var held: ClipboardEvent?
     private var observers: [NSObjectProtocol] = []
 
-    init(session: any ClipboardSession, sharesImages: Bool, pasteboard: UIPasteboard = .general) {
+    init(session: any ClipboardSession, sharesImages: Bool, pasteboard: UIPasteboard = .general,
+         isAway: @escaping () -> Bool = { UIApplication.shared.applicationState == .background }) {
+        self.isAway = isAway
         self.session = session
         self.sharesImages = sharesImages
         self.pasteboard = pasteboard
         // iOS reports changes only while the app is in front, so also look when it comes back.
         for name in [UIPasteboard.changedNotification, UIApplication.didBecomeActiveNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.offer() }
+                MainActor.assumeIsolated { self?.look() }
             })
         }
         offer()
@@ -40,9 +46,19 @@ final class SharedPasteboard {
         observers.forEach(NotificationCenter.default.removeObserver)
     }
 
+    /// Also after the app was away.
+    func look() {
+        if let held, !isFilling, !isAway() {
+            self.held = nil
+            // Not over something that the user copied here since.
+            if pasteboard.changeCount == seen { put(held) }
+        }
+        offer()
+    }
+
     /// Tells Windows what kind of thing there is. This does not read it, so iOS does not ask.
     func offer() {
-        guard !isFilling, pasteboard.changeCount != seen else { return }
+        guard !isFilling, !isAway(), pasteboard.changeCount != seen else { return }
         seen = pasteboard.changeCount
         session.offerClipboard(text: pasteboard.hasStrings || pasteboard.hasURLs, image: sharesImages && pasteboard.hasImages)
     }
@@ -53,14 +69,23 @@ final class SharedPasteboard {
         offer()
         while let event = session.nextClipboardEvent() {
             switch event {
+            case .textWanted where isAway(), .imageWanted where isAway(): session.answerClipboard(nil)
             case .textWanted: session.answerClipboard(current { pasteboard.string ?? pasteboard.url?.absoluteString }.map { Data($0.utf8) })
             case .imageWanted: session.answerClipboard(current { pasteboard.image.flatMap { Self.upright($0).pngData() } })
-            case let .text(data):
-                guard let text = String(data: data, encoding: .utf8) else { break }
-                fill { pasteboard.string = text }
-            case let .image(png):
-                fill { pasteboard.setData(png, forPasteboardType: UTType.png.identifier) }
+            case .text, .image:
+                held = isAway() ? event : nil
+                if held == nil { put(event) }
             }
+        }
+    }
+
+    private func put(_ copied: ClipboardEvent) {
+        switch copied {
+        case let .text(data):
+            guard let text = String(data: data, encoding: .utf8) else { break }
+            fill { pasteboard.string = text }
+        case let .image(png): fill { pasteboard.setData(png, forPasteboardType: UTType.png.identifier) }
+        case .textWanted, .imageWanted: break
         }
     }
 
