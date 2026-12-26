@@ -108,7 +108,7 @@ final class Connection: ObservableObject {
     /// The sign-in with a work account, which a new connection to the same PC can use too.
     private var authorization: EntraRequest?
     /// The pairing code of a connection that did not succeed, for another try.
-    private var unsaved: (host: String, pairing: String)?
+    private var unsaved: (host: String, username: String, pairing: String)?
     private var pasteboard: SharedPasteboard?
     private let files: OpenedFiles
     /// The copies that Windows was asked to open, of which some still are.
@@ -304,7 +304,7 @@ final class Connection: ObservableObject {
     private func finish(_ problem: Problem?) {
         // Also one that could not start, as its sound did before it.
         let hadSession = settings != nil
-        if let settings { unsaved = settings.tunnel?.pendingPairing.map { (settings.host, $0) } }
+        if let settings { unsaved = settings.tunnel?.pendingPairing.map { (settings.host, settings.username, $0) } }
         pasteboard = nil
         endCommands()
         installed = nil
@@ -374,8 +374,11 @@ final class Connection: ObservableObject {
         connect(settings, from: window)
     }
 
-    func unsavedPairing(for host: String) -> String? {
-        unsaved?.host.lowercased() == host.lowercased() ? unsaved?.pairing : nil
+    /// With a user name, only if it was for that one.
+    func unsavedPairing(for host: String, username: String? = nil) -> String? {
+        guard let unsaved, unsaved.host.lowercased() == host.lowercased(),
+              username == nil || unsaved.username.lowercased() == username?.lowercased() else { return nil }
+        return unsaved.pairing
     }
 
     func forget(_ pc: SavedPC) {
