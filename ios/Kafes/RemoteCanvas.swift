@@ -653,13 +653,16 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     private func keyDown(_ key: UIKey) -> Bool {
         if key.keyCode == .keyboardRightAlt { rightOptionHeld = true }
         // As in the Mac app, the right Option key types special characters.
-        let modifiers = KeyCode.modifiers(key.modifierFlags, optionIsAlt: !rightOptionHeld)
+        let held = KeyCode.modifiers(key.modifierFlags, optionIsAlt: !rightOptionHeld)
+        // Those on the bar count too: a keyboard for the iPad has no Windows key.
+        let modifiers = KeyCode.Modifier.allCases.filter { held.contains($0) || sticky.contains($0) }
         guard KeyCode.isNamed(key.keyCode) || modifiers.contains(.control) || modifiers.contains(.alt),
               let code = KeyCode.place(key.keyCode) else { return false }
         releaseHeldKeys()
         for modifier in modifiers { connection.key(modifier.rawValue, pressed: true, in: appWindow) }
         connection.key(code, pressed: true, in: appWindow)
         heldKeys[key.keyCode] = (code, modifiers)
+        if !sticky.isEmpty { sticky = [] }
         // Windows expects the client to repeat keys.
         let app = appWindow.windowID
         repeating = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
