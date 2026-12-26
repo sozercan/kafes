@@ -572,7 +572,7 @@ final class Connection: ObservableObject {
 
     // MARK: Events
 
-    private func handle(_ event: CoreEvent) {
+    func handle(_ event: CoreEvent) {
         switch event {
         case .connected:
             phase = .connected
