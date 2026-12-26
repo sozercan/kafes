@@ -619,7 +619,9 @@ final class Connection: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = required
         case let .desktopReset(width, height):
             desktop = PixelSize(width: CGFloat(width), height: CGFloat(height))
-            updateCanvases()
+            // Windows can have kept a window on the old desktop when it was asked to move.
+            for window in windows.values { window.forgetPlace() }
+            arrange()
         case let .windowUpserted(info):
             if let window = windows[info.id] {
                 guard window.info != info || window.isStale else { break }
