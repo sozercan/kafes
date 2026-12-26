@@ -440,7 +440,7 @@ final class Connection: ObservableObject {
                 guard let self else { return }
                 guard let session, self.session === session else {
                     let names = urls.map(\.lastPathComponent).formatted()
-                    self.problem = Problem(title: "Could not open “\(names)”", message: "The connection ended first. Open it again.")
+                    self.later(Problem(title: "Could not open “\(names)”", message: "The connection ended first. Open it again."))
                     return
                 }
                 window.isLaunching = false
