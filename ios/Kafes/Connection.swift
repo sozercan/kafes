@@ -693,10 +693,8 @@ final class Connection: ObservableObject {
     /// The same for keys, which go to the active window.
     private func keyboard(for window: AppWindow) -> CoreSession? {
         guard let session = session(for: window) else { return nil }
-        if !isDesktop {
-            focus(window)
-            activate(window)
-        }
+        focus(window)
+        if !isDesktop { activate(window) }
         return session
     }
 
