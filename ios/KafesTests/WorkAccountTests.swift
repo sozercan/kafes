@@ -42,6 +42,36 @@ final class WorkAccountTests: XCTestCase {
         XCTAssertNoThrow(try WorkAccount.verified("someone else", for: settings, defaults: defaults))
     }
 
+    func testCancellingDoesNotWaitForThePC() async throws {
+        for fails in [false, true] {
+            let account = WorkAccount(settings: try settings(), staysSignedIn: true, window: nil, defaults: emptyDefaults())
+            let (started, ended) = (expectation(description: "started"), expectation(description: "ended"))
+            let gate = DispatchSemaphore(value: 0)
+            let attempt = Task {
+                try await account.work { () -> Int in
+                    started.fulfill()
+                    gate.wait()
+                    defer { ended.fulfill() }
+                    if fails { throw SessionError(message: "too late") }
+                    return 1
+                }
+            }
+            await fulfillment(of: [started], timeout: 30)
+            account.cancel()
+            // The work still waits here.
+            do {
+                _ = try await attempt.value
+                XCTFail("It was cancelled")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+            // A second answer to the same question would end the app.
+            gate.signal()
+            await fulfillment(of: [ended], timeout: 30)
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
     func testAWorkAccountNeedsASignIn() throws {
         let settings = try settings()
         XCTAssertThrowsError(try CoreSession(
