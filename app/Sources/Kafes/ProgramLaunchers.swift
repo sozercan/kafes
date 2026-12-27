@@ -115,11 +115,21 @@ struct ProgramLaunchers {
     /// its icon only, never the program to execute.
     static func savedPrograms(for pc: SavedPC?, defaults: UserDefaults = .standard) -> [String: URL] {
         guard let pc else { return [:] }
-        var programs: [String: URL] = [:]
-        for (url, target) in saved(defaults) where target.matches(pc) {
-            programs[target.program] = url
+        return savedPrograms(for: [pc], defaults: defaults)[0].programs
+    }
+
+    /// Read and validate launchers once, keeping each saved account in its original position.
+    static func savedPrograms(for pcs: [SavedPC], defaults: UserDefaults) -> [(pc: SavedPC, programs: [String: URL])] {
+        guard !pcs.isEmpty else { return [] }
+        let byHost = Dictionary(grouping: pcs.indices) { pcs[$0].host.lowercased() }
+        var result = pcs.map { (pc: $0, programs: [String: URL]()) }
+        for (url, target) in saved(defaults) {
+            let candidates = target.host.isEmpty ? Array(pcs.indices) : byHost[target.host.lowercased()] ?? []
+            for index in candidates where target.matches(pcs[index]) {
+                result[index].programs[target.program] = url
+            }
         }
-        return programs
+        return result
     }
 
     private static func saved(_ defaults: UserDefaults) -> [(URL, Target)] {

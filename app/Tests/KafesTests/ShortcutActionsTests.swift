@@ -14,6 +14,50 @@ final class ShortcutActionsTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
     }
 
+    func testCatalogScansLaunchersOncePerQuery() throws {
+        final class CountingDefaults: UserDefaults {
+            var scans = 0
+            override func dictionaryRepresentation() -> [String: Any] {
+                scans += 1
+                return super.dictionaryRepresentation()
+            }
+        }
+        let preferences = try XCTUnwrap(CountingDefaults(suiteName: suite))
+        XCTAssertTrue(ShortcutApp.all(in: preferences).isEmpty)
+        XCTAssertEqual(preferences.scans, 0)
+        let pcs = (0..<500).map { ["host": "pc-\($0)", "username": "me"] }
+        preferences.set(pcs, forKey: "savedPCs")
+        let apps = ShortcutApp.all(in: preferences)
+        XCTAssertEqual(apps.count, pcs.count * StartMenuShortcuts.builtIns.count)
+        XCTAssertEqual(preferences.scans, 1)
+    }
+
+    func testCatalogKeepsAccountOrderAndRefreshesLaunchers() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func save(_ name: String, _ target: ProgramLaunchers.Target) throws {
+            let bundle = folder.appendingPathComponent(name + ".app")
+            let contents = bundle.appendingPathComponent("Contents")
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            try Data().write(to: contents.appendingPathComponent("Info.plist"))
+            defaults.set(try PropertyListEncoder().encode(target), forKey: "launcher." + bundle.path)
+        }
+        let account = ["host": "work", "username": "me", "domain": "CORP"]
+        let other = ["host": "work", "username": #"CORP\me"#, "domain": ""]
+        defaults.set([account, other, account], forKey: "savedPCs")
+        let editor = ProgramLaunchers.Target(host: "WORK", username: "ME", domain: "corp", program: "editor.exe")
+        try save("Editor", editor)
+        try save("Copy", editor)
+        try save("Shared", .init(host: "", username: "", domain: "", program: "shared.exe"))
+        try save("Forgotten", .init(host: "old", username: "me", domain: "CORP", program: "old.exe"))
+
+        func commands() -> [String] { ShortcutApp.all(in: defaults).filter { $0.entry.builtIn == nil }.map(\.command) }
+        XCTAssertEqual(commands(), ["editor.exe", "shared.exe", "shared.exe", "editor.exe", "shared.exe"])
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("Shared.app/Contents/Info.plist"))
+        try save("New", .init(host: "work", username: #"corp\me"#, domain: "", program: "new.exe"))
+        XCTAssertEqual(commands(), ["editor.exe", "new.exe", "editor.exe"])
+    }
+
     func testActionsOfferTheProgramsOfEverySavedPC() throws {
         XCTAssertTrue(ShortcutPC.all(in: defaults).isEmpty)
         XCTAssertTrue(ShortcutApp.all(in: defaults).isEmpty)
