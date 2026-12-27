@@ -305,7 +305,7 @@ struct ConnectView: View {
 
     /// The one of iOS is too faint on a pane.
     private func hint(_ text: String) -> Text {
-        Text(text).foregroundStyle(scheme == .dark ? Color.white.opacity(0.5) : Color.black.opacity(0.4))
+        Text(text).foregroundStyle(scheme == .dark ? Color.white.opacity(0.5) : Color.black.opacity(0.55))
     }
 
     /// Lets the light through, in both appearances.

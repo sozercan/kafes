@@ -76,8 +76,13 @@ struct LauncherView: View {
                         }
                     }
                 }
-                if !text.isEmpty, favorites.isEmpty, all.isEmpty {
-                    Button { run(installed) } label: {
+                if !text.isEmpty {
+                    // Also with something found: the name of a program can be a part of the name of an app.
+                    Button {
+                        let program = text
+                        search = ""
+                        open(program)
+                    } label: {
                         Label("Run “\(text)”", systemImage: "arrow.forward.circle.fill").padding(.vertical, 4)
                     }
                     .glassButton()
