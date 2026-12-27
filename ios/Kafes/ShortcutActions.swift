@@ -204,7 +204,8 @@ extension Connection {
         guard let target = appWindows.contains(where: { $0 === window }) ? window : focused ?? appWindows.first else {
             throw SessionError(message: "Kafes has no window for \(Program.named(program).title).")
         }
-        guard isNew ? openExpected(program, in: target) : open(program, in: target) else {
+        // The user can have gone to the list of apps meanwhile.
+        guard isNew && window.opening != nil ? openExpected(program, in: target) : open(program, in: target) else {
             throw SessionError(message: "Kafes could not ask \(pc.host) for \(self.program(program).title). Try again.")
         }
     }

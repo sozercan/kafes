@@ -260,10 +260,8 @@ final class Connection: ObservableObject {
 
     private func start() {
         guard var settings, let window = isDesktop ? desktopWindow : focused ?? appWindows.first else { return }
-        columns = Columns(side: 0)
+        columns = Columns(side: defaults.double(forKey: "desktopSide"))
         for window in appWindows { fitColumns(for: window, settings) }
-        let side = defaults.double(forKey: "desktopSide")
-        _ = columns.fit(PixelSize(width: side, height: side))
         let screen = UIScreen.main.nativeBounds.size
         _ = columns.fit(PixelSize(width: screen.width, height: screen.height))
         desktop = isDesktop ? window.size : columns.desktop
@@ -695,8 +693,10 @@ final class Connection: ObservableObject {
         Task { [weak self, weak window] in
             // Not every window can be told by its program. Do not cover one for long.
             try? await Task.sleep(nanoseconds: 6_000_000_000)
-            guard self != nil, let window, window.windowID != nil, window.opening?.id == Program.named(program).id else { return }
-            window.opening = nil
+            while let self, let window, window.opening?.id == Program.named(program).id {
+                if window.windowID != nil || !launches.contains(where: { $0.window === window }) { return window.opening = nil }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
         }
         return true
     }
@@ -900,10 +900,12 @@ final class Connection: ObservableObject {
     }
 
     private func end(_ launch: Launch) {
+        // Its time also runs out if its window came long ago, and the user waits for another app.
+        let isPending = launches.contains { $0 === launch }
         launches.removeAll { $0 === launch || $0.window == nil }
         guard let window = launch.window else { return }
         window.isLaunching = launches.contains { $0.window === window }
-        if launch.hasFailed { window.opening = nil }
+        if launch.hasFailed, isPending { window.opening = nil }
     }
 
     func show(_ id: UInt32, in window: AppWindow) {

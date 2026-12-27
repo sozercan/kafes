@@ -152,6 +152,11 @@ struct SettingsPage<Header: View>: View {
         .navigationBarTitleDisplayMode(.inline)
         .animation(.default, value: needsConnection)
         .onChange(of: capture) { _, capture in capture.save(host: host, tailcat: tailcat) }
+        // Another window can have got another PC for this name, which gets nothing that was chosen here.
+        .onChange(of: connection.replacements[host.lowercased()]) {
+            let saved = Choices.saved(host: host, tailcat: tailcat)
+            (capture, clipboard) = (saved.capture, saved.clipboard)
+        }
         .onChange(of: clipboard) { _, clipboard in
             UserDefaults.standard.set(clipboard.rawValue, forKey: Choices.clipboardKey(host))
         }
