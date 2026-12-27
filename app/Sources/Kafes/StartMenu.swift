@@ -82,10 +82,17 @@ final class StartMenu: NSObject {
     /// Names the account only where the PC alone does not tell two apart.
     private static func titles(for pcs: [SavedPC]) -> [(String, SavedPC)] {
         let hosts = Dictionary(grouping: pcs) { $0.host.lowercased() }
+        var userCounts: [String: [String: Int]] = [:]
+        for (host, accounts) in hosts where accounts.count > 1 {
+            var counts: [String: Int] = [:]
+            for account in accounts {
+                counts[account.username.lowercased(), default: 0] += 1
+            }
+            userCounts[host] = counts
+        }
         return pcs.map { pc in
-            let same = hosts[pc.host.lowercased()] ?? []
-            guard same.count > 1 else { return ("Connect to \(pc.host)", pc) }
-            let isUnique = same.filter { $0.username.lowercased() == pc.username.lowercased() }.count == 1
+            guard let counts = userCounts[pc.host.lowercased()] else { return ("Connect to \(pc.host)", pc) }
+            let isUnique = counts[pc.username.lowercased()] == 1
             let user = isUnique || pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)"
             return ("Connect to \(pc.host) as \(user)", pc)
         }
