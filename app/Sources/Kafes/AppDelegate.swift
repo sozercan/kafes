@@ -82,13 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if let bundle = launchers?.bundle(for: appID), let target = ProgramLaunchers.target(for: bundle.document) {
                 return .init(program: target.program, name: StartMenuShortcuts.Entry(program: target.program).name)
             }
-            let program = InstalledApp.program(forAppID: appID)
-            let app = installed.apps.first { $0.program.lowercased() == program.lowercased() }
-            // An app can make up an ID for its windows that Windows does not know how to start.
-            // A packaged app cannot, and may be newer than the list.
-            if app == nil, let id = InstalledApp.id(ofProgram: program), !InstalledApp.isPackaged(id),
-               !installed.apps.isEmpty { return nil }
-            return .init(program: program, name: app?.name ?? name)
+            return installed.snapshot.choice(appID: appID, name: name)
         }
 
         /// Where a click on a notification of an app leads.

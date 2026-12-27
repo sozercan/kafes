@@ -38,6 +38,29 @@ final class InstalledAppsTests: XCTestCase {
         }
     }
 
+    @MainActor func testRunningChoiceUsesFirstInstalledNameAndKeepsRunningProgram() {
+        let installed = InstalledApps.Snapshot([
+            InstalledApp(name: "First", id: "Contoso.Editor"),
+            InstalledApp(name: "Alias", id: "CONTOSO.EDITOR"),
+            InstalledApp(name: "Files", id: "Microsoft.Windows.Explorer"),
+        ])
+        XCTAssertEqual(installed.choice(appID: "contoso.editor", name: "Window"),
+                       .init(program: #"shell:AppsFolder\contoso.editor"#, name: "First"))
+        XCTAssertEqual(installed.choice(appID: "MICROSOFT.WINDOWS.EXPLORER", name: "Window"),
+                       .init(program: "explorer.exe", name: "Files"))
+    }
+
+    @MainActor func testRunningChoiceForUnlistedApps() {
+        let installed = InstalledApps.Snapshot([InstalledApp(name: "Word", id: "Word")])
+        XCTAssertNil(installed.choice(appID: "Unknown", name: "Window"))
+        XCTAssertEqual(installed.choice(appID: "New!App", name: "New"),
+                       .init(program: #"shell:AppsFolder\New!App"#, name: "New"))
+        let path = #"C:\Tools\Editor.exe"#
+        XCTAssertEqual(installed.choice(appID: path, name: "Editor"), .init(program: path, name: "Editor"))
+        XCTAssertEqual(InstalledApps.Snapshot([]).choice(appID: "Unknown", name: "Window"),
+                       .init(program: #"shell:AppsFolder\Unknown"#, name: "Window"))
+    }
+
     func testOnlyPackagedAppsLaunchByID() {
         let executable = #"C:\Tools\go_now!.exe"#
         XCTAssertEqual(WindowsLaunch(executable, arguments: "file"), .executable(executable, arguments: "file"))
@@ -125,6 +148,8 @@ final class InstalledAppsTests: XCTestCase {
         let installed = InstalledApps(for: settings, defaults: defaults)
         XCTAssertTrue(installed.apps.isEmpty)
         XCTAssertTrue(installed.icons.isEmpty)
+        let original = installed.snapshot
+        XCTAssertEqual(original.choice(appID: "MSTeams!App", name: "Window")?.name, "Window")
         let leftover = folder.appendingPathComponent("installed-apps-\(UUID().uuidString).json")
         let document = folder.appendingPathComponent("installed-apps-report.json")
         for file in [leftover, document] { try Data().write(to: file) }
@@ -161,6 +186,8 @@ final class InstalledAppsTests: XCTestCase {
         removexattr(file.path, OpenedFiles.writingMark, 0)
         wait(for: [changed], timeout: 5)
         XCTAssertEqual(installed.apps, [InstalledApp(name: "Teams", id: "MSTeams!App")])
+        XCTAssertEqual(installed.snapshot.choice(appID: "MSTeams!App", name: "Window")?.name, "Teams")
+        XCTAssertEqual(original.choice(appID: "MSTeams!App", name: "Window")?.name, "Window")
         RunLoop.main.run(until: Date() + 0.1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
         XCTAssertFalse(powerShell.isConsole(appID: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"))
