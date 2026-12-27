@@ -985,11 +985,10 @@ impl SvcProcessor for RailChannel {
                     .unwrap_or(0);
                 // Windows counts the border of a window that keeps its size in moves, but not in
                 // the frame that it reports. Here only this one has any.
-                let border = desk
-                    .window(moved.window_id)
-                    .is_some_and(|window| window.title.starts_with("charmap.exe"))
-                    .then_some(BORDER)
-                    .unwrap_or_default();
+                let border = match desk.window(moved.window_id) {
+                    Some(window) if window.title.starts_with("charmap.exe") => BORDER,
+                    _ => 0,
+                };
                 desk.set_frame(
                     moved.window_id,
                     (

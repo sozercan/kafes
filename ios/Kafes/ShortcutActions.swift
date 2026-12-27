@@ -50,19 +50,20 @@ struct ShortcutApp: AppEntity {
 
     /// The programs that every PC has or that were opened here, and what the PC listed.
     static func all(in defaults: UserDefaults = .standard) -> [ShortcutApp] {
-        let programs = Program.builtIn + Program.recent(defaults.string(forKey: "recentPrograms") ?? "")
+        let recent = Program.recent(defaults.string(forKey: "recentPrograms") ?? "")
         return SavedPC.all(in: defaults).flatMap { pc in
             let account = ConnectionSettings(host: pc.host, username: pc.username, password: "", domain: pc.domain)
             let listed = InstalledApps(for: account, defaults: defaults).apps
             let installed = listed.map {
-                Program(id: $0.program, title: $0.name, symbol: "macwindow")
+                ShortcutApp(pc: pc, program: Program(id: $0.program, title: $0.name, symbol: "macwindow"), icon: $0.icon)
+            }
+            // The PC can have another ID for one of these.
+            let known = { (program: Program) in
+                ShortcutApp(pc: pc, program: program, icon: listed.first { Program.isSame(program.id, as: $0.id) }?.icon)
             }
             var seen = Set<String>()
             // The PC has better names than those made from what the user typed.
-            return (Program.builtIn + installed + programs).filter { seen.insert($0.key).inserted }
-                .map { program in
-                    ShortcutApp(pc: pc, program: program, icon: listed.first { Program.isSame(program.id, as: $0.id) }?.icon)
-                }
+            return (Program.builtIn.map(known) + installed + recent.map(known)).filter { seen.insert($0.program.key).inserted }
         }
     }
 
@@ -178,21 +179,22 @@ extension Connection {
         // The app may just have been started for this.
         for _ in 0..<50 where appWindows.isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
         guard let window = focused ?? appWindows.first else { throw SessionError(message: "Kafes did not open.") }
+        let isNew = phase == .disconnected
         if let settings, phase != .disconnected {
             guard !settings.insecure, settings.pc == pc else {
                 throw SessionError(message: "Kafes is connected to \(settings.host) as \(settings.username). Disconnect from it first.")
             }
             try checkMode(for: program)
         } else if WorkAccount.isUsed(for: pc) {
-            // Goes on to the program by itself.
-            try await connectFromStartScreen(to: pc, program: program, in: window)
-            return try await untilConnected(to: pc)
+            try await connectFromStartScreen(to: pc, opensApp: program != nil, in: window)
         } else {
             connect(try .saved(for: pc, program: program), from: window)
         }
         try await untilConnected(to: pc)
         try checkMode(for: program)
         guard let program else { return }
+        // Windows may still be listing what is open from before.
+        if isNew { try await Task.sleep(nanoseconds: 1_000_000_000) }
         // The user can have closed it meanwhile.
         guard let target = appWindows.contains(where: { $0 === window }) ? window : focused ?? appWindows.first else {
             throw SessionError(message: "Kafes has no window for \(Program.named(program).title).")

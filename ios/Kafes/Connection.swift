@@ -48,18 +48,19 @@ final class RemoteWindow {
     }
 }
 
-/// A PC to connect to, and what to open there.
+/// A PC that a shortcut connects to.
 @MainActor
 final class ConnectRequest {
     let pc: SavedPC
-    let program: String?
+    /// Whether the shortcut opens an app there, once connected.
+    let opensApp: Bool
     weak var window: AppWindow?
     /// Whether the start screen has it, and is done with it.
     var isTaken = false
     var isFinished = false
 
-    init(pc: SavedPC, program: String?, window: AppWindow) {
-        (self.pc, self.program, self.window) = (pc, program, window)
+    init(pc: SavedPC, opensApp: Bool, window: AppWindow) {
+        (self.pc, self.opensApp, self.window) = (pc, opensApp, window)
     }
 }
 
@@ -595,7 +596,7 @@ final class Connection: ObservableObject {
         track(Launch(target.program, app: program, window))
         // The one for each connection may still wait, and would open over this.
         settings?.startProgram = ""
-        if let settings, !settings.insecure { RecentApp.add(self.program(program), on: settings.pc, defaults: defaults) }
+        remember(program)
         return true
     }
 
@@ -605,12 +606,19 @@ final class Connection: ObservableObject {
         let open = apps.first { windows[$0.id]?.appID.map { Program.isSame(program, as: $0) } == true }
         guard let open, phase == .connected, !isDesktop else { return launch(program, in: window) }
         show(open.id, in: appWindows.first { $0.windowID == open.id } ?? window)
+        remember(program)
         return true
     }
 
+    /// For the menu of the icon on the Home Screen.
+    private func remember(_ program: String) {
+        guard let settings, !settings.insecure else { return }
+        RecentApp.add(self.program(program), on: settings.pc, defaults: defaults)
+    }
+
     /// Lets the start screen of `window` connect, with whatever it takes to sign in. Returns once it is done with that.
-    func connectFromStartScreen(to pc: SavedPC, program: String?, in window: AppWindow) async throws {
-        let request = ConnectRequest(pc: pc, program: program, window: window)
+    func connectFromStartScreen(to pc: SavedPC, opensApp: Bool, in window: AppWindow) async throws {
+        let request = ConnectRequest(pc: pc, opensApp: opensApp, window: window)
         self.request = request
         defer { if self.request === request { self.request = nil } }
         // The user can leave the page of the sign-in open.

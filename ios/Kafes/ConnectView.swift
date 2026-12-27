@@ -86,8 +86,10 @@ struct ConnectView: View {
     @State private var password = ""
     @FocusState private var focus: Field?
     /// What to open there, or `nil` for what the options say.
-    private enum Target {
+    private enum Target: Equatable {
         case app(String), desktop
+        /// A shortcut opens an app by itself then.
+        case apps
 
         var program: String? { if case let .app(program) = self { program } else { nil } }
     }
@@ -536,9 +538,11 @@ struct ConnectView: View {
     private func take(_ request: ConnectRequest?) {
         guard let request, request.window === appWindow, !request.isTaken else { return }
         request.isTaken = true
-        connect(to: request.pc, for: request.program.map(Target.app))
-        // The user has to enter something first, or another connection is on its way.
-        if preparing != request.pc { request.isFinished = true } else { self.request = request }
+        // Another connection can be on its way.
+        guard preparing == nil else { return request.isFinished = true }
+        connect(to: request.pc, for: request.opensApp ? .apps : nil)
+        // The user can have to enter something first.
+        if preparing == nil { request.isFinished = true } else { self.request = request }
     }
 
     private func select(_ pc: SavedPC) {
@@ -575,7 +579,7 @@ struct ConnectView: View {
         let clipboard = isCurrent ? clipboard : Self.clipboard(for: host.trimmed)
         let (folder, printer, screen) = isCurrent ? (folder, printer, screen) : (nil, false, false)
         let mode: ConnectionSettings.Mode = switch target {
-        case .app: .apps
+        case .app, .apps: .apps
         case .desktop: .desktop
         case nil: self.mode
         }
@@ -583,7 +587,7 @@ struct ConnectView: View {
             host: host.trimmed, username: username.trimmed, password: signsIn ? "" : password, domain: signsIn ? "" : domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
             removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer, screen: screen,
-            notifications: notifications && mode == .apps, savesPassword: savesPassword, startProgram: target?.program ?? startProgram,
+            notifications: notifications && mode == .apps, savesPassword: savesPassword, startProgram: target == nil ? startProgram : target?.program ?? "",
             opensStartProgram: target?.program != nil
         )
         homePC = settings.accountKey

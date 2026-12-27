@@ -47,7 +47,8 @@ struct SessionView: View {
                 } else if !connection.isDesktop, appWindow.windowID == nil {
                     // Beside the camera of a closed iPhone Duo, the button has a place of its own.
                     LauncherView(appWindow: appWindow, trailing: layout.canvas.maxX < size.width - diameter ? 0 : diameter)
-                        .padding(.bottom, covered)
+                        // The trackpad can be below it.
+                        .padding(.bottom, max(0, covered - (size.height - layout.canvas.maxY)))
                 }
             }
             .frame(width: layout.canvas.width, height: layout.canvas.height)
