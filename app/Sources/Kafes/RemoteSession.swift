@@ -77,8 +77,8 @@ struct ConnectionSettings {
         Keychain.account(host: host, username: username, domain: domain).lowercased()
     }
 
-    /// Which PC gets the copies of the files opened there. Directly and through Tailcat, the same
-    /// name can lead to different ones.
+    /// Which PC gets the copies of the files opened there, and has the sessions the user keeps.
+    /// Directly and through Tailcat, the same name can lead to different ones.
     var filesKey: String {
         guard let tunnel else { return accountKey }
         return accountKey + "\n" + (tunnel.serverKey ?? tunnel.input)
