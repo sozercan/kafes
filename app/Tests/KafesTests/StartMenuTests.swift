@@ -246,7 +246,7 @@ final class StartMenuTests: XCTestCase {
         start.onSelect = { selected.append($0) }
         let installed = [InstalledApp(name: "Notepad", id: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
                          InstalledApp(name: "Teams", id: "MSTeams_8wekyb3d8bbwe!MSTeams")]
-        start.update(.apps("WorkPC", installed: installed))
+        start.update(.apps("WorkPC", installed: .init(installed)))
         XCTAssertNil(start.menu.item(withTitle: "All Apps…"))
         let all = try XCTUnwrap(start.menu.item(withTitle: "All Apps")?.submenu)
         XCTAssertEqual(all.items.map(\.title), ["Notepad", "Teams", "", "Open in File Explorer…"])
