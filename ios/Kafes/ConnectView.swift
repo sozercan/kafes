@@ -307,10 +307,12 @@ struct ConnectView: View {
                     Toggle("Sign in with Microsoft Entra", isOn: $usesWorkAccount)
                 }
             } footer: {
-                Text(usesTailcat
-                    ? "Paste the pairing code from Kafes Helper on the PC. A Tailcat server needs the key of this device instead."
-                    : "Set up the PC with Kafes Helper or setup.ps1 from the Kafes repository first, and sign out of it.")
-                if edited != nil { Text("Changes on this page are saved once you connect with the arrow.") }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(usesTailcat
+                        ? "Paste the pairing code from Kafes Helper on the PC. A Tailcat server needs the key of this device instead."
+                        : "Set up the PC with Kafes Helper or setup.ps1 from the Kafes repository first, and sign out of it.")
+                    if edited != nil { Text("Changes on this page are saved once you connect with the arrow.") }
+                }
             }
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)

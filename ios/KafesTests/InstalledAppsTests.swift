@@ -43,6 +43,11 @@ final class InstalledAppsTests: XCTestCase {
         settings.mode = .desktop
         settings.choices = choices
         XCTAssertFalse(settings.notifications, "the desktop shows its own")
+
+        Choices.forget(host: "OFFICE", defaults: defaults)
+        let next = Choices.saved(host: "Office", tailcat: false, defaults: defaults)
+        XCTAssertEqual(next.capture, CaptureChoices(microphone: false, camera: false), "it can be another PC with this name")
+        XCTAssertEqual(next.clipboard, .text)
     }
 
     func testAnAppThatThePCDidNotListHasAName() {

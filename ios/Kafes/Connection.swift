@@ -463,6 +463,11 @@ final class Connection: ObservableObject {
         // Tries again later if the Keychain is locked. Until then, the password is not used.
         Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: pc.account)
         savedPCs = SavedPC.all(in: defaults)
+        // Another PC can get this name later. Another user of this one goes on with what it gets.
+        if !savedPCs.contains(where: { $0.host.lowercased() == pc.host.lowercased() }) {
+            Choices.forget(host: pc.host, defaults: defaults)
+            for tailcat in [false, true] { setExtras(.init(), host: pc.host, tailcat: tailcat) }
+        }
         RecentApp.updateMenu(defaults: defaults)
     }
 

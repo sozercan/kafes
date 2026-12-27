@@ -32,6 +32,11 @@ struct Choices: Equatable {
         )
     }
 
+    static func forget(host: String, defaults: UserDefaults = .standard) {
+        for tailcat in [false, true] { CaptureChoices(microphone: false, camera: false).save(host: host, tailcat: tailcat, defaults: defaults) }
+        defaults.removeObject(forKey: clipboardKey(host))
+    }
+
     static func clipboardKey(_ host: String) -> String { "clipboardMode." + host.lowercased() }
 }
 
