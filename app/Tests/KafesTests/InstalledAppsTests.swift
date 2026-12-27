@@ -59,14 +59,15 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertThrowsError(try InstalledApp.list(from: Data("[{".utf8)))
     }
 
+    private func png(_ size: Int) throws -> Data {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+    }
+
     func testTakesOnlySmallPNGIcons() throws {
-        let png = { (size: Int) throws -> Data in
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(
-                bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
-                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-            ))
-            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        }
         let icon = try png(48)
         let json = try JSONSerialization.data(withJSONObject: [
             ["Name": "Calculator", "AppID": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Icon": icon.base64EncodedString()],
@@ -84,9 +85,46 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertEqual(icons["calc.exe"]?.size, NSSize(width: 16, height: 16))
     }
 
+    @MainActor func testStartAndEditorShareIconsUntilWindowsChangesTheList() throws {
+        _ = NSApplication.shared
+        let start = StartMenu()
+        var app = InstalledApp(name: "Explorer", id: "Microsoft.Windows.Explorer", icon: try png(32))
+        defaults.set(try PropertyListEncoder().encode([app]), forKey: settings.pc.preferenceKey("installedApps"))
+        let installed = InstalledApps(for: settings, defaults: defaults)
+        func open() throws -> NSImage {
+            start.update(.apps("pc", installed: installed.snapshot))
+            let icon = try XCTUnwrap(start.menu.item(withTitle: "File Explorer")?.image)
+            XCTAssertTrue(start.menu.item(withTitle: "All Apps")?.submenu?.items.first?.image === icon)
+            return icon
+        }
+        let saved = try XCTUnwrap(installed.icons["explorer.exe"])
+        XCTAssertTrue(try open() === saved)
+        start.invalidate()
+        XCTAssertTrue(try open() === saved)
+
+        // Only the PNG changes. The previously displayed menu must still be replaced.
+        app.icon = try png(48)
+        let changed = expectation(description: "updated icon")
+        installed.onChange = changed.fulfill
+        var argument = ""
+        let shell = PowerShell { argument = $1; return true }
+        installed.refresh(with: shell)
+        let path = try XCTUnwrap(argument.range(of: #"\\tsclient\Kafes\"#)).upperBound
+        let file = folder.appendingPathComponent(String(argument[path...].prefix { $0 != "'" }))
+        try JSONEncoder().encode([app]).write(to: file)
+        wait(for: [changed], timeout: 5)
+        let refreshed = try open()
+        XCTAssertFalse(refreshed === saved)
+        XCTAssertTrue(installed.icons["explorer.exe"] === refreshed)
+        XCTAssertEqual(refreshed.representations.first?.pixelsWide, 48)
+        start.update(.disconnected())
+        XCTAssertNil(start.menu.item(withTitle: "All Apps"))
+    }
+
     @MainActor func testReadsTheListOnceItIsWrittenAndKeepsItForTheAccount() throws {
         let installed = InstalledApps(for: settings, defaults: defaults)
         XCTAssertTrue(installed.apps.isEmpty)
+        XCTAssertTrue(installed.icons.isEmpty)
         let leftover = folder.appendingPathComponent("installed-apps-\(UUID().uuidString).json")
         let document = folder.appendingPathComponent("installed-apps-report.json")
         for file in [leftover, document] { try Data().write(to: file) }

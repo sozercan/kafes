@@ -814,7 +814,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let settings = live.settings
             return settings.mode == .desktop ? .desktop(settings.host) : .apps(
                 settings.host, programs: ProgramLaunchers.savedPrograms(for: settings.persistentPC), preferences: live.preferences,
-                installed: live.installed.apps
+                installed: live.installed.snapshot
             )
         }
     }

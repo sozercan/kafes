@@ -170,8 +170,19 @@ final class InstalledApps: ObservableObject {
     private static let sizeLimit = 1 << 22
 
     #if os(macOS)
-    @Published private(set) var apps: [InstalledApp] { didSet { icons = InstalledApp.icons(of: apps) } }
-    private(set) var icons: [String: NSImage]
+    /// Start keeps the last list it displayed. Share its icons with the editor, and
+    /// avoid decoding them altogether for connections that never open either one.
+    final class Snapshot: Equatable {
+        let apps: [InstalledApp]
+        @MainActor private(set) lazy var icons = InstalledApp.icons(of: apps)
+
+        init(_ apps: [InstalledApp]) { self.apps = apps }
+        static func == (lhs: Snapshot, rhs: Snapshot) -> Bool { lhs.apps == rhs.apps }
+    }
+
+    @Published private(set) var apps: [InstalledApp] { didSet { snapshot = Snapshot(apps) } }
+    private(set) var snapshot: Snapshot
+    @MainActor var icons: [String: NSImage] { snapshot.icons }
     #else
     @Published private(set) var apps: [InstalledApp]
     #endif
@@ -190,7 +201,7 @@ final class InstalledApps: ObservableObject {
         let apps = pc.map { Self.saved(for: $0, defaults: defaults) } ?? []
         self.apps = apps
         #if os(macOS)
-        icons = InstalledApp.icons(of: apps)
+        snapshot = Snapshot(apps)
         #endif
     }
 

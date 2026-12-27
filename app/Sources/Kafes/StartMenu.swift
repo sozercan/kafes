@@ -6,7 +6,7 @@ final class StartMenu: NSObject {
     enum State: Equatable {
         case disconnected([SavedPC] = []), connecting(String), reconnecting(String), desktop(String)
         case apps(String, programs: [String: URL] = [:], preferences: [StartMenuShortcuts.Entry] = [],
-                  installed: [InstalledApp] = [])
+                  installed: InstalledApps.Snapshot = .init([]))
     }
 
     enum Command: Equatable {
@@ -137,10 +137,12 @@ final class StartMenu: NSObject {
         add("Quit Kafes", "power", .quit)
     }
 
-    private func addPrograms(_ programs: [String: URL], preferences: [StartMenuShortcuts.Entry], installed: [InstalledApp]) {
+    private func addPrograms(
+        _ programs: [String: URL], preferences: [StartMenuShortcuts.Entry], installed: InstalledApps.Snapshot
+    ) {
         let shortcuts = StartMenuShortcuts(saved: programs, preferences: preferences)
         let visible = shortcuts.visible
-        let icons = InstalledApp.icons(of: installed)
+        let icons = installed.icons
         let groups = Dictionary(grouping: visible) { $0.name.lowercased() }
         for entry in visible {
             let name = entry.name
@@ -156,7 +158,7 @@ final class StartMenu: NSObject {
             }
         }
         if !visible.isEmpty { menu.addItem(.separator()) }
-        addAllApps(installed, icons: icons)
+        addAllApps(installed.apps, icons: icons)
         add("Run Program…", "terminal", .runProgram)
         add("Customize Start Menu…", "slider.horizontal.3", .customize)
         menu.addItem(.separator())
