@@ -534,6 +534,10 @@ impl Session {
         runtime.spawn(input.clone().run());
         let mut router = Router::new(desktop, full_desktop, sink);
         router.notices = waiting_notices;
+        let requests = input.clone();
+        router.repaint = Box::new(move |window_id| {
+            requests.push(Input::Event(RdpInputEvent::RepaintWindow { window_id }));
+        });
         let resize_margins = router.model.resize_margins.clone();
         let work_area = router.model.work_area.clone();
         if let Some(area) = initial_work_area {
@@ -1033,6 +1037,12 @@ struct Router<S> {
     can_resize: Arc<AtomicBool>,
     desktop: DesktopFrame,
     sources: BTreeMap<u32, PaintSource>,
+    /// Windows that the sink does not know, although Windows drew them already. Pictures and the
+    /// orders that announce windows come over different channels, in any order. Windows also
+    /// lists its windows again when the desktop changes, and keeps what it drew.
+    unseen: BTreeSet<u32>,
+    /// Asks the client for all of a window's picture, which Windows sends only once.
+    repaint: Box<dyn Fn(u32) + Send>,
     /// Windows from before an interruption. They stay with the sink until the server lists
     /// its windows again, so the Mac can keep showing them.
     stale: BTreeSet<u32>,
@@ -1057,6 +1067,8 @@ impl<S: Sink> Router<S> {
                 pixels: Vec::new(),
             },
             sources: BTreeMap::new(),
+            unseen: BTreeSet::new(),
+            repaint: Box::new(|_| {}),
             stale: BTreeSet::new(),
             display_required: false,
             notices: None,
@@ -1082,6 +1094,10 @@ impl<S: Sink> Router<S> {
                     let visible = window.visible_frame(&self.desktop.bounds);
                     self.stale.remove(&id);
                     self.sink.window_upserted(window, visible);
+                    if self.unseen.remove(&id) {
+                        info!(id, "Window has a picture from before");
+                        (self.repaint)(id);
+                    }
                     let source = self.sources.entry(id).or_insert(PaintSource::Desktop(None));
                     if let PaintSource::Desktop(previous) = source {
                         let size = visible.map(|r| (r.width, r.height));
@@ -1094,7 +1110,9 @@ impl<S: Sink> Router<S> {
                     }
                 }
                 Change::Deleted(id) => {
-                    self.sources.remove(&id);
+                    if let Some(PaintSource::Surface(_)) = self.sources.remove(&id) {
+                        self.note_unseen(id);
+                    }
                     self.sink.window_deleted(id);
                 }
                 Change::Active(id) => self.sink.active_window(id),
@@ -1112,6 +1130,14 @@ impl<S: Sink> Router<S> {
                 Change::Balloon(balloon) => self.sink.balloon(&balloon),
             }
         }
+    }
+
+    fn note_unseen(&mut self, id: u32) {
+        // Most of these are gone for good. Windows gives new ones higher IDs.
+        if self.unseen.len() >= 1024 {
+            self.unseen.pop_first();
+        }
+        self.unseen.insert(id);
     }
 
     fn clear_windows(&mut self) {
@@ -1134,6 +1160,8 @@ impl<S: Sink> Router<S> {
         changes.retain(|change| matches!(change, Change::NotifyIconDeleted { .. }));
         self.apply_changes(changes);
         self.sources.clear();
+        // The next connection starts with new pictures.
+        self.unseen.clear();
         self.desktop.pixels.clear();
         self.sink.active_window(None);
         self.sink.z_order(&[]);
@@ -1225,6 +1253,10 @@ impl<S: Sink> Router<S> {
             updates = remaining;
             let first = &tiles[0];
             let Some(source) = self.sources.get_mut(&id) else {
+                if !self.unseen.contains(&id) {
+                    info!(id, ?size, "Picture came before its window");
+                    self.note_unseen(id);
+                }
                 continue;
             };
             let region = Rect {
@@ -2160,6 +2192,38 @@ mod tests {
                 }
             ]
         );
+    }
+
+    /// Windows sends a picture once, whether or not it announced the window yet.
+    #[test]
+    fn a_picture_from_before_its_window_is_asked_for_again() {
+        let (mut router, _) = router();
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let requests = asked.clone();
+        router.repaint = Box::new(move |id| requests.lock().unwrap().push(id));
+        let picture = || [tile(1, (4, 4), (0, 0, 4, 4), &[1; 64])];
+        let announce = |router: &mut Router<Recorder>, id| {
+            let changes = router.model.apply(vec![window_order(id, true, DESKTOP)]);
+            router.apply_changes(changes);
+            std::mem::take(&mut *asked.lock().unwrap())
+        };
+
+        router.surface_updates(&mut picture());
+        router.surface_updates(&mut picture());
+        assert_eq!(announce(&mut router, 1), [1]);
+        assert!(announce(&mut router, 2).is_empty(), "it has none yet");
+        router.surface_updates(&mut picture());
+        assert!(announce(&mut router, 1).is_empty(), "nothing is missing");
+
+        // Windows lists its windows again.
+        router.clear_windows();
+        assert_eq!(announce(&mut router, 1), [1]);
+        assert!(announce(&mut router, 2).is_empty());
+
+        // A new connection starts with new pictures.
+        router.surface_updates(&mut picture());
+        router.interrupt();
+        assert!(announce(&mut router, 1).is_empty());
     }
 
     #[test]
