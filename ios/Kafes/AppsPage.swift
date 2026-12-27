@@ -30,18 +30,14 @@ struct AppsPage<Title: View, Controls: View>: View {
     private var text: String { search.trimmingCharacters(in: .whitespaces) }
 
     private var favorites: [Program] {
-        let recent = Program.recent(recents).compactMap { $0.listed(in: installed) }
-        return (Program.builtIn + recent).map { $0.withIcon(from: installed) }
+        Program.favorites(in: installed, recents: recents)
     }
 
-    private var all: [Program] {
-        installed.map { Program(id: $0.program, title: $0.name, symbol: Program.named($0.program).symbol, icon: $0.icon) }
-    }
+    private var all: [Program] { installed.map(Program.installed) }
 
     /// What the search finds, each once.
     private var found: [Program] {
-        var seen = Set<String>()
-        return (favorites + all).filter { $0.title.localizedStandardContains(text) && seen.insert($0.key).inserted }
+        Program.search(text, favorites: favorites, installed: installed)
     }
 
     var body: some View {
