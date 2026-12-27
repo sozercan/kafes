@@ -124,18 +124,18 @@ struct SettingsPage<Header: View>: View {
                 if capture.microphone { Toggle("Remove echo", isOn: $removesEcho) }
                 Toggle("Camera", isOn: $capture.camera)
             } header: {
-                Text("Share with \(host)")
+                Text("Share with \(host)").padding(.top, 12)
             } footer: {
                 Text("The microphone and camera are for calls. Any app on the PC can use what you share while you are connected.")
             }
             Section {
                 if ScreenShare.isAvailable { Toggle("Screen as a camera", isOn: extras.screen) }
-                LabeledContent("Folder") {
-                    Button(extras.wrappedValue.folder?.lastPathComponent ?? "Choose…") { choosesFolder = true }
-                    if extras.wrappedValue.folder != nil {
-                        Button("Remove Folder", systemImage: "xmark.circle.fill") { extras.wrappedValue.folder = nil }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                    }
+                Button { choosesFolder = true } label: {
+                    LabeledContent("Folder", value: extras.wrappedValue.folder?.lastPathComponent ?? "None").contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if extras.wrappedValue.folder != nil {
+                    Button("Stop Sharing the Folder", role: .destructive) { extras.wrappedValue.folder = nil }
                 }
                 Toggle("Printer", isOn: extras.printer)
             } footer: {
@@ -179,6 +179,7 @@ struct PageWidth: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scrollContentBackground(.hidden)
+            .contentMargins(.top, 12, for: .scrollContent)
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
             .background(Color.page)

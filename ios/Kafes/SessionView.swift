@@ -137,6 +137,8 @@ struct SessionView: View {
                 .contentShape(Circle())
                 .glass(in: Circle(), tint: .glassShade, isInteractive: true)
         }
+        // Also where it opens upward.
+        .menuOrder(.fixed)
         .accessibilityLabel("Kafes menu")
         .accessibilityIdentifier("menu")
         .position(x: buttonArea.minX + buttonArea.width * button.x, y: buttonArea.minY + buttonArea.height * button.y)

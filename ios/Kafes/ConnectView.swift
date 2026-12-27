@@ -170,10 +170,11 @@ struct ConnectView: View {
         }
     }
 
-    /// The PC whose apps are here.
+    /// The PC whose apps are here, whatever the form is for at the moment.
     private var home: SavedPC? {
-        connection.savedPCs.first { $0.account.lowercased() == homePC }
-            ?? connection.savedPCs.first { $0.host.lowercased() == host.trimmed.lowercased() } ?? connection.savedPCs.first
+        let last = UserDefaults.standard.string(forKey: "lastHost")?.lowercased()
+        return connection.savedPCs.first { $0.account.lowercased() == homePC }
+            ?? connection.savedPCs.first { $0.host.lowercased() == last } ?? connection.savedPCs.first
     }
 
     private func page(of pc: SavedPC) -> some View {
@@ -234,7 +235,18 @@ struct ConnectView: View {
                     }
                     Button("Add PC", action: addPC)
                 }
+                Section {
+                    Picker("When I connect, open", selection: start) {
+                        Text("All Apps").tag("")
+                        Text("Windows Desktop").tag(Self.desktop)
+                        ForEach(startPrograms) { Text($0.title).tag($0.id) }
+                    }
+                } footer: {
+                    Text("This is for the arrow on the page of a PC. Tapping an app opens that one.")
+                }
             }
+            // What one PC gets is not for another.
+            .id(home)
         }
     }
 
@@ -255,7 +267,7 @@ struct ConnectView: View {
     }
 
     /// The color that iOS has for these is hard to read.
-    private func hint(_ text: String) -> Text { Text(text).foregroundStyle(.secondary) }
+    private func hint(_ text: String) -> Text { Text(text).foregroundStyle(Color(.secondaryLabel)) }
 
     private var form: some View {
         Form {
@@ -298,18 +310,10 @@ struct ConnectView: View {
                 Text(usesTailcat
                     ? "Paste the pairing code from Kafes Helper on the PC. A Tailcat server needs the key of this device instead."
                     : "Set up the PC with Kafes Helper or setup.ps1 from the Kafes repository first, and sign out of it.")
+                if edited != nil { Text("Changes on this page are saved once you connect with the arrow.") }
             }
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
-            Section {
-                Picker("When I connect, open", selection: start) {
-                    Text("All Apps").tag("")
-                    Text("Windows Desktop").tag(Self.desktop)
-                    ForEach(startPrograms) { Text($0.title).tag($0.id) }
-                }
-            } footer: {
-                Text("The arrow button connects and opens this. Tapping an app opens that one.")
-            }
             if let edited, connection.savedPCs.contains(edited) {
                 Section {
                     Button("Remove PC…", role: .destructive) { removes = true }
