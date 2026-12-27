@@ -198,6 +198,23 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(frame.midY, slot.midY, accuracy: 1)
     }
 
+    /// As Outlook on the outer display of an iPhone Duo.
+    func testAnAppThatDoesNotGetNarrowFillsTheScreen() throws {
+        let window = appWindow(1000, 1800)
+        try connect(.apps, window)
+        connection.launch("wide.exe", in: window)
+        wait(for: "a window with the shape of the screen") {
+            let source = self.connection.picture(for: window).source
+            return source.width == 1300 && source.height == 2340
+        }
+        // The other way up, it fits.
+        connection.resize(window, to: PixelSize(width: 1800, height: 1000))
+        wait(for: "the whole screen") {
+            window.windowID.flatMap { self.connection.windows[$0]?.info.frame.cgRect } == self.connection.slot(of: window)
+        }
+        XCTAssertEqual(connection.picture(for: window).source, connection.slot(of: window))
+    }
+
     /// As a tap on its icon on the start screen does.
     func testTheAppThatTheUserConnectsForOpensOverOthers() throws {
         let window = appWindow(1000, 800)

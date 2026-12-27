@@ -30,6 +30,16 @@ final class GeometryTests: XCTestCase {
         XCTAssertEqual(columns.desktop, PixelSize(width: 8192, height: 4096))
     }
 
+    func testThereIsRoomForAppsThatDoNotGetNarrow() {
+        // The outer display of an iPhone Duo, where Outlook is 1626 wide.
+        let outer = PixelSize(width: 1130, height: 2034)
+        XCTAssertGreaterThan(CGFloat(Columns.room(on: outer, scalePercent: 250).height), 2034 * 1626 / 1130)
+        XCTAssertEqual(Columns.room(on: outer, scalePercent: 100), outer)
+        let inner = PixelSize(width: 2852, height: 2007)
+        XCTAssertEqual(Columns.room(on: inner, scalePercent: 250), inner)
+        XCTAssertEqual(Columns.room(on: PixelSize(width: 1206, height: 2622), scalePercent: 300).height, 3000)
+    }
+
     func testAFullPictureKeepsItsPixels() {
         var view = Viewport()
         view.screenScale = 3

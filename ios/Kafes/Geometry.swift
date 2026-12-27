@@ -45,6 +45,17 @@ struct Columns: Equatable {
 
     var desktop: PixelSize { PixelSize(width: side * CGFloat(Self.count), height: side) }
 
+    /// The size to have ready for a screen that is narrower than some Windows apps get, such as
+    /// Outlook. They are shown smaller, and need more height to fill it. Windows starts a new
+    /// connection for some changes of its desktop, so this does not wait for such an app.
+    static func room(on screen: PixelSize, scalePercent: Int) -> PixelSize {
+        let narrowest = 6.6 * CGFloat(scalePercent)
+        let (width, height) = (CGFloat(screen.width), CGFloat(screen.height))
+        guard width < height, width < narrowest else { return screen }
+        // Windows keeps several pictures of the whole desktop.
+        return PixelSize(width: width, height: max(height, min(3000, height * narrowest / width)))
+    }
+
     /// The place for the Windows app that the app window at `index` shows in `size` pixels.
     func slot(_ index: Int, size: PixelSize) -> CGRect {
         CGRect(x: CGFloat(index % Self.count) * side, y: 0,

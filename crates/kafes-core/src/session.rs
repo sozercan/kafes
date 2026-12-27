@@ -689,6 +689,7 @@ impl Session {
     /// Asks the server to move and resize a window to `frame`, in desktop pixels. The
     /// server answers with the frame it actually applied.
     pub fn move_window(&self, id: u32, frame: Rect) {
+        debug!(id, ?frame, "Moving a window");
         self.rail(RailInputEvent::WindowMove(WindowMovePdu {
             window_id: id,
             rectangle: move_rectangle(frame, self.resize_margins.get(id)),
@@ -1080,6 +1081,14 @@ impl<S: Sink> Router<S> {
                         continue;
                     };
                     let visible = window.visible_frame(&self.desktop.bounds);
+                    debug!(
+                        id,
+                        style = format_args!("{:#010x}", window.style),
+                        state = ?window.show_state,
+                        frame = ?window.frame,
+                        ?visible,
+                        "Window"
+                    );
                     self.stale.remove(&id);
                     self.sink.window_upserted(window, visible);
                     let source = self.sources.entry(id).or_insert(PaintSource::Desktop(None));

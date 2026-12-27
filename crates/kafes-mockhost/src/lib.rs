@@ -214,7 +214,10 @@ impl Desk {
                 WS_POPUP | WS_VISIBLE,
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             )
-        } else if window.title.starts_with("explorer.exe") {
+        } else if ["explorer.exe", "wide.exe"]
+            .iter()
+            .any(|name| window.title.starts_with(name))
+        {
             (WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE, 0)
         } else {
             (WS_CAPTION | WS_SYSMENU | WS_VISIBLE, 0)
@@ -536,9 +539,15 @@ impl Desk {
         };
         let before = window.rect();
         (window.x, window.y) = (x, y);
+        // Some programs, such as Outlook, get no narrower than this.
+        let narrowest = if window.title.starts_with("wide.exe") {
+            1300
+        } else {
+            MIN_SIZE.0
+        };
         // Like Windows, the host has the last word on the size.
         (window.width, window.height) = (
-            width.clamp(MIN_SIZE.0, MAX_DIMENSION.into()),
+            width.clamp(narrowest, MAX_DIMENSION.into()),
             height.clamp(MIN_SIZE.1, MAX_DIMENSION.into()),
         );
         let window = window.clone();

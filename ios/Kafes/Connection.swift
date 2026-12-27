@@ -21,6 +21,8 @@ final class RemoteWindow {
     var border = CGSize.zero
     /// The size that such a window has to have after a move, and when that was asked for.
     fileprivate var expected: (size: CGSize, since: Date)?
+    /// How much larger than a column of this size the window is at its smallest.
+    fileprivate var excess: (slot: CGSize, factor: CGFloat)?
     /// Maximized windows can cover the whole desktop. How often this one was told not to, and
     /// whether Windows has yet to do so.
     var restores = 0
@@ -257,7 +259,10 @@ final class Connection: ObservableObject {
     private func start() {
         guard var settings, let window = isDesktop ? desktopWindow : focused ?? appWindows.first else { return }
         columns = Columns(side: 0)
-        for size in appWindows.map(\.size) { _ = columns.fit(size) }
+        for size in appWindows.map(\.size) {
+            _ = columns.fit(size)
+            if !isDesktop { _ = columns.fit(Columns.room(on: size, scalePercent: settings.scalePercent)) }
+        }
         let screen = UIScreen.main.nativeBounds.size
         _ = columns.fit(PixelSize(width: screen.width, height: screen.height))
         desktop = isDesktop ? window.size : columns.desktop
@@ -609,7 +614,7 @@ final class Connection: ObservableObject {
     /// Lets a window that is maximized fill the column of the app window in use.
     private func updateWorkArea() {
         guard let session, phase == .connected, !isDesktop, let window = focused ?? appWindows.first else { return }
-        let area = slot(of: window)
+        let area = area(of: window.windowID.flatMap { windows[$0] }, in: slot(of: window))
         guard area != workArea else { return }
         workArea = area
         session.setWorkArea(KafesRect(area))
@@ -617,6 +622,14 @@ final class Connection: ObservableObject {
 
     func slot(of window: AppWindow) -> CGRect {
         columns.slot(appWindows.firstIndex { $0 === window } ?? 0, size: window.size)
+    }
+
+    /// What a Windows app gets to fill `slot`. One that does not get as small is shown smaller, so
+    /// it needs more of the other side.
+    private func area(of window: RemoteWindow?, in slot: CGRect) -> CGRect {
+        guard let excess = window?.excess, excess.slot == slot.size else { return slot }
+        return CGRect(x: slot.minX, y: slot.minY, width: min(columns.side, (slot.width * excess.factor).rounded()),
+                      height: min(columns.side, (slot.height * excess.factor).rounded()))
     }
 
     // MARK: Windows apps
@@ -1071,16 +1084,17 @@ final class Connection: ObservableObject {
             guard let id = appWindow.windowID, let window = windows[id], !window.isStale else { continue }
             let slot = slot(of: appWindow)
             place(window, in: slot, session)
+            let area = area(of: window, in: slot)
             for dialog in windows.values where dialog !== window && !dialog.info.isTransient && root(of: dialog.info.id) == id {
                 let frame = dialog.info.frame.cgRect
                 // Once for each column, so that the user can move it afterwards.
                 guard dialog.info.visible != nil, !dialog.isStale else { continue }
-                guard dialog.slot != slot else {
+                guard dialog.slot != area else {
                     keepSize(of: dialog, session)
                     continue
                 }
-                dialog.slot = slot
-                if !slot.contains(frame) { move(dialog, to: centered(frame.size, in: slot), session) }
+                dialog.slot = area
+                if !area.contains(frame) { move(dialog, to: centered(frame.size, in: area), session) }
             }
         }
     }
@@ -1095,7 +1109,8 @@ final class Connection: ObservableObject {
         if info.isMaximized {
             // One that fills the column is fine.
             let frame = info.frame.cgRect
-            guard !fills(slot, frame) || abs(frame.midX - slot.midX) > 32,
+            let area = area(of: window, in: slot)
+            guard !fills(area, frame) || abs(frame.midX - area.midX) > 32,
                   !window.isRestoring, window.restores < 3 else { return }
             window.isRestoring = true
             window.restores += 1
@@ -1107,10 +1122,31 @@ final class Connection: ObservableObject {
         // Windows without a sizing border keep their size. Once for each column, as they can
         // answer each move with another size.
         guard info.canResize || window.requested == nil else { return keepSize(of: window, session) }
-        let target = info.canResize ? KafesRect(slot) : KafesRect(centered(info.frame.cgRect.size, in: slot))
+        let target = info.canResize ? KafesRect(area(of: window, in: slot)) : KafesRect(centered(info.frame.cgRect.size, in: slot))
         guard window.requested != target else { return }
         window.requested = target
-        if info.frame != target { move(window, to: target.cgRect, session) }
+        guard info.frame != target else { return }
+        move(window, to: target.cgRect, session)
+        if info.canResize, target == KafesRect(slot) { measure(window, in: slot) }
+    }
+
+    /// Finds out whether a window that was asked to fill `slot` stays larger.
+    private func measure(_ window: RemoteWindow, in slot: CGRect) {
+        let (id, before) = (window.info.id, window.info.frame)
+        Task { [weak self] in
+            // Windows answers in steps, and not at all if nothing changes.
+            for seconds in [1, 2] as [UInt64] {
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+                if window.info.frame != before { break }
+            }
+            guard let self, windows[id] === window, window.slot == slot, window.requested == KafesRect(slot),
+                  !window.isStale, window.info.visible != nil, !window.info.isMaximized, moving != id else { return }
+            let frame = window.info.frame.cgRect
+            guard frame.width > slot.width + 64 || frame.height > slot.height + 64 else { return }
+            window.excess = (slot.size, max(frame.width / slot.width, frame.height / slot.height))
+            window.requested = nil
+            arrange()
+        }
     }
 
     /// One that is larger starts at the top left corner.
@@ -1151,7 +1187,7 @@ final class Connection: ObservableObject {
             return ([window], source, source)
         }
         guard let id = appWindow.windowID, let app = windows[id] else { return ([], .zero, .zero) }
-        let slot = slot(of: appWindow)
+        let slot = area(of: app, in: slot(of: appWindow))
         var order: [UInt32: Int] = [:]
         for (index, id) in stacking.enumerated() { order[id] = index }
         let shown = windows.values.filter { window in
