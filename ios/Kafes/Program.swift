@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// A program that the launcher offers.
 struct Program: Identifiable {
@@ -6,26 +6,27 @@ struct Program: Identifiable {
     let id: String
     let title: String
     let symbol: String
-    let color: Color
 
     static let builtIn = [
-        Program(id: "explorer.exe", title: "File Explorer", symbol: "folder.fill", color: .blue),
-        Program(id: #"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#, title: "Teams", symbol: "person.2.fill", color: .indigo),
-        Program(id: "calc.exe", title: "Calculator", symbol: "plus.forwardslash.minus", color: .orange),
-        Program(id: "notepad.exe", title: "Notepad", symbol: "note.text", color: .teal),
-        Program(id: "mspaint.exe", title: "Paint", symbol: "paintpalette.fill", color: .purple),
+        Program(id: "explorer.exe", title: "File Explorer", symbol: "folder.fill"),
+        Program(id: #"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#, title: "Teams", symbol: "person.2.fill"),
+        Program(id: "calc.exe", title: "Calculator", symbol: "plus.forwardslash.minus"),
+        Program(id: "notepad.exe", title: "Notepad", symbol: "note.text"),
+        Program(id: "mspaint.exe", title: "Paint", symbol: "paintpalette.fill"),
     ]
 
     /// The one with this ID, or what can be told about a program that the user entered.
     static func named(_ id: String) -> Program {
         let (name, isAppID) = target(of: id)
         if let known = builtIn.first(where: { target(of: $0.id).name.caseInsensitiveCompare(name) == .orderedSame }) { return known }
-        // The ID of a packaged app is Publisher.Name_hash!Entry.
-        let title = isAppID
-            ? name.split(separator: "_").first?.split(separator: ".").last.map(String.init) ?? name
+        // The ID of a packaged app is Publisher.Name_hash!Entry, and that of Word Microsoft.Office.WINWORD.EXE.15.
+        let known = ["WINWORD": "Word", "EXCEL": "Excel", "POWERPNT": "PowerPoint", "OUTLOOK": "Outlook", "MSEdge": "Edge"]
+        var title = isAppID
+            ? name.split(separator: "_").first?.split(separator: ".").last { Int($0) == nil && $0.uppercased() != "EXE" }.map(String.init) ?? name
             : name.split(whereSeparator: { "\\/".contains($0) }).last.map(String.init) ?? name
+        title = known[title] ?? title
         return Program(id: id, title: title.lowercased().hasSuffix(".exe") ? String(title.dropLast(4)) : title,
-                       symbol: "app.fill", color: .gray)
+                       symbol: "macwindow")
     }
 
     /// What Windows starts, and whether that is an app user model ID instead of a file.

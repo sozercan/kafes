@@ -9,11 +9,20 @@ import UIKit
 final class RemoteWindow {
     var info: RemoteWindowInfo
     var surface: WindowSurface?
+    /// How often Windows changed the picture.
+    var paints = 0
     /// The frame Windows was last asked for. Windows and its programs may decide otherwise,
     /// so it is asked once for each place.
     var requested: KafesRect?
     /// The column this was last placed in.
     var slot: CGRect?
+    /// The border of a window that keeps its size. Windows leaves it out of the frame that it
+    /// reports, but takes it off the size with every move. Zero until Kafes saw that.
+    var border = CGSize.zero
+    /// The size that such a window has to have after a move, and when that was asked for.
+    fileprivate var expected: (size: CGSize, since: Date)?
+    /// How much larger than a column of this size the window is at its smallest.
+    fileprivate var excess: (slot: CGSize, factor: CGFloat)?
     /// Maximized windows can cover the whole desktop. How often this one was told not to, and
     /// whether Windows has yet to do so.
     var restores = 0
@@ -41,6 +50,22 @@ final class RemoteWindow {
     }
 }
 
+/// A PC that a shortcut connects to.
+@MainActor
+final class ConnectRequest {
+    let pc: SavedPC
+    /// Whether the shortcut opens an app there, once connected.
+    let opensApp: Bool
+    weak var window: AppWindow?
+    /// Whether the start screen has it, and is done with it.
+    var isTaken = false
+    var isFinished = false
+
+    init(pc: SavedPC, opensApp: Bool, window: AppWindow) {
+        (self.pc, self.opensApp, self.window) = (pc, opensApp, window)
+    }
+}
+
 /// One window of this app, and what it shows of the PC.
 @MainActor
 final class AppWindow: ObservableObject, Identifiable {
@@ -49,10 +74,18 @@ final class AppWindow: ObservableObject, Identifiable {
     @Published fileprivate(set) var windowID: UInt32?
     /// Whether a program was asked for here and has no window yet.
     @Published fileprivate(set) var isLaunching = false
+    /// The app that the user connected for, until it is here. The list of apps would look as if
+    /// nothing had come of the tap.
+    @Published fileprivate(set) var opening: Program?
+    /// The Windows app that was here when Windows took it off its list, and when that was.
+    fileprivate var lost: (id: UInt32, since: Date)?
+    fileprivate var hasJustLost: Bool { lost.map { $0.since.timeIntervalSinceNow > -5 } == true }
     /// A minimized app that was chosen here, until it is back.
     fileprivate var restoring: UInt32?
     /// The size of the picture area in pixels.
     fileprivate(set) var size = PixelSize(width: 0, height: 0)
+    /// The size with the margins. The start screen has others than the picture of Windows.
+    var whole = PixelSize(width: 0, height: 0)
 }
 
 /// The connection to a PC, shared by all windows of this app.
@@ -86,6 +119,10 @@ final class Connection: ObservableObject {
     /// The Windows apps that are open, the most recently used first.
     @Published private(set) var apps: [RemoteWindowInfo] = []
     @Published private(set) var savedPCs: [SavedPC]
+    /// What each PC gets until Kafes ends.
+    @Published private var extras: [String: Choices.Extras] = [:]
+    /// What a shortcut leaves to the start screen of an app window.
+    @Published private(set) var request: ConnectRequest?
     /// How often each PC got a new Tailcat address. It can be another PC since.
     @Published var replacements: [String: Int] = [:]
     private(set) var settings: ConnectionSettings?
@@ -137,6 +174,11 @@ final class Connection: ObservableObject {
     private var requestedDesktop: PixelSize?
     /// Programs that were asked for and have no window yet, in that order.
     private var launches: [Launch] = []
+    /// Windows that Windows took off its list. It lists all of them again some seconds after
+    /// a connection starts, and whenever its desktop changes.
+    private var gone: [UInt32: (window: RemoteWindow, since: Date)] = [:]
+    /// Those that are back on the list, but not in `apps` yet.
+    private var returned: Set<UInt32> = []
     /// Those that Windows has yet to answer. It does so in their order.
     private var unanswered: [Launch] = []
     /// What Windows was last told that maximized windows cover.
@@ -218,8 +260,8 @@ final class Connection: ObservableObject {
 
     private func start() {
         guard var settings, let window = isDesktop ? desktopWindow : focused ?? appWindows.first else { return }
-        columns = Columns(side: 0)
-        for size in appWindows.map(\.size) { _ = columns.fit(size) }
+        columns = Columns(side: defaults.double(forKey: "desktopSide"))
+        for window in appWindows { fitColumns(for: window, settings) }
         let screen = UIScreen.main.nativeBounds.size
         _ = columns.fit(PixelSize(width: screen.width, height: screen.height))
         desktop = isDesktop ? window.size : columns.desktop
@@ -246,6 +288,12 @@ final class Connection: ObservableObject {
         } catch {
             finish(Problem(title: "Could not connect to \(settings.host)", message: error.localizedDescription))
         }
+    }
+
+    private func fitColumns(for window: AppWindow, _ settings: ConnectionSettings) {
+        for size in [window.size, window.whole, Columns.room(on: window.size, scalePercent: settings.scalePercent)] { _ = columns.fit(size) }
+        // A larger desktop can take a new connection, so the next one starts with it.
+        defaults.set(Double(min(columns.side, Columns.largestRoom)), forKey: "desktopSide")
     }
 
     /// What Kafes runs on the PC by itself, once a Windows app is open.
@@ -360,6 +408,8 @@ final class Connection: ObservableObject {
         windows.removeAll()
         stacking.removeAll()
         launches.removeAll()
+        gone.removeAll()
+        returned.removeAll()
         unanswered.removeAll()
         openedPaths.removeAll()
         apps.removeAll()
@@ -369,23 +419,49 @@ final class Connection: ObservableObject {
             window.windowID = nil
             window.isLaunching = false
             window.restoring = nil
+            (window.opening, window.lost) = (nil, nil)
         }
         updateCanvases()
     }
 
     /// Windows cannot change this while connected.
     func switchMode() {
-        guard var settings, let window = focused ?? appWindows.first else { return }
+        guard let window = focused ?? appWindows.first else { return }
+        reconnect(from: window) { [defaults] settings in
+            settings.mode = settings.mode == .desktop ? .apps : .desktop
+            // The desktop shows its own.
+            settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
+        }
+    }
+
+    /// Nor most of these.
+    func reconnect(with choices: Choices, from window: AppWindow) {
+        reconnect(from: window) { $0.choices = choices }
+    }
+
+    private func reconnect(from window: AppWindow, _ change: (inout ConnectionSettings) -> Void) {
+        guard var settings else { return }
         // Keep the connection, as another one could not start.
         guard authorization?.isCurrent != false else {
-            problem = Problem(title: "Sign in again to switch",
+            problem = Problem(title: "Sign in again to reconnect",
                               message: "The sign-in to \(settings.host) expired. Disconnect, then connect again.")
             return
         }
-        settings.mode = isDesktop ? .apps : .desktop
-        // The desktop shows its own.
-        settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
+        change(&settings)
         connect(settings, authorization: authorization, from: window)
+    }
+
+    func extras(host: String, tailcat: Bool) -> Choices.Extras {
+        extras[Self.extrasKey(host, tailcat)] ?? .init()
+    }
+
+    func setExtras(_ value: Choices.Extras, host: String, tailcat: Bool) {
+        extras[Self.extrasKey(host, tailcat)] = value
+    }
+
+    /// The same name can lead to another PC through Tailcat. No name has a line break.
+    private static func extrasKey(_ host: String, _ tailcat: Bool) -> String {
+        (tailcat ? "tailcat\n" : "direct\n") + host.lowercased()
     }
 
     /// Accepts the certificate the user was asked about.
@@ -411,6 +487,12 @@ final class Connection: ObservableObject {
         // Tries again later if the Keychain is locked. Until then, the password is not used.
         Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: pc.account)
         savedPCs = SavedPC.all(in: defaults)
+        // Another PC can get this name later. Another user of this one goes on with what it gets.
+        if !savedPCs.contains(where: { $0.host.lowercased() == pc.host.lowercased() }) {
+            Choices.forget(host: pc.host, defaults: defaults)
+            for tailcat in [false, true] { setExtras(.init(), host: pc.host, tailcat: tailcat) }
+        }
+        RecentApp.updateMenu(defaults: defaults)
     }
 
     // MARK: Background
@@ -480,6 +562,7 @@ final class Connection: ObservableObject {
         window.windowID = nil
         window.restoring = nil
         window.isLaunching = false
+        (window.opening, window.lost) = (nil, nil)
         if focused === window { focused = appWindows.first }
         if holder === window, !held.isEmpty {
             session?.releaseAll()
@@ -514,7 +597,7 @@ final class Connection: ObservableObject {
             guard let window = desktopWindow else { return }
             wanted = window.size
         } else {
-            for window in appWindows { _ = columns.fit(window.size) }
+            for window in appWindows { fitColumns(for: window, settings) }
             wanted = columns.desktop
             arrange()
         }
@@ -536,7 +619,7 @@ final class Connection: ObservableObject {
     /// Lets a window that is maximized fill the column of the app window in use.
     private func updateWorkArea() {
         guard let session, phase == .connected, !isDesktop, let window = focused ?? appWindows.first else { return }
-        let area = slot(of: window)
+        let area = area(of: window.windowID.flatMap { windows[$0] }, in: slot(of: window))
         guard area != workArea else { return }
         workArea = area
         session.setWorkArea(KafesRect(area))
@@ -546,6 +629,14 @@ final class Connection: ObservableObject {
         columns.slot(appWindows.firstIndex { $0 === window } ?? 0, size: window.size)
     }
 
+    /// What a Windows app gets to fill `slot`. One that does not get as small is shown smaller, so
+    /// it needs more of the other side.
+    private func area(of window: RemoteWindow?, in slot: CGRect) -> CGRect {
+        guard let excess = window?.excess, excess.slot == slot.size else { return slot }
+        return CGRect(x: slot.minX, y: slot.minY, width: min(columns.side, (slot.width * excess.factor).rounded()),
+                      height: min(columns.side, (slot.height * excess.factor).rounded()))
+    }
+
     // MARK: Windows apps
 
     /// Under the name that the PC has for it.
@@ -553,7 +644,7 @@ final class Connection: ObservableObject {
         let program = Program.named(id)
         guard !Program.builtIn.contains(where: { $0.id == program.id }),
               let app = installed?.apps.first(where: { Program.key(of: $0.program) == program.key }) else { return program }
-        return Program(id: program.id, title: app.name, symbol: program.symbol, color: program.color)
+        return Program(id: program.id, title: app.name, symbol: program.symbol)
     }
 
     /// Returns whether Windows was asked for it.
@@ -561,6 +652,7 @@ final class Connection: ObservableObject {
     func launch(_ program: String, in window: AppWindow) -> Bool {
         guard let session, phase == .connected, !isDesktop else { return false }
         focus(window)
+        (window.opening, window.lost) = (nil, nil)
         let target = Program.launch(of: program)
         guard session.launch(target.program, arguments: target.arguments, isAppID: target.isAppID) else {
             problem = Problem(title: "Could not open \(self.program(program).title)", message: "The connection is busy. Try again.")
@@ -570,7 +662,71 @@ final class Connection: ObservableObject {
         track(Launch(target.program, app: program, window))
         // The one for each connection may still wait, and would open over this.
         settings?.startProgram = ""
+        remember(program)
         return true
+    }
+
+    /// Shows a program that is open already, or starts it.
+    @discardableResult
+    func open(_ program: String, in window: AppWindow) -> Bool {
+        let open = apps.first { windows[$0.id]?.appID.map { Program.isSame(program, as: $0) } == true }
+        guard let open, phase == .connected, !isDesktop else { return launch(program, in: window) }
+        show(open.id, in: window)
+        // The one for each connection may still wait, and would open over this.
+        settings?.startProgram = ""
+        remember(program)
+        return true
+    }
+
+    /// Shows that this one comes, before Windows can be asked for it.
+    func expect(_ program: String, in window: AppWindow) {
+        window.opening = self.program(program)
+    }
+
+    /// Opens what the user connected for, and shows nothing else until it is there.
+    @discardableResult
+    func openExpected(_ program: String, in window: AppWindow) -> Bool {
+        window.opening = nil
+        guard open(program, in: window) else { return false }
+        guard launches.contains(where: { $0.window === window }) else { return true }
+        expect(program, in: window)
+        Task { [weak self, weak window] in
+            // Not every window can be told by its program. Do not cover one for long.
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            while let self, let window, window.opening?.id == Program.named(program).id {
+                if window.windowID != nil || !launches.contains(where: { $0.window === window }) { return window.opening = nil }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        return true
+    }
+
+    /// Goes to the list of apps instead. What Windows starts already still comes.
+    func stopWaiting(in window: AppWindow) {
+        settings?.startProgram = ""
+        showLauncher(in: window)
+    }
+
+    /// For the menu of the icon on the Home Screen.
+    private func remember(_ program: String) {
+        guard let settings, !settings.insecure else { return }
+        RecentApp.add(self.program(program), on: settings.pc, defaults: defaults)
+    }
+
+    /// Lets the start screen of `window` connect, with whatever it takes to sign in. Returns once it is done with that.
+    func connectFromStartScreen(to pc: SavedPC, opensApp: Bool, in window: AppWindow) async throws {
+        let request = ConnectRequest(pc: pc, opensApp: opensApp, window: window)
+        self.request = request
+        defer { if self.request === request { self.request = nil } }
+        // The user can leave the page of the sign-in open.
+        let deadline = Date(timeIntervalSinceNow: 300)
+        while !request.isFinished {
+            guard Date() < deadline else { throw SessionError(message: "Kafes is still signing in to \(pc.host).") }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        guard phase != .disconnected else {
+            throw SessionError(message: problem?.message ?? "Kafes did not connect to \(pc.host). Sign in there first.")
+        }
     }
 
     /// Goes straight to the app that the user connects for. Only once, but an interruption
@@ -579,17 +735,21 @@ final class Connection: ObservableObject {
         guard let program = settings?.startProgram, !program.isEmpty, !isDesktop,
               let window = focused ?? appWindows.first else { return }
         window.isLaunching = true
+        if settings?.opensStartProgram == true { expect(program, in: window) }
         // Windows may still be listing what is open from before.
         Task { [weak self, weak session] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             // Another connection, maybe to another PC, has a program of its own.
             guard let self, let session, self.session === session else { return }
             window.isLaunching = launches.contains { $0.window === window }
+            window.opening = nil
             guard phase == .connected, settings?.startProgram == program,
                   let target = appWindows.contains(where: { $0 === window }) ? window : focused else { return }
+            let isWanted = settings?.opensStartProgram == true
             settings?.startProgram = ""
             // The user can have chosen another one by now.
-            if apps.isEmpty, launches.isEmpty { launch(program, in: target) }
+            guard launches.isEmpty else { return }
+            if isWanted { openExpected(program, in: target) } else if apps.isEmpty { launch(program, in: target) }
         }
     }
 
@@ -632,6 +792,7 @@ final class Connection: ObservableObject {
         guard !urls.isEmpty else { return }
         // They are what the user wants now, also if the program was about to start.
         self.settings?.startProgram = ""
+        window.opening = nil
         window.isLaunching = true
         files.open(urls, account: settings.filesKey) { [weak self, weak session] paths in
             MainActor.assumeIsolated {
@@ -739,8 +900,13 @@ final class Connection: ObservableObject {
     }
 
     private func end(_ launch: Launch) {
+        // Its time also runs out if its window came long ago. Nothing changes then.
+        let isPending = launches.contains { $0 === launch }
         launches.removeAll { $0 === launch || $0.window == nil }
-        if let window = launch.window { window.isLaunching = launches.contains { $0.window === window } }
+        guard let window = launch.window else { return }
+        let isLaunching = launches.contains { $0.window === window }
+        if window.isLaunching != isLaunching { window.isLaunching = isLaunching }
+        if launch.hasFailed, isPending { window.opening = nil }
     }
 
     func show(_ id: UInt32, in window: AppWindow) {
@@ -748,6 +914,7 @@ final class Connection: ObservableObject {
         // Two app windows cannot show the same one, so they swap.
         appWindows.first { $0.windowID == id && $0 !== window }?.windowID = window.windowID
         window.windowID = id
+        (window.opening, window.lost) = (nil, nil)
         app.restores = 0
         window.restoring = app.info.isMinimized ? id : nil
         if app.info.isMinimized { session?.command(id, KAFES_COMMAND_RESTORE) }
@@ -760,6 +927,7 @@ final class Connection: ObservableObject {
     func showLauncher(in window: AppWindow) {
         window.windowID = nil
         window.restoring = nil
+        (window.opening, window.lost) = (nil, nil)
         updateCanvases()
     }
 
@@ -831,18 +999,62 @@ final class Connection: ObservableObject {
         var taken: [RemoteWindow] = []
         for app in open where !app.isMinimized && !known.contains(app.id)
             && !appWindows.contains(where: { $0.windowID == app.id }) {
+            guard !returned.contains(app.id) else {
+                // Not a new one, so it goes where it was, or stands in for one that is not back yet.
+                let place = appWindows.first { $0.hasJustLost && $0.lost?.id == app.id }
+                    ?? appWindows.first { $0.windowID == nil && $0.hasJustLost }
+                place?.windowID = app.id
+                if place?.lost?.id == app.id { place?.lost = nil }
+                continue
+            }
             let launch = launches.first { $0.window != nil }
             let target = launch?.window ?? appWindows.first { $0.windowID == nil } ?? focused ?? appWindows.first
             target?.windowID = app.id
+            target?.lost = nil
             if let launch, let window = windows[app.id] {
                 window.launch = launch
                 end(launch)
                 taken.append(window)
             }
         }
+        returned.subtract(open.map(\.id))
         // The ID can have come before the title.
         taken.forEach(settle)
+        endOpening()
         arrange()
+    }
+
+    /// Once the app that the user connected for is there.
+    private func endOpening() {
+        for window in appWindows {
+            guard let program = window.opening, let appID = window.windowID.flatMap({ windows[$0]?.appID }),
+                  Program.isSame(program.id, as: appID) else { continue }
+            window.opening = nil
+        }
+    }
+
+    /// Windows also takes windows off its list to list them again.
+    private func forget(_ id: UInt32) {
+        guard let window = windows.removeValue(forKey: id) else { return }
+        let now = Date()
+        gone = gone.filter { $0.value.since.timeIntervalSince(now) > -5 }
+        // It gets a new picture.
+        window.surface = nil
+        gone[id] = (window, now)
+        returned.remove(id)
+        // The next one is only there because the first went, and can go as well.
+        for appWindow in appWindows where appWindow.windowID == id && !appWindow.hasJustLost { appWindow.lost = (id, now) }
+    }
+
+    /// The window with this number from a moment ago, if Windows only lists it again.
+    private func comeBack(_ info: RemoteWindowInfo) -> RemoteWindow? {
+        guard let (window, since) = gone.removeValue(forKey: info.id), since.timeIntervalSinceNow > -5 else { return nil }
+        window.info = info
+        // It can have gone from the list right after the connection came back.
+        window.isStale = false
+        window.forgetPlace()
+        returned.insert(info.id)
+        return window
     }
 
     /// Windows says which app a window belongs to only once the window is there. If it was for
@@ -884,17 +1096,17 @@ final class Connection: ObservableObject {
             guard let id = appWindow.windowID, let window = windows[id], !window.isStale else { continue }
             let slot = slot(of: appWindow)
             place(window, in: slot, session)
+            let area = area(of: window, in: slot)
             for dialog in windows.values where dialog !== window && !dialog.info.isTransient && root(of: dialog.info.id) == id {
                 let frame = dialog.info.frame.cgRect
                 // Once for each column, so that the user can move it afterwards.
-                guard dialog.info.visible != nil, !dialog.isStale, dialog.slot != slot else { continue }
-                dialog.slot = slot
-                guard !slot.contains(frame) else { continue }
-                let target = KafesRect(CGRect(
-                    x: max(slot.minX, slot.midX - frame.width / 2), y: max(slot.minY, slot.midY - frame.height / 2),
-                    width: frame.width, height: frame.height
-                ))
-                session.move(dialog.info.id, to: target)
+                guard dialog.info.visible != nil, !dialog.isStale else { continue }
+                guard dialog.slot != area else {
+                    keepSize(of: dialog, session)
+                    continue
+                }
+                dialog.slot = area
+                if !area.contains(frame) { move(dialog, to: centered(frame.size, in: area), session) }
             }
         }
     }
@@ -909,7 +1121,8 @@ final class Connection: ObservableObject {
         if info.isMaximized {
             // One that fills the column is fine.
             let frame = info.frame.cgRect
-            guard !fills(slot, frame) || abs(frame.midX - slot.midX) > 32,
+            let area = area(of: window, in: slot)
+            guard !fills(area, frame) || abs(frame.midX - area.midX) > 32,
                   !window.isRestoring, window.restores < 3 else { return }
             window.isRestoring = true
             window.restores += 1
@@ -918,15 +1131,63 @@ final class Connection: ObservableObject {
             return
         }
         window.isRestoring = false
-        // Windows without a sizing border keep their size.
-        let target = info.canResize ? KafesRect(slot) : KafesRect(CGRect(
-            x: slot.minX + max(0, (slot.width - CGFloat(info.frame.width)) / 2),
-            y: slot.minY + max(0, (slot.height - CGFloat(info.frame.height)) / 2),
-            width: CGFloat(info.frame.width), height: CGFloat(info.frame.height)
-        ))
+        // Windows without a sizing border keep their size. Once for each column, as they can
+        // answer each move with another size.
+        guard info.canResize || window.requested == nil else { return keepSize(of: window, session) }
+        let target = info.canResize ? KafesRect(area(of: window, in: slot)) : KafesRect(centered(info.frame.cgRect.size, in: slot))
         guard window.requested != target else { return }
         window.requested = target
-        if info.frame != target { session.move(info.id, to: target) }
+        guard info.frame != target else { return }
+        move(window, to: target.cgRect, session)
+        if info.canResize, target == KafesRect(slot) { measure(window, in: slot) }
+    }
+
+    /// Finds out whether a window that was asked to fill `slot` stays larger.
+    private func measure(_ window: RemoteWindow, in slot: CGRect) {
+        let (id, before) = (window.info.id, window.info.frame)
+        Task { [weak self] in
+            // Windows answers in steps, and not at all if nothing changes.
+            for seconds in [1, 2] as [UInt64] {
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+                if window.info.frame != before { break }
+            }
+            guard let self, windows[id] === window, window.slot == slot, window.requested == KafesRect(slot),
+                  !window.isStale, window.info.visible != nil, !window.info.isMaximized, moving != id else { return }
+            let frame = window.info.frame.cgRect
+            guard frame.width > slot.width + 64 || frame.height > slot.height + 64 else { return }
+            window.excess = (slot.size, max(frame.width / slot.width, frame.height / slot.height))
+            window.requested = nil
+            arrange()
+        }
+    }
+
+    /// One that is larger starts at the top left corner.
+    private func centered(_ size: CGSize, in slot: CGRect) -> CGRect {
+        CGRect(x: slot.minX + max(0, (slot.width - size.width) / 2), y: slot.minY + max(0, (slot.height - size.height) / 2),
+               width: size.width, height: size.height)
+    }
+
+    private func move(_ window: RemoteWindow, to frame: CGRect, _ session: CoreSession) {
+        guard !window.info.canResize else { return session.move(window.info.id, to: KafesRect(frame)) }
+        window.expected = (frame.size, Date())
+        // Windows has it at both sides and at the bottom.
+        session.move(window.info.id, to: KafesRect(CGRect(
+            x: frame.minX - window.border.width / 2, y: frame.minY,
+            width: frame.width + window.border.width, height: frame.height + window.border.height
+        )))
+    }
+
+    /// Gives a window back what the first move took off its size.
+    private func keepSize(of window: RemoteWindow, _ session: CoreSession) {
+        let frame = window.info.frame.cgRect
+        guard let expected = window.expected, frame.size != expected.size, moving != window.info.id else { return }
+        window.expected = nil
+        let lost = CGSize(width: expected.size.width - frame.width, height: expected.size.height - frame.height)
+        // Its program can change the size, too.
+        guard window.border == .zero, expected.since.timeIntervalSinceNow > -5,
+              (0...64).contains(lost.width), (0...64).contains(lost.height) else { return }
+        window.border = lost
+        move(window, to: CGRect(origin: CGPoint(x: frame.minX - lost.width / 2, y: frame.minY), size: expected.size), session)
     }
 
     /// What `appWindow` draws, from back to front, and the part of the desktop it covers.
@@ -938,7 +1199,7 @@ final class Connection: ObservableObject {
             return ([window], source, source)
         }
         guard let id = appWindow.windowID, let app = windows[id] else { return ([], .zero, .zero) }
-        let slot = slot(of: appWindow)
+        let slot = area(of: app, in: slot(of: appWindow))
         var order: [UInt32: Int] = [:]
         for (index, id) in stacking.enumerated() { order[id] = index }
         let shown = windows.values.filter { window in
@@ -1080,6 +1341,10 @@ final class Connection: ObservableObject {
                 // A window that comes back is placed again.
                 if window.info.visible == nil { window.forgetPlace() }
                 window.info = info
+            } else if let window = comeBack(info) {
+                windows[info.id] = window
+                // Another app can have got the same number.
+                if !isDesktop { session?.requestApplicationID(info.id) }
             } else {
                 let window = RemoteWindow(info)
                 windows[info.id] = window
@@ -1091,7 +1356,7 @@ final class Connection: ObservableObject {
                 notifications?.start()
             }
         case let .windowDeleted(id):
-            windows[id] = nil
+            forget(id)
             stacking.removeAll { $0 == id }
             if active == id { active = nil }
             if lastActive == id { lastActive = nil }
@@ -1146,6 +1411,7 @@ final class Connection: ObservableObject {
             if window.isHeld, !PowerShell.isConsole(appID: appID) { release(window) }
             takeKeyboardBack()
             settle(window)
+            endOpening()
             // The app of a tapped notification can turn out to be open.
             if let id = window.appID, pendingApp?.id.caseInsensitiveCompare(id) == .orderedSame { openPendingApp() }
         case let .notification(event):
@@ -1190,6 +1456,7 @@ final class Connection: ObservableObject {
     }
 
     private func painted(_ id: UInt32, _ region: KafesRect, isNew: Bool) {
+        windows[id]?.paints += 1
         for canvas in canvases.allObjects {
             if isNew { canvas.windowsChanged() }
             canvas.painted(id, region)
@@ -1318,12 +1585,12 @@ final class Connection: ObservableObject {
     /// Windows takes the frame from here. The Windows app of this app window stays where it is, and
     /// so does the size of everything. Its dialogs can be moved.
     private func finishMove(at point: DesktopPoint, in window: AppWindow) {
-        guard let moving, let info = windows[moving]?.info else { return }
-        var frame = info.frame
+        guard let session, let moving, let moved = windows[moving] else { return }
+        var frame = moved.info.frame
         if isMove, moving != window.windowID, let grabbed {
             frame = frame.offset(dx: Int32(point.x) - Int32(grabbed.x), dy: Int32(point.y) - Int32(grabbed.y))
         }
-        session?.move(moving, to: frame)
+        move(moved, to: frame.cgRect, session)
     }
 
     // MARK: Fingers

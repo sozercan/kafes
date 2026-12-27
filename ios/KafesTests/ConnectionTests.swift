@@ -178,6 +178,125 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(second.windowID, notepad)
     }
 
+    /// Windows takes the border of such a window off its size with every move.
+    func testAWindowThatKeepsItsSizeDoesNotShrink() throws {
+        let window = appWindow(1600, 900)
+        try connect(.apps, window)
+        var first: CGSize?
+        connection.launch("charmap.exe", in: window)
+        let app = { window.windowID.flatMap { self.connection.windows[$0] } }
+        wait(for: "the app") {
+            if first == nil { first = self.connection.windows.values.first { $0.info.title.hasPrefix("charmap") }?.info.frame.cgRect.size }
+            return app()?.border != nil && app()?.border != .zero
+        }
+        let (size, slot) = (try XCTUnwrap(first), connection.slot(of: window))
+        wait(for: "its size") { app()?.info.frame.cgRect.size == size }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
+        let frame = try XCTUnwrap(app()?.info.frame.cgRect)
+        XCTAssertEqual(frame.size, size)
+        XCTAssertEqual(frame.midX, slot.midX, accuracy: 1)
+        XCTAssertEqual(frame.midY, slot.midY, accuracy: 1)
+    }
+
+    /// As Outlook on the outer display of an iPhone Duo.
+    func testAnAppThatDoesNotGetNarrowFillsTheScreen() throws {
+        let window = appWindow(1000, 1800)
+        try connect(.apps, window)
+        connection.launch("wide.exe", in: window)
+        wait(for: "a window with the shape of the screen") {
+            let source = self.connection.picture(for: window).source
+            return source.width == 1300 && source.height == 2340
+        }
+        // The other way up, it fits.
+        connection.resize(window, to: PixelSize(width: 1800, height: 1000))
+        wait(for: "the whole screen") {
+            window.windowID.flatMap { self.connection.windows[$0]?.info.frame.cgRect } == self.connection.slot(of: window)
+        }
+        XCTAssertEqual(connection.picture(for: window).source, connection.slot(of: window))
+    }
+
+    /// As a tap on its icon on the start screen does.
+    func testTheAppThatTheUserConnectsForOpensOverOthers() throws {
+        let window = appWindow(1000, 800)
+        try connect(.apps, keeping: true, opening: "explorer.exe", window)
+        wait(for: "the first app") { self.connection.apps.count == 1 }
+        connection.disconnect()
+        let host = try XCTUnwrap(ProcessInfo.processInfo.environment["KAFES_TEST_KEEPING_HOST"])
+        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", startProgram: "notepad.exe",
+                                              opensStartProgram: true, insecure: true), from: window)
+        wait(for: "the other app") {
+            self.connection.apps.first { $0.id == window.windowID }?.title.hasPrefix("notepad.exe") == true
+        }
+        XCTAssertEqual(connection.apps.count, 2)
+    }
+
+    /// Windows takes all of its windows off the list, and lists them again.
+    func testAnAppStaysWhenWindowsListsItsWindowsAgain() throws {
+        let window = appWindow(1000, 800)
+        try connect(.apps, window)
+        for (count, program) in ["notepad.exe", "explorer.exe", "calc.exe"].enumerated() {
+            connection.launch(program, in: window)
+            wait(for: program) { self.connection.apps.count == count + 1 && !window.isLaunching }
+        }
+        let notepad = try XCTUnwrap(connection.apps.first { $0.title.hasPrefix("notepad.exe") }?.id)
+        func listAgain() {
+            let before = connection.windows[notepad]?.surface
+            XCTAssertNotNil(before)
+            connection.launch("silent-relist.exe", in: window)
+            wait(for: "the list") { self.connection.windows[notepad]?.surface.map { $0 !== before } == true && self.connection.apps.count == 3 }
+        }
+        connection.launch("silent.exe", in: window)
+        connection.show(notepad, in: window)
+        listAgain()
+        XCTAssertEqual(window.windowID, notepad)
+        XCTAssertTrue(window.isLaunching, "none of them is what was started")
+
+        connection.showLauncher(in: window)
+        listAgain()
+        XCTAssertNil(window.windowID, "the user went to the list of apps")
+    }
+
+    /// The list of apps in between would look as if nothing had come of the tap.
+    func testTheAppThatTheUserConnectsForIsAnnounced() throws {
+        let window = appWindow(1000, 800)
+        guard let host = ProcessInfo.processInfo.environment["KAFES_TEST_HOST"] else { throw XCTSkip("There is no mock host.") }
+        func connect(_ program: String) {
+            connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", startProgram: program,
+                                                  opensStartProgram: true, insecure: true), from: window)
+            wait(for: "the connection") { self.connection.phase == .connected }
+            XCTAssertEqual(window.opening?.id, program)
+        }
+        connect("notepad.exe")
+        wait(for: "the app") {
+            XCTAssertTrue(window.opening != nil || window.windowID != nil)
+            return window.opening == nil
+        }
+        XCTAssertNotNil(window.windowID)
+        connection.disconnect()
+        XCTAssertNil(window.opening)
+
+        connect("silent.exe")
+        connection.stopWaiting(in: window)
+        XCTAssertNil(window.opening)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.5))
+        XCTAssertNil(window.opening)
+        XCTAssertFalse(window.isLaunching)
+    }
+
+    func testAChangeInSettingsReconnectsAndKeepsTheApps() throws {
+        let window = appWindow(1000, 800)
+        try connect(.apps, keeping: true, opening: "explorer.exe", window)
+        wait(for: "the app") { self.connection.apps.count == 1 }
+        var choices = try XCTUnwrap(connection.settings?.choices)
+        choices.scalePercent = 150
+        connection.reconnect(with: choices, from: window)
+        XCTAssertNotEqual(connection.phase, .connected)
+        wait(for: "the connection") { self.connection.phase == .connected }
+        XCTAssertEqual(connection.settings?.scalePercent, 150)
+        wait(for: "the app from before") { self.connection.apps.first?.title.hasPrefix("explorer.exe") == true }
+        XCTAssertEqual(connection.apps.count, 1)
+    }
+
     /// Starts to connect through a real Tailcat server, which knows only the key of the tests.
     private func connectThroughTailcat(as identity: String? = nil, _ window: AppWindow) throws {
         let environment = ProcessInfo.processInfo.environment
@@ -293,6 +412,23 @@ final class ConnectionTests: XCTestCase {
         press("a")
         press("c")
         wait(for: "the text after a touch") { UIPasteboard.general.string == "XiOS iOS " }
+
+        // With icons that are large enough for the start screen.
+        let explorer = { self.connection.installed?.apps.first { $0.program == "explorer.exe" } }
+        wait(for: "the list of apps", timeout: 120) { self.connection.installed?.answered == true }
+        XCTAssertEqual(explorer()?.icon.flatMap(UIImage.init(data:))?.size.width, 96)
+
+        // One that keeps its size.
+        connection.launch("charmap.exe", in: window)
+        let map = { self.connection.windows.values.first { $0.info.title == "Character Map" } }
+        var first: CGSize?
+        wait(for: "Character Map", timeout: 120) {
+            if first == nil, map()?.surface != nil { first = map()?.info.frame.cgRect.size }
+            return first != nil && window.windowID == map()?.info.id
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 5))
+        XCTAssertEqual(map()?.info.frame.cgRect.size, first)
+        print("The border of Character Map: \(map()?.border ?? .zero)")
         XCTAssertEqual(connection.phase, .connected, connection.problem?.message ?? "")
     }
 

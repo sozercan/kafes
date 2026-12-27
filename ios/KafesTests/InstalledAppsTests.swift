@@ -26,6 +26,50 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertEqual(offered.filter { $0.program.title.contains("Teams") }.map(\.program.title), ["Teams"])
     }
 
+    func testEachPCGetsWhatTheUserChoseForIt() {
+        let defaults = emptyDefaults()
+        XCTAssertEqual(Choices.saved(host: "Office", tailcat: false, defaults: defaults), Choices(), "a new one gets no microphone")
+        CaptureChoices(microphone: true, camera: false).save(host: "Office", defaults: defaults)
+        defaults.set(ClipboardMode.off.rawValue, forKey: Choices.clipboardKey("Office"))
+        defaults.set(true, forKey: "windowsNotifications")
+        let choices = Choices.saved(host: "office", tailcat: false, defaults: defaults)
+        XCTAssertEqual(choices.capture, CaptureChoices(microphone: true, camera: false))
+        XCTAssertEqual(choices.clipboard, .off)
+        XCTAssertFalse(Choices.saved(host: "Office", tailcat: true, defaults: defaults).capture.microphone, "it can be another PC")
+
+        var settings = ConnectionSettings(host: "Office", username: "me", password: "")
+        settings.choices = choices
+        XCTAssertEqual(settings.choices, choices)
+        settings.mode = .desktop
+        settings.choices = choices
+        XCTAssertFalse(settings.notifications, "the desktop shows its own")
+
+        Choices.forget(host: "OFFICE", defaults: defaults)
+        let next = Choices.saved(host: "Office", tailcat: false, defaults: defaults)
+        XCTAssertEqual(next.capture, CaptureChoices(microphone: false, camera: false), "it can be another PC with this name")
+        XCTAssertEqual(next.clipboard, .text)
+    }
+
+    func testAnAppThatThePCDidNotListHasAName() {
+        XCTAssertEqual(Program.named(#"shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15"#).title, "Word")
+        XCTAssertEqual(Program.named("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App").title, "WindowsTerminal")
+    }
+
+    @MainActor func testTheMenuOfTheIconHasTheAppsOpenedLast() {
+        let defaults = emptyDefaults()
+        defer { UIApplication.shared.shortcutItems = [] }
+        let pc = SavedPC(host: "Office", username: "me", domain: "")
+        pc.save(in: defaults)
+        for program in ["calc.exe", "explorer.exe", "notepad.exe", "mspaint.exe", "CALC.EXE", "winword.exe"] {
+            RecentApp.add(.named(program), on: pc, defaults: defaults)
+        }
+        XCTAssertEqual(RecentApp.all(in: defaults).map(\.title), ["winword", "Calculator", "Paint", "Notepad"])
+        XCTAssertEqual(UIApplication.shared.shortcutItems?.map(\.localizedTitle), ["winword", "Calculator", "Paint", "Notepad"])
+        pc.remove(from: defaults)
+        RecentApp.updateMenu(defaults: defaults)
+        XCTAssertEqual(UIApplication.shared.shortcutItems, [], "its PC is gone")
+    }
+
     func testTheListIsAskedForAgainOnlyIfItWasLost() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

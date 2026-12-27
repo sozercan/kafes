@@ -67,6 +67,8 @@ const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_CAPTION: u32 = 0x00C0_0000;
 const WS_SYSMENU: u32 = 0x0008_0000;
 const WS_THICKFRAME: u32 = 0x0004_0000;
+/// Around a window that keeps its size, in pixels.
+const BORDER: u32 = 8;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
@@ -212,7 +214,10 @@ impl Desk {
                 WS_POPUP | WS_VISIBLE,
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             )
-        } else if window.title.starts_with("explorer.exe") {
+        } else if ["explorer.exe", "wide.exe"]
+            .iter()
+            .any(|name| window.title.starts_with(name))
+        {
             (WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE, 0)
         } else {
             (WS_CAPTION | WS_SYSMENU | WS_VISIBLE, 0)
@@ -295,6 +300,42 @@ impl Desk {
                 icon,
             })),
         })
+    }
+
+    /// Announces every window, also those that the client has already.
+    fn list_windows(&mut self) {
+        // Like Windows: announce the monitored desktop, then that its window list is complete.
+        let desktop = |begin: bool| {
+            WindowingOrder::Desktop(DesktopOrder::ActivelyMonitored(MonitoredDesktop {
+                // The completion order must carry only ARC_COMPLETED.
+                hooked: begin,
+                arc_began: begin,
+                arc_completed: !begin,
+                active_window_id: None,
+                z_order: None,
+            }))
+        };
+        debug!(windows = self.windows.len(), "Announcing mock desktop");
+        // A verified reconnect gets the same windows, without re-executing the app.
+        let mut orders = vec![desktop(true)];
+        orders.extend(
+            self.windows
+                .iter()
+                .map(|window| self.state_order(window, true)),
+        );
+        if !self.windows.is_empty() {
+            orders.push(self.stacking_order());
+        }
+        if self.tray.is_some() {
+            orders.push(self.tray_order(true, false));
+        }
+        orders.push(desktop(false));
+        self.send_orders(orders);
+        self.announced = true;
+        for i in 0..self.windows.len() {
+            let rect = self.windows[i].rect();
+            self.repaint(rect);
+        }
     }
 
     fn stacking_order(&self) -> WindowingOrder {
@@ -498,9 +539,15 @@ impl Desk {
         };
         let before = window.rect();
         (window.x, window.y) = (x, y);
+        // Some programs, such as Outlook, get no narrower than this.
+        let narrowest = if window.title.starts_with("wide.exe") {
+            1300
+        } else {
+            MIN_SIZE.0
+        };
         // Like Windows, the host has the last word on the size.
         (window.width, window.height) = (
-            width.clamp(MIN_SIZE.0, MAX_DIMENSION.into()),
+            width.clamp(narrowest, MAX_DIMENSION.into()),
             height.clamp(MIN_SIZE.1, MAX_DIMENSION.into()),
         );
         let window = window.clone();
@@ -893,38 +940,7 @@ impl SvcProcessor for RailChannel {
         let mut desk = self.0.lock().expect("desk lock");
         match pdu {
             RailPdu::Handshake(_) => {
-                // Like Windows: announce the monitored desktop, then that its window list is complete.
-                let desktop = |begin: bool| {
-                    WindowingOrder::Desktop(DesktopOrder::ActivelyMonitored(MonitoredDesktop {
-                        // The completion order must carry only ARC_COMPLETED.
-                        hooked: begin,
-                        arc_began: begin,
-                        arc_completed: !begin,
-                        active_window_id: None,
-                        z_order: None,
-                    }))
-                };
-                debug!(windows = desk.windows.len(), "Announcing mock desktop");
-                // A verified reconnect gets the same windows, without re-executing the app.
-                let mut orders = vec![desktop(true)];
-                orders.extend(
-                    desk.windows
-                        .iter()
-                        .map(|window| desk.state_order(window, true)),
-                );
-                if !desk.windows.is_empty() {
-                    orders.push(desk.stacking_order());
-                }
-                if desk.tray.is_some() {
-                    orders.push(desk.tray_order(true, false));
-                }
-                orders.push(desktop(false));
-                desk.send_orders(orders);
-                desk.announced = true;
-                for i in 0..desk.windows.len() {
-                    let rect = desk.windows[i].rect();
-                    desk.repaint(rect);
-                }
+                desk.list_windows();
             }
             RailPdu::Execute(execute) => {
                 info!(program = %execute.executable, arguments = %execute.arguments, "Launch requested");
@@ -934,7 +950,10 @@ impl SvcProcessor for RailChannel {
                     .next()
                     .unwrap_or(&execute.executable)
                     .to_owned();
-                if name == "tray.exe" {
+                if name == "silent-relist.exe" {
+                    // Windows does this some seconds after a connection starts.
+                    desk.list_windows();
+                } else if name == "tray.exe" {
                     desk.tray = Some(name);
                     let order = desk.tray_order(true, true);
                     desk.send_orders(vec![order]);
@@ -981,13 +1000,19 @@ impl SvcProcessor for RailChannel {
                     .unwrap_or(0);
                 let height = u32::try_from(i32::from(rectangle.bottom) - i32::from(rectangle.top))
                     .unwrap_or(0);
+                // Windows counts the border of a window that keeps its size in moves, but not in
+                // the frame that it reports. Here only this one has any.
+                let border = match desk.window(moved.window_id) {
+                    Some(window) if window.title.starts_with("charmap.exe") => BORDER,
+                    _ => 0,
+                };
                 desk.set_frame(
                     moved.window_id,
                     (
-                        i32::from(rectangle.left),
+                        i32::from(rectangle.left) + border as i32,
                         i32::from(rectangle.top),
-                        width,
-                        height,
+                        width.saturating_sub(2 * border),
+                        height.saturating_sub(border),
                     ),
                 );
             }

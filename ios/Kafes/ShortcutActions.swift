@@ -37,26 +37,33 @@ struct ShortcutApp: AppEntity {
 
     let pc: SavedPC
     let program: Program
+    /// A PNG from the PC.
+    var icon: Data?
 
     /// Neither part contains a line break.
     var id: String { "\(pc.account.lowercased())\n\(program.id.lowercased())" }
 
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(title: "\(program.title)", subtitle: "\(pc.account)", image: .init(systemName: program.symbol))
+        DisplayRepresentation(title: "\(program.title)", subtitle: "\(pc.account)",
+                              image: icon.map { DisplayRepresentation.Image(data: $0) } ?? .init(systemName: program.symbol))
     }
 
     /// The programs that every PC has or that were opened here, and what the PC listed.
     static func all(in defaults: UserDefaults = .standard) -> [ShortcutApp] {
-        let programs = Program.builtIn + Program.recent(defaults.string(forKey: "recentPrograms") ?? "")
+        let recent = Program.recent(defaults.string(forKey: "recentPrograms") ?? "")
         return SavedPC.all(in: defaults).flatMap { pc in
             let account = ConnectionSettings(host: pc.host, username: pc.username, password: "", domain: pc.domain)
-            let installed = InstalledApps(for: account, defaults: defaults).apps.map {
-                Program(id: $0.program, title: $0.name, symbol: "app.fill", color: .gray)
+            let listed = InstalledApps(for: account, defaults: defaults).apps
+            let installed = listed.map {
+                ShortcutApp(pc: pc, program: Program(id: $0.program, title: $0.name, symbol: "macwindow"), icon: $0.icon)
+            }
+            // The PC can have another ID for one of these.
+            let known = { (program: Program) in
+                ShortcutApp(pc: pc, program: program, icon: listed.first { Program.isSame(program.id, as: $0.id) }?.icon)
             }
             var seen = Set<String>()
             // The PC has better names than those made from what the user typed.
-            return (Program.builtIn + installed + programs).filter { seen.insert($0.key).inserted }
-                .map { ShortcutApp(pc: pc, program: $0) }
+            return (Program.builtIn.map(known) + installed + recent.map(known)).filter { seen.insert($0.program.key).inserted }
         }
     }
 
@@ -145,16 +152,9 @@ extension ConnectionSettings {
             throw SessionError(message: "Kafes has no password for \(pc.host). Connect once in the app, and save it.")
         }
         let tailcat = TailcatRoute.isUsed(host: pc.host, defaults: defaults)
-        let capture = CaptureChoices(host: pc.host, tailcat: tailcat, defaults: defaults)
         var settings = ConnectionSettings(host: pc.host, username: pc.username, password: password, domain: pc.domain)
         settings.mode = program == nil ? defaults.string(forKey: "mode").flatMap(Mode.init) ?? .apps : .apps
-        settings.scalePercent = defaults.object(forKey: "scalePercent") as? Int ?? ConnectView.defaultScale
-        settings.audio = defaults.object(forKey: "audio") as? Bool ?? true
-        settings.microphone = capture.microphone
-        settings.camera = capture.camera
-        settings.removesEcho = defaults.object(forKey: "removesEcho") as? Bool ?? true
-        settings.clipboard = (defaults.object(forKey: "clipboardMode." + pc.host.lowercased()) as? Int).flatMap(ClipboardMode.init) ?? .text
-        settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
+        settings.choices = .saved(host: pc.host, tailcat: tailcat, defaults: defaults)
         // The shortcut opens its own one, also if something else is open.
         settings.startProgram = program == nil ? defaults.string(forKey: "startProgram") ?? "" : ""
         if tailcat {
@@ -172,22 +172,40 @@ extension Connection {
         // The app may just have been started for this.
         for _ in 0..<50 where appWindows.isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
         guard let window = focused ?? appWindows.first else { throw SessionError(message: "Kafes did not open.") }
+        let isNew = phase == .disconnected
         if let settings, phase != .disconnected {
             guard !settings.insecure, settings.pc == pc else {
                 throw SessionError(message: "Kafes is connected to \(settings.host) as \(settings.username). Disconnect from it first.")
             }
             try checkMode(for: program)
+        } else if WorkAccount.isUsed(for: pc) {
+            try await connectFromStartScreen(to: pc, opensApp: program != nil, in: window)
         } else {
-            connect(try .saved(for: pc, program: program), from: window)
+            var settings = try ConnectionSettings.saved(for: pc, program: program)
+            settings.choices.extras = extras(host: pc.host, tailcat: settings.tunnel != nil)
+            // The user can have turned them on since the last connection.
+            if let refused = await settings.choices.capture.request() {
+                throw SessionError(message: "Kafes cannot use the \(refused). Allow it in Settings → Apps → Kafes, or do not share it with \(pc.host).")
+            }
+            guard phase == .disconnected else { throw SessionError(message: "Kafes connected to a PC meanwhile. Try again.") }
+            connect(settings, from: window)
         }
         try await untilConnected(to: pc)
-        try checkMode(for: program)
         guard let program else { return }
+        if isNew {
+            if !isDesktop { expect(program, in: window) }
+            // Windows may still be listing what is open from before.
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            // The user can have gone on to another PC meanwhile.
+            try await untilConnected(to: pc)
+        }
+        try checkMode(for: program)
         // The user can have closed it meanwhile.
         guard let target = appWindows.contains(where: { $0 === window }) ? window : focused ?? appWindows.first else {
             throw SessionError(message: "Kafes has no window for \(Program.named(program).title).")
         }
-        guard launch(program, in: target) else {
+        // The user can have gone to the list of apps meanwhile.
+        guard isNew && window.opening != nil ? openExpected(program, in: target) : open(program, in: target) else {
             throw SessionError(message: "Kafes could not ask \(pc.host) for \(self.program(program).title). Try again.")
         }
     }

@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct KafesApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
     @Environment(\.scenePhase) private var phase
     @StateObject private var connection = Connection.shared
 
@@ -65,6 +66,7 @@ struct RootView: View {
                         .ignoresSafeArea()
                 }
             }
+            .onChange(of: PixelSize(width: full.width * scale, height: full.height * scale), initial: true) { _, whole in appWindow.whole = whole }
             .onChange(of: pixels, initial: true) { _, pixels in connection.resize(appWindow, to: pixels) }
         }
         .ignoresSafeArea(.keyboard)

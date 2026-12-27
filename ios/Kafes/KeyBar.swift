@@ -1,4 +1,4 @@
-import UIKit
+import SwiftUI
 
 /// Keys that Windows needs and the on-screen keyboard lacks.
 final class KeyBar: UIInputView {
@@ -15,17 +15,18 @@ final class KeyBar: UIInputView {
     }
 
     init(perform: @escaping (Action) -> Void) {
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 48), inputViewStyle: .default)
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 60), inputViewStyle: .default)
         // Windows apps of any color show behind it.
         overrideUserInterfaceStyle = .dark
-        backgroundColor = .secondarySystemBackground
+        backgroundColor = .clear
         allowsSelfSizing = false
         autoresizingMask = .flexibleWidth
         let row = UIStackView()
-        row.spacing = 6
+        row.spacing = 2
         func add(_ title: String?, _ symbol: String?, _ name: String, _ action: Action) -> UIButton {
-            var style = UIButton.Configuration.filled()
-            style.baseBackgroundColor = .systemGray4
+            // The bar is the glass. The keys on it are plain until they are held.
+            var style = UIButton.Configuration.plain()
+            style.cornerStyle = .capsule
             style.baseForegroundColor = .white
             style.title = title
             style.image = symbol.flatMap { UIImage(systemName: $0) }
@@ -42,7 +43,8 @@ final class KeyBar: UIInputView {
                                         ("Shift", "Shift", .shift), ("Win", "Windows", .windows)] {
             let button = add(title, nil, name, .modifier(modifier))
             button.configurationUpdateHandler = { button in
-                button.configuration?.baseBackgroundColor = button.isSelected ? .systemBlue : .systemGray4
+                button.configuration?.background.backgroundColor = button.isSelected ? UIColor.white : .clear
+                button.configuration?.baseForegroundColor = button.isSelected ? .black : .white
             }
             modifiers[modifier] = button
         }
@@ -58,14 +60,31 @@ final class KeyBar: UIInputView {
         scroller.showsHorizontalScrollIndicator = false
         // The camera of a closed iPhone Duo is above the keyboard, not beside it.
         scroller.contentInsetAdjustmentBehavior = .never
-        for view in [scroller, row] { view.translatesAutoresizingMaskIntoConstraints = false }
-        addSubview(scroller)
+        let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+        let tint = UIColor.black
+        if #available(iOS 26, *) {
+            let effect = UIGlassEffect(style: .regular)
+            effect.tintColor = tint.withAlphaComponent(0.45)
+            glass.effect = effect
+        } else {
+            glass.contentView.backgroundColor = tint.withAlphaComponent(0.35)
+        }
+        glass.layer.cornerRadius = 24
+        glass.layer.cornerCurve = .continuous
+        glass.clipsToBounds = true
+        for view in [glass, scroller, row] { view.translatesAutoresizingMaskIntoConstraints = false }
+        addSubview(glass)
+        glass.contentView.addSubview(scroller)
         scroller.addSubview(row)
         NSLayoutConstraint.activate([
-            scroller.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroller.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroller.topAnchor.constraint(equalTo: topAnchor),
-            scroller.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            glass.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            glass.heightAnchor.constraint(equalToConstant: 48),
+            scroller.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
+            scroller.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
+            scroller.topAnchor.constraint(equalTo: glass.contentView.topAnchor),
+            scroller.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
             row.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor, constant: 8),
             row.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor, constant: -8),
             // Only sideways.

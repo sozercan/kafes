@@ -12,9 +12,12 @@ struct SessionView: View {
     @State private var showsKeyboard = false
     @State private var canvas = CanvasReference()
     @State private var sharesScreen = false
+    @State private var showsSettings = false
     /// Where the button is, as a part of its area, so that it stays visible as that changes.
     @State private var button = UnitPoint(x: 1, y: 0.5)
     @State private var buttonOffset = CGSize.zero
+    /// What the on-screen keyboard and its bar cover at the bottom.
+    @State private var covered: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -30,26 +33,53 @@ struct SessionView: View {
             }
             Group {
                 if connection.phase != .connected {
-                    ProgressPanel(text: connection.phase == .interrupted ? "Reconnecting…" : "Connecting…",
-                                  note: connection.settings?.tunnel?.allowNote) {
+                    ProgressPanel(title: connection.settings?.host ?? "Kafes",
+                                  text: connection.phase == .interrupted ? "Reconnecting…" : "Connecting…",
+                                  note: connection.settings?.tunnel?.allowNote, isOverPicture: connection.phase == .interrupted) {
                         connection.disconnect()
                     }
                 } else if connection.isDesktop, connection.desktopWindow !== appWindow {
                     ContentUnavailableView {
                         Label("The Windows desktop is in another window", systemImage: "macwindow.on.rectangle")
                     } actions: {
-                        Button("Show Windows Apps Instead") { connection.switchMode() }
+                        Button("Show Windows Apps Instead") { connection.switchMode() }.glassButton()
                     }
+                    .background(Color.page)
+                } else if !connection.isDesktop, let opening = appWindow.opening {
+                    ProgressPanel(title: opening.title, text: "Opening…", isOverPicture: false) { connection.stopWaiting(in: appWindow) }
                 } else if !connection.isDesktop, appWindow.windowID == nil {
-                    LauncherView(appWindow: appWindow)
+                    // Beside the camera of a closed iPhone Duo, the button has a place of its own.
+                    LauncherView(appWindow: appWindow, trailing: layout.canvas.maxX < size.width - diameter ? 0 : diameter)
+                        // The trackpad can be below it.
+                        .padding(.bottom, max(0, covered - (size.height - layout.canvas.maxY)))
                 }
             }
             .frame(width: layout.canvas.width, height: layout.canvas.height)
             .offset(x: layout.canvas.minX, y: layout.canvas.minY)
-            menuButton
+            // The card has all there is to do until then.
+            if connection.phase != .connecting { menuButton }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+            guard let window = canvas.canvas?.window,
+                  let screen = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            // An iPad can show this window anywhere on the screen.
+            let frame = window.convert(screen, from: window.screen.coordinateSpace)
+            // One that floats leaves room beside it.
+            let isDocked = frame.minX <= 1 && frame.maxX >= window.bounds.width - 1
+            withAnimation(.snappy) { covered = isDocked ? max(0, window.bounds.height - frame.minY) : 0 }
+        }
         .sheet(isPresented: $sharesScreen) { ScreenShare() }
+        .sheet(isPresented: $showsSettings) {
+            if let settings = connection.settings {
+                NavigationStack {
+                    SettingsPage(host: settings.host, tailcat: settings.tunnel != nil, appWindow: appWindow) {}
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { showsSettings = false } }
+                        }
+                }
+            }
+        }
         // A broadcast goes on while the connection comes back, and this can stop it.
         .onChange(of: connection.phase) { _, phase in if phase != .connected, phase != .interrupted { sharesScreen = false } }
         .environment(\.colorScheme, .dark)
@@ -59,7 +89,7 @@ struct SessionView: View {
         .defersSystemGestures(on: .all)
     }
 
-    private let diameter: CGFloat = 44
+    private let diameter: CGFloat = 48
 
     /// Where the center of the button can be. Beside the camera of a closed iPhone Duo there is
     /// a strip without a picture, where the button covers nothing.
@@ -68,48 +98,34 @@ struct SessionView: View {
         let left = max(margin, layout.canvas.minX / 2)
         let right = max(margin, (size.width - layout.canvas.maxX) / 2)
         return CGRect(x: left, y: layout.canvas.minY + margin + 16,
-                      width: size.width - left - right, height: layout.canvas.height - 2 * (margin + 16))
+                      width: size.width - left - right,
+                      height: max(0, min(layout.canvas.height, size.height - covered - layout.canvas.minY) - 2 * (margin + 16)))
     }
 
     private var menuButton: some View {
-        Menu {
-            Button(showsKeyboard ? "Hide Keyboard" : "Show Keyboard", systemImage: "keyboard") { showsKeyboard.toggle() }
-            if !connection.isDesktop {
-                Section("Windows Apps") {
-                    ForEach(connection.apps, id: \.id) { app in
-                        Button(app.title, systemImage: app.id == appWindow.windowID ? "checkmark" : "macwindow") {
-                            connection.show(app.id, in: appWindow)
-                        }
-                    }
-                    Button("Open App…", systemImage: "plus") { connection.showLauncher(in: appWindow) }
-                    if appWindow.windowID != nil {
-                        Button("Close This App", systemImage: "xmark") { connection.closeApp(in: appWindow) }
-                    }
-                }
+        let isDesktop = connection.isDesktop
+        return KafesMenu(
+            showsKeyboard: showsKeyboard, isDesktop: isDesktop,
+            apps: connection.apps.map { .init(id: $0.id, title: $0.title, isShown: $0.id == appWindow.windowID) },
+            showsApp: appWindow.windowID != nil,
+            canShareScreen: connection.settings?.screen == true && (connection.phase == .connected || connection.phase == .interrupted),
+            // There are two columns. More windows, which iOS can open, have to share the first.
+            canOpenWindow: supportsMultipleWindows && !isDesktop && connection.appWindows.count < Columns.count,
+            diameter: diameter
+        ) { choice in
+            switch choice {
+            case .keyboard: showsKeyboard.toggle()
+            case let .app(id): connection.show(id, in: appWindow)
+            case .allApps: connection.showLauncher(in: appWindow)
+            case .close: connection.closeApp(in: appWindow)
+            case .shareScreen: sharesScreen = true
+            case .newWindow: openWindow(id: "main")
+            case .otherMode: connection.switchMode()
+            case .settings: showsSettings = true
+            case .disconnect: connection.disconnect()
             }
-            Section {
-                if connection.settings?.screen == true, connection.phase == .connected || connection.phase == .interrupted {
-                    Button("Share Screen…", systemImage: "rectangle.inset.filled.badge.record") { sharesScreen = true }
-                }
-                // There are two columns. More windows, which iOS can open, have to share the first.
-                if supportsMultipleWindows, !connection.isDesktop, connection.appWindows.count < Columns.count {
-                    Button("New Window", systemImage: "rectangle.split.2x1") { openWindow(id: "main") }
-                }
-                Button(connection.isDesktop ? "Switch to Windows Apps" : "Switch to Windows Desktop",
-                       systemImage: connection.isDesktop ? "macwindow.on.rectangle" : "desktopcomputer") {
-                    connection.switchMode()
-                }
-                Button("Disconnect", systemImage: "eject", role: .destructive) { connection.disconnect() }
-            }
-        } label: {
-            Image(systemName: "square.grid.2x2.fill")
-                .foregroundStyle(.white)
-                .frame(width: diameter, height: diameter)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.3)))
-                .opacity(0.8)
-                .contentShape(Circle())
         }
+        .equatable()
         .accessibilityLabel("Kafes menu")
         .accessibilityIdentifier("menu")
         .position(x: buttonArea.minX + buttonArea.width * button.x, y: buttonArea.minY + buttonArea.height * button.y)
@@ -127,165 +143,99 @@ struct SessionView: View {
     }
 }
 
+/// The menu of the round button. iOS loses a tap in an open menu that it builds again, so that
+/// only happens when something in it changes, and not each time that the connection does.
+private struct KafesMenu: View, Equatable {
+    struct App: Identifiable, Equatable {
+        let id: UInt32
+        let title: String
+        let isShown: Bool
+    }
+
+    enum Choice { case keyboard, app(UInt32), allApps, close, shareScreen, newWindow, otherMode, settings, disconnect }
+
+    let showsKeyboard: Bool
+    let isDesktop: Bool
+    let apps: [App]
+    let showsApp: Bool
+    let canShareScreen: Bool
+    let canOpenWindow: Bool
+    let diameter: CGFloat
+    let choose: (Choice) -> Void
+
+    /// `choose` does the same for as long as the view is there.
+    static func == (a: KafesMenu, b: KafesMenu) -> Bool {
+        a.showsKeyboard == b.showsKeyboard && a.isDesktop == b.isDesktop && a.apps == b.apps && a.showsApp == b.showsApp
+            && a.canShareScreen == b.canShareScreen && a.canOpenWindow == b.canOpenWindow && a.diameter == b.diameter
+    }
+
+    var body: some View {
+        Menu {
+            Button(showsKeyboard ? "Hide Keyboard" : "Show Keyboard", systemImage: "keyboard") { choose(.keyboard) }
+            if !isDesktop {
+                Section {
+                    ForEach(apps) { app in
+                        Button(app.title, systemImage: app.isShown ? "checkmark" : "macwindow") { choose(.app(app.id)) }
+                    }
+                    Button("All Apps", systemImage: "square.grid.2x2") { choose(.allApps) }
+                    if showsApp { Button("Close This App", systemImage: "xmark") { choose(.close) } }
+                }
+            }
+            Section {
+                if canShareScreen {
+                    Button("Share Screen…", systemImage: "rectangle.inset.filled.badge.record") { choose(.shareScreen) }
+                }
+                if canOpenWindow { Button("New Window", systemImage: "rectangle.split.2x1") { choose(.newWindow) } }
+                Button(isDesktop ? "Switch to Windows Apps" : "Switch to Windows Desktop",
+                       systemImage: isDesktop ? "macwindow.on.rectangle" : "desktopcomputer") { choose(.otherMode) }
+                Button("Settings", systemImage: "gearshape") { choose(.settings) }
+                Button("Disconnect", systemImage: "eject", role: .destructive) { choose(.disconnect) }
+            }
+        } label: {
+            Image(systemName: "square.grid.2x2.fill").font(.system(size: 19)).foregroundStyle(.white)
+                .frame(width: diameter, height: diameter)
+                .contentShape(Circle())
+                .glass(in: Circle(), tint: .glassShade, isInteractive: true)
+        }
+        // Also where it opens upward.
+        .menuOrder(.fixed)
+    }
+}
+
 private struct ProgressPanel: View {
+    let title: String
     let text: String
     var note: String?
+    /// Whether there is a picture from before to dim, and not nothing yet.
+    let isOverPicture: Bool
     let cancel: () -> Void
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.5)
-            VStack(spacing: 16) {
-                ProgressView()
-                Text(text)
-                if let note { Text(note).font(.footnote).multilineTextAlignment(.center) }
+        if isOverPicture {
+            Color.black.opacity(0.4).overlay {
+                content.padding(28).glass(in: RoundedRectangle(cornerRadius: 34, style: .continuous)).padding(24)
+            }
+        } else {
+            Color.page.overlay { content.padding(24) }
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 20) {
+            ProgressView().controlSize(.large)
+            VStack(spacing: 4) {
+                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.6)
+                Text(text).foregroundStyle(.secondary)
+            }
+            if let note { Text(note).font(.footnote).multilineTextAlignment(.center) }
+            // Glass does not go on glass.
+            if isOverPicture {
+                Button("Cancel", role: .cancel, action: cancel)
+            } else {
                 Button("Cancel", role: .cancel, action: cancel).buttonStyle(.bordered)
             }
-            .padding(24)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
         }
-    }
-}
-
-/// Starts programs in an app window that shows none.
-struct LauncherView: View {
-    @ObservedObject var appWindow: AppWindow
-    @EnvironmentObject private var connection: Connection
-    @AppStorage("recentPrograms") private var recents = ""
-    @State private var program = ""
-    @State private var choosesFiles = false
-    @State private var search = ""
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                if appWindow.isLaunching {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        Text("Opening…")
-                    }
-                }
-                if !connection.apps.isEmpty {
-                    grid("Open on the PC", connection.apps.map(\.id)) { id in
-                        tile(connection.apps.first { $0.id == id }?.title ?? "", "macwindow", .gray) {
-                            connection.show(id, in: appWindow)
-                        }
-                    }
-                }
-                grid("Open an app", (Program.builtIn + Program.recent(recents)).map(\.id)) { id in
-                    let program = connection.program(id)
-                    tile(program.title, program.symbol, program.color) { connection.launch(id, in: appWindow) }
-                }
-                if let installed = connection.installed {
-                    InstalledAppsView(installed: installed, search: $search) { open($0) }
-                }
-                Button("Open Files…", systemImage: "doc") { choosesFiles = true }
-                    .buttonStyle(.bordered)
-                    .fileImporter(isPresented: $choosesFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) {
-                        switch $0 {
-                        case let .success(urls): connection.open(urls, in: appWindow)
-                        case let .failure(error):
-                            connection.problem = .init(title: "Could not open the files", message: error.localizedDescription)
-                        }
-                    }
-                HStack {
-                    TextField("Program name or path", text: $program)
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .submitLabel(.go)
-                        .onSubmit(run)
-                    Button("Run", action: run).buttonStyle(.borderedProminent)
-                        .disabled(program.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            .padding(24)
-            .padding(.trailing, 40)
-            .frame(maxWidth: 720)
-            .frame(maxWidth: .infinity)
-        }
-        .background(Color(white: 0.1))
-    }
-
-    private func grid<ID: Hashable, Tile: View>(_ title: String, _ ids: [ID], @ViewBuilder tile: @escaping (ID) -> Tile) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.headline)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 12)], spacing: 12) {
-                ForEach(ids, id: \.self, content: tile)
-            }
-        }
-    }
-
-    private func tile(_ title: String, _ symbol: String, _ color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                Image(systemName: symbol).font(.title).foregroundStyle(color).frame(height: 32)
-                Text(title).font(.footnote).lineLimit(2).multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity, minHeight: 92)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func run() {
-        let program = program.trimmingCharacters(in: .whitespaces)
-        guard !program.isEmpty else { return }
-        self.program = ""
-        open(program)
-    }
-
-    private func open(_ program: String) {
-        recents = Program.recents(recents, adding: program)
-        KafesShortcuts.updateAppShortcutParameters()
-        connection.launch(program, in: appWindow)
-    }
-}
-
-/// Every app in the Start menu of the PC, once Windows listed them.
-private struct InstalledAppsView: View {
-    @ObservedObject var installed: InstalledApps
-    @Binding var search: String
-    let open: (String) -> Void
-
-    private var found: [InstalledApp] {
-        let text = search.trimmingCharacters(in: .whitespaces)
-        return text.isEmpty ? installed.apps : installed.apps.filter { $0.name.localizedStandardContains(text) }
-    }
-
-    var body: some View {
-        if !installed.apps.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("All apps").font(.headline)
-                TextField("Search", text: $search)
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit { if let first = found.first { open(first.program) } }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], alignment: .leading, spacing: 8) {
-                    ForEach(found, id: \.id) { app in
-                        Button { open(app.program) } label: {
-                            HStack(spacing: 12) {
-                                icon(app).frame(width: 24, height: 24)
-                                Text(app.name).lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(10)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func icon(_ app: InstalledApp) -> some View {
-        if let image = app.icon.flatMap(UIImage.init(data:)) {
-            Image(uiImage: image).resizable().scaledToFit()
-        } else {
-            Image(systemName: "app").foregroundStyle(.secondary)
-        }
+        .frame(maxWidth: 320)
     }
 }
 
@@ -325,11 +275,17 @@ private struct TrackpadView: UIViewRepresentable {
 
     final class Pad: UIView {
         private let reference: CanvasReference
+        private let pane = CALayer()
 
         init(canvas: CanvasReference) {
             reference = canvas
             super.init(frame: .zero)
-            backgroundColor = UIColor(white: 0.12, alpha: 1)
+            backgroundColor = .black
+            pane.backgroundColor = UIColor(white: 1, alpha: 0.07).cgColor
+            pane.borderColor = UIColor(white: 1, alpha: 0.16).cgColor
+            pane.borderWidth = 1
+            pane.cornerCurve = .continuous
+            layer.addSublayer(pane)
             isAccessibilityElement = true
             accessibilityLabel = "Trackpad"
             accessibilityIdentifier = "trackpad"
@@ -349,6 +305,15 @@ private struct TrackpadView: UIViewRepresentable {
 
         required init?(coder: NSCoder) {
             fatalError("not used")
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            pane.frame = bounds.insetBy(dx: 12, dy: 12)
+            pane.cornerRadius = min(32, pane.bounds.height / 2)
+            CATransaction.commit()
         }
 
         @objc private func moved(_ gesture: UIPanGestureRecognizer) {

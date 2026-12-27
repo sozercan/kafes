@@ -10,27 +10,12 @@ struct ConnectView: View {
     @State private var username = UserDefaults.standard.string(forKey: "lastUsername") ?? ""
     @State private var domain = UserDefaults.standard.string(forKey: "lastDomain") ?? ""
     @AppStorage("mode") private var mode = ConnectionSettings.Mode.apps
-    @AppStorage("audio") private var audio = true
     @State private var savesPassword = UserDefaults.standard.object(forKey: "savesPassword") as? Bool ?? true
-    @AppStorage("scalePercent") private var scalePercent = ConnectView.defaultScale
     @AppStorage("startProgram") private var startProgram = ""
     @AppStorage("recentPrograms") private var recents = ""
-    @AppStorage("removesEcho") private var removesEcho = true
-    @State private var clipboard = ClipboardMode.text
-    /// Only for this connection, as on the Mac.
-    @State private var folder: URL?
-    @State private var printer = false
-    @State private var screen = false
-    @State private var choosesFolder = false
-    /// The PC that the folder is being chosen for.
-    @State private var folderDestination: Captured?
-    @AppStorage("windowsNotifications") private var notifications = false
     @State private var usesTailcat = false
     /// The pairing code or address of a Tailcat server. Empty to use the saved one.
     @State private var address = ""
-    @State private var capture = CaptureChoices(host: "")
-    /// What the choices below `capture` were loaded for.
-    @State private var captured = Captured(host: "", tailcat: false, address: "", replacements: 0)
     @State private var addressHost = ""
     @State private var usesWorkAccount = false
     @State private var staysSignedIn = true
@@ -63,32 +48,34 @@ struct ConnectView: View {
         func updateUIView(_ view: UIView, context: Context) {}
     }
 
-    private struct Captured: Equatable {
-        let host: String
-        let tailcat: Bool
-        /// One that was just entered can lead to another PC with the same name.
-        let address: String
-        /// So can one that another window of this app saved.
-        let replacements: Int
-    }
-
-    private var destination: Captured {
-        Captured(host: host.trimmed, tailcat: usesTailcat, address: usesTailcat ? address.trimmed : "",
-                 replacements: connection.replacements[host.trimmed.lowercased()] ?? 0)
-    }
-
-    /// What the user shared with the PC before. A new one gets nothing without being asked for.
-    private static func choices(for destination: Captured) -> CaptureChoices {
-        CaptureChoices(host: destination.address.isEmpty ? destination.host : "", tailcat: destination.tailcat)
-    }
-
     @State private var password = ""
     @FocusState private var focus: Field?
+    /// What to open there, or `nil` for what the options say.
+    private enum Target: Equatable {
+        case app(String), desktop
+        /// A shortcut opens an app by itself then.
+        case apps
+
+        var program: String? { if case let .app(program) = self { program } else { nil } }
+    }
+
+    @State private var target: Target?
+    /// As the PC of the start screen listed them last time.
+    @State private var installed: [InstalledApp] = []
+    @State private var request: ConnectRequest?
+    /// `accountKey` of the PC that the user chose.
+    @AppStorage("homePC") private var homePC = ""
+    private enum Step: Hashable { case settings, form }
+
+    /// What is on top of the apps.
+    @State private var path: [Step] = []
+    /// The PC that the form is for, or `nil` for a new one.
+    @State private var edited: SavedPC?
+    @State private var asksForPassword = false
+    /// Whether to ask before the PC goes away.
+    @State private var removes = false
 
     private enum Field { case host, username, password, domain }
-
-    /// Text on an iPhone is read from closer than on an iPad, but its pixels are also smaller.
-    static let defaultScale = UIDevice.current.userInterfaceIdiom == .pad ? 200 : 250
 
     private var canConnect: Bool {
         preparing == nil && !host.trimmed.isEmpty && !username.trimmed.isEmpty && (signsIn || !password.isEmpty)
@@ -97,143 +84,22 @@ struct ConnectView: View {
     private var signsIn: Bool { usesTailcat && usesWorkAccount }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if !connection.waitingFiles.isEmpty {
-                    Label("Connect to open \(connection.waitingFiles.map(\.lastPathComponent).formatted()).", systemImage: "doc")
-                }
-                if !connection.savedPCs.isEmpty {
-                    Section("Saved PCs") {
-                        ForEach(connection.savedPCs, id: \.self) { pc in
-                            Button { connect(to: pc) } label: {
-                                LabeledContent {
-                                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(.tint)
-                                } label: {
-                                    Label {
-                                        Text(pc.host).foregroundStyle(Color.primary)
-                                        Text(pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)")
-                                    } icon: {
-                                        Image(systemName: "pc")
-                                    }
-                                }
-                            }
-                            .swipeActions {
-                                Button("Remove", role: .destructive) {
-                                    connection.forget(pc)
-                                    if pc == entered { password = "" }
-                                }
-                            }
-                        }
-                    }
-                }
-                Section {
-                    TextField("Name or address", text: $host)
-                        .keyboardType(.URL)
-                        .focused($focus, equals: .host)
-                        .onSubmit { focus = .username }
-                        .submitLabel(.next)
-                    TextField(signsIn ? "Work email" : "User name", text: $username)
-                        .textContentType(.username)
-                        .focused($focus, equals: .username)
-                        .onSubmit { if signsIn { connect() } else { focus = .password } }
-                        .submitLabel(signsIn ? .go : .next)
-                    if signsIn {
-                        Toggle("Keep me signed in", isOn: $staysSignedIn)
-                    } else {
-                        SecureField("Password", text: $password)
-                            .textContentType(.password)
-                            .focused($focus, equals: .password)
-                            .onSubmit(connect)
-                            .submitLabel(.go)
-                        TextField("Domain (optional)", text: $domain)
-                            .focused($focus, equals: .domain)
-                        Toggle("Save password in Keychain", isOn: $savesPassword)
-                    }
-                    if TailcatTunnel.isAvailable || usesTailcat {
-                        Picker("Connect", selection: $usesTailcat) {
-                            Text("Directly").tag(false)
-                            Text("Through Tailcat").tag(true)
-                        }
-                    }
-                    if usesTailcat {
-                        TextField("Pairing code", text: $address, prompt: Text("Pairing code, or empty if saved"))
-                        Button("Copy Key of This Device", systemImage: "doc.on.doc", action: copyKey)
-                        Toggle("Sign in with Microsoft Entra", isOn: $usesWorkAccount)
-                    }
-                } header: {
-                    Text("Windows PC")
-                } footer: {
-                    Text(usesTailcat
-                        ? "Paste the pairing code from Kafes Helper on the PC. A Tailcat server needs the key of this device instead."
-                        : "Set up the PC with Kafes Helper or setup.ps1 from the Kafes repository first, and sign out of it.")
-                }
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                Section {
-                    Picker("Show", selection: $mode) {
-                        Text("Windows apps").tag(ConnectionSettings.Mode.apps)
-                        Text("Windows desktop").tag(ConnectionSettings.Mode.desktop)
-                    }
-                    if mode == .apps {
-                        Picker("Open", selection: $startProgram) {
-                            Text("Choose later").tag("")
-                            ForEach(startPrograms) { Text($0.title).tag($0.id) }
-                        }
-                    }
-                    Picker("Size of text and buttons", selection: $scalePercent) {
-                        ForEach([150, 200, 250, 300], id: \.self) { Text("\($0)%").tag($0) }
-                    }
-                    Toggle("Play sound", isOn: $audio)
-                }
-                Section {
-                    Picker("Clipboard", selection: $clipboard) {
-                        ForEach(ClipboardMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    Toggle("Microphone", isOn: $capture.microphone)
-                    if capture.microphone { Toggle("Remove echo", isOn: $removesEcho) }
-                    Toggle("Camera", isOn: $capture.camera)
-                    if ScreenShare.isAvailable { Toggle("Screen as a camera", isOn: $screen) }
-                    LabeledContent("Folder") {
-                        Button(folder?.lastPathComponent ?? "Choose…") { (folderDestination, choosesFolder) = (destination, true) }
-                        if folder != nil {
-                            Button("Remove Folder", systemImage: "xmark.circle.fill") { folder = nil }
-                                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle("Printer", isOn: $printer)
-                    if mode == .apps { Toggle("Show Windows notifications", isOn: $notifications) }
-                } header: {
-                    Text("Share with this PC")
-                } footer: {
-                    Text("The microphone and camera are for calls. Any app on the PC can use what you share while you are connected. For notifications, Kafes runs a small helper on the PC.")
-                }
+        NavigationStack(path: $path) {
+            Group {
+                if let home { page(of: home) } else { form.navigationTitle("Connect to a PC").navigationBarTitleDisplayMode(.inline) }
             }
-            .navigationTitle("Kafes")
-            .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
-                switch result {
-                case let .success(url):
-                    // Another window of this app can have replaced the PC meanwhile.
-                    if folderDestination == destination { folder = url }
-                case let .failure(error):
-                    connection.problem = .init(title: "Could not choose the folder", message: error.localizedDescription)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    if preparing != nil {
-                        ProgressView()
-                    } else {
-                        Button("Connect", systemImage: "play.fill", action: connect).disabled(!canConnect)
-                    }
-                }
-                if let signIn {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: signIn.cancel) }
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if let signIn {
-                    Text(signIn.status).font(.footnote).multilineTextAlignment(.center)
-                        .padding().frame(maxWidth: .infinity).background(.bar)
+            .navigationDestination(for: Step.self) { step in
+                switch step {
+                case .settings: settingsPage
+                case .form:
+                    form.navigationTitle(edited?.host ?? "New PC").navigationBarTitleDisplayMode(.inline)
+                        .task {
+                            guard asksForPassword else { return }
+                            asksForPassword = false
+                            // Not before the form is in place.
+                            try? await Task.sleep(for: .seconds(0.6))
+                            focus = .password
+                        }
                 }
             }
             .alert(
@@ -264,7 +130,6 @@ struct ConnectView: View {
         .onChange(of: connection.savedPCs) { before, now in
             if before.contains(entered), !now.contains(entered) { password = "" }
         }
-        // Nor may what was shared with one PC go to another.
         .onChange(of: host.trimmed, initial: true) { _, host in
             if let code = Tailcat.PairingCode(host) { return fill(code) }
             // An address belongs to the PC it was entered for.
@@ -276,15 +141,11 @@ struct ConnectView: View {
             }
             // Never silently switch from a tunnel to a direct connection.
             if TailcatRoute.isUsed(host: host) { usesTailcat = true }
-            loadSharing()
         }
-        .onChange(of: usesTailcat) { loadSharing() }
         .onChange(of: address) { _, address in
             if let code = Tailcat.PairingCode(address) { return fill(code) }
             addressHost = host.trimmed
-            if captured != destination { loadSharing() }
         }
-        .onChange(of: connection.replacements) { if captured != destination { loadSharing() } }
         // A work account has no domain here, and is looked up without one.
         .onChange(of: signsIn, initial: true) { _, signsIn in if signsIn { domain = "" } }
         // A PC that is removed meanwhile would come back once it is connected.
@@ -294,6 +155,7 @@ struct ConnectView: View {
             signIn?.cancel()
             if let replacement { answer(replacement, false) }
         }
+        .onReceive(connection.$request) { request in Task { take(request) } }
         // Another window of this app connected, which this must not replace.
         .onDisappear {
             preparation?.cancel()
@@ -302,11 +164,201 @@ struct ConnectView: View {
         }
     }
 
-    private func loadSharing() {
-        capture = Self.choices(for: destination)
-        clipboard = Self.clipboard(for: host.trimmed)
-        (folder, printer, screen) = (nil, false, false)
-        captured = destination
+    @ViewBuilder private var waitingFiles: some View {
+        if !connection.waitingFiles.isEmpty {
+            Label("Connect to open \(connection.waitingFiles.map(\.lastPathComponent).formatted()).", systemImage: "doc")
+        }
+    }
+
+    /// The PC whose apps are here, whatever the form is for at the moment.
+    private var home: SavedPC? {
+        let last = UserDefaults.standard.string(forKey: "lastHost")?.lowercased()
+        return connection.savedPCs.first { $0.account.lowercased() == homePC }
+            ?? connection.savedPCs.first { $0.host.lowercased() == last } ?? connection.savedPCs.first
+    }
+
+    private func page(of pc: SavedPC) -> some View {
+        AppsPage(
+            installed: installed,
+            opening: preparing == pc ? target?.program : nil, pc: pc,
+            open: { connect(to: pc, for: .app($0)) }, openDesktop: { connect(to: pc, for: .desktop) }
+        ) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 14) {
+                    if connection.savedPCs.count > 1 {
+                        Menu { pcPicker(pc) } label: {
+                            HStack(spacing: 8) {
+                                pcName(pc)
+                                Image(systemName: "chevron.down").font(.headline).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        pcName(pc)
+                    }
+                    if preparing != nil, target?.program == nil { ProgressView() }
+                }
+                waitingFiles.foregroundStyle(.secondary)
+            }
+        } controls: { search in
+            if signIn == nil { search } else { signInNote }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: pc, initial: true) { _, pc in
+            let account = ConnectionSettings(host: pc.host, username: pc.username, password: "", domain: pc.domain)
+            installed = InstalledApps(for: account).apps
+        }
+        .toolbar {
+            Button("Settings", systemImage: "gearshape") { path = [.settings] }.disabled(preparing != nil)
+        }
+    }
+
+    @ViewBuilder private var settingsPage: some View {
+        if let home {
+            SettingsPage(host: home.host, tailcat: TailcatRoute.isUsed(host: home.host), appWindow: appWindow) {
+                Section {
+                    ForEach(connection.savedPCs, id: \.self) { pc in
+                        Button { showForm(of: pc) } label: {
+                            HStack {
+                                Label {
+                                    Text(pc.host)
+                                    Text(pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)")
+                                } icon: {
+                                    Image(systemName: "desktopcomputer").foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button("Add PC", action: addPC)
+                }
+                Section { startPicker } footer: {
+                    Text("This is for the arrow on the page of a PC. Tapping an app opens that one.")
+                }
+            }
+            // What one PC gets is not for another.
+            .id(home)
+        }
+    }
+
+    private func pcName(_ pc: SavedPC) -> some View {
+        Text(pc.host).font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.6).accessibilityAddTraits(.isHeader)
+    }
+
+    private func pcPicker(_ pc: SavedPC) -> some View {
+        Picker("PC", selection: Binding(get: { pc }, set: { homePC = $0.account.lowercased() })) {
+            ForEach(connection.savedPCs, id: \.self) { pc in
+                // Two users can have the same PC.
+                let isAlone = connection.savedPCs.filter { $0.host.lowercased() == pc.host.lowercased() }.count == 1
+                Text(isAlone ? pc.host : "\(pc.host) (\(pc.username))").tag(pc)
+            }
+        }
+        .pickerStyle(.inline)
+        .disabled(preparing != nil)
+    }
+
+    private var startPicker: some View {
+        Picker("When I connect, open", selection: start) {
+            Text("All Apps").tag("")
+            Text("Windows Desktop").tag(Self.desktop)
+            ForEach(startPrograms) { Text($0.title).tag($0.id) }
+        }
+    }
+
+    /// The color that iOS has for these is hard to read.
+    private func hint(_ text: String) -> Text { Text(text).foregroundStyle(Color(.secondaryLabel)) }
+
+    private var form: some View {
+        Form {
+            waitingFiles
+            Section {
+                TextField("Name or address", text: $host, prompt: hint("Name or address"))
+                    .keyboardType(.URL)
+                    .focused($focus, equals: .host)
+                    .onSubmit { focus = .username }
+                    .submitLabel(.next)
+                TextField(signsIn ? "Work email" : "User name", text: $username, prompt: hint(signsIn ? "Work email" : "User name"))
+                    .textContentType(.username)
+                    .focused($focus, equals: .username)
+                    .onSubmit { if signsIn { connect() } else { focus = .password } }
+                    .submitLabel(signsIn ? .go : .next)
+                if signsIn {
+                    Toggle("Keep me signed in", isOn: $staysSignedIn)
+                } else {
+                    SecureField("Password", text: $password, prompt: hint("Password"))
+                        .textContentType(.password)
+                        .focused($focus, equals: .password)
+                        .onSubmit(connect)
+                        .submitLabel(.go)
+                    TextField("Domain (optional)", text: $domain, prompt: hint("Domain (optional)"))
+                        .focused($focus, equals: .domain)
+                    Toggle("Save password in Keychain", isOn: $savesPassword)
+                }
+                if TailcatTunnel.isAvailable || usesTailcat {
+                    Picker("Connection", selection: $usesTailcat) {
+                        Text("Directly").tag(false)
+                        Text("Through Tailcat").tag(true)
+                    }
+                }
+                if usesTailcat {
+                    TextField("Pairing code", text: $address, prompt: hint("Pairing code, or empty if saved"))
+                    Button("Copy Key of This Device", systemImage: "doc.on.doc", action: copyKey)
+                    Toggle("Sign in with Microsoft Entra", isOn: $usesWorkAccount)
+                }
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(usesTailcat
+                        ? "Paste the pairing code from Kafes Helper on the PC. A Tailcat server needs the key of this device instead."
+                        : "Set up the PC with Kafes Helper or setup.ps1 from the Kafes repository first, and sign out of it.")
+                    if edited != nil { Text("Changes on this page are saved once you connect with the arrow.") }
+                }
+            }
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            // One that is not set up for single apps still shows its desktop.
+            if edited == nil { Section { startPicker } }
+            if let edited, connection.savedPCs.contains(edited) {
+                Section {
+                    Button("Remove PC…", role: .destructive) { removes = true }
+                        .frame(maxWidth: .infinity)
+                        .confirmationDialog("Remove \(edited.host)?", isPresented: $removes, titleVisibility: .visible) {
+                            Button("Remove", role: .destructive) {
+                                password = ""
+                                connection.forget(edited)
+                                path = []
+                            }
+                        } message: {
+                            Text("Kafes forgets how to sign in to it. Nothing changes on the PC.")
+                        }
+                }
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .modifier(PageWidth())
+        .safeAreaInset(edge: .bottom) { signInNote.padding(.horizontal, 20).padding(.bottom, 8) }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if preparing != nil { ProgressView() } else {
+                    Button("Connect", systemImage: "arrow.right", action: connect).disabled(!canConnect)
+                }
+            }
+        }
+    }
+
+    /// What to do on the PC or in the browser meanwhile.
+    @ViewBuilder private var signInNote: some View {
+        if let signIn {
+            VStack(spacing: 14) {
+                Text(signIn.status).font(.subheadline).multilineTextAlignment(.center)
+                Button("Cancel", action: signIn.cancel)
+            }
+            .padding(20)
+            .frame(maxWidth: 420)
+            .glass(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        }
     }
 
     private func fill(_ code: Tailcat.PairingCode) {
@@ -376,9 +428,14 @@ struct ConnectView: View {
         replacement.answer.resume(returning: accepted)
     }
 
-    private static func clipboard(for host: String) -> ClipboardMode {
-        let saved = UserDefaults.standard.object(forKey: "clipboardMode." + host.lowercased()) as? Int
-        return saved.flatMap(ClipboardMode.init) ?? .text
+    /// No program can have this name.
+    private static let desktop = "\n"
+
+    private var start: Binding<String> {
+        Binding(get: { mode == .desktop ? Self.desktop : startProgram }, set: {
+            mode = $0 == Self.desktop ? .desktop : .apps
+            if $0 != Self.desktop { startProgram = $0 }
+        })
     }
 
     private var startPrograms: [Program] {
@@ -401,7 +458,42 @@ struct ConnectView: View {
         connection.savedPCs.contains(pc) && !Keychain.isPendingAccount(pc.account, defaults: .standard) ? Keychain.password(account: pc.account) ?? "" : ""
     }
 
-    private func connect(to pc: SavedPC) {
+    private func addPC() {
+        guard preparing == nil else { return }
+        (host, username, domain, password, address, addressHost) = ("", "", "", "", "", "")
+        (usesTailcat, usesWorkAccount, target) = (false, false, nil)
+        edited = nil
+        path.append(.form)
+    }
+
+    private func showForm(of pc: SavedPC) {
+        guard preparing == nil else { return }
+        select(pc)
+        (edited, target) = (pc, nil)
+        path.append(.form)
+    }
+
+    private func connect(to pc: SavedPC, for target: Target?) {
+        guard preparing == nil else { return }
+        select(pc)
+        self.target = target
+        guard password.isEmpty, !signsIn else { return connect() }
+        (edited, asksForPassword) = (pc, true)
+        path = [.form]
+    }
+
+    /// For a shortcut, which cannot sign in with a work account by itself.
+    private func take(_ request: ConnectRequest?) {
+        guard let request, request.window === appWindow, !request.isTaken else { return }
+        request.isTaken = true
+        // Another connection can be on its way.
+        guard preparing == nil else { return request.isFinished = true }
+        connect(to: request.pc, for: request.opensApp ? .apps : nil)
+        // The user can have to enter something first.
+        if preparing == nil { request.isFinished = true } else { self.request = request }
+    }
+
+    private func select(_ pc: SavedPC) {
         (host, username, domain) = (pc.host, pc.username, pc.domain)
         let isWorkAccount = WorkAccount.isUsed(for: pc)
         // A new pairing that did not work yet is what the user wants, and not the one before it.
@@ -412,7 +504,6 @@ struct ConnectView: View {
         usesTailcat = usesWorkAccount || TailcatRoute.isUsed(host: pc.host)
         staysSignedIn = WorkAccount.staysSignedIn(pc)
         fillPassword(for: pc)
-        if password.isEmpty, !signsIn { focus = .password } else { connect() }
     }
 
     private func connect() {
@@ -430,21 +521,36 @@ struct ConnectView: View {
         UserDefaults.standard.set(host.trimmed, forKey: "lastHost")
         UserDefaults.standard.set(username.trimmed, forKey: "lastUsername")
         UserDefaults.standard.set(signsIn ? "" : domain.trimmed, forKey: "lastDomain")
-        // Of this PC, even if the form did not follow a change of its name yet.
-        let isCurrent = captured == destination
-        let capture = isCurrent ? capture : Self.choices(for: destination)
-        let clipboard = isCurrent ? clipboard : Self.clipboard(for: host.trimmed)
-        let (folder, printer, screen) = isCurrent ? (folder, printer, screen) : (nil, false, false)
+        let name = host.trimmed
+        var choices = Choices.saved(host: name, tailcat: usesTailcat)
+        if usesTailcat, !address.trimmed.isEmpty {
+            // It can be another PC with the same name, which gets nothing without being asked for.
+            choices.capture = CaptureChoices(host: "")
+            connection.setExtras(.init(), host: name, tailcat: true)
+        } else {
+            choices.extras = connection.extras(host: name, tailcat: usesTailcat)
+        }
+        let mode: ConnectionSettings.Mode = switch target {
+        case .app, .apps: .apps
+        case .desktop: .desktop
+        case nil: self.mode
+        }
         var settings = ConnectionSettings(
-            host: host.trimmed, username: username.trimmed, password: signsIn ? "" : password, domain: signsIn ? "" : domain.trimmed,
-            mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
-            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer, screen: screen,
-            notifications: notifications && mode == .apps, savesPassword: savesPassword, startProgram: startProgram
+            host: name, username: username.trimmed, password: signsIn ? "" : password, domain: signsIn ? "" : domain.trimmed,
+            mode: mode, savesPassword: savesPassword, startProgram: target == nil ? startProgram : target?.program ?? "",
+            opensStartProgram: target?.program != nil
         )
+        settings.choices = choices
+        let capture = choices.capture
+        homePC = settings.accountKey
         let (signsIn, staysSignedIn) = (signsIn, staysSignedIn)
         preparing = settings.pc
         preparation = Task {
-            defer { (preparing, signIn) = (nil, nil) }
+            defer {
+                (preparing, signIn) = (nil, nil)
+                request?.isFinished = true
+                request = nil
+            }
             do { settings.tunnel = try await tunnel(to: settings.host) } catch {
                 // Not over the connection of another window.
                 guard !Task.isCancelled else { return }
@@ -476,7 +582,6 @@ struct ConnectView: View {
             if isReplaced() { return }
             // What a PC with a new pairing gets is saved with the pairing.
             if settings.tunnel?.pendingPairing == nil { capture.save(host: settings.host, tailcat: settings.tunnel != nil) }
-            UserDefaults.standard.set(settings.clipboard.rawValue, forKey: "clipboardMode." + settings.host.lowercased())
             guard signsIn else { return connection.connect(settings, from: appWindow) }
             let signIn = WorkAccount(settings: settings, staysSignedIn: staysSignedIn, window: place.view?.window)
             self.signIn = signIn

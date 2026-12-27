@@ -52,7 +52,7 @@ final class SessionTests: XCTestCase {
         app.launchEnvironment = [:]
         app.launch()
         XCTAssertTrue(app.textFields["Name or address"].waitForExistence(timeout: 20))
-        XCTAssertFalse(app.buttons["Connect"].isEnabled)
+        XCTAssertFalse(app.buttons["Connect"].isEnabled, "nothing to connect to yet")
         keepScreenshot("form")
     }
 
@@ -66,6 +66,12 @@ final class SessionTests: XCTestCase {
             field.typeText(text)
         }
         XCTAssertTrue(app.buttons["Connect"].isEnabled)
+        // It can have scrolled out of view.
+        if host.frame.minY < 60 {
+            // Not on the keyboard, which covers the lower half of an iPhone on its side.
+            func place(_ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+            place(0.25).press(forDuration: 0.05, thenDragTo: place(0.48))
+        }
         host.tap()
         host.typeText("2")
         XCTAssertFalse(app.buttons["Connect"].isEnabled)

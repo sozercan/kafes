@@ -7,6 +7,8 @@ struct CaptureChoices: Equatable {
     var microphone = false
     var camera = false
 
+    init(microphone: Bool, camera: Bool) { (self.microphone, self.camera) = (microphone, camera) }
+
     /// As the user left them for this PC. A new one starts without.
     init(host: String, tailcat: Bool = false, defaults: UserDefaults = .standard) {
         guard !host.isEmpty else { return }
