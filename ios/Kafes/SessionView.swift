@@ -103,42 +103,29 @@ struct SessionView: View {
     }
 
     private var menuButton: some View {
-        Menu {
-            Button(showsKeyboard ? "Hide Keyboard" : "Show Keyboard", systemImage: "keyboard") { showsKeyboard.toggle() }
-            if !connection.isDesktop {
-                Section {
-                    ForEach(connection.apps, id: \.id) { app in
-                        Button(app.title, systemImage: app.id == appWindow.windowID ? "checkmark" : "macwindow") {
-                            connection.show(app.id, in: appWindow)
-                        }
-                    }
-                    Button("All Apps", systemImage: "square.grid.2x2") { connection.showLauncher(in: appWindow) }
-                    if appWindow.windowID != nil {
-                        Button("Close This App", systemImage: "xmark") { connection.closeApp(in: appWindow) }
-                    }
-                }
+        let isDesktop = connection.isDesktop
+        return KafesMenu(
+            showsKeyboard: showsKeyboard, isDesktop: isDesktop,
+            apps: connection.apps.map { .init(id: $0.id, title: $0.title, isShown: $0.id == appWindow.windowID) },
+            showsApp: appWindow.windowID != nil,
+            canShareScreen: connection.settings?.screen == true && (connection.phase == .connected || connection.phase == .interrupted),
+            // There are two columns. More windows, which iOS can open, have to share the first.
+            canOpenWindow: supportsMultipleWindows && !isDesktop && connection.appWindows.count < Columns.count,
+            diameter: diameter
+        ) { choice in
+            switch choice {
+            case .keyboard: showsKeyboard.toggle()
+            case let .app(id): connection.show(id, in: appWindow)
+            case .allApps: connection.showLauncher(in: appWindow)
+            case .close: connection.closeApp(in: appWindow)
+            case .shareScreen: sharesScreen = true
+            case .newWindow: openWindow(id: "main")
+            case .otherMode: connection.switchMode()
+            case .settings: showsSettings = true
+            case .disconnect: connection.disconnect()
             }
-            Section {
-                if connection.settings?.screen == true, connection.phase == .connected || connection.phase == .interrupted {
-                    Button("Share Screen…", systemImage: "rectangle.inset.filled.badge.record") { sharesScreen = true }
-                }
-                // There are two columns. More windows, which iOS can open, have to share the first.
-                if supportsMultipleWindows, !connection.isDesktop, connection.appWindows.count < Columns.count {
-                    Button("New Window", systemImage: "rectangle.split.2x1") { openWindow(id: "main") }
-                }
-                Button(connection.isDesktop ? "Switch to Windows Apps" : "Switch to Windows Desktop",
-                       systemImage: connection.isDesktop ? "macwindow.on.rectangle" : "desktopcomputer") {
-                    connection.switchMode()
-                }
-                Button("Settings", systemImage: "gearshape") { showsSettings = true }
-                Button("Disconnect", systemImage: "eject", role: .destructive) { connection.disconnect() }
-            }
-        } label: {
-            Image(systemName: "square.grid.2x2.fill").font(.system(size: 19)).foregroundStyle(.white)
-                .frame(width: diameter, height: diameter)
-                .contentShape(Circle())
-                .glass(in: Circle(), tint: .glassShade, isInteractive: true)
         }
+        .equatable()
         .accessibilityLabel("Kafes menu")
         .accessibilityIdentifier("menu")
         .position(x: buttonArea.minX + buttonArea.width * button.x, y: buttonArea.minY + buttonArea.height * button.y)
@@ -153,6 +140,65 @@ struct SessionView: View {
                                    y: part(button.y, drag.translation.height, buttonArea.height))
                 buttonOffset = .zero
             })
+    }
+}
+
+/// The menu of the round button. iOS loses a tap in an open menu that it builds again, so that
+/// only happens when something in it changes, and not each time that the connection does.
+private struct KafesMenu: View, Equatable {
+    struct App: Identifiable, Equatable {
+        let id: UInt32
+        let title: String
+        let isShown: Bool
+    }
+
+    enum Choice { case keyboard, app(UInt32), allApps, close, shareScreen, newWindow, otherMode, settings, disconnect }
+
+    let showsKeyboard: Bool
+    let isDesktop: Bool
+    let apps: [App]
+    let showsApp: Bool
+    let canShareScreen: Bool
+    let canOpenWindow: Bool
+    let diameter: CGFloat
+    let choose: (Choice) -> Void
+
+    /// `choose` does the same for as long as the view is there.
+    static func == (a: KafesMenu, b: KafesMenu) -> Bool {
+        a.showsKeyboard == b.showsKeyboard && a.isDesktop == b.isDesktop && a.apps == b.apps && a.showsApp == b.showsApp
+            && a.canShareScreen == b.canShareScreen && a.canOpenWindow == b.canOpenWindow && a.diameter == b.diameter
+    }
+
+    var body: some View {
+        Menu {
+            Button(showsKeyboard ? "Hide Keyboard" : "Show Keyboard", systemImage: "keyboard") { choose(.keyboard) }
+            if !isDesktop {
+                Section {
+                    ForEach(apps) { app in
+                        Button(app.title, systemImage: app.isShown ? "checkmark" : "macwindow") { choose(.app(app.id)) }
+                    }
+                    Button("All Apps", systemImage: "square.grid.2x2") { choose(.allApps) }
+                    if showsApp { Button("Close This App", systemImage: "xmark") { choose(.close) } }
+                }
+            }
+            Section {
+                if canShareScreen {
+                    Button("Share Screen…", systemImage: "rectangle.inset.filled.badge.record") { choose(.shareScreen) }
+                }
+                if canOpenWindow { Button("New Window", systemImage: "rectangle.split.2x1") { choose(.newWindow) } }
+                Button(isDesktop ? "Switch to Windows Apps" : "Switch to Windows Desktop",
+                       systemImage: isDesktop ? "macwindow.on.rectangle" : "desktopcomputer") { choose(.otherMode) }
+                Button("Settings", systemImage: "gearshape") { choose(.settings) }
+                Button("Disconnect", systemImage: "eject", role: .destructive) { choose(.disconnect) }
+            }
+        } label: {
+            Image(systemName: "square.grid.2x2.fill").font(.system(size: 19)).foregroundStyle(.white)
+                .frame(width: diameter, height: diameter)
+                .contentShape(Circle())
+                .glass(in: Circle(), tint: .glassShade, isInteractive: true)
+        }
+        // Also where it opens upward.
+        .menuOrder(.fixed)
     }
 }
 

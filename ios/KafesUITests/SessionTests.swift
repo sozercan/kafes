@@ -67,7 +67,11 @@ final class SessionTests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["Connect"].isEnabled)
         // It can have scrolled out of view.
-        if host.frame.minY < 60 { app.swipeDown() }
+        if host.frame.minY < 60 {
+            // Not on the keyboard, which covers the lower half of an iPhone on its side.
+            func place(_ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+            place(0.25).press(forDuration: 0.05, thenDragTo: place(0.48))
+        }
         host.tap()
         host.typeText("2")
         XCTAssertFalse(app.buttons["Connect"].isEnabled)

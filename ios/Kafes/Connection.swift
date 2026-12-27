@@ -900,11 +900,12 @@ final class Connection: ObservableObject {
     }
 
     private func end(_ launch: Launch) {
-        // Its time also runs out if its window came long ago, and the user waits for another app.
+        // Its time also runs out if its window came long ago. Nothing changes then.
         let isPending = launches.contains { $0 === launch }
         launches.removeAll { $0 === launch || $0.window == nil }
         guard let window = launch.window else { return }
-        window.isLaunching = launches.contains { $0.window === window }
+        let isLaunching = launches.contains { $0.window === window }
+        if window.isLaunching != isLaunching { window.isLaunching = isLaunching }
         if launch.hasFailed, isPending { window.opening = nil }
     }
 
