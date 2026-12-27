@@ -43,10 +43,11 @@ struct SessionView: View {
                     } actions: {
                         Button("Show Windows Apps Instead") { connection.switchMode() }.glassButton()
                     }
-                    .background(Backdrop())
+                    .background(Color.page)
                 } else if !connection.isDesktop, appWindow.windowID == nil {
                     // Beside the camera of a closed iPhone Duo, the button has a place of its own.
                     LauncherView(appWindow: appWindow, trailing: layout.canvas.maxX < size.width - diameter ? 0 : diameter)
+                        .padding(.bottom, covered)
                 }
             }
             .frame(width: layout.canvas.width, height: layout.canvas.height)
@@ -91,13 +92,13 @@ struct SessionView: View {
         Menu {
             Button(showsKeyboard ? "Hide Keyboard" : "Show Keyboard", systemImage: "keyboard") { showsKeyboard.toggle() }
             if !connection.isDesktop {
-                Section("Windows Apps") {
+                Section {
                     ForEach(connection.apps, id: \.id) { app in
                         Button(app.title, systemImage: app.id == appWindow.windowID ? "checkmark" : "macwindow") {
                             connection.show(app.id, in: appWindow)
                         }
                     }
-                    Button("Open App…", systemImage: "plus") { connection.showLauncher(in: appWindow) }
+                    Button("All Apps", systemImage: "square.grid.2x2") { connection.showLauncher(in: appWindow) }
                     if appWindow.windowID != nil {
                         Button("Close This App", systemImage: "xmark") { connection.closeApp(in: appWindow) }
                     }
@@ -118,10 +119,10 @@ struct SessionView: View {
                 Button("Disconnect", systemImage: "eject", role: .destructive) { connection.disconnect() }
             }
         } label: {
-            PaneMark(size: 20)
+            Image(systemName: "square.grid.2x2.fill").font(.system(size: 19)).foregroundStyle(.white)
                 .frame(width: diameter, height: diameter)
                 .contentShape(Circle())
-                .glass(in: Circle(), tint: .nightGlass.opacity(0.55), isInteractive: true)
+                .glass(in: Circle(), tint: .glassShade, isInteractive: true)
         }
         .accessibilityLabel("Kafes menu")
         .accessibilityIdentifier("menu")
@@ -149,22 +150,31 @@ private struct ProgressPanel: View {
     let cancel: () -> Void
 
     var body: some View {
-        ZStack {
-            if isOverPicture { Color.black.opacity(0.45) } else { Backdrop() }
-            VStack(spacing: 22) {
-                PaneMark(size: 56, isWorking: true)
-                VStack(spacing: 6) {
-                    Text(title).font(.title3.weight(.semibold)).fontWidth(.expanded).lineLimit(1).minimumScaleFactor(0.6)
-                    Text(text).foregroundStyle(.white.opacity(0.75))
-                }
-                if let note { Text(note).font(.footnote).multilineTextAlignment(.center) }
-                Button(role: .cancel, action: cancel) { Text("Cancel").padding(.horizontal, 12) }.glassButton()
+        if isOverPicture {
+            Color.black.opacity(0.4).overlay {
+                content.padding(28).glass(in: RoundedRectangle(cornerRadius: 34, style: .continuous)).padding(24)
             }
-            .padding(32)
-            .frame(maxWidth: 340)
-            .glass(in: RoundedRectangle(cornerRadius: 34, style: .continuous))
-            .padding(24)
+        } else {
+            Color.page.overlay { content.padding(24) }
         }
+    }
+
+    private var content: some View {
+        VStack(spacing: 20) {
+            ProgressView().controlSize(.large)
+            VStack(spacing: 4) {
+                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.6)
+                Text(text).foregroundStyle(.secondary)
+            }
+            if let note { Text(note).font(.footnote).multilineTextAlignment(.center) }
+            // Glass does not go on glass.
+            if isOverPicture {
+                Button("Cancel", role: .cancel, action: cancel)
+            } else {
+                Button("Cancel", role: .cancel, action: cancel).glassButton()
+            }
+        }
+        .frame(maxWidth: 320)
     }
 }
 

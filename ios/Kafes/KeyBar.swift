@@ -43,7 +43,7 @@ final class KeyBar: UIInputView {
                                         ("Shift", "Shift", .shift), ("Win", "Windows", .windows)] {
             let button = add(title, nil, name, .modifier(modifier))
             button.configurationUpdateHandler = { button in
-                button.configuration?.background.backgroundColor = button.isSelected ? UIColor(Color.mintGlass) : .clear
+                button.configuration?.background.backgroundColor = button.isSelected ? UIColor.white : .clear
                 button.configuration?.baseForegroundColor = button.isSelected ? .black : .white
             }
             modifiers[modifier] = button
@@ -61,10 +61,10 @@ final class KeyBar: UIInputView {
         // The camera of a closed iPhone Duo is above the keyboard, not beside it.
         scroller.contentInsetAdjustmentBehavior = .never
         let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-        let tint = UIColor(Color.nightGlass)
+        let tint = UIColor.black
         if #available(iOS 26, *) {
             let effect = UIGlassEffect(style: .regular)
-            effect.tintColor = tint.withAlphaComponent(0.55)
+            effect.tintColor = tint.withAlphaComponent(0.45)
             glass.effect = effect
         } else {
             glass.contentView.backgroundColor = tint.withAlphaComponent(0.35)

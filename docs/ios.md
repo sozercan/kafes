@@ -30,27 +30,29 @@ Tailcat from then on. For a Tailcat server of your own, choose **Through Tailcat
 
 ## Apps and windows
 
-Kafes remembers each PC that you connected to. Tap it on the start screen to connect again, or touch
-and hold it to remove it.
+After the first connection, Kafes starts with the apps of your PC. Tap one to connect and open it, or
+**Windows Desktop** for all of Windows. With more than one PC, tap the name at the top to change it.
+**…** has the options of the PC, and adds or removes one.
 
-Choose **Windows apps** or **Windows desktop** before you connect, or switch later from the
-Kafes button. Switching reconnects.
-
-Each Kafes window shows one Windows app, which fills it. To go straight to an app such as Teams
-when you connect, choose it under **Open** before you connect. If apps are still open from last
-time, Kafes shows those instead. A program that is not listed can be entered on the list of
-apps: a name, a path, or the app ID of a packaged app, such as `MSTeams_8wekyb3d8bbwe!MSTeams`.
+Each Kafes window shows one Windows app, which fills it. The search field finds an app, and also runs
+a program by its name, its path, or the app ID of a packaged app, such as
+`MSTeams_8wekyb3d8bbwe!MSTeams`.
 
 To see two side by side:
 
 - **iPad:** choose **New Window** from the Kafes button.
 - **iPhone Duo:** open it in landscape and put Kafes in Split View twice.
 
-The list of apps shows what is open on top, as it looks now. Its search field finds an app, and also
-runs a program by its name or path.
+Once connected, the list of apps shows what is open on top, as it looks now. The round Kafes button
+leads back to it with **All Apps**. It also has the keyboard, the open Windows apps and
+**Disconnect**, and switches to the desktop, which reconnects. Drag it out of the way.
 
-The round Kafes button also has the keyboard, the open Windows apps and **Disconnect**. Drag
-it out of the way.
+## Icons on the Home Screen
+
+Touch and hold an app in Kafes and choose **Add to Home Screen…**. iOS lets no app add icons by
+itself, so Kafes shows the steps in the Shortcuts app and saves the icon for you.
+
+Touch and hold the icon of Kafes for the four Windows apps that you opened last.
 
 ## Calls
 
@@ -108,13 +110,13 @@ drive redirection, and Windows apps rather than the desktop.
   [on the Mac](using-windows-apps.md#notifications-of-all-windows-apps). They arrive while Kafes is
   connected, which ends soon after you leave the app unless a call or other sound goes on.
 - **Shortcuts and Siri:** **Connect to PC** and **Open Windows App** work for PCs whose password is
-  saved.
+  saved, and with a [work account](#work-accounts).
 
 ## Work accounts
 
 **Sign in with Microsoft Entra** in the Tailcat options works as [on the Mac](entra.md), with
-Microsoft's page in the browser sheet of iOS. Company Portal is not supported. A shortcut cannot
-connect with a work account, but can open apps once Kafes is connected.
+Microsoft's page in the browser sheet of iOS. Company Portal is not supported. A shortcut or
+an icon on the Home Screen shows that page too when Microsoft asks for it.
 
 ## Touch, mouse and keyboard
 

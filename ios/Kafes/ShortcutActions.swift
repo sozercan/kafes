@@ -37,12 +37,15 @@ struct ShortcutApp: AppEntity {
 
     let pc: SavedPC
     let program: Program
+    /// A PNG from the PC.
+    var icon: Data?
 
     /// Neither part contains a line break.
     var id: String { "\(pc.account.lowercased())\n\(program.id.lowercased())" }
 
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(title: "\(program.title)", subtitle: "\(pc.account)", image: .init(systemName: program.symbol))
+        DisplayRepresentation(title: "\(program.title)", subtitle: "\(pc.account)",
+                              image: icon.map { DisplayRepresentation.Image(data: $0) } ?? .init(systemName: program.symbol))
     }
 
     /// The programs that every PC has or that were opened here, and what the PC listed.
@@ -50,13 +53,16 @@ struct ShortcutApp: AppEntity {
         let programs = Program.builtIn + Program.recent(defaults.string(forKey: "recentPrograms") ?? "")
         return SavedPC.all(in: defaults).flatMap { pc in
             let account = ConnectionSettings(host: pc.host, username: pc.username, password: "", domain: pc.domain)
-            let installed = InstalledApps(for: account, defaults: defaults).apps.map {
-                Program(id: $0.program, title: $0.name, symbol: "app.fill", color: .gray)
+            let listed = InstalledApps(for: account, defaults: defaults).apps
+            let installed = listed.map {
+                Program(id: $0.program, title: $0.name, symbol: "app.fill")
             }
             var seen = Set<String>()
             // The PC has better names than those made from what the user typed.
             return (Program.builtIn + installed + programs).filter { seen.insert($0.key).inserted }
-                .map { ShortcutApp(pc: pc, program: $0) }
+                .map { program in
+                    ShortcutApp(pc: pc, program: program, icon: listed.first { Program.isSame(program.id, as: $0.id) }?.icon)
+                }
         }
     }
 
@@ -177,6 +183,10 @@ extension Connection {
                 throw SessionError(message: "Kafes is connected to \(settings.host) as \(settings.username). Disconnect from it first.")
             }
             try checkMode(for: program)
+        } else if WorkAccount.isUsed(for: pc) {
+            // Goes on to the program by itself.
+            try await connectFromStartScreen(to: pc, program: program, in: window)
+            return try await untilConnected(to: pc)
         } else {
             connect(try .saved(for: pc, program: program), from: window)
         }
@@ -187,7 +197,7 @@ extension Connection {
         guard let target = appWindows.contains(where: { $0 === window }) ? window : focused ?? appWindows.first else {
             throw SessionError(message: "Kafes has no window for \(Program.named(program).title).")
         }
-        guard launch(program, in: target) else {
+        guard open(program, in: target) else {
             throw SessionError(message: "Kafes could not ask \(pc.host) for \(self.program(program).title). Try again.")
         }
     }

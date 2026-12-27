@@ -178,6 +178,21 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(second.windowID, notepad)
     }
 
+    /// As a tap on its icon on the start screen does.
+    func testTheAppThatTheUserConnectsForOpensOverOthers() throws {
+        let window = appWindow(1000, 800)
+        try connect(.apps, keeping: true, opening: "explorer.exe", window)
+        wait(for: "the first app") { self.connection.apps.count == 1 }
+        connection.disconnect()
+        let host = try XCTUnwrap(ProcessInfo.processInfo.environment["KAFES_TEST_KEEPING_HOST"])
+        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", startProgram: "notepad.exe",
+                                              opensStartProgram: true, insecure: true), from: window)
+        wait(for: "the other app") {
+            self.connection.apps.first { $0.id == window.windowID }?.title.hasPrefix("notepad.exe") == true
+        }
+        XCTAssertEqual(connection.apps.count, 2)
+    }
+
     /// Starts to connect through a real Tailcat server, which knows only the key of the tests.
     private func connectThroughTailcat(as identity: String? = nil, _ window: AppWindow) throws {
         let environment = ProcessInfo.processInfo.environment
@@ -293,6 +308,11 @@ final class ConnectionTests: XCTestCase {
         press("a")
         press("c")
         wait(for: "the text after a touch") { UIPasteboard.general.string == "XiOS iOS " }
+
+        // With icons that are large enough for the start screen.
+        let explorer = { self.connection.installed?.apps.first { $0.program == "explorer.exe" } }
+        wait(for: "the list of apps", timeout: 120) { self.connection.installed?.answered == true }
+        XCTAssertEqual(explorer()?.icon.flatMap(UIImage.init(data:))?.size.width, 96)
         XCTAssertEqual(connection.phase, .connected, connection.problem?.message ?? "")
     }
 

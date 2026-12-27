@@ -103,6 +103,8 @@ struct ConnectionSettings {
     var entraProfiles: EntraProfiles?
     /// What to open right after connecting, unless something is open already.
     var startProgram = ""
+    /// Also if something is open already, as the user asked for this one.
+    var opensStartProgram = false
     /// No Network Level Authentication. Only for the mock host.
     var insecure = false
 

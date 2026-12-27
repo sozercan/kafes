@@ -26,6 +26,21 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertEqual(offered.filter { $0.program.title.contains("Teams") }.map(\.program.title), ["Teams"])
     }
 
+    @MainActor func testTheMenuOfTheIconHasTheAppsOpenedLast() {
+        let defaults = emptyDefaults()
+        defer { UIApplication.shared.shortcutItems = [] }
+        let pc = SavedPC(host: "Office", username: "me", domain: "")
+        pc.save(in: defaults)
+        for program in ["calc.exe", "explorer.exe", "notepad.exe", "mspaint.exe", "CALC.EXE", "winword.exe"] {
+            RecentApp.add(.named(program), on: pc, defaults: defaults)
+        }
+        XCTAssertEqual(RecentApp.all(in: defaults).map(\.title), ["winword", "Calculator", "Paint", "Notepad"])
+        XCTAssertEqual(UIApplication.shared.shortcutItems?.map(\.localizedTitle), ["winword", "Calculator", "Paint", "Notepad"])
+        pc.remove(from: defaults)
+        RecentApp.updateMenu(defaults: defaults)
+        XCTAssertEqual(UIApplication.shared.shortcutItems, [], "its PC is gone")
+    }
+
     func testTheListIsAskedForAgainOnlyIfItWasLost() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

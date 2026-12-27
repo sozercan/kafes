@@ -43,6 +43,21 @@ final class RemoteWindow {
     }
 }
 
+/// A PC to connect to, and what to open there.
+@MainActor
+final class ConnectRequest {
+    let pc: SavedPC
+    let program: String?
+    weak var window: AppWindow?
+    /// Whether the start screen has it, and is done with it.
+    var isTaken = false
+    var isFinished = false
+
+    init(pc: SavedPC, program: String?, window: AppWindow) {
+        (self.pc, self.program, self.window) = (pc, program, window)
+    }
+}
+
 /// One window of this app, and what it shows of the PC.
 @MainActor
 final class AppWindow: ObservableObject, Identifiable {
@@ -88,6 +103,8 @@ final class Connection: ObservableObject {
     /// The Windows apps that are open, the most recently used first.
     @Published private(set) var apps: [RemoteWindowInfo] = []
     @Published private(set) var savedPCs: [SavedPC]
+    /// What a shortcut leaves to the start screen of an app window.
+    @Published private(set) var request: ConnectRequest?
     /// How often each PC got a new Tailcat address. It can be another PC since.
     @Published var replacements: [String: Int] = [:]
     private(set) var settings: ConnectionSettings?
@@ -413,6 +430,7 @@ final class Connection: ObservableObject {
         // Tries again later if the Keychain is locked. Until then, the password is not used.
         Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: pc.account)
         savedPCs = SavedPC.all(in: defaults)
+        RecentApp.updateMenu(defaults: defaults)
     }
 
     // MARK: Background
@@ -555,7 +573,7 @@ final class Connection: ObservableObject {
         let program = Program.named(id)
         guard !Program.builtIn.contains(where: { $0.id == program.id }),
               let app = installed?.apps.first(where: { Program.key(of: $0.program) == program.key }) else { return program }
-        return Program(id: program.id, title: app.name, symbol: program.symbol, color: program.color)
+        return Program(id: program.id, title: app.name, symbol: program.symbol)
     }
 
     /// Returns whether Windows was asked for it.
@@ -572,7 +590,33 @@ final class Connection: ObservableObject {
         track(Launch(target.program, app: program, window))
         // The one for each connection may still wait, and would open over this.
         settings?.startProgram = ""
+        if let settings, !settings.insecure { RecentApp.add(self.program(program), on: settings.pc, defaults: defaults) }
         return true
+    }
+
+    /// Shows a program that is open already, or starts it.
+    @discardableResult
+    func open(_ program: String, in window: AppWindow) -> Bool {
+        let open = apps.first { windows[$0.id]?.appID.map { Program.isSame(program, as: $0) } == true }
+        guard let open, phase == .connected, !isDesktop else { return launch(program, in: window) }
+        show(open.id, in: appWindows.first { $0.windowID == open.id } ?? window)
+        return true
+    }
+
+    /// Lets the start screen of `window` connect, with whatever it takes to sign in. Returns once it is done with that.
+    func connectFromStartScreen(to pc: SavedPC, program: String?, in window: AppWindow) async throws {
+        let request = ConnectRequest(pc: pc, program: program, window: window)
+        self.request = request
+        defer { if self.request === request { self.request = nil } }
+        // The user can leave the page of the sign-in open.
+        let deadline = Date(timeIntervalSinceNow: 300)
+        while !request.isFinished {
+            guard Date() < deadline else { throw SessionError(message: "Kafes is still signing in to \(pc.host).") }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        guard phase != .disconnected else {
+            throw SessionError(message: problem?.message ?? "Kafes did not connect to \(pc.host). Sign in there first.")
+        }
     }
 
     /// Goes straight to the app that the user connects for. Only once, but an interruption
@@ -589,9 +633,11 @@ final class Connection: ObservableObject {
             window.isLaunching = launches.contains { $0.window === window }
             guard phase == .connected, settings?.startProgram == program,
                   let target = appWindows.contains(where: { $0 === window }) ? window : focused else { return }
+            let isWanted = settings?.opensStartProgram == true
             settings?.startProgram = ""
             // The user can have chosen another one by now.
-            if apps.isEmpty, launches.isEmpty { launch(program, in: target) }
+            guard launches.isEmpty else { return }
+            if isWanted { open(program, in: target) } else if apps.isEmpty { launch(program, in: target) }
         }
     }
 

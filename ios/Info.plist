@@ -37,6 +37,8 @@
     <string>Kafes lets Windows apps on the PC you choose use this device’s microphone.</string>
     <key>NSCameraUsageDescription</key>
     <string>Kafes lets Windows apps on the PC you choose use this device’s camera.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>Kafes saves the picture of a Windows app, for its icon on the Home Screen.</string>
     <key>UIBackgroundModes</key>
     <array>
         <string>audio</string>

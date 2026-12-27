@@ -1,0 +1,168 @@
+import Photos
+import SwiftUI
+
+/// The apps opened last, which touching and holding the icon of Kafes offers.
+struct RecentApp: Codable, Equatable {
+    /// `ShortcutPC.id` of a PC that is saved.
+    let pc: String
+    let program: String
+    let title: String
+
+    private static let key = "recentApps"
+
+    static func all(in defaults: UserDefaults = .standard) -> [RecentApp] {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([RecentApp].self, from: $0) } ?? []
+    }
+
+    static func add(_ program: Program, on pc: SavedPC, defaults: UserDefaults = .standard) {
+        let app = RecentApp(pc: pc.account.lowercased(), program: program.id, title: program.title)
+        let others = all(in: defaults).filter { $0.pc != app.pc || Program.key(of: $0.program) != program.key }
+        // iOS shows no more than four.
+        defaults.set(try? JSONEncoder().encode(Array(([app] + others).prefix(4))), forKey: key)
+        updateMenu(defaults: defaults)
+    }
+
+    /// Call this once a PC is gone, too.
+    static func updateMenu(defaults: UserDefaults = .standard) {
+        let pcs = SavedPC.all(in: defaults)
+        UIApplication.shared.shortcutItems = all(in: defaults).compactMap { app in
+            guard let pc = pcs.first(where: { $0.account.lowercased() == app.pc }) else { return nil }
+            return UIApplicationShortcutItem(
+                type: "open", localizedTitle: app.title, localizedSubtitle: pcs.count > 1 ? pc.host : nil,
+                icon: UIApplicationShortcutIcon(systemImageName: Program.named(app.program).symbol),
+                userInfo: ["pc": app.pc as NSString, "program": app.program as NSString]
+            )
+        }
+    }
+
+    @MainActor static func open(_ item: UIApplicationShortcutItem) {
+        guard let program = item.userInfo?["program"] as? String,
+              let pc = SavedPC.all(in: .standard).first(where: { $0.account.lowercased() == item.userInfo?["pc"] as? String }) else { return }
+        Task {
+            do { try await Connection.shared.run(on: pc, program: program) } catch {
+                // The connection can have told the user already.
+                if Connection.shared.problem == nil {
+                    Connection.shared.problem = .init(title: "Could not open \(item.localizedTitle)", message: error.localizedDescription)
+                }
+            }
+        }
+    }
+}
+
+/// Hears of that menu, which SwiftUI does not tell of.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        // One that starts Kafes comes only here.
+        if let item = options.shortcutItem { RecentApp.open(item) }
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = SceneDelegate.self
+        return configuration
+    }
+}
+
+private final class SceneDelegate: NSObject, UIWindowSceneDelegate {
+    func windowScene(_ windowScene: UIWindowScene, performActionFor item: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        RecentApp.open(item)
+        completionHandler(true)
+    }
+}
+
+/// A Windows app that gets an icon of its own on the Home Screen.
+struct HomeScreenApp: Identifiable {
+    let id = UUID()
+    let pc: SavedPC
+    let program: Program
+    let icon: UIImage?
+
+    /// iOS rounds the corners.
+    var picture: UIImage {
+        let side: CGFloat = 512
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            context.cgContext.interpolationQuality = .high
+            let symbol = UIImage(systemName: program.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 220))?
+                .withTintColor(.black, renderingMode: .alwaysOriginal)
+            guard let image = icon ?? symbol, image.size.width > 0, image.size.height > 0 else { return }
+            let scale = side * 0.62 / max(image.size.width, image.size.height)
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            image.draw(in: CGRect(x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height))
+        }
+    }
+}
+
+/// An app cannot add icons to the Home Screen. Shortcuts can, with a little help from the user.
+struct HomeScreenGuide: View {
+    let app: HomeScreenApp
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var isSaved = false
+    @State private var problem: String?
+
+    var body: some View {
+        let picture = app.picture
+        NavigationStack {
+            List {
+                Section {
+                    VStack(spacing: 10) {
+                        Image(uiImage: picture).resizable().frame(width: 76, height: 76)
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        Text(app.program.title).font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                }
+                Section {
+                    step(1, "Save the picture for the icon.") {
+                        Button(isSaved ? "Saved in Photos" : "Save Picture", systemImage: isSaved ? "checkmark" : "square.and.arrow.down") { save(picture) }
+                            .disabled(isSaved)
+                        if let problem { Text(problem).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    step(2, "Open Shortcuts. Add the action “Open Windows App” of Kafes, and choose \(app.program.title) on \(app.pc.host).") {
+                        Button("Open Shortcuts", systemImage: "arrow.up.forward.app") {
+                            if let url = URL(string: "shortcuts://create-shortcut") { openURL(url) }
+                        }
+                    }
+                    step(3, "Choose Add to Home Screen there. Tap the icon to use the picture from Photos.") {}
+                } footer: {
+                    Text("iOS lets only you add icons to the Home Screen.")
+                }
+            }
+            .navigationTitle("Add to Home Screen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func step<Content: View>(_ number: Int, _ text: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Text("\(number)").font(.headline).foregroundStyle(.secondary).frame(width: 18)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(text)
+                content().buttonStyle(.borderless)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func save(_ picture: UIImage) {
+        Task {
+            guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
+                problem = "Allow Kafes to add photos in Settings → Apps → Kafes."
+                return
+            }
+            do {
+                try await PHPhotoLibrary.shared().performChanges { _ = PHAssetChangeRequest.creationRequestForAsset(from: picture) }
+                (isSaved, problem) = (true, nil)
+            } catch { problem = error.localizedDescription }
+        }
+    }
+}

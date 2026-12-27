@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct KafesApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
     @Environment(\.scenePhase) private var phase
     @StateObject private var connection = Connection.shared
 
