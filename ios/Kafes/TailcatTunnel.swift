@@ -27,12 +27,13 @@ enum TailcatTunnel {
     }
 
     /// The end of the socket that the core handed over.
-    private final class Socket: Sendable {
+    final class Socket: Sendable {
         private let descriptor: Int32
         private let output: FileHandle
         private let writes = DispatchQueue(label: "dev.kafes.tailcat.writes")
         let outgoing = AsyncStream.makeStream(of: Data.self)
-        let room = DispatchSemaphore(value: 8)
+        // Count completed sends from zero. Cancellation can discard any unsent chunks.
+        let sent = DispatchSemaphore(value: 0)
 
         init(_ descriptor: Int32) {
             self.descriptor = descriptor
@@ -75,12 +76,17 @@ enum TailcatTunnel {
 
         /// Read on this thread, keeping at most eight chunks queued for the sending task.
         func forward() {
+            var free = 8
             while true {
                 let data = read()
                 if data.isEmpty { return }
-                // A stalled connection may never make room. Notice when the core gives up.
-                while room.wait(timeout: .now() + .seconds(1)) == .timedOut {
-                    if isHungUp { return }
+                if free > 0 {
+                    free -= 1
+                } else {
+                    // Check for a core disconnect only while the sender is stalled.
+                    while sent.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+                        if isHungUp { return }
+                    }
                 }
                 if case .terminated = outgoing.continuation.yield(data) { return }
             }
@@ -88,7 +94,7 @@ enum TailcatTunnel {
 
         func finish() {
             outgoing.continuation.finish()
-            room.signal()
+            sent.signal()
         }
 
         /// Whether the core has closed its end, even if there is something left to read.
@@ -138,7 +144,7 @@ enum TailcatTunnel {
             group.addTask {
                 for await data in socket.outgoing.stream {
                     try await connection.send(data)
-                    socket.room.signal()
+                    socket.sent.signal()
                 }
             }
             group.addTask {
