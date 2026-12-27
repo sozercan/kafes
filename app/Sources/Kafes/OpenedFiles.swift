@@ -111,6 +111,8 @@ final class OpenedFiles {
     }
 
     private func copy(_ file: URL, account: String) throws -> String {
+        let grant = FileAccess(file)
+        defer { grant.end() }
         let original = file.resolvingSymlinksInPath()
         var directory: ObjCBool = false
         if FileManager.default.fileExists(atPath: original.path, isDirectory: &directory), directory.boolValue {
@@ -294,10 +296,27 @@ final class OpenedFiles {
     }
 
     private func leaveUnfinished(_ index: Int, version: Version) {
-        guard entries[index].unfinished != version else { return }
+        let entry = entries[index]
+        guard entry.unfinished != version else { return }
+        var copy = url(of: entry)
+        #if os(iOS)
+        // The user cannot get into the folder that this is in.
+        let reachable = Self.freeName(beside: entry.original)
+        do {
+            try Self.copyData(from: copy, to: reachable)
+        } catch {
+            // Such as without room, which can also leave a part of it. The next tries may still work.
+            if (error as? POSIXError)?.code != .EEXIST { try? FileManager.default.removeItem(at: reachable) }
+            let isKnown = failed[entry.id]?.version == version
+            failed[entry.id] = (version, Date())
+            if !isKnown { report(.notSaved(name: entry.original.lastPathComponent, copy: copy, reason: error.localizedDescription)) }
+            return
+        }
+        copy = reachable
+        #endif
         entries[index].unfinished = version
         try? save()
-        report(.unfinished(name: entries[index].original.lastPathComponent, copy: url(of: entries[index])))
+        report(.unfinished(name: entry.original.lastPathComponent, copy: copy))
     }
 
     private func report(_ problem: Problem) {
@@ -324,6 +343,8 @@ final class OpenedFiles {
         guard Version(live) == version, !Self.isBeingWritten(live) else { return nil }
         let expected = entries[index].originalVersion
         var original = entries[index].location
+        let grant = FileAccess(original)
+        defer { grant.end() }
         var conflict: URL?
         var saved: Version?
         try Self.coordinate(writing: original) { target in
@@ -360,8 +381,10 @@ final class OpenedFiles {
         guard Self.exists(target) else { return try Self.copyData(from: copy, to: target) }
         // copyfile would make a read-only file writable.
         guard access(target.path, W_OK) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+        #if os(macOS)
         // For File > Revert To.
         _ = try? NSFileVersion.addOfItem(at: target, withContentsOf: target)
+        #endif
         let backup = root.appendingPathComponent("\(UUID().uuidString).previous")
         try Self.copyData(from: target, to: backup)
         do {
@@ -376,7 +399,12 @@ final class OpenedFiles {
     }
 
     private static func freeName(beside url: URL) -> URL {
+        #if os(iOS)
+        // iOS gives access to the file alone. This is On My iPhone > Kafes in the Files app.
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        #else
         let folder = url.deletingLastPathComponent()
+        #endif
         for number in 1... {
             let tag = number == 1 ? " (Windows)" : " (Windows \(number))"
             var stem = url.deletingPathExtension().lastPathComponent
@@ -484,4 +512,20 @@ final class OpenedFiles {
         }
         if entries.count != count { try? save() }
     }
+}
+
+/// On iOS an app has to ask for each file outside its own folder while it uses it. The Mac app
+/// is not sandboxed and needs nothing.
+private struct FileAccess {
+    #if os(iOS)
+    private let url: URL?
+
+    init(_ url: URL) { self.url = url.startAccessingSecurityScopedResource() ? url : nil }
+
+    func end() { url?.stopAccessingSecurityScopedResource() }
+    #else
+    init(_: URL) {}
+
+    func end() {}
+    #endif
 }

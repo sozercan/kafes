@@ -12,7 +12,8 @@ final class ConnectionTests: XCTestCase {
         MainActor.assumeIsolated {
             let suite = "ConnectionTests"
             UserDefaults().removePersistentDomain(forName: suite)
-            connection = Connection(defaults: UserDefaults(suiteName: suite)!)
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            connection = Connection(defaults: UserDefaults(suiteName: suite)!, files: OpenedFiles(root: folder))
         }
     }
 
@@ -218,6 +219,67 @@ final class ConnectionTests: XCTestCase {
         wait(for: "the app to come up") { self.connection.apps.map(\.id) == [below, above] }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
         XCTAssertNotNil(connection.windows[above], "it was not clicked")
+    }
+
+    private func document() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        try Data("text".utf8).write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    func testATitleTellsWhichFileIsOpen() {
+        for title in ["Notes.txt - Notepad", "*notes.txt - Notepad", "Notes - Word", "● Notes.txt - Code", "Notes.txt"] {
+            XCTAssertTrue(Connection.title(title, names: "Notes.txt"), title)
+        }
+        for title in ["Untitled - Notepad", "Notes 2.txt - Notepad", "My Notes.txt - Notepad", "Notepad", ""] {
+            XCTAssertFalse(Connection.title(title, names: "Notes.txt"), title)
+        }
+    }
+
+    func testAFileWaitsForAConnectionThatCanOpenIt() throws {
+        let (window, file) = (appWindow(1000, 800), try document())
+        connection.open([file], in: window)
+        XCTAssertEqual(connection.waitingFiles, [file])
+
+        // The desktop cannot, and says so.
+        try connect(.desktop, window)
+        XCTAssertNotNil(connection.problem)
+        XCTAssertEqual(connection.waitingFiles, [file])
+        connection.disconnect()
+        connection.problem = nil
+
+        // Instead of the program that would start otherwise.
+        try connect(.apps, opening: "notepad.exe", window)
+        wait(for: "the program of the file") { self.connection.apps.contains { $0.title.hasPrefix("explorer.exe") } }
+        XCTAssertTrue(connection.waitingFiles.isEmpty)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.5))
+        XCTAssertEqual(connection.apps.count, 1)
+        XCTAssertNil(connection.problem)
+    }
+
+    func testAFileCanOpenInAReplacementWindow() throws {
+        let (window, file) = (appWindow(1000, 800), try document())
+        try connect(.apps, window)
+        connection.open([file], in: window)
+        // The copy finishes on the main queue, after both changes.
+        connection.remove(window)
+        let replacement = appWindow(1000, 800)
+        wait(for: "the program of the file") { replacement.windowID != nil }
+        XCTAssertNil(connection.problem)
+    }
+
+    func testAFileDoesNotGoToTheNextConnection() throws {
+        let (window, file) = (appWindow(1000, 800), try document())
+        try connect(.apps, window)
+        // Kafes still copies it when the connection ends.
+        connection.open([file], in: window)
+        connection.disconnect()
+        try connect(.apps, window)
+        wait(for: "the message") { self.connection.problem != nil }
+        XCTAssertTrue(connection.problem?.title.contains(file.lastPathComponent) == true)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+        XCTAssertTrue(connection.apps.isEmpty)
     }
 
     func testTheDesktopFollowsTheScreen() throws {
