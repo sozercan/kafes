@@ -17,6 +17,7 @@
 		9FF78C88A7D8E16DE70278EF /* ServerTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */; };
 		E3AADEA776A8A1CA5D15F828 /* Tailcat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6955A0D497E383F8CEC77582 /* Tailcat.swift */; };
 		8459C63FF2BA65DD83315AF5 /* EntraEnrollment.swift in Sources */ = {isa = PBXBuildFile; fileRef = B148C4C26530C6301F8F8802 /* EntraEnrollment.swift */; };
+		D8FDC1C810F4FD2E738560C9 /* EntraRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA3D74DDBC7AF4B9B95C688C /* EntraRequest.swift */; };
 		800800872633A1B49D1665D8 /* InstalledApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 543843EAE20AEE31B4D8C9DA /* InstalledApps.swift */; };
 		0881248C33F67C015D84331E /* PowerShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 688697C353AA3BAB56A78846 /* PowerShell.swift */; };
 		5688D1428267B8065C1E54B2 /* WindowsNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23CEEA102D6A4EC2B8E2DAFF /* WindowsNotifications.swift */; };
@@ -51,6 +52,7 @@
 		A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServerTrust.swift; path = ../app/Sources/Kafes/ServerTrust.swift; sourceTree = SOURCE_ROOT; };
 		6955A0D497E383F8CEC77582 /* Tailcat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Tailcat.swift; path = ../app/Sources/Kafes/Tailcat.swift; sourceTree = SOURCE_ROOT; };
 		B148C4C26530C6301F8F8802 /* EntraEnrollment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EntraEnrollment.swift; path = ../app/Sources/Kafes/EntraEnrollment.swift; sourceTree = SOURCE_ROOT; };
+		BA3D74DDBC7AF4B9B95C688C /* EntraRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EntraRequest.swift; path = ../app/Sources/Kafes/EntraRequest.swift; sourceTree = SOURCE_ROOT; };
 		543843EAE20AEE31B4D8C9DA /* InstalledApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InstalledApps.swift; path = ../app/Sources/Kafes/InstalledApps.swift; sourceTree = SOURCE_ROOT; };
 		688697C353AA3BAB56A78846 /* PowerShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PowerShell.swift; path = ../app/Sources/Kafes/PowerShell.swift; sourceTree = SOURCE_ROOT; };
 		23CEEA102D6A4EC2B8E2DAFF /* WindowsNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WindowsNotifications.swift; path = ../app/Sources/Kafes/WindowsNotifications.swift; sourceTree = SOURCE_ROOT; };
@@ -117,6 +119,7 @@
 				A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */,
 				6955A0D497E383F8CEC77582 /* Tailcat.swift */,
 				B148C4C26530C6301F8F8802 /* EntraEnrollment.swift */,
+				BA3D74DDBC7AF4B9B95C688C /* EntraRequest.swift */,
 				543843EAE20AEE31B4D8C9DA /* InstalledApps.swift */,
 				688697C353AA3BAB56A78846 /* PowerShell.swift */,
 				23CEEA102D6A4EC2B8E2DAFF /* WindowsNotifications.swift */,
@@ -297,6 +300,7 @@
 				9FF78C88A7D8E16DE70278EF /* ServerTrust.swift in Sources */,
 				E3AADEA776A8A1CA5D15F828 /* Tailcat.swift in Sources */,
 				8459C63FF2BA65DD83315AF5 /* EntraEnrollment.swift in Sources */,
+				D8FDC1C810F4FD2E738560C9 /* EntraRequest.swift in Sources */,
 				800800872633A1B49D1665D8 /* InstalledApps.swift in Sources */,
 				0881248C33F67C015D84331E /* PowerShell.swift in Sources */,
 				5688D1428267B8065C1E54B2 /* WindowsNotifications.swift in Sources */,
