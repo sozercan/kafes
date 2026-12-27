@@ -113,27 +113,37 @@ struct Backend {
     broken: HashMap<(u64, u64), Written>,
 }
 
-/// The parts of a file that were written, in order and apart from each other.
+/// The parts of a file that were written, from start to exclusive end. No two touch.
 #[derive(Debug, Default)]
-struct Written(Vec<Range<u64>>);
+struct Written(std::collections::BTreeMap<u64, u64>);
 
 impl Written {
     fn add(&mut self, mut part: Range<u64>) {
-        self.0.retain(|other| {
-            let apart = other.end < part.start || part.end < other.start;
-            if !apart {
-                part = part.start.min(other.start)..part.end.max(other.end);
-            }
-            apart
-        });
-        let at = self.0.partition_point(|other| other.start < part.start);
-        self.0.insert(at, part);
+        // Sequential writes can extend the last part in place.
+        if let Some(mut last) = self.0.last_entry()
+            && *last.key() <= part.start
+            && part.start <= *last.get()
+        {
+            *last.get_mut() = (*last.get()).max(part.end);
+            return;
+        }
+
+        // Only the immediate predecessor can reach the new part from the left.
+        if let Some((&start, &end)) = self.0.range(..part.start).next_back()
+            && end >= part.start
+        {
+            part.start = start;
+        }
+        // Extending the end cannot reach another part, since the old parts were apart.
+        for (_, end) in self.0.extract_if(part.start..=part.end, |_, _| true) {
+            part.end = part.end.max(end);
+        }
+        self.0.insert(part.start, part.end);
     }
 
     /// An empty part at the start covers a file that was emptied on purpose.
     fn covers(&self, length: u64) -> bool {
-        let first = self.0.first();
-        first.is_some_and(|part| part.start == 0 && part.end >= length)
+        self.0.get(&0).is_some_and(|&end| end >= length)
     }
 }
 
@@ -740,7 +750,24 @@ mod tests {
         write_file(backend.as_mut(), idle, 0, b"half");
         close_file(backend.as_mut(), idle);
         assert!(is_marked(&file), "part of it is still missing");
-        save(backend.as_mut(), overwrite(), true);
+        // After a disconnect the mark survives, but the new session cannot count the
+        // first four bytes written before it. Repair the rest in fragments, then reopen.
+        drop(backend);
+        backend = start();
+        let repair = open(
+            backend.as_mut(),
+            FILES_DEVICE,
+            "report.txt",
+            write(),
+            CreateDisposition::FILE_OPEN,
+        )
+        .unwrap();
+        for offset in [8, 4, 6] {
+            write_file(backend.as_mut(), repair, offset, b"ab");
+        }
+        close_file(backend.as_mut(), repair);
+        assert!(is_marked(&file));
+        save(backend.as_mut(), CreateDisposition::FILE_OPEN, true);
         assert!(!is_marked(&file));
         // Nothing was stored after the file was emptied, which is not an empty save.
         let emptied = open(
@@ -779,6 +806,34 @@ mod tests {
             assert!(written.covers(covered) && !written.covers(covered + 1));
         }
         assert_eq!(written.0.len(), 1);
+    }
+
+    #[test]
+    fn fragmented_writes_match_a_full_scan_after_each_write() {
+        let mut written = Written::default();
+        let mut expected = Vec::new();
+        // Scatter short writes, then fill the gaps in a different order.
+        let starts = (0..257).map(|i| (i * 97 % 257) * 8);
+        let parts = [0..0, u64::MAX..u64::MAX, u64::MAX - 2..u64::MAX]
+            .into_iter()
+            .chain(starts.clone().map(|start| start..start + 3))
+            .chain(starts.rev().map(|start| start + 2..start + 9))
+            .chain([0..u64::MAX, 0..0]);
+        for mut part in parts {
+            written.add(part.clone());
+            expected.retain(|&(start, end)| {
+                if end < part.start || part.end < start {
+                    return true;
+                }
+                part.start = part.start.min(start);
+                part.end = part.end.max(end);
+                false
+            });
+            expected.push((part.start, part.end));
+            expected.sort_unstable();
+            let actual: Vec<_> = written.0.iter().map(|(&a, &b)| (a, b)).collect();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]
