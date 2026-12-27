@@ -1,0 +1,75 @@
+name: iOS
+
+on:
+  pull_request:
+    paths: &paths
+      - '.cargo/**'
+      - '.github/workflows/ios.yml'
+      - 'Cargo.*'
+      - 'app/Sources/**'
+      - 'crates/**'
+      - 'ios/**'
+      - 'rust-toolchain.toml'
+      - 'scripts/*ios*'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: iPad Pro 13-inch (M5)
+            runner: macos-26
+            xcode: '26.6'
+          # Only Xcode 27 has this simulator. Its runners can be hard to get.
+          - device: iPhone Duo
+            runner: xcode-27
+            xcode: '27.2'
+    name: ${{ matrix.device }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_DEV_STRIP: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy for iOS
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo clippy -p kafes-core --target aarch64-apple-ios --locked -- -D warnings
+
+      - name: Test in the simulator
+        run: scripts/test-ios.sh '${{ matrix.device }}'
+
+      - name: Build for a device
+        run: >-
+          xcodebuild build -project ios/Kafes.xcodeproj -scheme Kafes -destination 'generic/platform=iOS'
+          -derivedDataPath build/ios/derived -quiet CODE_SIGNING_ALLOWED=NO
+
+      - name: Export the screenshots
+        if: always()
+        run: >-
+          xcrun xcresulttool export attachments --path 'build/ios/${{ matrix.device }}.xcresult'
+          --output-path build/ios/screenshots || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ios-screenshots-${{ matrix.runner }}
+          path: build/ios/screenshots
+          retention-days: 7
