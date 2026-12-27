@@ -240,10 +240,9 @@ public final class Broker {
     }
 
     public func acquire(silent: Bool, presenter: NSViewController) async throws -> BrokerIdentity {
-        let proof = try await Task.detached { [target] in try BrokerProof(resource: target.resource) }.value
-        try Task.checkCancellation()
-        let result: MSALResult
+        let cached: (MSALAccount, String)?
         if silent {
+            try Task.checkCancellation()
             let filter = MSALAccountEnumerationParameters(identifier: nil, username: target.username)
             let matches = try await app.accountsFromDevice(for: filter).filter {
                 $0.username?.caseInsensitiveCompare(target.username) == .orderedSame
@@ -253,6 +252,15 @@ public final class Broker {
                 throw CheckError("Could not identify one cached account. Choose Sign In first.")
             }
             try Task.checkCancellation()
+            cached = (account, id)
+        } else {
+            cached = nil
+        }
+
+        let proof = try await Task.detached { [target] in try BrokerProof(resource: target.resource) }.value
+        try Task.checkCancellation()
+        let result: MSALResult
+        if let (account, id) = cached {
             let parameters = MSALSilentTokenParameters(scopes: [target.resource.absoluteString], account: account)
             parameters.authenticationScheme = proof.scheme
             parameters.forceRefresh = true
