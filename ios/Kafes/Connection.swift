@@ -72,6 +72,12 @@ final class AppWindow: ObservableObject, Identifiable {
     @Published fileprivate(set) var windowID: UInt32?
     /// Whether a program was asked for here and has no window yet.
     @Published fileprivate(set) var isLaunching = false
+    /// The app that the user connected for, until it is here. The list of apps would look as if
+    /// nothing had come of the tap.
+    @Published fileprivate(set) var opening: Program?
+    /// The Windows app that was here when Windows took it off its list, and when that was.
+    fileprivate var lost: (id: UInt32, since: Date)?
+    fileprivate var hasJustLost: Bool { lost.map { $0.since.timeIntervalSinceNow > -5 } == true }
     /// A minimized app that was chosen here, until it is back.
     fileprivate var restoring: UInt32?
     /// The size of the picture area in pixels.
@@ -164,6 +170,11 @@ final class Connection: ObservableObject {
     private var requestedDesktop: PixelSize?
     /// Programs that were asked for and have no window yet, in that order.
     private var launches: [Launch] = []
+    /// Windows that Windows took off its list. It lists all of them again some seconds after
+    /// a connection starts, and whenever its desktop changes.
+    private var gone: [UInt32: (window: RemoteWindow, since: Date)] = [:]
+    /// Those that are back on the list, but not in `apps` yet.
+    private var returned: Set<UInt32> = []
     /// Those that Windows has yet to answer. It does so in their order.
     private var unanswered: [Launch] = []
     /// What Windows was last told that maximized windows cover.
@@ -387,6 +398,8 @@ final class Connection: ObservableObject {
         windows.removeAll()
         stacking.removeAll()
         launches.removeAll()
+        gone.removeAll()
+        returned.removeAll()
         unanswered.removeAll()
         openedPaths.removeAll()
         apps.removeAll()
@@ -396,6 +409,7 @@ final class Connection: ObservableObject {
             window.windowID = nil
             window.isLaunching = false
             window.restoring = nil
+            (window.opening, window.lost) = (nil, nil)
         }
         updateCanvases()
     }
@@ -538,6 +552,7 @@ final class Connection: ObservableObject {
         window.windowID = nil
         window.restoring = nil
         window.isLaunching = false
+        (window.opening, window.lost) = (nil, nil)
         if focused === window { focused = appWindows.first }
         if holder === window, !held.isEmpty {
             session?.releaseAll()
@@ -619,6 +634,7 @@ final class Connection: ObservableObject {
     func launch(_ program: String, in window: AppWindow) -> Bool {
         guard let session, phase == .connected, !isDesktop else { return false }
         focus(window)
+        (window.opening, window.lost) = (nil, nil)
         let target = Program.launch(of: program)
         guard session.launch(target.program, arguments: target.arguments, isAppID: target.isAppID) else {
             problem = Problem(title: "Could not open \(self.program(program).title)", message: "The connection is busy. Try again.")
@@ -642,6 +658,33 @@ final class Connection: ObservableObject {
         settings?.startProgram = ""
         remember(program)
         return true
+    }
+
+    /// Shows that this one comes, before Windows can be asked for it.
+    func expect(_ program: String, in window: AppWindow) {
+        window.opening = self.program(program)
+    }
+
+    /// Opens what the user connected for, and shows nothing else until it is there.
+    @discardableResult
+    func openExpected(_ program: String, in window: AppWindow) -> Bool {
+        window.opening = nil
+        guard open(program, in: window) else { return false }
+        guard launches.contains(where: { $0.window === window }) else { return true }
+        expect(program, in: window)
+        Task { [weak self, weak window] in
+            // Not every window can be told by its program. Do not cover one for long.
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard self != nil, let window, window.windowID != nil, window.opening?.id == Program.named(program).id else { return }
+            window.opening = nil
+        }
+        return true
+    }
+
+    /// Goes to the list of apps instead. What Windows starts already still comes.
+    func stopWaiting(in window: AppWindow) {
+        settings?.startProgram = ""
+        showLauncher(in: window)
     }
 
     /// For the menu of the icon on the Home Screen.
@@ -672,19 +715,21 @@ final class Connection: ObservableObject {
         guard let program = settings?.startProgram, !program.isEmpty, !isDesktop,
               let window = focused ?? appWindows.first else { return }
         window.isLaunching = true
+        if settings?.opensStartProgram == true { expect(program, in: window) }
         // Windows may still be listing what is open from before.
         Task { [weak self, weak session] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             // Another connection, maybe to another PC, has a program of its own.
             guard let self, let session, self.session === session else { return }
             window.isLaunching = launches.contains { $0.window === window }
+            window.opening = nil
             guard phase == .connected, settings?.startProgram == program,
                   let target = appWindows.contains(where: { $0 === window }) ? window : focused else { return }
             let isWanted = settings?.opensStartProgram == true
             settings?.startProgram = ""
             // The user can have chosen another one by now.
             guard launches.isEmpty else { return }
-            if isWanted { open(program, in: target) } else if apps.isEmpty { launch(program, in: target) }
+            if isWanted { openExpected(program, in: target) } else if apps.isEmpty { launch(program, in: target) }
         }
     }
 
@@ -727,6 +772,7 @@ final class Connection: ObservableObject {
         guard !urls.isEmpty else { return }
         // They are what the user wants now, also if the program was about to start.
         self.settings?.startProgram = ""
+        window.opening = nil
         window.isLaunching = true
         files.open(urls, account: settings.filesKey) { [weak self, weak session] paths in
             MainActor.assumeIsolated {
@@ -835,7 +881,9 @@ final class Connection: ObservableObject {
 
     private func end(_ launch: Launch) {
         launches.removeAll { $0 === launch || $0.window == nil }
-        if let window = launch.window { window.isLaunching = launches.contains { $0.window === window } }
+        guard let window = launch.window else { return }
+        window.isLaunching = launches.contains { $0.window === window }
+        if launch.hasFailed { window.opening = nil }
     }
 
     func show(_ id: UInt32, in window: AppWindow) {
@@ -843,6 +891,7 @@ final class Connection: ObservableObject {
         // Two app windows cannot show the same one, so they swap.
         appWindows.first { $0.windowID == id && $0 !== window }?.windowID = window.windowID
         window.windowID = id
+        (window.opening, window.lost) = (nil, nil)
         app.restores = 0
         window.restoring = app.info.isMinimized ? id : nil
         if app.info.isMinimized { session?.command(id, KAFES_COMMAND_RESTORE) }
@@ -855,6 +904,7 @@ final class Connection: ObservableObject {
     func showLauncher(in window: AppWindow) {
         window.windowID = nil
         window.restoring = nil
+        (window.opening, window.lost) = (nil, nil)
         updateCanvases()
     }
 
@@ -926,18 +976,60 @@ final class Connection: ObservableObject {
         var taken: [RemoteWindow] = []
         for app in open where !app.isMinimized && !known.contains(app.id)
             && !appWindows.contains(where: { $0.windowID == app.id }) {
+            guard !returned.contains(app.id) else {
+                // Not a new one, so it goes where it was, or stands in for one that is not back yet.
+                let place = appWindows.first { $0.hasJustLost && $0.lost?.id == app.id }
+                    ?? appWindows.first { $0.windowID == nil && $0.hasJustLost }
+                place?.windowID = app.id
+                if place?.lost?.id == app.id { place?.lost = nil }
+                continue
+            }
             let launch = launches.first { $0.window != nil }
             let target = launch?.window ?? appWindows.first { $0.windowID == nil } ?? focused ?? appWindows.first
             target?.windowID = app.id
+            target?.lost = nil
             if let launch, let window = windows[app.id] {
                 window.launch = launch
                 end(launch)
                 taken.append(window)
             }
         }
+        returned.subtract(open.map(\.id))
         // The ID can have come before the title.
         taken.forEach(settle)
+        endOpening()
         arrange()
+    }
+
+    /// Once the app that the user connected for is there.
+    private func endOpening() {
+        for window in appWindows {
+            guard let program = window.opening, let appID = window.windowID.flatMap({ windows[$0]?.appID }),
+                  Program.isSame(program.id, as: appID) else { continue }
+            window.opening = nil
+        }
+    }
+
+    /// Windows also takes windows off its list to list them again.
+    private func forget(_ id: UInt32) {
+        guard let window = windows.removeValue(forKey: id) else { return }
+        let now = Date()
+        gone = gone.filter { $0.value.since.timeIntervalSince(now) > -5 }
+        // It gets a new picture.
+        window.surface = nil
+        gone[id] = (window, now)
+        returned.remove(id)
+        // The next one is only there because the first went, and can go as well.
+        for appWindow in appWindows where appWindow.windowID == id && !appWindow.hasJustLost { appWindow.lost = (id, now) }
+    }
+
+    /// The window with this number from a moment ago, if Windows only lists it again.
+    private func comeBack(_ info: RemoteWindowInfo) -> RemoteWindow? {
+        guard let (window, since) = gone.removeValue(forKey: info.id), since.timeIntervalSinceNow > -5 else { return nil }
+        window.info = info
+        window.forgetPlace()
+        returned.insert(info.id)
+        return window
     }
 
     /// Windows says which app a window belongs to only once the window is there. If it was for
@@ -1201,6 +1293,10 @@ final class Connection: ObservableObject {
                 // A window that comes back is placed again.
                 if window.info.visible == nil { window.forgetPlace() }
                 window.info = info
+            } else if let window = comeBack(info) {
+                windows[info.id] = window
+                // Another app can have got the same number.
+                if !isDesktop { session?.requestApplicationID(info.id) }
             } else {
                 let window = RemoteWindow(info)
                 windows[info.id] = window
@@ -1212,7 +1308,7 @@ final class Connection: ObservableObject {
                 notifications?.start()
             }
         case let .windowDeleted(id):
-            windows[id] = nil
+            forget(id)
             stacking.removeAll { $0 == id }
             if active == id { active = nil }
             if lastActive == id { lastActive = nil }
@@ -1267,6 +1363,7 @@ final class Connection: ObservableObject {
             if window.isHeld, !PowerShell.isConsole(appID: appID) { release(window) }
             takeKeyboardBack()
             settle(window)
+            endOpening()
             // The app of a tapped notification can turn out to be open.
             if let id = window.appID, pendingApp?.id.caseInsensitiveCompare(id) == .orderedSame { openPendingApp() }
         case let .notification(event):

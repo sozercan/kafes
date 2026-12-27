@@ -45,6 +45,8 @@ struct SessionView: View {
                         Button("Show Windows Apps Instead") { connection.switchMode() }.glassButton()
                     }
                     .background(Color.page)
+                } else if !connection.isDesktop, let opening = appWindow.opening {
+                    ProgressPanel(title: opening.title, text: "Opening…", isOverPicture: false) { connection.stopWaiting(in: appWindow) }
                 } else if !connection.isDesktop, appWindow.windowID == nil {
                     // Beside the camera of a closed iPhone Duo, the button has a place of its own.
                     LauncherView(appWindow: appWindow, trailing: layout.canvas.maxX < size.width - diameter ? 0 : diameter)

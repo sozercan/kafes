@@ -213,6 +213,59 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(connection.apps.count, 2)
     }
 
+    /// Windows takes all of its windows off the list, and lists them again.
+    func testAnAppStaysWhenWindowsListsItsWindowsAgain() throws {
+        let window = appWindow(1000, 800)
+        try connect(.apps, window)
+        for (count, program) in ["notepad.exe", "explorer.exe", "calc.exe"].enumerated() {
+            connection.launch(program, in: window)
+            wait(for: program) { self.connection.apps.count == count + 1 && !window.isLaunching }
+        }
+        let notepad = try XCTUnwrap(connection.apps.first { $0.title.hasPrefix("notepad.exe") }?.id)
+        func listAgain() {
+            let before = connection.windows[notepad]?.surface
+            XCTAssertNotNil(before)
+            connection.launch("silent-relist.exe", in: window)
+            wait(for: "the list") { self.connection.windows[notepad]?.surface.map { $0 !== before } == true && self.connection.apps.count == 3 }
+        }
+        connection.launch("silent.exe", in: window)
+        connection.show(notepad, in: window)
+        listAgain()
+        XCTAssertEqual(window.windowID, notepad)
+        XCTAssertTrue(window.isLaunching, "none of them is what was started")
+
+        connection.showLauncher(in: window)
+        listAgain()
+        XCTAssertNil(window.windowID, "the user went to the list of apps")
+    }
+
+    /// The list of apps in between would look as if nothing had come of the tap.
+    func testTheAppThatTheUserConnectsForIsAnnounced() throws {
+        let window = appWindow(1000, 800)
+        guard let host = ProcessInfo.processInfo.environment["KAFES_TEST_HOST"] else { throw XCTSkip("There is no mock host.") }
+        func connect(_ program: String) {
+            connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", startProgram: program,
+                                                  opensStartProgram: true, insecure: true), from: window)
+            wait(for: "the connection") { self.connection.phase == .connected }
+            XCTAssertEqual(window.opening?.id, program)
+        }
+        connect("notepad.exe")
+        wait(for: "the app") {
+            XCTAssertTrue(window.opening != nil || window.windowID != nil)
+            return window.opening == nil
+        }
+        XCTAssertNotNil(window.windowID)
+        connection.disconnect()
+        XCTAssertNil(window.opening)
+
+        connect("silent.exe")
+        connection.stopWaiting(in: window)
+        XCTAssertNil(window.opening)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.5))
+        XCTAssertNil(window.opening)
+        XCTAssertFalse(window.isLaunching)
+    }
+
     func testAChangeInSettingsReconnectsAndKeepsTheApps() throws {
         let window = appWindow(1000, 800)
         try connect(.apps, keeping: true, opening: "explorer.exe", window)

@@ -299,6 +299,42 @@ impl Desk {
         })
     }
 
+    /// Announces every window, also those that the client has already.
+    fn list_windows(&mut self) {
+        // Like Windows: announce the monitored desktop, then that its window list is complete.
+        let desktop = |begin: bool| {
+            WindowingOrder::Desktop(DesktopOrder::ActivelyMonitored(MonitoredDesktop {
+                // The completion order must carry only ARC_COMPLETED.
+                hooked: begin,
+                arc_began: begin,
+                arc_completed: !begin,
+                active_window_id: None,
+                z_order: None,
+            }))
+        };
+        debug!(windows = self.windows.len(), "Announcing mock desktop");
+        // A verified reconnect gets the same windows, without re-executing the app.
+        let mut orders = vec![desktop(true)];
+        orders.extend(
+            self.windows
+                .iter()
+                .map(|window| self.state_order(window, true)),
+        );
+        if !self.windows.is_empty() {
+            orders.push(self.stacking_order());
+        }
+        if self.tray.is_some() {
+            orders.push(self.tray_order(true, false));
+        }
+        orders.push(desktop(false));
+        self.send_orders(orders);
+        self.announced = true;
+        for i in 0..self.windows.len() {
+            let rect = self.windows[i].rect();
+            self.repaint(rect);
+        }
+    }
+
     fn stacking_order(&self) -> WindowingOrder {
         WindowingOrder::Desktop(DesktopOrder::ActivelyMonitored(MonitoredDesktop {
             hooked: false,
@@ -895,38 +931,7 @@ impl SvcProcessor for RailChannel {
         let mut desk = self.0.lock().expect("desk lock");
         match pdu {
             RailPdu::Handshake(_) => {
-                // Like Windows: announce the monitored desktop, then that its window list is complete.
-                let desktop = |begin: bool| {
-                    WindowingOrder::Desktop(DesktopOrder::ActivelyMonitored(MonitoredDesktop {
-                        // The completion order must carry only ARC_COMPLETED.
-                        hooked: begin,
-                        arc_began: begin,
-                        arc_completed: !begin,
-                        active_window_id: None,
-                        z_order: None,
-                    }))
-                };
-                debug!(windows = desk.windows.len(), "Announcing mock desktop");
-                // A verified reconnect gets the same windows, without re-executing the app.
-                let mut orders = vec![desktop(true)];
-                orders.extend(
-                    desk.windows
-                        .iter()
-                        .map(|window| desk.state_order(window, true)),
-                );
-                if !desk.windows.is_empty() {
-                    orders.push(desk.stacking_order());
-                }
-                if desk.tray.is_some() {
-                    orders.push(desk.tray_order(true, false));
-                }
-                orders.push(desktop(false));
-                desk.send_orders(orders);
-                desk.announced = true;
-                for i in 0..desk.windows.len() {
-                    let rect = desk.windows[i].rect();
-                    desk.repaint(rect);
-                }
+                desk.list_windows();
             }
             RailPdu::Execute(execute) => {
                 info!(program = %execute.executable, arguments = %execute.arguments, "Launch requested");
@@ -936,7 +941,10 @@ impl SvcProcessor for RailChannel {
                     .next()
                     .unwrap_or(&execute.executable)
                     .to_owned();
-                if name == "tray.exe" {
+                if name == "silent-relist.exe" {
+                    // Windows does this some seconds after a connection starts.
+                    desk.list_windows();
+                } else if name == "tray.exe" {
                     desk.tray = Some(name);
                     let order = desk.tray_order(true, true);
                     desk.send_orders(vec![order]);

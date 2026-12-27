@@ -193,6 +193,7 @@ extension Connection {
         try await untilConnected(to: pc)
         guard let program else { return }
         if isNew {
+            if !isDesktop { expect(program, in: window) }
             // Windows may still be listing what is open from before.
             try await Task.sleep(nanoseconds: 1_000_000_000)
             // The user can have gone on to another PC meanwhile.
@@ -203,7 +204,7 @@ extension Connection {
         guard let target = appWindows.contains(where: { $0 === window }) ? window : focused ?? appWindows.first else {
             throw SessionError(message: "Kafes has no window for \(Program.named(program).title).")
         }
-        guard open(program, in: target) else {
+        guard isNew ? openExpected(program, in: target) : open(program, in: target) else {
             throw SessionError(message: "Kafes could not ask \(pc.host) for \(self.program(program).title). Try again.")
         }
     }
