@@ -4,7 +4,7 @@ pub use crate::clipboard::ClipboardMode;
 use crate::clipboard::{ClipboardWaker, NativeClipboard};
 use crate::input::{Input, InputQueue};
 use core::num::NonZeroU16;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,6 +50,9 @@ use crate::windows::{
 /// A refused sign-in counts as well, and Windows 11 locks an account after ten by default. So
 /// rather wait longer than try more often.
 const MAX_RECONNECT_ATTEMPTS: u32 = 5;
+
+/// How many windows without an announcement Kafes keeps in mind.
+const MAX_UNSEEN: usize = 1024;
 
 /// How long to wait before a reconnection, on top of the second IronRDP waits itself. The
 /// waits grow so that a PC has about a minute to come back.
@@ -536,7 +539,7 @@ impl Session {
         router.notices = waiting_notices;
         let requests = input.clone();
         router.repaint = Box::new(move |window_id| {
-            requests.push(Input::Event(RdpInputEvent::RepaintWindow { window_id }));
+            requests.push(Input::Event(RdpInputEvent::RepaintWindow { window_id }))
         });
         let resize_margins = router.model.resize_margins.clone();
         let work_area = router.model.work_area.clone();
@@ -1040,9 +1043,11 @@ struct Router<S> {
     /// Windows that the sink does not know, although Windows drew them already. Pictures and the
     /// orders that announce windows come over different channels, in any order. Windows also
     /// lists its windows again when the desktop changes, and keeps what it drew.
-    unseen: BTreeSet<u32>,
-    /// Asks the client for all of a window's picture, which Windows sends only once.
-    repaint: Box<dyn Fn(u32) + Send>,
+    /// The one that was noted last is at the end.
+    unseen: VecDeque<u32>,
+    /// Asks the client for all of a window's picture, which Windows sends only once. Returns
+    /// whether there was room for that.
+    repaint: Box<dyn Fn(u32) -> bool + Send>,
     /// Windows from before an interruption. They stay with the sink until the server lists
     /// its windows again, so the Mac can keep showing them.
     stale: BTreeSet<u32>,
@@ -1067,8 +1072,8 @@ impl<S: Sink> Router<S> {
                 pixels: Vec::new(),
             },
             sources: BTreeMap::new(),
-            unseen: BTreeSet::new(),
-            repaint: Box::new(|_| {}),
+            unseen: VecDeque::new(),
+            repaint: Box::new(|_| true),
             stale: BTreeSet::new(),
             display_required: false,
             notices: None,
@@ -1094,9 +1099,10 @@ impl<S: Sink> Router<S> {
                     let visible = window.visible_frame(&self.desktop.bounds);
                     self.stale.remove(&id);
                     self.sink.window_upserted(window, visible);
-                    if self.unseen.remove(&id) {
+                    // Otherwise the next change of the window tries again.
+                    if self.unseen.contains(&id) && (self.repaint)(id) {
                         info!(id, "Window has a picture from before");
-                        (self.repaint)(id);
+                        self.unseen.retain(|unseen| *unseen != id);
                     }
                     let source = self.sources.entry(id).or_insert(PaintSource::Desktop(None));
                     if let PaintSource::Desktop(previous) = source {
@@ -1133,11 +1139,13 @@ impl<S: Sink> Router<S> {
     }
 
     fn note_unseen(&mut self, id: u32) {
-        // Most of these are gone for good. Windows gives new ones higher IDs.
-        if self.unseen.len() >= 1024 {
-            self.unseen.pop_first();
+        self.unseen.retain(|unseen| *unseen != id);
+        // Most of these are menus and such that are gone for good. A window that is open is noted
+        // again when Windows starts to list them all, so the oldest can go.
+        if self.unseen.len() >= MAX_UNSEEN {
+            self.unseen.pop_front();
         }
-        self.unseen.insert(id);
+        self.unseen.push_back(id);
     }
 
     fn clear_windows(&mut self) {
@@ -2200,7 +2208,10 @@ mod tests {
         let (mut router, _) = router();
         let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
         let requests = asked.clone();
-        router.repaint = Box::new(move |id| requests.lock().unwrap().push(id));
+        router.repaint = Box::new(move |id| {
+            requests.lock().unwrap().push(id);
+            true
+        });
         let picture = || [tile(1, (4, 4), (0, 0, 4, 4), &[1; 64])];
         let announce = |router: &mut Router<Recorder>, id| {
             let changes = router.model.apply(vec![window_order(id, true, DESKTOP)]);
@@ -2220,10 +2231,37 @@ mod tests {
         assert_eq!(announce(&mut router, 1), [1]);
         assert!(announce(&mut router, 2).is_empty());
 
+        // Menus come and go all the time, and have newer numbers.
+        for id in 0..2 * MAX_UNSEEN as u64 {
+            router.surface_updates(&mut [tile(100 + id, (4, 4), (0, 0, 4, 4), &[1; 64])]);
+        }
+        router.surface_updates(&mut picture());
+        router.clear_windows();
+        assert_eq!(announce(&mut router, 1), [1]);
+
         // A new connection starts with new pictures.
         router.surface_updates(&mut picture());
         router.interrupt();
         assert!(announce(&mut router, 1).is_empty());
+    }
+
+    #[test]
+    fn a_picture_is_asked_for_again_until_there_is_room() {
+        let (mut router, _) = router();
+        let answers = Mutex::new(vec![true, false]);
+        let asked = std::sync::Arc::new(Mutex::new(0));
+        let count = asked.clone();
+        router.repaint = Box::new(move |_| {
+            *count.lock().unwrap() += 1;
+            answers.lock().unwrap().pop().unwrap()
+        });
+        router.surface_updates(&mut [tile(1, (4, 4), (0, 0, 4, 4), &[1; 64])]);
+        for y in 0..3 {
+            let order = window_order(1, y == 0, rect(0, y, 4, 4));
+            let changes = router.model.apply(vec![order]);
+            router.apply_changes(changes);
+        }
+        assert_eq!(*asked.lock().unwrap(), 2);
     }
 
     #[test]
