@@ -75,6 +75,8 @@ struct SettingsPage<Header: View>: View {
     @State private var capture: CaptureChoices
     @State private var clipboard: ClipboardMode
     @State private var choosesFolder = false
+    /// `replacements` when the user began to choose a folder, which is only for the PC of that time.
+    @State private var replacements = 0
     @State private var problem: String?
 
     init(host: String, tailcat: Bool, appWindow: AppWindow, @ViewBuilder header: () -> Header) {
@@ -135,7 +137,10 @@ struct SettingsPage<Header: View>: View {
             }
             Section {
                 if ScreenShare.isAvailable { Toggle("Screen as a camera", isOn: extras.screen) }
-                Button { choosesFolder = true } label: {
+                Button {
+                    replacements = connection.replacements[host.lowercased()] ?? 0
+                    choosesFolder = true
+                } label: {
                     LabeledContent("Folder", value: extras.wrappedValue.folder?.lastPathComponent ?? "None").contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -162,7 +167,9 @@ struct SettingsPage<Header: View>: View {
         }
         .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
             switch result {
-            case let .success(url): extras.wrappedValue.folder = url
+            case let .success(url):
+                guard replacements == connection.replacements[host.lowercased()] ?? 0 else { return }
+                extras.wrappedValue.folder = url
             case let .failure(error): problem = error.localizedDescription
             }
         }
