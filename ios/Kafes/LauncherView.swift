@@ -190,43 +190,62 @@ private struct WindowPane: View {
     let window: RemoteWindow?
     let show: () -> Void
     @Environment(\.displayScale) private var scale
+    @State private var picture: UIImage?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         Button(action: show) {
             VStack(alignment: .leading, spacing: 10) {
-                // Windows goes on with what it does, such as a call.
-                TimelineView(.periodic(from: .now, by: 2)) { _ in
-                    Color.white.opacity(0.08)
-                        .overlay(alignment: .top) {
-                            if let picture {
-                                Image(uiImage: picture).resizable().scaledToFill()
-                            } else {
-                                Image(systemName: "macwindow").font(.largeTitle).foregroundStyle(.secondary)
-                                    .frame(maxHeight: .infinity)
-                            }
+                Color.white.opacity(0.08)
+                    .overlay(alignment: .top) {
+                        if let picture {
+                            Image(uiImage: picture).resizable().scaledToFill()
+                        } else {
+                            Image(systemName: "macwindow").font(.largeTitle).foregroundStyle(.secondary)
+                                .frame(maxHeight: .infinity)
                         }
-                }
-                .aspectRatio(4 / 3, contentMode: .fit)
-                .clipShape(shape)
-                .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.7), .white.opacity(0.12)], startPoint: .top, endPoint: .bottom),
-                                            lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
+                    }
+                    .aspectRatio(4 / 3, contentMode: .fit)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.7), .white.opacity(0.12)], startPoint: .top, endPoint: .bottom),
+                                                lineWidth: 1))
+                    .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
                 Text(title).font(.footnote.weight(.medium)).lineLimit(1).padding(.horizontal, 4)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(PressedPane())
+        .task(id: window.map(ObjectIdentifier.init)) { await follow() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isButton)
     }
 
-    /// Much smaller than the window, which can fill the screen.
-    private var picture: UIImage? {
-        guard let surface = window?.surface, let image = surface.makeImage() else { return nil }
-        let width = min(CGFloat(surface.width), 260 * scale)
-        return UIImage(cgImage: image).preparingThumbnail(of: CGSize(width: width, height: width * CGFloat(surface.height) / CGFloat(surface.width)))
+    /// Windows goes on with what it does, such as a call.
+    private func follow() async {
+        picture = nil
+        var (paints, shown) = (-1, CGRect.null)
+        while !Task.isCancelled {
+            if let window, let visible = window.info.visible?.cgRect, window.paints != paints || visible != shown,
+               let image = snapshot(of: window, visible) {
+                (paints, shown) = (window.paints, visible)
+                // Much smaller than the window, which can fill the screen.
+                let width = min(image.size.width, 260 * scale)
+                let size = CGSize(width: width, height: width * image.size.height / image.size.width)
+                if let small = await image.byPreparingThumbnail(ofSize: size), !Task.isCancelled { picture = small }
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    /// Without what is out of view, which Windows does not vouch for.
+    private func snapshot(of window: RemoteWindow, _ visible: CGRect) -> UIImage? {
+        let frame = window.info.frame.cgRect
+        guard let surface = window.surface, !frame.isEmpty else { return nil }
+        let (x, y) = (CGFloat(surface.width) / frame.width, CGFloat(surface.height) / frame.height)
+        let part = CGRect(x: (visible.minX - frame.minX) * x, y: (visible.minY - frame.minY) * y,
+                          width: visible.width * x, height: visible.height * y).integral
+        return surface.makeImage()?.cropping(to: part).map(UIImage.init(cgImage:))
     }
 }
 

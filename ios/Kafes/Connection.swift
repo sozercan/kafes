@@ -9,6 +9,8 @@ import UIKit
 final class RemoteWindow {
     var info: RemoteWindowInfo
     var surface: WindowSurface?
+    /// How often Windows changed the picture.
+    var paints = 0
     /// The frame Windows was last asked for. Windows and its programs may decide otherwise,
     /// so it is asked once for each place.
     var requested: KafesRect?
@@ -1190,6 +1192,7 @@ final class Connection: ObservableObject {
     }
 
     private func painted(_ id: UInt32, _ region: KafesRect, isNew: Bool) {
+        windows[id]?.paints += 1
         for canvas in canvases.allObjects {
             if isNew { canvas.windowsChanged() }
             canvas.painted(id, region)
