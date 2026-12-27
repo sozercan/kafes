@@ -72,5 +72,5 @@ if [ "$platform" != macosx ]; then
     echo "$stamp" > "$out/stamp"
     exit 0
 fi
-swiftc "$@" -I "$out" "$root/tailcat/main.swift" "$out/libTailcatKit.a" "$out/libtailcat.a" \
+swiftc "$@" -I "$out" "$root"/tailcat/*.swift "$out/libTailcatKit.a" "$out/libtailcat.a" \
     -framework CoreFoundation -framework Security -lresolv -o "$out/KafesTailcat"

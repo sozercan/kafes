@@ -2,7 +2,7 @@ import CKafes
 import Foundation
 
 /// Each endpoint can only send the other endpoint's message type.
-protocol DockMessage: Codable {
+protocol DockMessage: Codable, Sendable {
     associatedtype Reply: DockMessage where Reply.Reply == Self
     var update: WindowEvent? { get }
 }
@@ -119,30 +119,7 @@ final class DockChannel<Incoming: DockMessage> {
 
     /// Connects to a listening socket at `path`.
     static func connect(path: String) -> DockChannel? {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return nil }
-        guard var address = socketAddress(path),
-              withUnsafePointer(to: &address, {
-                  $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                      Foundation.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                  }
-              }) == 0
-        else {
-            Darwin.close(fd)
-            return nil
-        }
-        return DockChannel(fd: fd)
-    }
-
-    static func socketAddress(_ path: String) -> sockaddr_un? {
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
-        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-            buffer.copyBytes(from: bytes)
-        }
-        return address
+        dockSocket(path, Foundation.connect).map(DockChannel.init)
     }
 
     /// Starts delivering messages. The reading thread owns the socket from here on and
@@ -196,7 +173,7 @@ final class DockChannel<Incoming: DockMessage> {
     }
 
     /// Called on the main queue after previously submitted writes finish.
-    func afterWrites(_ completion: @escaping () -> Void) {
+    func afterWrites(_ completion: @escaping @MainActor @Sendable () -> Void) {
         writes.async { [self] in
             guard !isClosed else { return }
             DispatchQueue.main.async(execute: completion)
@@ -314,55 +291,40 @@ final class DockChannel<Incoming: DockMessage> {
     }
 }
 
-/// Accepts Dock app connections. Make one per app run.
-final class DockListener {
-    let path: String
-    private let fd: Int32
-
-    /// Called on the main queue with each new connection, not yet started.
-    var onConnection: ((DockChannel<DockRequest>) -> Void)?
-
-    init?(path: String) {
-        self.path = path
-        unlink(path)
-        fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return nil }
-        guard var address = DockChannel<DockRequest>.socketAddress(path),
-              withUnsafePointer(to: &address, {
-                  $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                      bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                  }
-              }) == 0,
-              chmod(path, 0o600) == 0,
-              listen(fd, 16) == 0
-        else {
-            Darwin.close(fd)
-            unlink(path)
-            return nil
+/// Both ends use the same bounded Unix socket address.
+func dockSocket(_ path: String, _ open: (Int32, UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32? {
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    guard path.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+    let result = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            open(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
         }
-        let thread = Thread { [fd, weak self] in
+    }
+    guard result == 0 else { Darwin.close(fd); return nil }
+    return fd
+}
+
+extension DispatchSourceRead {
+    /// Owns a nonblocking listening socket. Each client gets a blocking stream of its own.
+    func acceptConnections(_ receive: @escaping @Sendable (Int32) -> Void) {
+        let fd = Int32(handle)
+        setCancelHandler { Darwin.close(fd) }
+        setEventHandler {
             while true {
-                let client = accept(fd, nil, nil)
+                let client = Darwin.accept(fd, nil, nil)
                 if client < 0 {
                     if errno == EINTR { continue }
                     return
                 }
-                DispatchQueue.main.async {
-                    guard let self, let onConnection = self.onConnection else {
-                        Darwin.close(client)
-                        return
-                    }
-                    onConnection(DockChannel(fd: client))
-                }
+                _ = fcntl(client, F_SETFD, FD_CLOEXEC)
+                _ = fcntl(client, F_SETFL, 0)
+                receive(client)
             }
         }
-        thread.name = "kafes-dock-accept"
-        thread.start()
-    }
-
-    /// Removes the socket file. The listener lives as long as the app, so its socket
-    /// closes when the app exits.
-    func removeSocketFile() {
-        unlink(path)
+        resume()
     }
 }

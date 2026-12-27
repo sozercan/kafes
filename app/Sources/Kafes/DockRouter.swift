@@ -1,6 +1,7 @@
 import CKafes
 import AppKit
 
+@MainActor
 protocol DockAppLink: AnyObject {
     var bundleID: String { get }
     func send(_ command: DockCommand)
@@ -28,6 +29,7 @@ extension RemoteWindowInfo {
 
 /// Each Windows application gets its own Dock icon. Kafes shows windows with no
 /// application ID and takes back entire groups if their Dock process fails.
+@MainActor
 final class DockRouter {
     private enum Destination {
         case local
@@ -40,7 +42,7 @@ final class DockRouter {
         case attached(Destination)
     }
 
-    private final class Window {
+    @MainActor private final class Window {
         var route: Route = .pending
         var info: RemoteWindowInfo
         /// Gives up on an application ID that never comes.
@@ -84,7 +86,7 @@ final class DockRouter {
         }
     }
 
-    private final class DockApp {
+    @MainActor private final class DockApp {
         let appID: String
         let name: String
         let link: DockAppLink
@@ -121,7 +123,7 @@ final class DockRouter {
     private let requestApplicationID: (UInt32) -> Void
     private let makeApp: (_ appID: String, _ name: String) -> DockAppLink?
     private let frontmostBundleID: () -> String?
-    private let yieldActivation: (_ bundleID: String) -> Void
+    private let yieldActivation: @MainActor (_ bundleID: String) -> Void
     private let ownBundleID: String
     private var windows: [UInt32: Window] = [:]
     private var apps: [String: DockApp] = [:]
@@ -139,7 +141,7 @@ final class DockRouter {
         requestApplicationID: @escaping (UInt32) -> Void,
         makeApp: @escaping (_ appID: String, _ name: String) -> DockAppLink?,
         frontmostBundleID: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },
-        yieldActivation: @escaping (_ bundleID: String) -> Void = DockRouter.yieldOwnActivation
+        yieldActivation: @escaping @MainActor (_ bundleID: String) -> Void = { DockRouter.yieldOwnActivation(to: $0) }
     ) {
         self.local = local
         self.ownBundleID = ownBundleID
@@ -390,7 +392,7 @@ final class DockRouter {
         // Maintain one bitmap from the first unresolved paint through recovery.
         switch event {
         case let .windowPixels(_, width, height, region, bgra):
-            let resized = window.surface?.width != width || window.surface?.height != height
+            let resized = window.surface?.matches(width, height) != true
             if resized {
                 window.surface = nil
                 if case .parked = window.route, height > 0, width > remainingBytes / 4 / height { return }

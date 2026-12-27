@@ -2,6 +2,18 @@ import XCTest
 @testable import Kafes
 
 final class ProgramTests: XCTestCase {
+    func testRecentAppsUseTheCurrentPCsNamesAndIcons() throws {
+        let app = InstalledApp(name: "Work notes", id: "Contoso.Notes_1abc!Main", icon: Data([1, 2]))
+        let program = Program.named(app.id)
+        let listed = try XCTUnwrap(program.listed(in: [app]))
+        XCTAssertEqual(listed.id, program.id)
+        XCTAssertEqual(listed.title, app.name)
+        XCTAssertEqual(listed.withIcon(from: [app]).icon, app.icon)
+        XCTAssertNil(Program.named("Other.App_1abc!Main").listed(in: [app]))
+        XCTAssertEqual(program.listed(in: [])?.id, program.id)
+        XCTAssertEqual(Program.named("editor.exe").listed(in: [app])?.title, "editor")
+    }
+
     func testPackagedAppsStartByTheirID() {
         let programs: [(String, String, Bool)] = [
             (#"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#, "MSTeams_8wekyb3d8bbwe!MSTeams", true),
@@ -12,22 +24,17 @@ final class ProgramTests: XCTestCase {
             (#"C:\My Apps\go_now!.exe"#, #"C:\My Apps\go_now!.exe"#, false),
         ]
         for (id, name, isAppID) in programs {
-            XCTAssertEqual(Program.target(of: id).name, name)
-            XCTAssertEqual(Program.target(of: id).isAppID, isAppID, id)
+            XCTAssertEqual(InstalledApp.id(ofProgram: id), isAppID ? name : nil, id)
+            XCTAssertEqual(Program.key(of: id), name.lowercased())
         }
     }
 
     func testOtherListedAppsStartWithFileExplorer() {
-        let word = Program.launch(of: #"shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15"#)
-        XCTAssertEqual(word.program, "explorer.exe")
-        XCTAssertEqual(word.arguments, #""shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15""#)
-        XCTAssertFalse(word.isAppID)
-        let teams = Program.launch(of: #"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#)
-        XCTAssertEqual(teams.program, "MSTeams_8wekyb3d8bbwe!MSTeams")
-        XCTAssertTrue(teams.isAppID && teams.arguments.isEmpty)
-        let paint = Program.launch(of: "mspaint.exe")
-        XCTAssertEqual(paint.program, "mspaint.exe")
-        XCTAssertFalse(paint.isAppID)
+        XCTAssertEqual(WindowsLaunch(#"shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15"#),
+                       .executable("explorer.exe", arguments: #""shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15""#))
+        XCTAssertEqual(WindowsLaunch(#"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"#), .appID("MSTeams_8wekyb3d8bbwe!MSTeams"))
+        XCTAssertEqual(WindowsLaunch("MSTeams_8wekyb3d8bbwe!MSTeams"), .appID("MSTeams_8wekyb3d8bbwe!MSTeams"))
+        XCTAssertEqual(WindowsLaunch("mspaint.exe"), .executable("mspaint.exe"))
     }
 
     func testWindowsAreToldByTheirApp() {

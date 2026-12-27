@@ -146,11 +146,7 @@ static void useBroadcast(void (^body)(Broadcast *, int)) {
 static dispatch_queue_t broadcastQueue(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
-            DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
-        queue = dispatch_queue_create("dev.kafes.broadcast", attr);
-    });
+    dispatch_once(&once, ^{ queue = captureQueue("dev.kafes.broadcast"); });
     return queue;
 }
 

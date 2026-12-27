@@ -69,29 +69,29 @@ pub fn open_as_administrator(argument: &str) -> Result<()> {
 /// Opened by a person: installs or updates this copy, then shows how to pair a Mac.
 pub fn open() -> Result<()> {
     let files = Files::new()?;
-    let here = std::env::current_exe()?;
-    let running_installed = here == files.program;
-    if !running_installed {
-        let update = install::is_installed();
-        let answer = Dialog {
-            title: if update {
-                "Update Kafes Helper?"
-            } else {
-                "Set up this PC for Kafes?"
-            },
-            text: if update {
-                "The Macs that you allowed can connect again after the update."
-            } else {
+    if std::env::current_exe()? != files.program {
+        let (title, text, action) = if install::is_installed() {
+            (
+                "Update Kafes Helper?",
+                "The Macs that you allowed can connect again after the update.",
+                w!("Update"),
+            )
+        } else {
+            (
+                "Set up this PC for Kafes?",
                 "Kafes shows the apps of this PC on your Mac, from anywhere.\n\n\
                  Kafes Helper turns on Remote Desktop, lets it start single apps, and keeps a \
                  private tunnel open that starts with Windows. Only the Macs that you allow can \
-                 use it. The Windows firewall stays as it is."
-            },
-            icon: TD_SHIELD_ICON,
-            buttons: &[(PROCEED, if update { "Update" } else { "Set up" })],
-            ..Dialog::default()
-        }
-        .show(None)?;
+                 use it. The Windows firewall stays as it is.",
+                w!("Set up"),
+            )
+        };
+        let answer = Dialog::Main.show(
+            title,
+            text,
+            TD_SHIELD_ICON,
+            &[button(PROCEED, action), CANCEL],
+        )?;
         if answer != PROCEED {
             return Ok(());
         }
@@ -101,35 +101,27 @@ pub fn open() -> Result<()> {
 }
 
 pub fn uninstall() -> Result<()> {
-    let answer = Dialog {
-        title: "Remove Kafes Helper?",
-        text: "Your Macs can no longer reach this PC through Tailcat, and you have to pair them \
-               again if you install Kafes Helper later. Remote Desktop stays on.",
-        icon: TD_WARNING_ICON,
-        buttons: &[(PROCEED, "Remove")],
-        ..Dialog::default()
+    let answer = Dialog::Main.show(
+        "Remove Kafes Helper?",
+        "Your Macs can no longer reach this PC through Tailcat, and you have to pair them \
+         again if you install Kafes Helper later. Remote Desktop stays on.",
+        TD_WARNING_ICON,
+        &[button(PROCEED, w!("Remove")), CANCEL],
+    )?;
+    if answer == PROCEED {
+        install::uninstall()?;
+        Dialog::Main.show("Kafes Helper was removed", "", TD_INFORMATION_ICON, &[OK])?;
     }
-    .show(None)?;
-    if answer != PROCEED {
-        return Ok(());
-    }
-    install::uninstall()?;
-    Dialog {
-        title: "Kafes Helper was removed",
-        ..Dialog::default()
-    }
-    .show(None)?;
     Ok(())
 }
 
 pub fn failed(reason: &str) {
-    let _ = Dialog {
-        title: "Kafes Helper cannot continue",
-        text: reason,
-        icon: TD_WARNING_ICON,
-        ..Dialog::default()
-    }
-    .show(None);
+    let _ = Dialog::Main.show(
+        "Kafes Helper cannot continue",
+        reason,
+        TD_WARNING_ICON,
+        &[OK],
+    );
 }
 
 /// Shows the pairing code, and asks about each Mac that tries to connect.
@@ -152,42 +144,44 @@ fn pair(files: &Files) -> Result<()> {
             *shown.borrow_mut() = status;
         }
     };
-    let ask = |window: HWND| -> Result<()> {
-        let waiting = tunnel::keys(&fs::read_to_string(&files.waiting).unwrap_or_default());
-        let allowed = files.allowed()?;
-        let new = waiting
-            .into_iter()
-            .find(|key| !allowed.contains(key) && !declined.borrow().contains(key));
-        let Some(key) = new else { return Ok(()) };
-        // SAFETY: The window is of this process.
-        let _ = unsafe { SetForegroundWindow(window) };
-        let both = [(SIGN_OUT, "Allow and sign out"), (PROCEED, "Allow")];
-        let answer = Dialog {
-            title: "Allow this Mac?",
-            text: &format!(
+    let ask =
+        |window: HWND| -> Result<()> {
+            let waiting = tunnel::keys(&fs::read_to_string(&files.waiting).unwrap_or_default());
+            let allowed = files.allowed()?;
+            let new = waiting
+                .into_iter()
+                .find(|key| !allowed.contains(key) && !declined.borrow().contains(key));
+            let Some(key) = new else { return Ok(()) };
+            // SAFETY: The window is of this process.
+            let _ = unsafe { SetForegroundWindow(window) };
+            let buttons = [
+                button(SIGN_OUT, w!("Allow and sign out")),
+                button(PROCEED, w!("Allow")),
+                CANCEL,
+            ];
+            let answer = Dialog::Approval(window).show(
+            "Allow this Mac?",
+            &format!(
                 "A Mac with your pairing code wants to connect:\n\n{}\n\nAllow it only if Kafes \
                  shows the same number on your Mac.\n\nWindows may not open apps on your Mac \
                  while you are signed in here. Save your work before you sign out.",
                 key.number()
             ),
-            icon: TD_SHIELD_ICON,
-            buttons: if own_session() { &both } else { &both[1..] },
-            cancel_first: true,
-            ..Dialog::default()
-        }
-        .show(Some(window))?;
-        if answer == PROCEED || answer == SIGN_OUT {
-            files.allow(key)?;
-            if answer == SIGN_OUT {
-                // Apps with unsaved work can still ask about it.
-                // SAFETY: The call has no other requirements.
-                unsafe { ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED) }?;
+            TD_SHIELD_ICON,
+            if own_session() { &buttons } else { &buttons[1..] },
+        )?;
+            if answer == PROCEED || answer == SIGN_OUT {
+                files.allow(key)?;
+                if answer == SIGN_OUT {
+                    // Apps with unsaved work can still ask about it.
+                    // SAFETY: The call has no other requirements.
+                    unsafe { ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED) }?;
+                }
+            } else {
+                declined.borrow_mut().push(key);
             }
-        } else {
-            declined.borrow_mut().push(key);
-        }
-        Ok(())
-    };
+            Ok(())
+        };
     let events = |window: HWND, event: Event| {
         match event {
             Event::Created => update(window),
@@ -221,16 +215,16 @@ fn pair(files: &Files) -> Result<()> {
         false
     };
     let (title, text) = status(files, false, 0, false);
-    Dialog {
-        title: &title,
-        text: &text,
-        icon: TD_INFORMATION_ICON,
-        buttons: &[(COPY, "Copy pairing code"), (FORGET, "Remove all Macs")],
-        close: "Close",
-        events: Some(&events),
-        ..Dialog::default()
-    }
-    .show(None)?;
+    Dialog::Pairing(&events).show(
+        &title,
+        &text,
+        TD_INFORMATION_ICON,
+        &[
+            button(COPY, w!("Copy pairing code")),
+            button(FORGET, w!("Remove all Macs")),
+            button(IDCANCEL.0, w!("Close")),
+        ],
+    )?;
     Ok(())
 }
 
@@ -380,79 +374,57 @@ enum Event {
 /// Returns whether a click closes the dialog.
 type Events<'a> = &'a dyn Fn(HWND, Event) -> bool;
 
-struct Dialog<'a> {
-    title: &'a str,
-    text: &'a str,
-    icon: PCWSTR,
-    buttons: &'a [(i32, &'a str)],
-    close: &'a str,
-    /// Enter does not agree to anything.
-    cancel_first: bool,
-    events: Option<Events<'a>>,
+const fn button(id: i32, label: PCWSTR) -> TASKDIALOG_BUTTON {
+    TASKDIALOG_BUTTON {
+        nButtonID: id,
+        pszButtonText: label,
+    }
 }
 
-impl Default for Dialog<'_> {
-    fn default() -> Self {
-        Self {
-            title: "",
-            text: "",
-            icon: TD_INFORMATION_ICON,
-            buttons: &[],
-            close: "",
-            cancel_first: false,
-            events: None,
-        }
-    }
+const OK: TASKDIALOG_BUTTON = button(IDCANCEL.0, w!("OK"));
+const CANCEL: TASKDIALOG_BUTTON = button(IDCANCEL.0, w!("Cancel"));
+
+enum Dialog<'a> {
+    Main,
+    Pairing(Events<'a>),
+    Approval(HWND),
 }
 
 impl Dialog<'_> {
     /// Returns the button that closed the dialog.
-    fn show(&self, parent: Option<HWND>) -> Result<i32> {
+    fn show(
+        &self,
+        title: &str,
+        text: &str,
+        icon: PCWSTR,
+        buttons: &[TASKDIALOG_BUTTON],
+    ) -> Result<i32> {
         let window_title = HSTRING::from(NAME);
-        let title = HSTRING::from(self.title);
-        let text = HSTRING::from(self.text);
-        let close = match (self.close, self.buttons) {
-            ("", []) => "OK",
-            ("", _) => "Cancel",
-            (close, _) => close,
-        };
-        let labels: Vec<(i32, HSTRING)> = self
-            .buttons
-            .iter()
-            .copied()
-            .chain([(IDCANCEL.0, close)])
-            .map(|(id, label)| (id, HSTRING::from(label)))
-            .collect();
-        let buttons: Vec<TASKDIALOG_BUTTON> = labels
-            .iter()
-            .map(|(id, label)| TASKDIALOG_BUTTON {
-                nButtonID: *id,
-                pszButtonText: PCWSTR(label.as_ptr()),
-            })
-            .collect();
-        let mut flags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
-        if self.events.is_some() {
-            flags |= TDF_CALLBACK_TIMER;
-        }
-        if parent.is_none() {
-            flags |= TDF_CAN_BE_MINIMIZED;
-        }
-        let config = TASKDIALOGCONFIG {
+        let title = HSTRING::from(title);
+        let text = HSTRING::from(text);
+        let mut config = TASKDIALOGCONFIG {
             cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
-            hwndParent: parent.unwrap_or_default(),
-            dwFlags: flags,
             pszWindowTitle: PCWSTR(window_title.as_ptr()),
-            Anonymous1: TASKDIALOGCONFIG_0 {
-                pszMainIcon: self.icon,
-            },
+            Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: icon },
             pszMainInstruction: PCWSTR(title.as_ptr()),
             pszContent: PCWSTR(text.as_ptr()),
             cButtons: buttons.len() as u32,
             pButtons: buttons.as_ptr(),
-            nDefaultButton: if self.cancel_first { IDCANCEL.0 } else { 0 },
-            pfCallback: Some(callback),
-            lpCallbackData: (&raw const self.events) as isize,
             ..Default::default()
+        };
+        let flags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
+        config.dwFlags = match self {
+            Self::Main => flags | TDF_CAN_BE_MINIMIZED,
+            Self::Pairing(events) => {
+                config.pfCallback = Some(callback);
+                config.lpCallbackData = std::ptr::from_ref(events) as isize;
+                flags | TDF_CAN_BE_MINIMIZED | TDF_CALLBACK_TIMER
+            }
+            Self::Approval(parent) => {
+                config.hwndParent = *parent;
+                config.nDefaultButton = IDCANCEL.0; // Enter must never approve a Mac.
+                flags
+            }
         };
         let mut clicked = 0;
         // SAFETY: Everything that the configuration points to outlives the call.
@@ -469,8 +441,7 @@ unsafe extern "system" fn callback(
     data: isize,
 ) -> HRESULT {
     // SAFETY: `show` passes its events, which live until the dialog closes.
-    let events = unsafe { &*(data as *const Option<Events<'_>>) };
-    let Some(events) = events else { return S_OK };
+    let events = unsafe { &*(data as *const Events<'_>) };
     let closes = match notification {
         TDN_CREATED => events(window, Event::Created),
         TDN_TIMER => events(window, Event::Tick),

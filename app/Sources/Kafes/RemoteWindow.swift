@@ -39,21 +39,17 @@ final class RemoteWindow: NSWindow {
     /// A window in a Space of its own. Windows knows nothing of it: there, the window just has
     /// the size of the display. `placed` keeps the place it returns to.
     struct FullScreen {
-        enum Phase { case entering, active, leaving }
+        enum Phase { case entering, exitAfterEntry, active, leaving }
         var phase = Phase.entering
-        /// Whether it was maximized and becomes so again.
-        let wasMaximized: Bool
-        /// Whether Windows has restored it, so that it can be moved. From then on, maximizing
-        /// it in Windows ends full screen.
-        var isRestored: Bool
-        /// Where it was while still maximized.
-        var maximized: KafesRect?
-        /// Where Windows restored it to.
-        var restored: KafesRect?
-        /// Its invisible borders. A maximized window has others than it has here.
+        /// A maximized window must be restored before Windows will let it move.
+        /// Keep its original frame until Windows sends the restored one.
+        enum Placement {
+            case normal
+            case maximized(KafesRect)
+            case restored(KafesRect)
+        }
+        var placement: Placement
         var borders: LocalMoveSize.Insets
-        /// Something happened that full screen cannot show, before it could end.
-        var mustLeave = false
     }
     var fullScreen: FullScreen? {
         // What the window does not cover is not the desktop behind it.
@@ -79,9 +75,12 @@ final class RemoteWindow: NSWindow {
     /// How it goes on if full screen ends now. Without `restored`, Windows still knows where the
     /// window belongs. One maximized in the meantime left full screen for that and stays so.
     var returnFromFullScreen: AfterFullScreen? {
-        guard let fullScreen else { return nil }
-        if fullScreen.wasMaximized { return .maximized(restored: fullScreen.restored) }
-        return info.isMaximized ? .maximized(restored: placed?.frame) : .normal
+        switch fullScreen?.placement {
+        case nil: return nil
+        case .maximized: return .maximized(restored: nil)
+        case let .restored(frame): return .maximized(restored: frame)
+        case .normal: return info.isMaximized ? .maximized(restored: placed?.frame) : .normal
+        }
     }
     /// Where a window that is or was in full screen belongs, on the desktop of `geometry`.
     /// Kafes keeps it too: the process with the window ends while an app only has hidden ones.
@@ -123,18 +122,14 @@ final class RemoteWindow: NSWindow {
         initialFirstResponder = remoteView
     }
 
-    override var canBecomeKey: Bool {
-        !info.isTransient
-    }
+    override var canBecomeKey: Bool { !info.isTransient }
 
     /// The window's display has fewer or more pixels per point than the session.
     var isOnAnotherScale: Bool {
         target.map { $0.geometry.scale != backingScaleFactor } ?? false
     }
 
-    override var canBecomeMain: Bool {
-        !info.isTransient
-    }
+    override var canBecomeMain: Bool { !info.isTransient }
 
     func leftButtonPressed(at point: CGPoint) {
         press = info.visible.map { (point, info.frame, $0) }
@@ -142,32 +137,20 @@ final class RemoteWindow: NSWindow {
 
     /// A move or resize that starts after this came too late: the release went to the
     /// server, and a later press may be on another window.
-    func leftButtonReleased() {
-        press = nil
-    }
+    func leftButtonReleased() { press = nil }
 
     // Without a title bar, AppKit offers none of these. Windows does them, so its app can
     // still ask to save.
-    override func performClose(_ sender: Any?) {
-        target?.send(.close(info.id))
-    }
+    override func performClose(_ sender: Any?) { target?.send(.close(info.id)) }
 
-    override func performMiniaturize(_ sender: Any?) {
-        target?.send(.minimize(info.id))
-    }
+    override func performMiniaturize(_ sender: Any?) { target?.send(.minimize(info.id)) }
 
-    override func performZoom(_ sender: Any?) {
-        target?.zoom(self)
-    }
+    override func performZoom(_ sender: Any?) { target?.zoom(self) }
 
-    override func toggleFullScreen(_ sender: Any?) {
-        target?.toggleFullScreen(self)
-    }
+    override func toggleFullScreen(_ sender: Any?) { target?.toggleFullScreen(self) }
 
     /// Past `toggleFullScreen`, which decides whether it may.
-    func animateFullScreen() {
-        super.toggleFullScreen(nil)
-    }
+    func animateFullScreen() { super.toggleFullScreen(nil) }
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
@@ -187,9 +170,7 @@ final class RemoteWindow: NSWindow {
     }
 
     /// The server places windows; AppKit must not pull them out from under the menu bar.
-    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-        frameRect
-    }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 /// Present at the surface's native resolution. Core Animation fits the image
@@ -203,33 +184,7 @@ final class SurfaceView: NSView {
         }
     }
 
-    // Keep the writable bitmap separate from the layers the compositor may
-    // still be reading. Each spare only needs changes since its last use.
-    struct Buffer {
-        let storage: IOSurface
-        var dirty: [CGRect]
-
-        mutating func invalidate(_ rect: CGRect) {
-            // Merge strips and dense paints, but don't copy an entire window
-            // just because the caret and the status bar changed together.
-            for index in dirty.indices {
-                let old = dirty[index]
-                let joined = old.union(rect)
-                if joined.width * joined.height <= old.width * old.height + rect.width * rect.height {
-                    dirty[index] = joined
-                    return
-                }
-            }
-            // Two presentations of a grid of small updates can touch a spare
-            // before reuse. Bound the search without copying the entire grid.
-            if dirty.count < 32 {
-                dirty.append(rect)
-            } else {
-                dirty = [dirty.reduce(rect) { $0.union($1) }]
-            }
-        }
-    }
-    private var buffers: [Buffer] = []
+    private var buffers: [WindowSurface.Buffer] = []
     private var motion = ScrollMotion()
     private var stopRefreshing: (() -> Void)?
     // Intermediate buffers stay dirty until restored to the server image.
@@ -308,23 +263,17 @@ final class SurfaceView: NSView {
 
     /// Marks `region` of the surface, in its pixels from the top-left corner, as changed.
     func surfaceChanged(in region: KafesRect) {
-        motion.painted(invalidate(region))
+        invalidate(region)
+        motion.painted(region.cgRect)
     }
 
-    @discardableResult
-    private func invalidate(_ region: KafesRect) -> CGRect {
+    private func invalidate(_ region: KafesRect) {
         receivedUpdate = true
-        let changed = CGRect(x: Int(region.x), y: Int(region.y), width: Int(region.width), height: Int(region.height))
-        for index in buffers.indices {
-            buffers[index].invalidate(changed)
-        }
+        for index in buffers.indices { buffers[index].invalidate(region.cgRect) }
         needsDisplay = true
-        return changed
     }
 
-    override func updateLayer() {
-        present(at: CACurrentMediaTime())
-    }
+    override func updateLayer() { present(at: CACurrentMediaTime()) }
 
     func present(at time: TimeInterval) {
         guard let layer else { return }
@@ -348,21 +297,10 @@ final class SurfaceView: NSView {
         }
         if step == nil && isCurrent(current) { return }
         if step?.advance == 0 && !receivedUpdate { return }
-        var available = buffers.firstIndex { $0.storage !== current && !$0.storage.isInUse }
-        // During a scroll, Core Animation can still be reading both the
-        // current and previous images. Allow one temporary spare.
-        if available == nil, buffers.count < (moving ? 3 : 2), let storage = surface.makeDisplayBuffer() {
-            available = buffers.count
-            buffers.append(Buffer(storage: storage, dirty: [CGRect(x: 0, y: 0, width: surface.width, height: surface.height)]))
-        }
-        if let index = available, surface.copy(to: buffers[index].storage, dirty: buffers[index].dirty,
-                                               scroll: step, previous: current) {
-            buffers[index].dirty.removeAll(keepingCapacity: true)
-            // An intermediate presentation is never a valid base for the
-            // next server delta. Also repaint it when the motion ends.
-            if let step { buffers[index].dirty.append(step.viewport) }
-            layer.contents = buffers[index].storage
-        } else {
+        // During a scroll, the compositor can still be reading both buffers.
+        switch surface.frame(in: &buffers, replacing: current, limit: moving ? 3 : 2, scroll: step) {
+        case let .ready(image): layer.contents = image
+        case .busy, .unavailable:
             motion.finish()
             layer.contents = surface.makeImage()
         }
@@ -381,9 +319,7 @@ final class SurfaceView: NSView {
     }
 
     /// Mouse events belong to the window's content view.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Turns a pinch into notches of a wheel. Not every program takes less than one to zoom.
@@ -424,8 +360,7 @@ final class RemoteContentView: NSView {
     private var interruption: NSView?
     private var markedText = ""
     private var eventBeingInterpreted: NSEvent?
-    private var horizontalScroll = ScrollDelta()
-    private var verticalScroll = ScrollDelta()
+    private var wheel = ScrollDelta()
     private var pinch = PinchZoom()
     /// Whether a pinch holds Ctrl in Windows.
     private var pinchHoldsControl = false
@@ -462,17 +397,11 @@ final class RemoteContentView: NSView {
         fatalError("not used")
     }
 
-    override var isFlipped: Bool {
-        true
-    }
+    override var isFlipped: Bool { true }
 
-    override var acceptsFirstResponder: Bool {
-        true
-    }
+    override var acceptsFirstResponder: Bool { true }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        true
-    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     // MARK: Pixels
 
@@ -484,7 +413,7 @@ final class RemoteContentView: NSView {
 
     /// Stores new pixels for `region` of content that is `contentWidth` by `contentHeight`.
     func paint(contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
-        if surface?.width != contentWidth || surface?.height != contentHeight {
+        if surface?.matches(contentWidth, contentHeight) != true {
             install(WindowSurface(width: contentWidth, height: contentHeight))
         }
         if surface?.write(region: region, bgra: bgra) == true {
@@ -500,9 +429,7 @@ final class RemoteContentView: NSView {
         }
     }
 
-    func install(_ bitmap: WindowSurface?) {
-        surfaceView.surface = bitmap
-    }
+    func install(_ bitmap: WindowSurface?) { surfaceView.surface = bitmap }
 
     /// Where the whole Windows window is, in the coordinates of this view.
     var surfaceFrame: CGRect { surfaceView.frame }
@@ -552,10 +479,7 @@ final class RemoteContentView: NSView {
         if ignoredButtons.remove(button) != nil, !pressed { return }
         // Always finish a drag that started before the resize.
         guard let target, !pressed || !inputPaused else { return }
-        if pressed {
-            useRightOption(as: .alt)
-            restoreModifiers()
-        }
+        if pressed { prepareModifiers() }
         let point = target.pointerLocation(for: event)
         if pressed, button == .left { remoteWindow?.leftButtonPressed(at: point) }
         let position = target.geometry.desktopPoint(for: point)
@@ -570,9 +494,7 @@ final class RemoteContentView: NSView {
 
     private static let otherButtons: [Int: RemoteInput.Button] = [2: .middle, 3: .back, 4: .forward]
 
-    override func mouseDown(with event: NSEvent) {
-        button(.left, pressed: true, event: event)
-    }
+    override func mouseDown(with event: NSEvent) { button(.left, pressed: true, event: event) }
 
     override func mouseUp(with event: NSEvent) {
         if let remoteWindow {
@@ -582,13 +504,9 @@ final class RemoteContentView: NSView {
         button(.left, pressed: false, event: event)
     }
 
-    override func rightMouseDown(with event: NSEvent) {
-        button(.right, pressed: true, event: event)
-    }
+    override func rightMouseDown(with event: NSEvent) { button(.right, pressed: true, event: event) }
 
-    override func rightMouseUp(with event: NSEvent) {
-        button(.right, pressed: false, event: event)
-    }
+    override func rightMouseUp(with event: NSEvent) { button(.right, pressed: false, event: event) }
 
     override func otherMouseDown(with event: NSEvent) {
         if let other = Self.otherButtons[event.buttonNumber] { button(other, pressed: true, event: event) }
@@ -608,9 +526,7 @@ final class RemoteContentView: NSView {
         dragged(.left, event)
     }
 
-    override func rightMouseDragged(with event: NSEvent) {
-        dragged(.right, event)
-    }
+    override func rightMouseDragged(with event: NSEvent) { dragged(.right, event) }
 
     override func otherMouseDragged(with event: NSEvent) {
         if let other = Self.otherButtons[event.buttonNumber] { dragged(other, event) }
@@ -621,47 +537,33 @@ final class RemoteContentView: NSView {
         if !ignoredButtons.contains(button) { pointerMoved(event) }
     }
 
-    override func cursorUpdate(with event: NSEvent) {
-        target?.cursor.set()
-    }
+    override func cursorUpdate(with event: NSEvent) { target?.cursor.set() }
 
     override func scrollWheel(with event: NSEvent) {
         guard !inputPaused else { return }
-        if event.phase == .began || event.phase == .cancelled || event.momentumPhase == .cancelled {
-            horizontalScroll = ScrollDelta()
-            verticalScroll = ScrollDelta()
-            if event.phase != .began {
-                surfaceView.cancelScroll()
-                return
-            }
+        if event.phase == .began {
+            wheel = ScrollDelta()
+        } else if event.phase == .cancelled || event.momentumPhase == .cancelled {
+            wheel = ScrollDelta()
+            return surfaceView.cancelScroll()
         }
         guard isOnContent(event) else { return }
         // A wheel mouse has no gesture phases. The pointer could have moved
         // to a different pane while we were waiting for the new desktop.
         if event.phase == .began || window is WorkspaceWindow { pointerMoved(event) }
-        let precise = event.hasPreciseScrollingDeltas
-        let vertical = verticalScroll.units(event.scrollingDeltaY, precise: precise)
-        let horizontal = horizontalScroll.units(-event.scrollingDeltaX, precise: precise)
-        if vertical != 0 || horizontal != 0 {
-            useRightOption(as: .alt)
-            restoreModifiers()
-            FrameTrace.mark("Wheel from AppKit", windowID: remoteWindow?.info.id)
-            if vertical != 0, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
-                surfaceView.wheel(vertical)
-            } else {
-                surfaceView.cancelScroll()
-            }
+        let (vertical, horizontal) = wheel.units(x: event.scrollingDeltaX, y: event.scrollingDeltaY,
+                                                 precise: event.hasPreciseScrollingDeltas)
+        if event.phase == .ended || event.momentumPhase == .ended { wheel = ScrollDelta() }
+        guard vertical != 0 || horizontal != 0 else { return }
+        prepareModifiers()
+        FrameTrace.mark("Wheel from AppKit", windowID: remoteWindow?.info.id)
+        if vertical != 0, event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) {
+            surfaceView.wheel(vertical)
+        } else {
+            surfaceView.cancelScroll()
         }
-        if vertical != 0 {
-            target?.send(.mouseWheel(vertical: true, units: vertical))
-        }
-        if horizontal != 0 {
-            target?.send(.mouseWheel(vertical: false, units: horizontal))
-        }
-        if event.phase == .ended || event.momentumPhase == .ended {
-            horizontalScroll = ScrollDelta()
-            verticalScroll = ScrollDelta()
-        }
+        if vertical != 0 { target?.send(.mouseWheel(vertical: true, units: vertical)) }
+        if horizontal != 0 { target?.send(.mouseWheel(vertical: false, units: horizontal)) }
     }
 
     /// Pinching zooms, as Ctrl and the wheel do in Windows.
@@ -804,11 +706,13 @@ final class RemoteContentView: NSView {
     }
 
     private func send(_ event: NSEvent, pressed: Bool) {
-        if pressed {
-            useRightOption(as: .alt)
-            restoreModifiers()
-        }
+        if pressed { prepareModifiers() }
         target?.send(.key(code: KeyboardLayout.keyCode(for: event), pressed: pressed))
+    }
+
+    private func prepareModifiers() {
+        useRightOption(as: .alt)
+        restoreModifiers()
     }
 
     private func useRightOption(as use: OptionUse) {
@@ -819,12 +723,13 @@ final class RemoteContentView: NSView {
         rightOption = use
     }
 
+    private func tap(_ code: UInt16) {
+        target?.send(.key(code: code, pressed: true))
+        target?.send(.key(code: code, pressed: false))
+    }
+
     /// Presses the shortcut's Windows keys without the Mac modifiers held for it.
     private func press(_ shortcut: TextShortcut, modifiers: NSEvent.ModifierFlags) {
-        func tap(_ code: UInt16) {
-            target?.send(.key(code: code, pressed: true))
-            target?.send(.key(code: code, pressed: false))
-        }
         let control = UInt16(kVK_Control)
         let option = modifiers.contains(.option)
         if !option, shortcut.control {
@@ -873,9 +778,7 @@ final class RemoteContentView: NSView {
         if event.keyCode == 0x39 {
             guard !inputPaused else { return }
             // Caps Lock reports each toggle once; Windows toggles on a full key press.
-            target?.send(.key(code: event.keyCode, pressed: true))
-            target?.send(.key(code: event.keyCode, pressed: false))
-            return
+            return tap(event.keyCode)
         }
         guard let deviceBit = Self.modifierBits[event.keyCode] else { return }
         let pressed = event.modifierFlags.rawValue & deviceBit != 0
@@ -960,19 +863,7 @@ private final class InterruptionView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
         layer?.masksToBounds = true
-        let spinner = NSProgressIndicator()
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.startAnimation(nil)
-        let label = NSTextField(labelWithString: "Reconnecting…")
-        let row = NSStackView(views: [spinner, label])
-        row.appearance = NSAppearance(named: .darkAqua)
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
-        NSLayoutConstraint.activate([
-            row.centerXAnchor.constraint(equalTo: centerXAnchor),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        addProgress("Reconnecting…")
     }
 
     @available(*, unavailable)
@@ -980,16 +871,12 @@ private final class InterruptionView: NSView {
         fatalError("not used")
     }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 // The Edit menu, for apps that show their own menus inside the window.
 extension RemoteContentView: NSMenuItemValidation {
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        !inputPaused
-    }
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { !inputPaused }
 
     @objc func undo(_ sender: Any?) { pressControl("z") }
     @objc func redo(_ sender: Any?) { pressControl("y") }
@@ -1001,9 +888,9 @@ extension RemoteContentView: NSMenuItemValidation {
     private func pressControl(_ character: Character) {
         guard !inputPaused, let key = target?.keyCode(for: character) else { return }
         let control = UInt16(kVK_Control)
-        for (code, pressed) in [(control, true), (key, true), (key, false), (control, false)] {
-            target?.send(.key(code: code, pressed: pressed))
-        }
+        target?.send(.key(code: control, pressed: true))
+        tap(key)
+        target?.send(.key(code: control, pressed: false))
     }
 }
 
@@ -1024,29 +911,21 @@ extension RemoteContentView: NSTextInputClient {
         setComposition(plainText(string))
     }
 
-    func unmarkText() {
-        setComposition("")
-    }
+    func unmarkText() { setComposition("") }
 
-    func hasMarkedText() -> Bool {
-        !markedText.isEmpty
-    }
+    func hasMarkedText() -> Bool { !markedText.isEmpty }
 
     func markedRange() -> NSRange {
         markedText.isEmpty ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: markedText.utf16.count)
     }
 
-    func selectedRange() -> NSRange {
-        NSRange(location: markedText.utf16.count, length: 0)
-    }
+    func selectedRange() -> NSRange { NSRange(location: markedText.utf16.count, length: 0) }
 
     func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
         nil
     }
 
-    func validAttributesForMarkedText() -> [NSAttributedString.Key] {
-        []
-    }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         guard let window else { return .zero }
@@ -1055,9 +934,7 @@ extension RemoteContentView: NSTextInputClient {
         return window.convertToScreen(convert(compositionLabel.frame, to: nil))
     }
 
-    func characterIndex(for point: NSPoint) -> Int {
-        NSNotFound
-    }
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
 
     /// The input method did not use the key, such as Return or an arrow: send it as a key.
     override func doCommand(by selector: Selector) {

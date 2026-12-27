@@ -11,9 +11,9 @@ final class RemoteWindow {
     var surface: WindowSurface?
     /// How often Windows changed the picture.
     var paints = 0
-    /// The frame Windows was last asked for. Windows and its programs may decide otherwise,
-    /// so it is asked once for each place.
-    var requested: KafesRect?
+    /// Windows can decline a size. Ask only once per frame, and restore before moving.
+    enum Placement: Equatable { case idle, restoring, requested(KafesRect) }
+    var placement = Placement.idle
     /// The column this was last placed in.
     var slot: CGRect?
     /// The border of a window that keeps its size. Windows leaves it out of the frame that it
@@ -23,10 +23,8 @@ final class RemoteWindow {
     fileprivate var expected: (size: CGSize, since: Date)?
     /// How much larger than a column of this size the window is at its smallest.
     fileprivate var excess: (slot: CGSize, factor: CGFloat)?
-    /// Maximized windows can cover the whole desktop. How often this one was told not to, and
-    /// whether Windows has yet to do so.
+    /// Some programs insist on maximizing. Limit restore attempts in each column.
     var restores = 0
-    var isRestoring = false
     /// Whether this is from before the connection was lost. Windows may have closed or changed
     /// it since, so it takes no input until Windows lists or paints it again.
     var isStale = false
@@ -39,10 +37,9 @@ final class RemoteWindow {
 
     /// Ask again, in the same column or another one.
     func forgetPlace() {
-        requested = nil
+        placement = .idle
         slot = nil
         restores = 0
-        isRestoring = false
     }
 
     init(_ info: RemoteWindowInfo) {
@@ -57,9 +54,8 @@ final class ConnectRequest {
     /// Whether the shortcut opens an app there, once connected.
     let opensApp: Bool
     weak var window: AppWindow?
-    /// Whether the start screen has it, and is done with it.
-    var isTaken = false
-    var isFinished = false
+    enum State { case waiting, preparing, finished }
+    var state = State.waiting
 
     init(pc: SavedPC, opensApp: Bool, window: AppWindow) {
         (self.pc, self.opensApp, self.window) = (pc, opensApp, window)
@@ -86,6 +82,12 @@ final class AppWindow: ObservableObject, Identifiable {
     fileprivate(set) var size = PixelSize(width: 0, height: 0)
     /// The size with the margins. The start screen has others than the picture of Windows.
     var whole = PixelSize(width: 0, height: 0)
+
+    fileprivate func reset() {
+        windowID = nil
+        isLaunching = false
+        (restoring, opening, lost) = (nil, nil, nil)
+    }
 }
 
 /// The connection to a PC, shared by all windows of this app.
@@ -101,11 +103,8 @@ final class Connection: ObservableObject {
         let id = UUID()
         let title: String
         let message: String
-        /// Set when the PC presented another certificate than before.
-        var certificate: String?
-        /// What to connect with again if the user accepts it. This has the password, so it goes
-        /// away with the question.
-        var retry: ConnectionSettings?
+        /// Keep the password only until the user answers the certificate question.
+        var retry: (certificate: String, settings: ConnectionSettings)?
     }
 
     static let shared = Connection()
@@ -137,11 +136,9 @@ final class Connection: ObservableObject {
     private(set) var textArea: CGRect?
     private(set) var desktop = PixelSize(width: 0, height: 0)
     /// The window that Windows lets the app move or resize.
-    private var moving: UInt32?
-    /// Whether that is by its title bar, and not by an edge.
-    private var isMove = false
+    private var moving: (id: UInt32, request: MoveSizeRequest)?
 
-    private var session: CoreSession?
+    private var session: RemoteSession?
     /// The sign-in with a work account, which a new connection to the same PC can use too.
     private var authorization: EntraRequest?
     /// The pairing code of a connection that did not succeed, for another try.
@@ -189,34 +186,33 @@ final class Connection: ObservableObject {
 
     @MainActor
     fileprivate final class Launch {
-        /// What Windows was asked to start, which it names if that fails.
+        enum Target {
+            case app(String)
+            /// Ignore windows with the same title from before this file opened.
+            case file(String, excluding: Set<UInt32>)
+        }
+
+        /// Windows echoes the executable or app ID, even when Explorer opened a file.
         let program: String
-        /// What the user asked for, if its window can be told by that.
-        let app: String?
+        let target: Target
         weak var window: AppWindow?
-        /// The name of the file that it opens.
-        var file: String?
-        /// Windows that had this name before, for another file.
-        var others: Set<UInt32> = []
-        /// No window comes for it any more.
         var hasFailed = false
 
-        init(_ program: String, app: String? = nil, _ window: AppWindow) {
-            (self.program, self.app, self.window) = (program, app, window)
+        init(_ program: String, _ target: Target, in window: AppWindow) {
+            (self.program, self.target, self.window) = (program, target, window)
         }
 
         func isFor(_ window: RemoteWindow) -> Bool {
-            guard let app, let id = window.appID, !id.isEmpty else { return false }
+            guard case let .app(app) = target, let id = window.appID, !id.isEmpty else { return false }
             return Program.isSame(app, as: id)
         }
     }
-
 
     init(defaults: UserDefaults = .standard, files: OpenedFiles = OpenedFiles()) {
         self.defaults = defaults
         self.files = files
         savedPCs = SavedPC.all(in: defaults)
-        files.onProblem = { [weak self] problem in MainActor.assumeIsolated { self?.report(problem) } }
+        files.onProblem = { [weak self] in self?.report($0) }
         // Changes may be left from a session that Kafes did not see end.
         files.watch(false)
         network.pathUpdateHandler = { [weak self] path in
@@ -237,13 +233,14 @@ final class Connection: ObservableObject {
         self.authorization = authorization
         focused = window
         if !settings.insecure {
-            AudioSession.start(playback: settings.audio, microphone: settings.microphone, removesEcho: settings.removesEcho)
+            AudioSession.start(playback: settings.choices.audio, microphone: settings.choices.capture.microphone,
+                               removesEcho: settings.choices.removesEcho)
         }
         // Also if the connection fails.
         if !settings.savesPassword, !settings.insecure, settings.entraSetup == nil {
             Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: settings.pc.account)
         }
-        if settings.screen {
+        if settings.choices.extras.screen {
             let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
                 // There is none while it waits for an app window to start again. The broadcast then ends by itself.
                 MainActor.assumeIsolated { if self?.session != nil { kafes_screen_connected() } }
@@ -254,7 +251,7 @@ final class Connection: ObservableObject {
         }
         self.settings = settings
         // Access lasts until the connection ends.
-        if let folder = settings.folder, folder.startAccessingSecurityScopedResource() { sharedFolder = folder }
+        if let folder = settings.choices.extras.folder, folder.startAccessingSecurityScopedResource() { sharedFolder = folder }
         start()
     }
 
@@ -274,14 +271,14 @@ final class Connection: ObservableObject {
             catch { NSLog("Kafes could not share opened files: \(error.localizedDescription)") }
         }
         do {
-            session = try CoreSession(
+            session = try RemoteSession(
                 settings: settings, trust: settings.insecure ? .firstUse : ServerTrustStore(defaults: defaults).trust(host: settings.host),
                 authorization: authorization,
                 desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(slot(of: window))
             ) { [weak self] in self?.handle($0) }
             if !isDesktop { startCommands(settings) }
-            if let session, settings.clipboard != .off, !settings.insecure {
-                let pasteboard = SharedPasteboard(session: session, sharesImages: settings.clipboard == .textAndImages)
+            if let session, settings.choices.clipboard != .off, !settings.insecure {
+                let pasteboard = SharedPasteboard(session: session, sharesImages: settings.choices.clipboard == .full)
                 session.onClipboardReady = { [weak pasteboard] in pasteboard?.update() }
                 self.pasteboard = pasteboard
             }
@@ -291,7 +288,7 @@ final class Connection: ObservableObject {
     }
 
     private func fitColumns(for window: AppWindow, _ settings: ConnectionSettings) {
-        for size in [window.size, window.whole, Columns.room(on: window.size, scalePercent: settings.scalePercent)] { _ = columns.fit(size) }
+        for size in [window.size, window.whole, Columns.room(on: window.size, scalePercent: settings.choices.scalePercent)] { _ = columns.fit(size) }
         // A larger desktop can take a new connection, so the next one starts with it.
         defaults.set(Double(min(columns.side, Columns.largestRoom)), forKey: "desktopSide")
     }
@@ -299,7 +296,7 @@ final class Connection: ObservableObject {
     /// What Kafes runs on the PC by itself, once a Windows app is open.
     private func startCommands(_ settings: ConnectionSettings) {
         let powerShell = self.powerShell ?? PowerShell { [weak self] program, arguments in
-            MainActor.assumeIsolated { self?.session?.launch(program, arguments: arguments) ?? false }
+            MainActor.assumeIsolated { self?.session?.launch(.executable(program, arguments: arguments)) ?? false }
         }
         self.powerShell = powerShell
         // A new one asks this connection for the list, and starts with the last one.
@@ -312,12 +309,9 @@ final class Connection: ObservableObject {
         self.installed = installed
         guard settings.notifications, notifications == nil else { return }
         notifications = WindowsNotifications(
-            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(pc: settings.destination),
-            onOpen: { _ in },
+            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications(pc: settings.destination),
             onFailure: { [weak self] reason in
-                MainActor.assumeIsolated {
-                    self?.problem = Problem(title: "Windows notifications are not available", message: reason)
-                }
+                self?.problem = Problem(title: "Windows notifications are not available", message: reason)
             }
         )
     }
@@ -377,11 +371,9 @@ final class Connection: ObservableObject {
             // take a while to close, and iOS goes on with the broadcast until this.
             kafes_screen_clear(true)
         }
-        session?.close(waits: phase == .connected)
-        session = nil
         settings = nil
         authorization = nil
-        reset()
+        closeSession()
         phase = .disconnected
         UIApplication.shared.isIdleTimerDisabled = false
         if hadSession {
@@ -400,7 +392,9 @@ final class Connection: ObservableObject {
         powerShell = nil
     }
 
-    private func reset() {
+    private func closeSession() {
+        session?.close(waits: phase == .connected)
+        session = nil
         resizing?.cancel()
         forgetFingers()
         // Switching modes can reuse the canvas, but not its held keys or gestures.
@@ -415,12 +409,7 @@ final class Connection: ObservableObject {
         apps.removeAll()
         (active, lastActive, moving, textArea, cursor) = (nil, nil, nil, nil, .standard)
         held.removeAll()
-        for window in appWindows {
-            window.windowID = nil
-            window.isLaunching = false
-            window.restoring = nil
-            (window.opening, window.lost) = (nil, nil)
-        }
+        for window in appWindows { window.reset() }
         updateCanvases()
     }
 
@@ -428,9 +417,9 @@ final class Connection: ObservableObject {
     func switchMode() {
         guard let window = focused ?? appWindows.first else { return }
         reconnect(from: window) { [defaults] settings in
-            settings.mode = settings.mode == .desktop ? .apps : .desktop
+            settings.mode.toggle()
             // The desktop shows its own.
-            settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
+            settings.choices.notifications = defaults.bool(forKey: "windowsNotifications")
         }
     }
 
@@ -503,9 +492,7 @@ final class Connection: ObservableObject {
         // Also for a connection that starts while iOS asks for the microphone.
         isHidden = true
         guard session != nil else { return }
-        session?.releaseAll()
-        held.removeAll()
-        moving = nil
+        releaseInput()
         session?.setVisible(false)
         guard background == .invalid else { return }
         background = UIApplication.shared.beginBackgroundTask(withName: "Windows connection") { [weak self] in
@@ -539,7 +526,7 @@ final class Connection: ObservableObject {
         appWindows.append(window)
         // The connection may have outlasted its last scene while the first program was waiting.
         if appWindows.count == 1, phase == .connected {
-            if waitingFiles.isEmpty { openStartProgram() } else { openWaitingFiles() }
+            openStartProgram()
         }
         if phase == .interrupted, session == nil { return startAgain() }
         // A new app window takes a Windows app that no other shows.
@@ -559,16 +546,9 @@ final class Connection: ObservableObject {
     func remove(_ window: AppWindow) {
         appWindows.removeAll { $0 === window }
         // SwiftUI can bring it back after another window took its app.
-        window.windowID = nil
-        window.restoring = nil
-        window.isLaunching = false
-        (window.opening, window.lost) = (nil, nil)
+        window.reset()
         if focused === window { focused = appWindows.first }
-        if holder === window, !held.isEmpty {
-            session?.releaseAll()
-            held.removeAll()
-            moving = nil
-        }
+        if holder === window, !held.isEmpty { releaseInput() }
         // Also those whose window came: it can turn out to be for another one, which still waits.
         for launch in launches + windows.values.compactMap(\.launch) where launch.window === window { launch.window = focused }
         // Another one may show the desktop now.
@@ -604,7 +584,7 @@ final class Connection: ObservableObject {
         // The PC may choose another size. Ask once for each.
         guard wanted != requestedDesktop else { return }
         requestedDesktop = wanted
-        _ = session?.resizeDesktop(wanted, scalePercent: settings.scalePercent)
+        _ = session?.resizeDesktop(wanted, scalePercent: settings.choices.scalePercent)
     }
 
     /// Only one app window can decide the size of the desktop.
@@ -642,9 +622,7 @@ final class Connection: ObservableObject {
     /// Under the name that the PC has for it.
     func program(_ id: String) -> Program {
         let program = Program.named(id)
-        guard !Program.builtIn.contains(where: { $0.id == program.id }),
-              let app = installed?.apps.first(where: { Program.key(of: $0.program) == program.key }) else { return program }
-        return Program(id: program.id, title: app.name, symbol: program.symbol)
+        return program.listed(in: installed?.apps ?? []) ?? program
     }
 
     /// Returns whether Windows was asked for it.
@@ -653,15 +631,13 @@ final class Connection: ObservableObject {
         guard let session, phase == .connected, !isDesktop else { return false }
         focus(window)
         (window.opening, window.lost) = (nil, nil)
-        let target = Program.launch(of: program)
-        guard session.launch(target.program, arguments: target.arguments, isAppID: target.isAppID) else {
+        let target = WindowsLaunch(program)
+        guard session.launch(target) else {
             problem = Problem(title: "Could not open \(self.program(program).title)", message: "The connection is busy. Try again.")
             return false
         }
         powerShell?.userLaunched(target.program)
-        track(Launch(target.program, app: program, window))
-        // The one for each connection may still wait, and would open over this.
-        settings?.startProgram = ""
+        track(Launch(target.program, .app(program), in: window))
         remember(program)
         return true
     }
@@ -672,8 +648,6 @@ final class Connection: ObservableObject {
         let open = apps.first { windows[$0.id]?.appID.map { Program.isSame(program, as: $0) } == true }
         guard let open, phase == .connected, !isDesktop else { return launch(program, in: window) }
         show(open.id, in: window)
-        // The one for each connection may still wait, and would open over this.
-        settings?.startProgram = ""
         remember(program)
         return true
     }
@@ -703,12 +677,14 @@ final class Connection: ObservableObject {
 
     /// Goes to the list of apps instead. What Windows starts already still comes.
     func stopWaiting(in window: AppWindow) {
-        settings?.startProgram = ""
+        settings?.startup = nil
         showLauncher(in: window)
     }
 
     /// For the menu of the icon on the Home Screen.
     private func remember(_ program: String) {
+        // A pending startup program would open over the user's choice.
+        settings?.startup = nil
         guard let settings, !settings.insecure else { return }
         RecentApp.add(self.program(program), on: settings.pc, defaults: defaults)
     }
@@ -720,7 +696,7 @@ final class Connection: ObservableObject {
         defer { if self.request === request { self.request = nil } }
         // The user can leave the page of the sign-in open.
         let deadline = Date(timeIntervalSinceNow: 300)
-        while !request.isFinished {
+        while request.state != .finished {
             guard Date() < deadline else { throw SessionError(message: "Kafes is still signing in to \(pc.host).") }
             try await Task.sleep(nanoseconds: 200_000_000)
         }
@@ -732,10 +708,10 @@ final class Connection: ObservableObject {
     /// Goes straight to the app that the user connects for. Only once, but an interruption
     /// before that does not count.
     private func openStartProgram() {
-        guard let program = settings?.startProgram, !program.isEmpty, !isDesktop,
-              let window = focused ?? appWindows.first else { return }
+        guard waitingFiles.isEmpty else { return openWaitingFiles() }
+        guard let startup = settings?.startup, !isDesktop, let window = focused ?? appWindows.first else { return }
         window.isLaunching = true
-        if settings?.opensStartProgram == true { expect(program, in: window) }
+        if case let .requested(program) = startup { expect(program, in: window) }
         // Windows may still be listing what is open from before.
         Task { [weak self, weak session] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -743,13 +719,15 @@ final class Connection: ObservableObject {
             guard let self, let session, self.session === session else { return }
             window.isLaunching = launches.contains { $0.window === window }
             window.opening = nil
-            guard phase == .connected, settings?.startProgram == program,
+            guard phase == .connected, settings?.startup == startup,
                   let target = appWindows.contains(where: { $0 === window }) ? window : focused else { return }
-            let isWanted = settings?.opensStartProgram == true
-            settings?.startProgram = ""
+            settings?.startup = nil
             // The user can have chosen another one by now.
             guard launches.isEmpty else { return }
-            if isWanted { openExpected(program, in: target) } else if apps.isEmpty { launch(program, in: target) }
+            switch startup {
+            case let .requested(program): openExpected(program, in: target)
+            case let .automatic(program): if apps.isEmpty { launch(program, in: target) }
+            }
         }
     }
 
@@ -786,52 +764,46 @@ final class Connection: ObservableObject {
     }
 
     private func openWaitingFiles() {
-        guard let settings, let session, let window = focused ?? appWindows.first, !isDesktop else { return }
+        guard !waitingFiles.isEmpty, let settings, let session, let window = focused ?? appWindows.first, !isDesktop else { return }
         let urls = waitingFiles
         waitingFiles = []
-        guard !urls.isEmpty else { return }
         // They are what the user wants now, also if the program was about to start.
-        self.settings?.startProgram = ""
+        self.settings?.startup = nil
         window.opening = nil
         window.isLaunching = true
         files.open(urls, account: settings.filesKey) { [weak self, weak session] paths in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                guard let session, self.session === session else {
-                    let names = urls.map(\.lastPathComponent).formatted()
-                    self.later(Problem(title: "Could not open “\(names)”", message: "The connection ended first. Open it again."))
-                    return
-                }
-                // Another program can still be on its way.
-                window.isLaunching = self.launches.contains { $0.window === window }
-                // The app window can be closed by now.
-                guard let window = self.appWindows.contains(where: { $0 === window }) ? window : self.focused ?? self.appWindows.first else {
-                    let names = urls.map(\.lastPathComponent).formatted()
-                    self.later(Problem(title: "Could not open “\(names)”", message: "The window closed first. Open it again."))
-                    return
-                }
-                for (url, path) in zip(urls, paths) {
-                    switch path {
-                    case let .success(path):
-                        // Explorer hands the file to its program. The path cannot hold a quote.
-                        guard session.launch("explorer.exe", arguments: "\"\(path)\"") else {
-                            self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: "The connection is busy. Try again."))
-                            continue
-                        }
-                        let launch = Launch("explorer.exe", window)
-                        let name = OpenedFiles.windowsName(url.lastPathComponent)
-                        launch.file = url.lastPathComponent
-                        if self.openedPaths.insert(path).inserted {
-                            launch.others = Set(self.windows.values.filter { Self.title($0.info.title, names: name) }.map(\.info.id))
-                        }
-                        self.track(launch)
-                    case let .failure(error):
-                        self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription))
-                    }
-                }
-                // One that is open already changes nothing in Windows.
-                self.windowsChanged()
+            guard let self else { return }
+            guard let session, self.session === session else {
+                let names = urls.map(\.lastPathComponent).formatted()
+                self.later(Problem(title: "Could not open “\(names)”", message: "The connection ended first. Open it again."))
+                return
             }
+            // Another program can still be on its way.
+            window.isLaunching = self.launches.contains { $0.window === window }
+            // The app window can be closed by now.
+            guard let window = self.appWindows.contains(where: { $0 === window }) ? window : self.focused ?? self.appWindows.first else {
+                let names = urls.map(\.lastPathComponent).formatted()
+                self.later(Problem(title: "Could not open “\(names)”", message: "The window closed first. Open it again."))
+                return
+            }
+            for (url, path) in zip(urls, paths) {
+                switch path {
+                case let .success(path):
+                    // Explorer hands the file to its program. The path cannot hold a quote.
+                    guard session.launch(.executable("explorer.exe", arguments: "\"\(path)\"")) else {
+                        self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: "The connection is busy. Try again."))
+                        continue
+                    }
+                    let name = OpenedFiles.windowsName(url.lastPathComponent)
+                    let others = self.openedPaths.insert(path).inserted
+                        ? Set(self.windows.values.filter { Self.title($0.info.title, names: name) }.map(\.info.id)) : []
+                    self.track(Launch("explorer.exe", .file(url.lastPathComponent, excluding: others), in: window))
+                case let .failure(error):
+                    self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription))
+                }
+            }
+            // One that is open already changes nothing in Windows.
+            self.windowsChanged()
         }
     }
 
@@ -893,10 +865,31 @@ final class Connection: ObservableObject {
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard let self, launches.contains(where: { $0 === launch }), let window = launch.window,
-                  let open = apps.first(where: { windows[$0.id].map(launch.isFor) == true }) else { return }
+                  let open = apps.first(where: { self.windows[$0.id].map(launch.isFor) == true }) else { return }
             end(launch)
             if window.windowID != open.id { show(open.id, in: window) }
         }
+    }
+
+    private func launchResult(_ program: String, failure: String?) {
+        if powerShell?.completed(program, failure: failure) == true { return }
+        let index = unanswered.firstIndex { $0.program.caseInsensitiveCompare(program) == .orderedSame }
+        let launch = unanswered.isEmpty ? nil : unanswered.remove(at: index ?? 0)
+        guard let failure else {
+            if let launch { showOpen(launch) }
+            return
+        }
+        if let launch {
+            launch.hasFailed = true
+            end(launch)
+        }
+        // Each of several files gets its message.
+        let name = switch launch?.target {
+        case let .file(file, _): "“\(file)”"
+        case let .app(app): self.program(app).title
+        case nil: self.program(program).title
+        }
+        later(Problem(title: "Could not open \(name)", message: failure))
     }
 
     private func end(_ launch: Launch) {
@@ -917,7 +910,7 @@ final class Connection: ObservableObject {
         (window.opening, window.lost) = (nil, nil)
         app.restores = 0
         window.restoring = app.info.isMinimized ? id : nil
-        if app.info.isMinimized { session?.command(id, KAFES_COMMAND_RESTORE) }
+        if app.info.isMinimized { session?.send(.restore(id)) }
         focus(window)
         activate(window)
         arrange()
@@ -932,7 +925,7 @@ final class Connection: ObservableObject {
     }
 
     func closeApp(in window: AppWindow) {
-        if let id = window.windowID { session?.command(id, KAFES_COMMAND_CLOSE) }
+        if let id = window.windowID { session?.send(.close(id)) }
     }
 
     /// Follows owners from a menu or dialog to its Windows app.
@@ -962,7 +955,7 @@ final class Connection: ObservableObject {
         // A dialog has the focus of the app that it blocks.
         let target = stacking.first { root(of: $0) == id && windows[$0]?.info.isTransient == false } ?? id
         active = target
-        session?.activate(target)
+        session?.send(.activateWindow(id: target, active: true))
     }
 
     /// Whether a title such as "*Notes.txt - Notepad" or "Notes - Word" is that of `file`.
@@ -989,8 +982,8 @@ final class Connection: ObservableObject {
         }
         // A program can open a file in a window that it has already, such as Notepad in another tab.
         for launch in launches {
-            guard let file = launch.file, let window = launch.window,
-                  let app = open.first(where: { !launch.others.contains($0.id) && Self.title($0.title, names: OpenedFiles.windowsName(file)) })
+            guard case let .file(file, others) = launch.target, let window = launch.window,
+                  let app = open.first(where: { !others.contains($0.id) && Self.title($0.title, names: OpenedFiles.windowsName(file)) })
             else { continue }
             end(launch)
             // Also if another app window shows it: the user is looking at this one.
@@ -1035,6 +1028,10 @@ final class Connection: ObservableObject {
 
     /// Windows also takes windows off its list to list them again.
     private func forget(_ id: UInt32) {
+        stacking.removeAll { $0 == id }
+        if active == id { active = nil }
+        if lastActive == id { lastActive = nil }
+        if moving?.id == id { moving = nil }
         guard let window = windows.removeValue(forKey: id) else { return }
         let now = Date()
         gone = gone.filter { $0.value.since.timeIntervalSince(now) > -5 }
@@ -1047,13 +1044,12 @@ final class Connection: ObservableObject {
     }
 
     /// The window with this number from a moment ago, if Windows only lists it again.
-    private func comeBack(_ info: RemoteWindowInfo) -> RemoteWindow? {
-        guard let (window, since) = gone.removeValue(forKey: info.id), since.timeIntervalSinceNow > -5 else { return nil }
-        window.info = info
-        // It can have gone from the list right after the connection came back.
-        window.isStale = false
+    private func comeBack(_ id: UInt32) -> RemoteWindow? {
+        guard let (window, since) = gone.removeValue(forKey: id), since.timeIntervalSinceNow > -5 else { return nil }
+        window.isStale = true
         window.forgetPlace()
-        returned.insert(info.id)
+        returned.insert(id)
+        windows[id] = window
         return window
     }
 
@@ -1111,9 +1107,9 @@ final class Connection: ObservableObject {
         }
     }
 
-    private func place(_ window: RemoteWindow, in slot: CGRect, _ session: CoreSession) {
+    private func place(_ window: RemoteWindow, in slot: CGRect, _ session: RemoteSession) {
         let info = window.info
-        guard info.visible != nil, moving != info.id else { return }
+        guard info.visible != nil, moving?.id != info.id else { return }
         if window.slot != slot {
             window.forgetPlace()
             window.slot = slot
@@ -1123,20 +1119,18 @@ final class Connection: ObservableObject {
             let frame = info.frame.cgRect
             let area = area(of: window, in: slot)
             guard !fills(area, frame) || abs(frame.midX - area.midX) > 32,
-                  !window.isRestoring, window.restores < 3 else { return }
-            window.isRestoring = true
+                  window.placement != .restoring, window.restores < 3 else { return }
+            window.placement = .restoring
             window.restores += 1
-            window.requested = nil
-            session.command(info.id, KAFES_COMMAND_RESTORE)
+            session.send(.restore(info.id))
             return
         }
-        window.isRestoring = false
         // Windows without a sizing border keep their size. Once for each column, as they can
         // answer each move with another size.
-        guard info.canResize || window.requested == nil else { return keepSize(of: window, session) }
+        if !info.canResize, case .requested = window.placement { return keepSize(of: window, session) }
         let target = info.canResize ? KafesRect(area(of: window, in: slot)) : KafesRect(centered(info.frame.cgRect.size, in: slot))
-        guard window.requested != target else { return }
-        window.requested = target
+        guard window.placement != .requested(target) else { return }
+        window.placement = .requested(target)
         guard info.frame != target else { return }
         move(window, to: target.cgRect, session)
         if info.canResize, target == KafesRect(slot) { measure(window, in: slot) }
@@ -1151,12 +1145,12 @@ final class Connection: ObservableObject {
                 try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
                 if window.info.frame != before { break }
             }
-            guard let self, windows[id] === window, window.slot == slot, window.requested == KafesRect(slot),
-                  !window.isStale, window.info.visible != nil, !window.info.isMaximized, moving != id else { return }
+            guard let self, windows[id] === window, window.slot == slot, window.placement == .requested(KafesRect(slot)),
+                  !window.isStale, window.info.visible != nil, !window.info.isMaximized, moving?.id != id else { return }
             let frame = window.info.frame.cgRect
             guard frame.width > slot.width + 64 || frame.height > slot.height + 64 else { return }
             window.excess = (slot.size, max(frame.width / slot.width, frame.height / slot.height))
-            window.requested = nil
+            window.placement = .idle
             arrange()
         }
     }
@@ -1167,20 +1161,20 @@ final class Connection: ObservableObject {
                width: size.width, height: size.height)
     }
 
-    private func move(_ window: RemoteWindow, to frame: CGRect, _ session: CoreSession) {
-        guard !window.info.canResize else { return session.move(window.info.id, to: KafesRect(frame)) }
+    private func move(_ window: RemoteWindow, to frame: CGRect, _ session: RemoteSession) {
+        guard !window.info.canResize else { return session.send(.move(id: window.info.id, frame: KafesRect(frame))) }
         window.expected = (frame.size, Date())
         // Windows has it at both sides and at the bottom.
-        session.move(window.info.id, to: KafesRect(CGRect(
+        session.send(.move(id: window.info.id, frame: KafesRect(CGRect(
             x: frame.minX - window.border.width / 2, y: frame.minY,
             width: frame.width + window.border.width, height: frame.height + window.border.height
-        )))
+        ))))
     }
 
     /// Gives a window back what the first move took off its size.
-    private func keepSize(of window: RemoteWindow, _ session: CoreSession) {
+    private func keepSize(of window: RemoteWindow, _ session: RemoteSession) {
         let frame = window.info.frame.cgRect
-        guard let expected = window.expected, frame.size != expected.size, moving != window.info.id else { return }
+        guard let expected = window.expected, frame.size != expected.size, moving?.id != window.info.id else { return }
         window.expected = nil
         let lost = CGSize(width: expected.size.width - frame.width, height: expected.size.height - frame.height)
         // Its program can change the size, too.
@@ -1234,153 +1228,106 @@ final class Connection: ObservableObject {
     }
 
     private func updateCanvases() {
-        for canvas in canvases.allObjects { canvas.windowsChanged() }
+        for canvas in canvases.allObjects { canvas.setNeedsFrame() }
     }
 
     // MARK: Events
 
-    func handle(_ event: CoreEvent) {
+    private func connected() {
+        phase = .connected
+        wasSuspended = false
+        // A new connection sends pictures, also when it was made in the background.
+        if isHidden { session?.setVisible(false) }
+        remember()
+        followSizes()
+        arrange()
+        if !isDesktop { files.watch(true) }
+        openPendingApp()
+        if isDesktop, !waitingFiles.isEmpty {
+            // They stay for the next connection.
+            problem = Problem(title: "Files open in Windows apps", message: "Switch to Windows apps to open what is waiting.")
+        }
+        openStartProgram()
+    }
+
+    private func interrupted() {
+        // Every attempt reports this. Launches made in between are still to come.
+        if phase != .interrupted { unanswered.removeAll() }
+        phase = .interrupted
+        kafes_screen_invite(false)
+        files.connectionLost()
+        powerShell?.connectionLost()
+        notifications?.connectionLost()
+        installed?.connectionLost()
+        forgetFingers()
+        // What is let go meanwhile must not stay held in Windows.
+        for canvas in canvases.allObjects { canvas.releaseInput() }
+        releaseInput()
+        for window in windows.values {
+            window.forgetPlace()
+            window.isStale = true
+        }
+        (workArea, lastActive, active) = (nil, nil, nil)
+    }
+
+    func handle(_ event: SessionEvent) {
         switch event {
-        case .connected:
-            phase = .connected
-            wasSuspended = false
-            // A new connection sends pictures, also when it was made in the background.
-            if isHidden { session?.setVisible(false) }
-            remember()
-            followSizes()
-            arrange()
-            if !isDesktop { files.watch(true) }
-            openPendingApp()
-            if waitingFiles.isEmpty { openStartProgram() }
-            if isDesktop, !waitingFiles.isEmpty {
-                // They stay for the next connection.
-                problem = Problem(title: "Files open in Windows apps", message: "Switch to Windows apps to open what is waiting.")
-            }
-            openWaitingFiles()
-        case .reconnecting:
-            // Every attempt reports this. Launches made in between are still to come.
-            if phase != .interrupted { unanswered.removeAll() }
-            phase = .interrupted
-            kafes_screen_invite(false)
-            files.connectionLost()
-            powerShell?.connectionLost()
-            notifications?.connectionLost()
-            installed?.connectionLost()
-            forgetFingers()
-            // What is let go meanwhile must not stay held in Windows.
-            for canvas in canvases.allObjects { canvas.releaseInput() }
-            session?.releaseAll()
-            held.removeAll()
-            for window in windows.values {
-                window.forgetPlace()
-                window.isStale = true
-            }
-            workArea = nil
-            lastActive = nil
-            active = nil
-            moving = nil
-        case let .ended(message):
-            finish(message.isEmpty ? nil : Problem(title: "Disconnected", message: message))
-        case .signedOut:
-            finish(nil)
+        case .connected: connected()
+        case .reconnecting: interrupted()
+        case .signedOut, .ended(""): finish(nil)
+        case let .ended(message): finish(Problem(title: "Disconnected", message: message))
         case let .failed(message):
             // The attempts to reconnect can run out while iOS keeps the app from running.
-            if wasSuspended, phase == .interrupted {
-                wasSuspended = false
-                guard authorization?.isCurrent != false else {
-                    finish(Problem(title: "Sign in again",
-                                   message: "The sign-in to \(settings?.host ?? "the PC") expired while Kafes was not on the screen."))
-                    break
-                }
-                pasteboard = nil
-                // The commands go on with the next one, which has to know what notifications
-                // are there from this one.
-                session?.close(waits: phase == .connected)
-                session = nil
-                reset()
-                start()
-            } else {
-                finish(Problem(title: "Could not connect to \(settings?.host ?? "the PC")", message: message))
+            let host = settings?.host ?? "the PC"
+            guard wasSuspended, phase == .interrupted else {
+                return finish(Problem(title: "Could not connect to \(host)", message: message))
             }
+            wasSuspended = false
+            guard authorization?.isCurrent != false else {
+                return finish(Problem(title: "Sign in again",
+                                      message: "The sign-in to \(host) expired while Kafes was not on the screen."))
+            }
+            // Keep commands and notifications for the next session.
+            pasteboard = nil
+            closeSession()
+            start()
         case let .certificateRefused(certificate):
-            let settings = settings
             finish(Problem(
                 title: "The PC’s certificate changed",
                 message: "This happens when Windows is installed again. It could also mean that someone is intercepting the connection. Your password was not sent.\n\nNew fingerprint:\n\(ServerTrust.readable(certificate))",
-                certificate: certificate, retry: settings
+                retry: settings.map { (certificate, $0) }
             ))
         case let .serverTrusted(trust):
-            if let settings, !settings.insecure { ServerTrustStore(defaults: defaults).remember(trust, host: settings.host) }
-        case let .launchResult(program, failure):
-            if powerShell?.completed(program, failure: failure) == true { break }
-            let index = unanswered.firstIndex { $0.program.caseInsensitiveCompare(program) == .orderedSame }
-            let launch = unanswered.isEmpty ? nil : unanswered.remove(at: index ?? 0)
-            guard let failure else {
-                if let launch { showOpen(launch) }
-                break
+            if let pc = settings?.persistentPC { ServerTrustStore(defaults: defaults).remember(trust, host: pc.host) }
+        case let .launchResult(program, failure): launchResult(program, failure: failure)
+        case let .displayRequired(required): UIApplication.shared.isIdleTimerDisabled = required
+        case let .notification(event): notifications?.handle(event)
+        case let .touchAvailable(available):
+            if !available {
+                // With the modifiers that go with a finger.
+                for canvas in canvases.allObjects { canvas.releaseInput() }
+                forgetFingers()
             }
-            if let launch {
-                launch.hasFailed = true
-                end(launch)
-            }
-            // Each of several files gets its message.
-            later(Problem(title: "Could not open \(launch?.file.map { "“\($0)”" } ?? self.program(launch?.app ?? program).title)", message: failure))
-        case let .displayRequired(required):
-            UIApplication.shared.isIdleTimerDisabled = required
+            takesTouch = available
+            updateCanvases()
+        case let .display(update): handle(update)
+        }
+    }
+
+    func handle(_ event: WindowEvent) {
+        switch event {
         case let .desktopReset(width, height):
             desktop = PixelSize(width: CGFloat(width), height: CGFloat(height))
             // Windows can have kept a window on the old desktop when it was asked to move.
             for window in windows.values { window.forgetPlace() }
             arrange()
-        case let .windowUpserted(info):
-            if let window = windows[info.id] {
-                guard window.info != info || window.isStale else { break }
-                // The answer can have been lost with the connection, or another app got the same number since.
-                if window.isStale, !isDesktop { session?.requestApplicationID(info.id) }
-                window.isStale = false
-                // A window that comes back is placed again.
-                if window.info.visible == nil { window.forgetPlace() }
-                window.info = info
-            } else if let window = comeBack(info) {
-                windows[info.id] = window
-                // Another app can have got the same number.
-                if !isDesktop { session?.requestApplicationID(info.id) }
-            } else {
-                let window = RemoteWindow(info)
-                windows[info.id] = window
-                identify(window)
-            }
-            windowsChanged()
-            if info.visible != nil, !info.isTransient, !isDesktop, let powerShell {
-                installed?.refresh(with: powerShell)
-                notifications?.start()
-            }
+        case let .windowUpserted(info): upsert(info)
         case let .windowDeleted(id):
             forget(id)
-            stacking.removeAll { $0 == id }
-            if active == id { active = nil }
-            if lastActive == id { lastActive = nil }
-            if moving == id { moving = nil }
             windowsChanged()
-        case let .pixels(id, width, height, region, bgra):
-            if id == 0, windows[0] == nil {
-                windows[0] = RemoteWindow(RemoteWindowInfo(id: 0, ownerID: 0, style: 0, extendedStyle: 0, showState: 0,
-                                                           title: "", frame: KafesRect(), visible: nil))
-            }
-            guard let window = windows[id] else { break }
-            var isNew = false
-            if window.surface?.width != width || window.surface?.height != height {
-                window.surface = WindowSurface(width: width, height: height)
-                isNew = true
-            }
-            if id == 0 {
-                window.isStale = false
-                window.info.frame = KafesRect(x: 0, y: 0, width: UInt32(width), height: UInt32(height))
-                window.info.visible = window.info.frame
-            }
-            window.surface?.write(region: region, bgra: bgra)
-            painted(id, region, isNew: isNew)
-        case let .scroll(id, move, rows):
+        case let .windowPixels(id, width, height, region, bgra):
+            paint(id, width: width, height: height, region: region, bgra: bgra)
+        case let .windowScroll(id, move, rows):
             guard let surface = windows[id]?.surface, surface.scroll(move, rows: rows) else { break }
             painted(id, move.region, isNew: false)
         case let .activeWindow(id):
@@ -1398,32 +1345,32 @@ final class Connection: ObservableObject {
         case let .textInputArea(area):
             textArea = area?.cgRect
             for canvas in canvases.allObjects { canvas.textAreaChanged() }
-        case let .moveSize(id, kind):
+        case let .moveSize(id, request):
             // On a slow connection the release can have gone out before the request arrived.
-            guard kind == KAFES_MOVE_SIZE_ENDED || held.contains(.left) || !fingers.isEmpty else { break }
-            moving = kind == KAFES_MOVE_SIZE_ENDED ? nil : id
-            isMove = kind == KAFES_MOVE_SIZE_MOVE
+            guard request == nil || held.contains(.left) || !fingers.isEmpty else { return }
+            moving = request.map { (id, $0) }
             if moving == nil { arrange() }
-        case let .applicationID(id, appID):
-            guard let window = windows[id] else { break }
-            window.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
-            // The command can be done by now, but its console is still there for a moment.
-            if window.isHeld, !PowerShell.isConsole(appID: appID) { release(window) }
-            takeKeyboardBack()
-            settle(window)
-            endOpening()
-            // The app of a tapped notification can turn out to be open.
-            if let id = window.appID, pendingApp?.id.caseInsensitiveCompare(id) == .orderedSame { openPendingApp() }
-        case let .notification(event):
-            notifications?.handle(event)
-        case let .touchAvailable(available):
-            if !available {
-                // With the modifiers that go with a finger.
-                for canvas in canvases.allObjects { canvas.releaseInput() }
-                forgetFingers()
-            }
-            takesTouch = available
-            updateCanvases()
+        case let .applicationID(id, appID): identified(id, as: appID)
+        }
+    }
+
+    private func upsert(_ info: RemoteWindowInfo) {
+        if let window = windows[info.id] ?? comeBack(info.id) {
+            guard window.info != info || window.isStale else { return }
+            // After an interruption or removal, another app can have got this number.
+            if window.isStale, !isDesktop { session?.requestApplicationID(info.id) }
+            if window.info.visible == nil { window.forgetPlace() }
+            window.info = info
+            window.isStale = false
+        } else {
+            let window = RemoteWindow(info)
+            windows[info.id] = window
+            identify(window)
+        }
+        windowsChanged()
+        if info.visible != nil, !info.isTransient, !isDesktop, let powerShell {
+            installed?.refresh(with: powerShell)
+            notifications?.start()
         }
     }
 
@@ -1441,13 +1388,26 @@ final class Connection: ObservableObject {
         }
     }
 
+    private func identified(_ id: UInt32, as appID: String) {
+        guard let window = windows[id] else { return }
+        let name = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+        window.appID = name
+        // The command can be done by now, but its console is still there for a moment.
+        if window.isHeld, !PowerShell.isConsole(appID: appID) { release(window) }
+        takeKeyboardBack()
+        settle(window)
+        endOpening()
+        // The app of a tapped notification can turn out to be open.
+        if pendingApp?.id.caseInsensitiveCompare(name) == .orderedSame { openPendingApp() }
+    }
+
     /// The console of a command from Kafes takes the keyboard when it opens, and keeps it after it is
     /// hidden, for as long as the command runs. What the user types would go there.
     private func takeKeyboardBack() {
         guard let id = active, let console = windows[id], console.isHeld, let appID = console.appID, PowerShell.isConsole(appID: appID),
               let last = lastActive, last != id, windows[last]?.isStale == false else { return }
         active = last
-        session?.activate(last)
+        session?.send(.activateWindow(id: last, active: true))
     }
 
     private func release(_ window: RemoteWindow) {
@@ -1455,10 +1415,27 @@ final class Connection: ObservableObject {
         if windows[window.info.id] === window { windowsChanged() }
     }
 
+    private func paint(_ id: UInt32, width: Int, height: Int, region: KafesRect, bgra: Data) {
+        if id == 0, windows[0] == nil {
+            windows[0] = RemoteWindow(RemoteWindowInfo(id: 0, ownerID: 0, style: 0, extendedStyle: 0, showState: 0,
+                                                       title: "", frame: KafesRect(), visible: nil))
+        }
+        guard let window = windows[id] else { return }
+        let isNew = window.surface?.matches(width, height) != true
+        if isNew { window.surface = WindowSurface(width: width, height: height) }
+        if id == 0 {
+            window.isStale = false
+            window.info.frame = KafesRect(x: 0, y: 0, width: UInt32(width), height: UInt32(height))
+            window.info.visible = window.info.frame
+        }
+        window.surface?.write(region: region, bgra: bgra)
+        painted(id, region, isNew: isNew)
+    }
+
     private func painted(_ id: UInt32, _ region: KafesRect, isNew: Bool) {
         windows[id]?.paints += 1
         for canvas in canvases.allObjects {
-            if isNew { canvas.windowsChanged() }
+            if isNew { canvas.setNeedsFrame() }
             canvas.painted(id, region)
         }
     }
@@ -1496,7 +1473,7 @@ final class Connection: ObservableObject {
 
     /// The session, if what `window` shows can take input. The pointer and keys of an app
     /// window must not reach what another one shows.
-    private func session(for window: AppWindow) -> CoreSession? {
+    private func session(for window: AppWindow) -> RemoteSession? {
         guard phase == .connected else { return nil }
         let id = isDesktop ? (window === desktopWindow ? 0 : nil) : window.windowID
         guard let id, let shown = windows[id], !shown.isStale else { return nil }
@@ -1504,7 +1481,7 @@ final class Connection: ObservableObject {
     }
 
     /// The same for keys, which go to the active window.
-    private func keyboard(for window: AppWindow) -> CoreSession? {
+    private func keyboard(for window: AppWindow) -> RemoteSession? {
         guard let session = session(for: window) else { return nil }
         focus(window)
         if !isDesktop { activate(window) }
@@ -1514,6 +1491,12 @@ final class Connection: ObservableObject {
     func point(_ position: CGPoint) -> DesktopPoint {
         func clamp(_ value: CGFloat, _ length: Int) -> UInt16 { UInt16(min(max(value, 0), CGFloat(max(length - 1, 0)))) }
         return DesktopPoint(x: clamp(position.x, desktop.width), y: clamp(position.y, desktop.height))
+    }
+
+    private func releaseInput() {
+        session?.send(.releaseAll)
+        held.removeAll()
+        moving = nil
     }
 
     private enum Hit {
@@ -1550,44 +1533,46 @@ final class Connection: ObservableObject {
         // During a local move Windows wants the final frame before the next pointer position.
         guard moving == nil else { return }
         pointed = window
-        session.mouseMove(point(position))
+        let point = point(position)
+        session.send(.mouseMove(x: point.x, y: point.y))
     }
 
-    func mouseButton(_ button: MouseButton, pressed: Bool, at position: CGPoint, in window: AppWindow) {
+    /// Windows sends both clicks and touches to the topmost window.
+    private func beginPress(_ hit: Hit, in window: AppWindow, session: RemoteSession) -> Bool {
+        guard hit != .nothing else { return false }
+        if hit == .covered, let id = window.windowID {
+            active = id
+            session.send(.activateWindow(id: id, active: true))
+        }
+        focus(window)
+        return true
+    }
+
+    func mouseButton(_ button: RemoteInput.Button, pressed: Bool, at position: CGPoint, in window: AppWindow) {
         guard let session = pressed ? session(for: window) : session else { return }
+        let point = point(position)
         if pressed {
             let hit = held.isEmpty ? hit(window, at: position) : holder === window ? .shown : .nothing
-            guard hit != .nothing else { return }
-            // Windows clicks what is on top, so what is seen here has to be.
-            if hit == .covered, let id = window.windowID {
-                active = id
-                session.activate(id)
-            }
+            guard beginPress(hit, in: window, session: session) else { return }
             held.insert(button)
             holder = window
             // The press takes it there, so that the wheel works without another move.
             pointed = window
-            focus(window)
-        } else if holder !== window || !held.contains(button) {
-            return
-        } else if button == .left {
-            finishMove(at: point(position), in: window)
+        } else {
+            guard holder === window, held.remove(button) != nil else { return }
+            if button == .left { finishMove(at: point, in: window) }
         }
-        if !pressed {
-            held.remove(button)
-            if button == .left { moving = nil }
-        }
-        let point = self.point(position)
         if button == .left { grabbed = pressed ? point : nil }
-        session.mouseButton(button, pressed: pressed, at: point)
+        session.send(.mouseButton(x: point.x, y: point.y, button: button, pressed: pressed))
     }
 
     /// Windows takes the frame from here. The Windows app of this app window stays where it is, and
     /// so does the size of everything. Its dialogs can be moved.
     private func finishMove(at point: DesktopPoint, in window: AppWindow) {
-        guard let session, let moving, let moved = windows[moving] else { return }
+        defer { moving = nil }
+        guard let session, let moving, let moved = windows[moving.id] else { return }
         var frame = moved.info.frame
-        if isMove, moving != window.windowID, let grabbed {
+        if case .move = moving.request, moving.id != window.windowID, let grabbed {
             frame = frame.offset(dx: Int32(point.x) - Int32(grabbed.x), dy: Int32(point.y) - Int32(grabbed.y))
         }
         move(moved, to: frame.cgRect, session)
@@ -1596,9 +1581,10 @@ final class Connection: ObservableObject {
     // MARK: Fingers
 
     struct Finger {
+        /// Raw values match KAFES_TOUCH_* in kafes.h.
+        enum Phase: UInt32 { case started, moved, ended, canceled }
         let id: UInt64
-        /// A KAFES_TOUCH_* value.
-        let phase: Int
+        let phase: Phase
         let position: CGPoint
         /// Since the device started, in seconds.
         let time: TimeInterval
@@ -1618,31 +1604,24 @@ final class Connection: ObservableObject {
         var isUp = false
         for change in changes {
             let point = self.point(change.position)
-            if change.phase == KAFES_TOUCH_STARTED {
-                guard takesTouch, let session = session(for: window) else { continue }
-                let hit = hit(window, at: change.position)
-                guard hit != .nothing else { continue }
-                // Windows touches what is on top, so what is seen here has to be.
-                if hit == .covered, let id = window.windowID {
-                    active = id
-                    session.activate(id)
-                }
+            if change.phase == .started {
+                guard takesTouch, let session = session(for: window),
+                      beginPress(hit(window, at: change.position), in: window, session: session) else { continue }
                 if fingers.isEmpty { grabbed = point }
-                focus(window)
                 if !fingers.values.contains(where: { $0.window === window }) { first() }
             } else if fingers[change.id]?.window !== window {
                 continue
             }
-            isUp = change.phase == KAFES_TOUCH_ENDED || change.phase == KAFES_TOUCH_CANCELED
+            isUp = change.phase == .ended || change.phase == .canceled
             // During a local move Windows wants the final frame first.
-            if !isUp, moving != nil, change.phase == KAFES_TOUCH_MOVED { continue }
+            if moving != nil, change.phase == .moved { continue }
             fingers[change.id] = isUp ? nil : (window, point)
             if fingers.isEmpty {
                 finishMove(at: point, in: window)
-                (moving, grabbed) = (nil, nil)
+                grabbed = nil
             }
             sent.append(KafesTouch(id: change.id, time: UInt64(change.time * 1_000_000), x: Int32(point.x), y: Int32(point.y),
-                                   phase: UInt32(change.phase)))
+                                   phase: change.phase.rawValue))
         }
         if !sent.isEmpty { session?.touch(sent) }
         hold()
@@ -1661,7 +1640,7 @@ final class Connection: ObservableObject {
                     let time = UInt64(CACurrentMediaTime() * 1_000_000)
                     self.session?.touch(self.fingers.map { id, finger in
                         KafesTouch(id: id, time: time, x: Int32(finger.point.x), y: Int32(finger.point.y),
-                                   phase: UInt32(KAFES_TOUCH_MOVED))
+                                   phase: Finger.Phase.moved.rawValue)
                     })
                 }
             }
@@ -1673,7 +1652,7 @@ final class Connection: ObservableObject {
     /// Takes back what the fingers on `window` do.
     func cancelFingers(in window: AppWindow) {
         touch(fingers.filter { $0.value.window === window }.map { id, finger in
-            Finger(id: id, phase: Int(KAFES_TOUCH_CANCELED), position: CGPoint(x: Int(finger.point.x), y: Int(finger.point.y)),
+            Finger(id: id, phase: .canceled, position: CGPoint(x: Int(finger.point.x), y: Int(finger.point.y)),
                    time: CACurrentMediaTime())
         }, in: window)
     }
@@ -1687,7 +1666,7 @@ final class Connection: ObservableObject {
     }
 
     /// The buttons that are down in Windows.
-    private var held: Set<MouseButton> = []
+    private var held: Set<RemoteInput.Button> = []
     /// The app window that holds them. Fingers can be on two at once.
     private weak var holder: AppWindow?
     /// The app window that the pointer of Windows is in.
@@ -1695,13 +1674,15 @@ final class Connection: ObservableObject {
     /// Where the button went down.
     private var grabbed: DesktopPoint?
 
-    func wheel(vertical: Bool, units: Int16, in window: AppWindow) {
+    func wheel(vertical: Int16, horizontal: Int16, in window: AppWindow) {
         // Windows scrolls what is under its pointer.
-        if pointed === window { session(for: window)?.wheel(vertical: vertical, units: units) }
+        guard pointed === window, let session = session(for: window) else { return }
+        if vertical != 0 { session.send(.mouseWheel(vertical: true, units: vertical)) }
+        if horizontal != 0 { session.send(.mouseWheel(vertical: false, units: horizontal)) }
     }
 
     func key(_ code: UInt16, pressed: Bool, in window: AppWindow) {
-        (pressed ? keyboard(for: window) : session)?.key(code, pressed: pressed)
+        (pressed ? keyboard(for: window) : session)?.send(.key(code: code, pressed: pressed))
     }
 
     /// Repeats a key that went down while `window` showed `id`. Returns false once keys go to
@@ -1709,17 +1690,11 @@ final class Connection: ObservableObject {
     func repeatKey(_ code: UInt16, for id: UInt32?, in window: AppWindow) -> Bool {
         guard focused === window, window.windowID == id, let session = session(for: window),
               isDesktop || active.map(root(of:)) == id else { return false }
-        session.key(code, pressed: true)
+        session.send(.key(code: code, pressed: true))
         return true
     }
 
     func text(_ text: String, in window: AppWindow) {
-        keyboard(for: window)?.text(text)
-    }
-}
-
-extension KafesRect {
-    func offset(dx: Int32, dy: Int32) -> KafesRect {
-        KafesRect(x: x &+ dx, y: y &+ dy, width: width, height: height)
+        keyboard(for: window)?.send(.text(text))
     }
 }

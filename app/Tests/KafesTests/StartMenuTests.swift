@@ -3,6 +3,7 @@ import XCTest
 
 @testable import Kafes
 
+@MainActor
 final class StartMenuTests: XCTestCase {
     func testReuseEndsWhenShortcutsBundlesOrSessionChange() throws {
         _ = NSApplication.shared
@@ -78,7 +79,7 @@ final class StartMenuTests: XCTestCase {
         try choose("Connect to Windows…")
         start.update(.apps("HomePC"))
         NSApp.sendAction(try XCTUnwrap(previous.action), to: previous.target, from: previous)
-        XCTAssertEqual(selected, [.connect])
+        XCTAssertEqual(selected, [.connect(nil)])
     }
 
     func testSavedPCsConnectFromStartAndTheDock() throws {
@@ -93,7 +94,7 @@ final class StartMenuTests: XCTestCase {
         let dock = start.makeDockMenu(.disconnected(pcs))
         XCTAssertEqual(dock.items.map(\.title), ["Connect to home", "Connect to work as me", "Connect to work as admin"])
         dock.performActionForItem(at: 2)
-        XCTAssertEqual(selected, [.connectTo(pcs[0]), .connectTo(pcs[2])])
+        XCTAssertEqual(selected, [.connect(pcs[0]), .connect(pcs[2])])
         let domains = ["", "CORP"].map { SavedPC(host: "work", username: "me", domain: $0) }
         XCTAssertEqual(start.makeDockMenu(.disconnected(domains)).items.map(\.title),
                        ["Connect to work as me", #"Connect to work as CORP\me"#])
@@ -173,7 +174,7 @@ final class StartMenuTests: XCTestCase {
         same.host = "pc:3391"
         same.username = "ME"
         same.domain = "work"
-        let saved = StartMenuShortcuts.load(for: same, defaults: reopened)
+        let saved = StartMenuShortcuts.load(for: same.persistentPC, defaults: reopened)
         XCTAssertEqual(saved, shortcuts.entries)
         let changes: [(WritableKeyPath<ConnectionSettings, String>, String)] = [
             (\.host, "PC"), (\.username, "another"), (\.domain, ""),
@@ -181,11 +182,11 @@ final class StartMenuTests: XCTestCase {
         for (field, value) in changes {
             var other = session
             other[keyPath: field] = value
-            XCTAssertTrue(StartMenuShortcuts.load(for: other, defaults: reopened).isEmpty)
+            XCTAssertTrue(StartMenuShortcuts.load(for: other.persistentPC, defaults: reopened).isEmpty)
         }
         var mock = session
         mock.insecure = true
-        XCTAssertTrue(StartMenuShortcuts.load(for: mock, defaults: reopened).isEmpty)
+        XCTAssertTrue(StartMenuShortcuts.load(for: mock.persistentPC, defaults: reopened).isEmpty)
         let start = StartMenu()
         start.update(.apps(session.host, preferences: saved))
         let programs = start.menu.items.compactMap { item -> String? in
@@ -195,7 +196,7 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(programs, [path, "notepad.exe", "mspaint.exe", "explorer.exe"])
         shortcuts.entries = shortcuts.standard
         shortcuts.save(for: session, defaults: defaults)
-        XCTAssertTrue(StartMenuShortcuts.load(for: session, defaults: defaults).isEmpty)
+        XCTAssertTrue(StartMenuShortcuts.load(for: session.persistentPC, defaults: defaults).isEmpty)
     }
 
     func testHiddenAndAddedAppsMergeWithCurrentLaunchers() throws {

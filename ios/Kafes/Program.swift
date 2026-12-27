@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 
 /// A program that the launcher offers.
 struct Program: Identifiable {
@@ -6,6 +6,22 @@ struct Program: Identifiable {
     let id: String
     let title: String
     let symbol: String
+    var icon: Data?
+    var image: UIImage? { icon.flatMap(UIImage.init(data:)) }
+
+    func withIcon(from apps: [InstalledApp]) -> Program {
+        let icon = apps.first { Self.isSame(id, as: $0.id) }?.icon
+        return Program(id: id, title: title, symbol: symbol, icon: icon)
+    }
+
+    /// Keep built-in names. A recent app with an ID may belong to another PC.
+    func listed(in apps: [InstalledApp]) -> Program? {
+        if Self.builtIn.contains(where: { $0.id == id }) { return self }
+        guard let app = apps.first(where: { Self.key(of: $0.program) == key }) else {
+            return apps.isEmpty || InstalledApp.id(ofProgram: id) == nil ? self : nil
+        }
+        return Program(id: id, title: app.name, symbol: symbol)
+    }
 
     static let builtIn = [
         Program(id: "explorer.exe", title: "File Explorer", symbol: "folder.fill"),
@@ -17,11 +33,12 @@ struct Program: Identifiable {
 
     /// The one with this ID, or what can be told about a program that the user entered.
     static func named(_ id: String) -> Program {
-        let (name, isAppID) = target(of: id)
-        if let known = builtIn.first(where: { target(of: $0.id).name.caseInsensitiveCompare(name) == .orderedSame }) { return known }
+        let appID = InstalledApp.id(ofProgram: id)
+        let name = appID ?? id
+        if let known = builtIn.first(where: { (InstalledApp.id(ofProgram: $0.id) ?? $0.id).caseInsensitiveCompare(name) == .orderedSame }) { return known }
         // The ID of a packaged app is Publisher.Name_hash!Entry, and that of Word Microsoft.Office.WINWORD.EXE.15.
         let known = ["WINWORD": "Word", "EXCEL": "Excel", "POWERPNT": "PowerPoint", "OUTLOOK": "Outlook", "MSEdge": "Edge"]
-        var title = isAppID
+        var title = appID != nil
             ? name.split(separator: "_").first?.split(separator: ".").last { Int($0) == nil && $0.uppercased() != "EXE" }.map(String.init) ?? name
             : name.split(whereSeparator: { "\\/".contains($0) }).last.map(String.init) ?? name
         title = known[title] ?? title
@@ -29,25 +46,9 @@ struct Program: Identifiable {
                        symbol: "macwindow")
     }
 
-    /// What Windows starts, and whether that is an app user model ID instead of a file.
-    static func target(of id: String) -> (name: String, isAppID: Bool) {
-        let folder = #"shell:AppsFolder\"#
-        if id.count > folder.count, id.lowercased().hasPrefix(folder.lowercased()) { return (String(id.dropFirst(folder.count)), true) }
-        return (id, id.contains("_") && id.contains("!") && !id.contains(where: { "\\/ ".contains($0) }))
-    }
-
     /// The same however the user or the PC wrote it.
     var key: String { Self.key(of: id) }
-    static func key(of id: String) -> String { target(of: id).name.lowercased() }
-
-    /// How RemoteApp starts it. Only packaged apps start by their ID. With another one, such as
-    /// that of Word, Windows gives up after ten seconds. File Explorer can start those.
-    static func launch(of id: String) -> (program: String, arguments: String, isAppID: Bool) {
-        let (name, isAppID) = target(of: id)
-        guard isAppID, !InstalledApp.isPackaged(name) else { return (name, "", isAppID) }
-        // Its command line needs quotes around commas and spaces. No ID can end them early.
-        return ("explorer.exe", "\"" + id.replacingOccurrences(of: "\"", with: "") + "\"", false)
-    }
+    static func key(of id: String) -> String { (InstalledApp.id(ofProgram: id) ?? id).lowercased() }
 
     /// Whether a window of the app with this ID can come from starting `program`. Windows has an
     /// ID or a path for each, and other IDs for some of its own programs.
@@ -56,7 +57,7 @@ struct Program: Identifiable {
             let file = path.split(whereSeparator: { "\\/".contains($0) }).last.map(String.init) ?? path
             return file.hasSuffix(".exe") ? String(file.dropLast(4)) : file
         }
-        let (program, id) = (target(of: program).name.lowercased(), appID.lowercased())
+        let (program, id) = (key(of: program), appID.lowercased())
         if program == id { return true }
         // Two programs in different folders can have the same name.
         func isFull(_ path: String) -> Bool { path.hasPrefix(#"\\"#) || path.dropFirst().hasPrefix(#":\"#) }

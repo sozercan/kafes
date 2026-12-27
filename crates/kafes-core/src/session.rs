@@ -332,14 +332,13 @@ impl MoveSize {
                 length(height, margins.top, margins.bottom),
             )
         };
-        let (min_size, max_size) = match limits {
-            // Minimum track size, then maximum track size.
-            Some(info) => (
+        // Minimum track size, then maximum track size.
+        let (min_size, max_size) = limits.map_or(((0, 0), (u32::MAX, u32::MAX)), |info| {
+            (
                 size(info.values[4], info.values[5]),
                 size(info.values[6], info.values[7]),
-            ),
-            None => ((0, 0), (u32::MAX, u32::MAX)),
-        };
+            )
+        });
         let kind = start.move_size_type;
         let grab = if kind == MoveSizeType::Move {
             (i32::from(start.x), i32::from(start.y))
@@ -458,18 +457,18 @@ impl Session {
             height: u32::from(settings.desktop_height),
         };
         let command_key = settings.command_key;
-        let initial_work_area = match &settings.mode {
-            Mode::Apps { work_area, .. } => Some(*work_area),
-            Mode::Desktop => None,
-        };
         let trust = TrustGuard::new(settings.server_trust.clone());
         let (notices, waiting_notices) = settings
-            .sharing()
+            .sharing
             .notifications
             .then(|| mpsc::channel(notifications::WAITING))
             .unzip();
-        let config = build_config(&settings, &trust, notices)?;
-        let full_desktop = !config.connector().remote_application_mode;
+        let (config, devices) = build_config(&settings, &trust, notices)?;
+        let (initial_work_area, launch) = match settings.mode {
+            Mode::Apps { work_area, launch } => (Some(work_area), launch),
+            Mode::Desktop => (None, None),
+        };
+        let full_desktop = initial_work_area.is_none();
         // Peer enrollment never reads or updates password-session certificate pins.
         let trust = settings.entra.is_none().then_some(trust);
 
@@ -488,7 +487,7 @@ impl Session {
             .with_desktop_updates();
         let input = client.input_sender();
         let closing = Arc::new(AtomicBool::new(false));
-        if let Some(factory) = settings.sharing().backend()? {
+        if let Some(factory) = devices {
             client = client.with_rdpdr_backend_factory(Box::new(DeviceThreads {
                 factory,
                 session: input.clone(),
@@ -516,11 +515,7 @@ impl Session {
             None => (client, None),
         };
 
-        if let Mode::Apps {
-            launch: Some(launch),
-            ..
-        } = settings.mode
-        {
+        if let Some(launch) = launch {
             // The client holds the launch until the RemoteApp channel is ready.
             input
                 .try_send_rail_execute(execute_pdu(&launch))
@@ -859,13 +854,14 @@ pub(crate) fn build_config(
     settings: &Settings,
     trust: &TrustGuard,
     notices: Option<mpsc::Sender<Message>>,
-) -> anyhow::Result<Config> {
+) -> anyhow::Result<(Config, Option<Devices>)> {
     anyhow::ensure!(!settings.host.is_empty(), "the host is empty");
     anyhow::ensure!(
         settings.desktop_width != 0 && settings.desktop_height != 0,
         "the desktop size is empty"
     );
     let sharing = settings.sharing();
+    let devices = sharing.backend()?;
     let playback = settings.audio && !settings.insecure;
     // The app drops a device it has no permission for, so record what is left.
     info!(
@@ -901,7 +897,7 @@ pub(crate) fn build_config(
         .with_audio_capture(sharing.microphone)
         .with_voice_processing(settings.remove_echo)
         // Keep the Remote Audio handshake even for recording without playback.
-        .with_rdpdr(playback || sharing.microphone || sharing.backend()?.is_some())
+        .with_rdpdr(playback || sharing.microphone || devices.is_some())
         .with_ports(false)
         .with_printers(sharing.printer)
         .with_keyboard_layout(settings.keyboard_layout)
@@ -943,10 +939,11 @@ pub(crate) fn build_config(
     if let Some(authorization) = &settings.entra {
         // Only RDS AAD. IronRDP requires TLS, checks the enrolled peer on every
         // connection, and rejects a server that negotiates any other mode.
-        return builder
+        let config = builder
             .with_entra_auth(authorization.for_session(settings)?)
             .build()
-            .context("invalid Entra connection settings");
+            .context("invalid Entra connection settings")?;
+        return Ok((config, devices));
     }
     builder = builder
         .with_password(settings.password.clone())
@@ -965,7 +962,8 @@ pub(crate) fn build_config(
         // login screen, and the exchange is bound to the server's TLS key.
         builder = builder.with_tls(false);
     }
-    builder.build().context("invalid connection settings")
+    let config = builder.build().context("invalid connection settings")?;
+    Ok((config, devices))
 }
 
 enum PaintSource {
@@ -1194,8 +1192,11 @@ impl<S: Sink> Router<S> {
         }
     }
 
-    /// A RemoteApp session has a new desktop, after the Mac's displays changed.
     fn desktop_resized(&mut self, width: u32, height: u32) {
+        // A full desktop can reset the graphics pipeline at the same resolution.
+        if self.full_desktop {
+            return self.sink.desktop_reset(width, height);
+        }
         let bounds = &mut self.desktop.bounds;
         if (bounds.width, bounds.height) == (width, height) {
             return;
@@ -1454,9 +1455,6 @@ impl<S: Sink> Router<S> {
             Event::RdpeiInputState(state) => {
                 self.sink.touch_available(state.touch && !state.suspended);
             }
-            Event::DesktopSize(size) if self.full_desktop => self
-                .sink
-                .desktop_reset(u32::from(size.width), u32::from(size.height)),
             Event::DesktopSize(size) => {
                 self.desktop_resized(u32::from(size.width), u32::from(size.height))
             }
@@ -1683,7 +1681,7 @@ mod tests {
             server_trust: ServerTrust::FirstUse,
         };
         let trust = TrustGuard::new(ServerTrust::FirstUse);
-        let config = build_config(&settings, &trust, None).unwrap();
+        let (config, _) = build_config(&settings, &trust, None).unwrap();
         assert!(config.channels().sound);
         assert_eq!(
             config.channels().audio.latency,
@@ -1705,36 +1703,36 @@ mod tests {
         );
         assert!(config.connector().remote_application_mode);
         let apps = std::mem::replace(&mut settings.mode, Mode::Desktop);
-        let desktop = build_config(&settings, &trust, None).unwrap();
+        let (desktop, _) = build_config(&settings, &trust, None).unwrap();
         assert!(!desktop.connector().remote_application_mode);
         assert!(desktop.channels().sound);
         assert!(desktop.connector().alternate_shell.is_empty());
         settings.mode = apps;
         settings.audio = false;
-        let config = build_config(&settings, &trust, None).unwrap();
+        let (config, _) = build_config(&settings, &trust, None).unwrap();
         assert!(!config.channels().rdpdr.enabled);
         assert!(matches!(config.channels().clipboard, ClipboardType::Enable));
         settings.sharing.microphone = true;
-        let capture = build_config(&settings, &trust, None).unwrap();
+        let (capture, _) = build_config(&settings, &trust, None).unwrap();
         assert!(capture.channels().audio_capture && capture.channels().rdpdr.enabled);
         assert!(!capture.channels().sound);
         assert!(capture.channels().audio.voice_processing);
         settings.remove_echo = false;
-        let raw = build_config(&settings, &trust, None).unwrap();
+        let (raw, _) = build_config(&settings, &trust, None).unwrap();
         assert!(raw.channels().audio_capture && !raw.channels().audio.voice_processing);
         assert!(settings.sharing().backend().unwrap().is_none());
 
         settings.sharing.camera = true;
         settings.sharing.printer = true;
         settings.insecure = true;
-        let mock = build_config(&settings, &trust, None).unwrap();
+        let (mock, _) = build_config(&settings, &trust, None).unwrap();
         assert!(!mock.channels().audio_capture && !mock.channels().rdpdr.enabled);
         assert!(!mock.channels().rdpdr.printers && !settings.sharing().camera);
         assert!(settings.sharing().backend().unwrap().is_none());
         settings.insecure = false;
         settings.sharing = Sharing::default();
         settings.clipboard = ClipboardMode::Off;
-        let config = build_config(&settings, &trust, None).unwrap();
+        let (config, _) = build_config(&settings, &trust, None).unwrap();
         assert!(!config.channels().sound);
         assert!(!config.channels().audio_capture && !config.channels().rdpdr.enabled);
         assert!(matches!(
@@ -1743,7 +1741,7 @@ mod tests {
         ));
         // Opened files need the channel even when nothing else uses it.
         settings.sharing.files = Some(std::env::temp_dir().to_str().unwrap().to_owned());
-        let files = build_config(&settings, &trust, None).unwrap();
+        let (files, _) = build_config(&settings, &trust, None).unwrap();
         assert!(files.channels().rdpdr.enabled);
     }
 

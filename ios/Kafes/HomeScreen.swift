@@ -15,7 +15,7 @@ struct RecentApp: Codable, Equatable {
     }
 
     static func add(_ program: Program, on pc: SavedPC, defaults: UserDefaults = .standard) {
-        let app = RecentApp(pc: pc.account.lowercased(), program: program.id, title: program.title)
+        let app = RecentApp(pc: pc.accountKey, program: program.id, title: program.title)
         let others = all(in: defaults).filter { $0.pc != app.pc || Program.key(of: $0.program) != program.key }
         // iOS shows no more than four.
         defaults.set(try? JSONEncoder().encode(Array(([app] + others).prefix(4))), forKey: key)
@@ -26,7 +26,7 @@ struct RecentApp: Codable, Equatable {
     static func updateMenu(defaults: UserDefaults = .standard) {
         let pcs = SavedPC.all(in: defaults)
         UIApplication.shared.shortcutItems = all(in: defaults).compactMap { app in
-            guard let pc = pcs.first(where: { $0.account.lowercased() == app.pc }) else { return nil }
+            guard let pc = pcs.first(where: { $0.accountKey == app.pc }) else { return nil }
             return UIApplicationShortcutItem(
                 type: "open", localizedTitle: app.title, localizedSubtitle: pcs.count > 1 ? pc.host : nil,
                 icon: UIApplicationShortcutIcon(systemImageName: Program.named(app.program).symbol),
@@ -37,7 +37,7 @@ struct RecentApp: Codable, Equatable {
 
     @MainActor static func open(_ item: UIApplicationShortcutItem) {
         guard let program = item.userInfo?["program"] as? String,
-              let pc = SavedPC.all(in: .standard).first(where: { $0.account.lowercased() == item.userInfo?["pc"] as? String }) else { return }
+              let pc = SavedPC.all(in: .standard).first(where: { $0.accountKey == item.userInfo?["pc"] as? String }) else { return }
         Task {
             do { try await Connection.shared.run(on: pc, program: program) } catch {
                 // The connection can have told the user already.
@@ -79,7 +79,6 @@ struct HomeScreenApp: Identifiable {
     let id = UUID()
     let pc: SavedPC
     let program: Program
-    let icon: UIImage?
 
     /// iOS rounds the corners.
     var picture: UIImage {
@@ -93,7 +92,7 @@ struct HomeScreenApp: Identifiable {
             context.cgContext.interpolationQuality = .high
             let symbol = UIImage(systemName: program.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 220))?
                 .withTintColor(.black, renderingMode: .alwaysOriginal)
-            guard let image = icon ?? symbol, image.size.width > 0, image.size.height > 0 else { return }
+            guard let image = program.image ?? symbol, image.size.width > 0, image.size.height > 0 else { return }
             let scale = side * 0.62 / max(image.size.width, image.size.height)
             let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
             image.draw(in: CGRect(x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height))

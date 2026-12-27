@@ -1,31 +1,7 @@
 import AVFoundation
 import UIKit
 
-/// The microphone and camera, which Windows apps get only when the user shares them with a PC
-/// and iOS allows it.
-struct CaptureChoices: Equatable {
-    var microphone = false
-    var camera = false
-
-    init(microphone: Bool, camera: Bool) { (self.microphone, self.camera) = (microphone, camera) }
-
-    /// As the user left them for this PC. A new one starts without.
-    init(host: String, tailcat: Bool = false, defaults: UserDefaults = .standard) {
-        guard !host.isEmpty else { return }
-        microphone = defaults.bool(forKey: Self.key("microphone", host, tailcat))
-        camera = defaults.bool(forKey: Self.key("camera", host, tailcat))
-    }
-
-    func save(host: String, tailcat: Bool = false, defaults: UserDefaults = .standard) {
-        defaults.set(microphone, forKey: Self.key("microphone", host, tailcat))
-        defaults.set(camera, forKey: Self.key("camera", host, tailcat))
-    }
-
-    /// The same name can lead to another PC through Tailcat.
-    private static func key(_ device: String, _ host: String, _ tailcat: Bool) -> String {
-        (tailcat ? "tailcatCapture." : "") + device + "." + host.lowercased()
-    }
-
+extension DeviceSharing {
     /// Asks for what iOS was not asked for before. Returns what it refuses, if anything.
     func request() async -> String? {
         if microphone, await !AVAudioApplication.requestRecordPermission() { return "microphone" }

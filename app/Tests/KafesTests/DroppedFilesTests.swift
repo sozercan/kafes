@@ -5,7 +5,7 @@ import XCTest
 final class DroppedFilesTests: XCTestCase {
     private var folder: URL!
     private var arguments: [String] = []
-    private lazy var powerShell = PowerShell { [unowned self] program, argument in
+    @MainActor private lazy var powerShell = PowerShell { [unowned self] program, argument in
         XCTAssertEqual(program, "powershell.exe")
         arguments.append(argument)
         return true
@@ -30,7 +30,7 @@ final class DroppedFilesTests: XCTestCase {
         XCTAssertFalse(DroppedFiles.accepted([file, URL(string: "https://example.com/c.txt")!]))
     }
 
-    func testWindowsGetsThePathsInAFileAndAnswersThere() throws {
+    @MainActor func testWindowsGetsThePathsInAFileAndAnswersThere() throws {
         // PowerShell also ends a string at a typographic quote.
         let paths = [#"\\tsclient\Kafes\1\Müller’s $(calc) `n.txt"#, #"\\tsclient\Kafes\2\b.txt"#]
         var results: [String?] = []
@@ -66,7 +66,7 @@ final class DroppedFilesTests: XCTestCase {
         XCTAssertEqual(results, [nil, "The clipboard is in use."])
     }
 
-    func testARequestCanBeLongerThanAnyAnswer() throws {
+    @MainActor func testARequestCanBeLongerThanAnyAnswer() throws {
         var results: [Data?] = []
         let request = Data(repeating: 0x61, count: 100)
         XCTAssertTrue(powerShell.run("", file: folder.appendingPathComponent("1"), request: request, limit: 9, timeout: 5) {
@@ -79,7 +79,7 @@ final class DroppedFilesTests: XCTestCase {
         XCTAssertEqual(results, [Data("OK".utf8)])
     }
 
-    func testPastingWaitsForTheUser() {
+    @MainActor func testPastingWaitsForTheUser() {
         var input = UserInput()
         let note = { (inputs: [RemoteInput]) in inputs.forEach { input.note($0) } }
         note([.key(code: 0x24, pressed: true), .text("a"), .mouseButton(x: 1, y: 1, button: .left, pressed: true)])
@@ -95,7 +95,7 @@ final class DroppedFilesTests: XCTestCase {
         XCTAssertEqual(input.actions, 3)
     }
 
-    func testAnUnansweredCommandFails() {
+    @MainActor func testAnUnansweredCommandFails() {
         var failed = 0
         let run = { [unowned self] (name: String) in
             _ = powerShell.run("", file: folder.appendingPathComponent(name), request: Data("?".utf8), limit: 9, timeout: 0.2) {
@@ -112,7 +112,7 @@ final class DroppedFilesTests: XCTestCase {
         XCTAssertTrue(files.isEmpty)
     }
 
-    func testTellsItsPowerShellFromTheUsers() {
+    @MainActor func testTellsItsPowerShellFromTheUsers() {
         var failures: [String] = []
         let run = { [unowned self] (name: String) in
             _ = powerShell.run("", file: folder.appendingPathComponent(name), limit: 9, timeout: 60) {

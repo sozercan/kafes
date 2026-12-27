@@ -1,6 +1,7 @@
 import AppKit
 
 /// The main Kafes process owns Start even when another app owns the application menu.
+@MainActor
 final class StartMenu: NSObject {
     enum State: Equatable {
         case disconnected([SavedPC] = []), connecting(String), reconnecting(String), desktop(String)
@@ -9,7 +10,7 @@ final class StartMenu: NSObject {
     }
 
     enum Command: Equatable {
-        case connect, connectTo(SavedPC), runProgram, customize, toggleDesktop, disconnect, quit
+        case connect(SavedPC?), runProgram, customize, toggleDesktop, disconnect, quit
         case launch(String, arguments: String = "")
     }
 
@@ -59,7 +60,7 @@ final class StartMenu: NSObject {
         }
         switch state {
         case let .disconnected(pcs):
-            for (title, pc) in Self.titles(for: pcs) { add(title, .connectTo(pc)) }
+            for (title, pc) in Self.titles(for: pcs) { add(title, .connect(pc)) }
         case .connecting:
             add("Cancel Connection", .disconnect)
         case .reconnecting, .desktop:
@@ -112,8 +113,8 @@ final class StartMenu: NSObject {
         switch state {
         case let .disconnected(pcs):
             header("Kafes", "Disconnected", .tertiaryLabelColor)
-            for (title, pc) in Self.titles(for: pcs) { add(title, "play.desktopcomputer", .connectTo(pc)) }
-            add("Connect to Windows…", "desktopcomputer", .connect)
+            for (title, pc) in Self.titles(for: pcs) { add(title, "play.desktopcomputer", .connect(pc)) }
+            add("Connect to Windows…", "desktopcomputer", .connect(nil))
             menu.addItem(.separator())
         case let .connecting(host):
             header(host, "Connecting…", .systemOrange)
@@ -148,10 +149,10 @@ final class StartMenu: NSObject {
             item.toolTip = entry.path ?? name
             guard entry.builtIn == nil, icons[entry.program.lowercased()] == nil, programs[entry.program] != nil else { continue }
             // Launch Services can take tens of milliseconds per new bundle.
-            Self.icons.async { [weak item] in
-                guard item != nil else { return }
+            let show: @MainActor @Sendable (NSImage) -> Void = { [weak item] in item?.image = $0 }
+            Self.icons.async {
                 let image = shortcuts.image(for: entry, icons: [:])
-                DispatchQueue.main.async { [weak item] in item?.image = image }
+                DispatchQueue.main.async { show(image) }
             }
         }
         if !visible.isEmpty { menu.addItem(.separator()) }

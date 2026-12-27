@@ -28,7 +28,10 @@ final class OpenedFilesTests: XCTestCase {
 
     private func write(_ text: String, to url: URL) throws { try Data(text.utf8).write(to: url) }
     private func read(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
+}
 
+@MainActor
+extension OpenedFilesTests {
     /// The copy Windows works on.
     private func open(_ url: URL, account: String = "pc me") throws -> URL {
         var result: Result<String, Error>?
@@ -191,12 +194,16 @@ final class OpenedFilesTests: XCTestCase {
             wait(for: [waiting], timeout: 5)
         }
         let (second, third) = (folder.appendingPathComponent("Second.txt"), folder.appendingPathComponent("Third.txt"))
+        let opened = expectation(description: "copied after move")
         var path = ""
         move(original, to: second) { [files, original] in
-            files!.open([original], account: "pc me") { path = (try? $0.first?.get()) ?? "" }
+            files!.open([original], account: "pc me") {
+                path = (try? $0.first?.get()) ?? ""
+                opened.fulfill()
+            }
             files!.checkNow()
         }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        wait(for: [opened], timeout: 5)
         let copy = try files.folder(for: "pc me")
             .appendingPathComponent(path.dropFirst(#"\\tsclient\Kafes\"#.count).replacingOccurrences(of: "\\", with: "/"))
         try write("from Windows", to: copy)

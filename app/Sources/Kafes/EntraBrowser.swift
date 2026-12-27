@@ -4,8 +4,6 @@ import WebKit
 /// Handle callbacks only inside the sign-in sheet, without registering a
 /// system-wide URL scheme or claiming Microsoft's associated domain.
 final class EntraBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
-    static let nativeRedirect = EntraRequest.nativeRedirect
-
     private let redirect: String
     private let sheet = NSPanel(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
     private let host = NSTextField(labelWithString: "")
@@ -104,12 +102,12 @@ final class EntraBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(
         _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
         guard let url = action.request.url else { return decisionHandler(.cancel) }
         let endpoint = url.absoluteString.prefix(while: { $0 != "?" && $0 != "#" })
         // Never load the HTTPS callback, even when a different redirect is expected.
-        if endpoint == redirect || endpoint == Self.nativeRedirect {
+        if endpoint == redirect || endpoint == EntraRequest.nativeRedirect {
             decisionHandler(.cancel)
             if endpoint == redirect, action.targetFrame?.isMainFrame == true { finish(.success(url)) }
             return

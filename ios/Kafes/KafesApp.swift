@@ -79,7 +79,7 @@ struct RootView: View {
         .onDisappear { connection.remove(appWindow) }
         .onOpenURL { url in if url.isFileURL { connection.open([url], in: appWindow) } }
         .alert(item: $connection.problem) { problem in
-            guard let certificate = problem.certificate, let settings = problem.retry else {
+            guard let (certificate, settings) = problem.retry else {
                 return Alert(title: Text(problem.title), message: Text(problem.message))
             }
             return Alert(

@@ -78,7 +78,7 @@ struct Tailcat {
               !server.contains(where: \.isWhitespace), !server.utf8.contains(0) else {
             throw Self.invalidAddress
         }
-        let serverKey = try run("validate", input: server)
+        let serverKey = try run(.validate(server))
         // A pasted pairing must never trigger password authentication. Password
         // accounts on an already paired PC can reuse just its saved address.
         let setup: String?
@@ -122,7 +122,7 @@ struct Tailcat {
     private func identity() throws -> (json: String, publicKey: String) {
         guard helper != nil else { throw Self.unavailable }
         let saved = try read(Self.clientAccount)
-        let json = try saved ?? run("generate")
+        let json = try saved ?? run(.generate)
         guard !json.contains("\n"), let fields = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8)),
               let key = fields["public_key"], key.hasPrefix("nodekey:"), key.count == 72 else {
             throw SessionError(message: "Could not read this Mac’s Tailcat identity.")
@@ -138,33 +138,38 @@ struct Tailcat {
     #endif
     private static let invalidAddress = SessionError(message: "Enter the complete Tailcat address starting with tc.")
 
+    enum Operation { case generate, validate(String) }
+
     /// Only local operations run here. Network I/O runs on the session thread.
-    private func run(_ operation: String, input: String? = nil) throws -> String {
+    private func run(_ operation: Operation) throws -> String {
         guard let helper else { throw Self.unavailable }
         #if os(iOS)
-        guard let output = TailcatTunnel.run(operation, input: input) else {
-            throw input == nil ? SessionError(message: "Could not create a Tailcat identity.") : Self.invalidAddress
-        }
-        return output
+        if let output = TailcatTunnel.run(operation) { return output }
         #else
         let process = Process()
         let stdin = Pipe()
         let stdout = Pipe()
         process.executableURL = helper
-        process.arguments = [operation]
+        switch operation {
+        case .generate: process.arguments = ["generate"]
+        case .validate: process.arguments = ["validate"]
+        }
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
         try process.run()
-        if let input { try stdin.fileHandleForWriting.write(contentsOf: Data((input + "\n").utf8)) }
+        if case let .validate(input) = operation { try stdin.fileHandleForWriting.write(contentsOf: Data((input + "\n").utf8)) }
         try stdin.fileHandleForWriting.close()
         let output = stdout.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw input == nil ? SessionError(message: "Could not create a Tailcat identity.") : Self.invalidAddress
+        if process.terminationStatus == 0 {
+            return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines)
         }
-        return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines)
         #endif
+        switch operation {
+        case .generate: throw SessionError(message: "Could not create a Tailcat identity.")
+        case .validate: throw Self.invalidAddress
+        }
     }
 
     private enum Secrets {

@@ -52,7 +52,7 @@ final class ConnectionTests: XCTestCase {
         guard let host = ProcessInfo.processInfo.environment[variable] else {
             throw XCTSkip("Set \(variable) to the address of a mock host.")
         }
-        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", mode: mode, startProgram: program, insecure: true), from: window)
+        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", mode: mode, startup: .saved(program), insecure: true), from: window)
         wait(for: "the connection") { self.connection.phase == .connected }
     }
 
@@ -63,11 +63,17 @@ final class ConnectionTests: XCTestCase {
         return window
     }
 
-    private func click(_ x: CGFloat, _ y: CGFloat, _ button: MouseButton = .left, in window: AppWindow) {
+    private func click(_ x: CGFloat, _ y: CGFloat, _ button: RemoteInput.Button = .left, in window: AppWindow) {
         let point = CGPoint(x: x, y: y)
         connection.mouseMove(to: point, in: window)
         connection.mouseButton(button, pressed: true, at: point, in: window)
         connection.mouseButton(button, pressed: false, at: point, in: window)
+    }
+
+    func testFingerPhasesMatchTheCore() {
+        let phases: [Connection.Finger.Phase] = [.started, .moved, .ended, .canceled]
+        XCTAssertEqual(phases.map { Int($0.rawValue) },
+                       [KAFES_TOUCH_STARTED, KAFES_TOUCH_MOVED, KAFES_TOUCH_ENDED, KAFES_TOUCH_CANCELED])
     }
 
     func testTwoAppsInTwoWindows() throws { try exerciseApps(graphics: false) }
@@ -222,8 +228,7 @@ final class ConnectionTests: XCTestCase {
         wait(for: "the first app") { self.connection.apps.count == 1 }
         connection.disconnect()
         let host = try XCTUnwrap(ProcessInfo.processInfo.environment["KAFES_TEST_KEEPING_HOST"])
-        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", startProgram: "notepad.exe",
-                                              opensStartProgram: true, insecure: true), from: window)
+        connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", startup: .requested("notepad.exe"), insecure: true), from: window)
         wait(for: "the other app") {
             self.connection.apps.first { $0.id == window.windowID }?.title.hasPrefix("notepad.exe") == true
         }
@@ -261,8 +266,7 @@ final class ConnectionTests: XCTestCase {
         let window = appWindow(1000, 800)
         guard let host = ProcessInfo.processInfo.environment["KAFES_TEST_HOST"] else { throw XCTSkip("There is no mock host.") }
         func connect(_ program: String) {
-            connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", startProgram: program,
-                                                  opensStartProgram: true, insecure: true), from: window)
+            connection.connect(ConnectionSettings(host: host, username: "kafes", password: "kafes", startup: .requested(program), insecure: true), from: window)
             wait(for: "the connection") { self.connection.phase == .connected }
             XCTAssertEqual(window.opening?.id, program)
         }
@@ -292,7 +296,7 @@ final class ConnectionTests: XCTestCase {
         connection.reconnect(with: choices, from: window)
         XCTAssertNotEqual(connection.phase, .connected)
         wait(for: "the connection") { self.connection.phase == .connected }
-        XCTAssertEqual(connection.settings?.scalePercent, 150)
+        XCTAssertEqual(connection.settings?.choices.scalePercent, 150)
         wait(for: "the app from before") { self.connection.apps.first?.title.hasPrefix("explorer.exe") == true }
         XCTAssertEqual(connection.apps.count, 1)
     }
@@ -310,7 +314,7 @@ final class ConnectionTests: XCTestCase {
             // No name server knows this one, so there is no way around the tunnel.
             host: "pc.invalid:\(port)", username: "kafes", password: "kafes",
             tunnel: Tailcat.Tunnel(helper: helper, input: "\(address)\n\(identity ?? known)\n"),
-            startProgram: "explorer.exe", insecure: true
+            startup: .automatic("explorer.exe"), insecure: true
         ), from: window)
     }
 
@@ -340,7 +344,7 @@ final class ConnectionTests: XCTestCase {
         // Windows asks whether to save the text once Notepad closes, so leave it open.
         defer { connection.disconnect() }
         connection.connect(ConnectionSettings(
-            host: host, username: "kafes", password: password, scalePercent: 100, audio: false,
+            host: host, username: "kafes", password: password, choices: Choices(scalePercent: 100, audio: false),
             tunnel: Tailcat.Tunnel(helper: try XCTUnwrap(Tailcat.bundledHelper), input: "\(address)\n\(identity)\n"),
             savesPassword: false
         ), from: window)
@@ -401,9 +405,9 @@ final class ConnectionTests: XCTestCase {
         // A finger, which Windows takes itself, puts the caret at the start of the line.
         wait(for: "touch") { self.connection.takesTouch }
         let slot = connection.slot(of: window)
-        for (phase, time) in [(KAFES_TOUCH_STARTED, 0), (KAFES_TOUCH_ENDED, 0.08)] {
+        for (phase, time) in [(Connection.Finger.Phase.started, 0.0), (.ended, 0.08)] {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: time))
-            connection.touch([Connection.Finger(id: 1, phase: Int(phase), position: CGPoint(x: slot.minX + 6, y: slot.minY + 60),
+            connection.touch([Connection.Finger(id: 1, phase: phase, position: CGPoint(x: slot.minX + 6, y: slot.minY + 60),
                                                 time: CACurrentMediaTime())], in: window)
         }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
@@ -446,7 +450,7 @@ final class ConnectionTests: XCTestCase {
 
     func testAPCThatDoesNotKnowTheDeviceSaysSo() throws {
         let window = appWindow(1000, 800)
-        let stranger = try XCTUnwrap(TailcatTunnel.isAvailable ? TailcatTunnel.run("generate", input: nil) : "")
+        let stranger = try XCTUnwrap(TailcatTunnel.isAvailable ? TailcatTunnel.run(.generate) : "")
         try connectThroughTailcat(as: stranger, window)
         wait(for: "the refusal", timeout: 120) { self.connection.phase == .disconnected }
         let message = try XCTUnwrap(connection.problem?.message)
@@ -595,6 +599,23 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(connection.phase, .connected)
     }
 
+    func testRepeatingKeyEndsWithItsModifierOrReplacement() {
+        let canvas = RemoteCanvas(connection: connection, appWindow: appWindow(1000, 800))
+        XCTAssertTrue(canvas.keyDown(.keyboardC, flags: .command))
+        XCTAssertFalse(canvas.keyUp(.keyboardLeftShift))
+        XCTAssertTrue(canvas.keyUp(.keyboardC))
+        XCTAssertTrue(canvas.keyDown(.keyboardC, flags: .control))
+        XCTAssertFalse(canvas.keyUp(.keyboardLeftControl))
+        XCTAssertFalse(canvas.keyUp(.keyboardC))
+        XCTAssertTrue(canvas.keyDown(.keyboardLeftArrow, flags: []))
+        XCTAssertTrue(canvas.keyDown(.keyboardRightArrow, flags: []))
+        XCTAssertFalse(canvas.keyUp(.keyboardLeftArrow))
+        XCTAssertTrue(canvas.keyUp(.keyboardRightArrow))
+        XCTAssertFalse(canvas.keyDown(.keyboardRightAlt, flags: .alternate))
+        XCTAssertFalse(canvas.keyDown(.keyboardC, flags: .alternate))
+        XCTAssertFalse(canvas.keyUp(.keyboardRightAlt))
+    }
+
     func testKeysReachWindows() throws {
         let window = appWindow(1000, 800)
         try connect(.apps, window)
@@ -685,7 +706,7 @@ final class ConnectionTests: XCTestCase {
         let start = CGPoint(x: slot.minX + 300, y: slot.minY + 300)
         let end = CGPoint(x: start.x + 40, y: start.y + 30)
         let moved = dragged.info.frame.offset(dx: 40, dy: 30)
-        let request = CoreEvent.moveSize(id: dragged.info.id, kind: Int(KAFES_MOVE_SIZE_MOVE))
+        let request = WindowEvent.moveSize(id: dragged.info.id, .move(grabX: 0, grabY: 0))
         connection.mouseMove(to: start, in: left)
         connection.mouseButton(.left, pressed: true, at: start, in: left)
         connection.handle(request)

@@ -13,7 +13,10 @@ final class OpenedFilesTests: XCTestCase {
     override func tearDownWithError() throws {
         try FileManager.default.removeItem(at: folder)
     }
+}
 
+@MainActor
+extension OpenedFilesTests {
     private func open(_ file: URL, in files: OpenedFiles) throws -> URL {
         let opened = expectation(description: "opened")
         var result: Result<String, Error>?
@@ -27,7 +30,7 @@ final class OpenedFilesTests: XCTestCase {
         return try path.split(separator: "\\").dropFirst(2).reduce(files.folder(for: "me@pc")) { $0.appendingPathComponent(String($1)) }
     }
 
-    @MainActor func testAFileFromAnotherAppCanBeChanged() throws {
+    func testAFileFromAnotherAppCanBeChanged() throws {
         let inbox = folder.appendingPathComponent("Inbox")
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         for (text, name) in [("first", "Notes.txt"), ("second", "Notes 2.txt")] {

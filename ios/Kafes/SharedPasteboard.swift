@@ -22,13 +22,13 @@ final class SharedPasteboard {
     private var seen = -1
     private var isFilling = false
     /// iOS lets an app in the background neither read nor change the pasteboard.
-    private let isAway: () -> Bool
+    private let isAway: @MainActor () -> Bool
     /// What was copied in Windows meanwhile.
     private var held: ClipboardEvent?
     private var observers: [NSObjectProtocol] = []
 
     init(session: any ClipboardSession, sharesImages: Bool, pasteboard: UIPasteboard = .general,
-         isAway: @escaping () -> Bool = { UIApplication.shared.applicationState == .background }) {
+         isAway: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .background }) {
         self.isAway = isAway
         self.session = session
         self.sharesImages = sharesImages
@@ -115,23 +115,4 @@ final class SharedPasteboard {
 enum ClipboardEvent: Equatable {
     case textWanted, imageWanted
     case text(Data), image(Data)
-}
-
-extension CoreSession: ClipboardSession {
-    func nextClipboardEvent() -> ClipboardEvent? {
-        var body = Data()
-        let kind = withUnsafeMutablePointer(to: &body) { body in
-            nextClipboardEvent(into: body) { context, bytes, count in
-                guard let context, let bytes else { return }
-                context.assumingMemoryBound(to: Data.self).pointee = Data(bytes: bytes, count: count)
-            }
-        }
-        switch Int(kind) {
-        case KAFES_CLIPBOARD_TEXT_WANTED: return .textWanted
-        case KAFES_CLIPBOARD_IMAGE_WANTED: return .imageWanted
-        case KAFES_CLIPBOARD_TEXT_COPIED: return .text(body)
-        case KAFES_CLIPBOARD_IMAGE_COPIED: return .image(body)
-        default: return nil
-        }
-    }
 }

@@ -15,14 +15,41 @@ const LIMIT: usize = 4096;
 
 pub(crate) enum Input {
     Operations(Vec<Operation>),
-    Wheel { vertical: bool, units: i16 },
+    Wheel(WheelRotations),
     Release,
     Event(RdpInputEvent),
 }
 
 impl Input {
-    fn is_motion(&self) -> bool {
-        matches!(self, Self::Operations(ops) if matches!(ops.as_slice(), [Operation::MouseMove(_)]))
+    /// Merge only adjacent unsent motion. A key, button, reversal or different
+    /// axis must stay in order, and a skipped touch frame still counts toward time.
+    fn replaces(&mut self, previous: &Self) -> bool {
+        use Input::{Event, Operations, Wheel};
+        use RdpInputEvent::Touch;
+        match (previous, self) {
+            (Operations(a), Operations(b)) => matches!(
+                (a.as_slice(), b.as_slice()),
+                ([Operation::MouseMove(_)], [Operation::MouseMove(_)])
+            ),
+            (Event(Touch(last)), Event(Touch(next))) => {
+                let Some(time) = replaced_by(last, next) else {
+                    return false;
+                };
+                next.frames[0].frame_offset = time;
+                true
+            }
+            (Wheel(last), Wheel(next))
+                if last.is_vertical == next.is_vertical
+                    && last.rotation_units.signum() == next.rotation_units.signum() =>
+            {
+                let Some(total) = last.rotation_units.checked_add(next.rotation_units) else {
+                    return false;
+                };
+                next.rotation_units = total;
+                true
+            }
+            _ => false,
+        }
     }
 
     fn presses(&self, key: Scancode) -> bool {
@@ -50,6 +77,7 @@ fn replaced_by(last: &TouchEventPdu, next: &TouchEventPdu) -> Option<u64> {
     })
 }
 
+#[derive(Default)]
 struct State {
     database: Database,
     pending: VecDeque<Input>,
@@ -69,26 +97,29 @@ impl State {
             Input::Operations(ops) => {
                 for op in ops {
                     match op {
-                        Operation::KeyPressed(key) if keymap::is_modifier(*key) => {
-                            if !self.held.contains(key) {
-                                self.held.push(*key);
-                            }
+                        Operation::KeyPressed(key)
+                            if keymap::is_modifier(*key) && !self.held.contains(key) =>
+                        {
+                            self.held.push(*key);
                         }
                         Operation::KeyReleased(key) => self.held.retain(|held| held != key),
                         _ => {}
                     }
                 }
             }
-            Input::Wheel { .. } | Input::Event(_) => {}
+            Input::Wheel(_) | Input::Event(_) => {}
         }
     }
 
     /// Presses the modifiers again that the user still holds since input was dropped. Those
     /// that `next` presses itself need no help.
     fn restored(&self, next: &Input) -> Option<Input> {
+        if !self.dropped {
+            return None;
+        }
         let keys = self.held.iter().filter(|key| !next.presses(**key));
         let presses: Vec<_> = keys.map(|key| Operation::KeyPressed(*key)).collect();
-        (self.dropped && !presses.is_empty()).then_some(Input::Operations(presses))
+        (!presses.is_empty()).then_some(Input::Operations(presses))
     }
 }
 
@@ -102,13 +133,7 @@ impl InputQueue {
     pub(crate) fn new(sender: RdpInputSender) -> Self {
         Self {
             sender,
-            state: Mutex::new(State {
-                database: Database::new(),
-                pending: VecDeque::new(),
-                held: Vec::new(),
-                dropped: false,
-                visible: None,
-            }),
+            state: Mutex::default(),
             retry: Notify::new(),
         }
     }
@@ -116,34 +141,7 @@ impl InputQueue {
     pub(crate) fn push(&self, mut item: Input) -> bool {
         let mut state = self.state.lock().expect("input lock");
         state.note(&item);
-        if item.is_motion() && state.pending.back().is_some_and(Input::is_motion) {
-            state.pending.pop_back();
-        }
-        // Fingers that only move: the last positions are enough, with the time since the frame
-        // before.
-        if let (
-            Some(Input::Event(RdpInputEvent::Touch(last))),
-            Input::Event(RdpInputEvent::Touch(next)),
-        ) = (state.pending.back(), &mut item)
-            && let Some(time) = replaced_by(last, next)
-        {
-            next.frames[0].frame_offset = time;
-            state.pending.pop_back();
-        }
-        // Only combine unsent samples. Never delay live input or merge across
-        // direction changes, axis changes, pointer moves or key/button events.
-        if let (
-            Some(Input::Wheel {
-                vertical: axis,
-                units: previous,
-            }),
-            Input::Wheel { vertical, units },
-        ) = (state.pending.back(), &mut item)
-            && *axis == *vertical
-            && previous.signum() == units.signum()
-            && let Some(total) = previous.checked_add(*units)
-        {
-            *units = total;
+        if state.pending.back().is_some_and(|last| item.replaces(last)) {
             state.pending.pop_back();
         }
         // A disconnected transport must not accumulate input indefinitely. If even
@@ -161,7 +159,11 @@ impl InputQueue {
         state.dropped = false;
         state.pending.extend(restored);
         state.pending.push_back(item);
-        match self.flush(&mut state, None) {
+        self.try_flush(&mut state)
+    }
+
+    fn try_flush(&self, state: &mut State) -> bool {
+        match self.flush(state, None) {
             Err(TrySendError::Closed(_)) => false,
             Err(TrySendError::Full(_)) => {
                 self.retry.notify_one();
@@ -175,9 +177,7 @@ impl InputQueue {
     pub(crate) fn set_visible(&self, visible: bool) {
         let mut state = self.state.lock().expect("input lock");
         state.visible = Some(visible);
-        if let Err(TrySendError::Full(_)) = self.flush(&mut state, None) {
-            self.retry.notify_one();
-        }
+        self.try_flush(&mut state);
     }
 
     // Only advance Database once there is a guaranteed place for the resulting events.
@@ -202,21 +202,18 @@ impl InputQueue {
                 }
                 Input::Release => state.database.release_all(),
                 Input::Operations(ops) => state.database.apply(ops),
-                Input::Wheel {
-                    vertical,
-                    mut units,
-                } => {
+                Input::Wheel(mut wheel) => {
                     // RDP carries a signed 9-bit delta. Keep whole notches
                     // together, with at most 137 events per FastPath batch.
                     state.database.apply(std::iter::from_fn(|| {
-                        if units == 0 {
+                        if wheel.rotation_units == 0 {
                             return None;
                         }
-                        let step = units.clamp(-240, 240);
-                        units -= step;
+                        let step = wheel.rotation_units.clamp(-240, 240);
+                        wheel.rotation_units -= step;
                         Some(Operation::WheelRotations(WheelRotations {
-                            is_vertical: vertical,
                             rotation_units: step,
+                            ..wheel
                         }))
                     }))
                 }
@@ -248,7 +245,10 @@ impl InputQueue {
 
     pub(crate) fn wheel(&self, vertical: bool, units: i16) {
         if units != 0 {
-            self.push(Input::Wheel { vertical, units });
+            self.push(Input::Wheel(WheelRotations {
+                is_vertical: vertical,
+                rotation_units: units,
+            }));
         }
     }
 

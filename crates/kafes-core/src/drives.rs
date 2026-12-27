@@ -59,10 +59,9 @@ impl Devices {
                 Some(folder) => drive(folder, FOLDER_DEVICE, FOLDER_NAME)?,
                 None => NixRdpdrBackendFactory::new(String::new()),
             },
-            files: match files {
-                Some(files) => Some((files.into(), drive(files, FILES_DEVICE, "Kafes")?)),
-                None => None,
-            },
+            files: files
+                .map(|path| drive(path, FILES_DEVICE, "Kafes").map(|drive| (path.into(), drive)))
+                .transpose()?,
         })
     }
 
@@ -152,13 +151,6 @@ impl Writer {
         self.writing = self.writing || mark(&self.file, 0).is_ok();
         self.writing
     }
-
-    /// Windows closed the file, so what it holds is what the program saved.
-    fn finish(self) {
-        if self.writing {
-            unmark(&self.file);
-        }
-    }
 }
 
 fn mark(file: &File, options: core::ffi::c_int) -> std::io::Result<()> {
@@ -239,12 +231,10 @@ impl Backend {
                     None
                 };
                 let reply = self.files.handle_drive_io_request(req)?;
-                if let Some(file) = marked
-                    && opened_id(&reply).is_none()
-                {
-                    unmark(&file);
-                }
                 let Some(file_id) = opened_id(&reply) else {
+                    if let Some(file) = marked {
+                        unmark(&file);
+                    }
                     return Ok(reply);
                 };
                 // The backend refused any path that leads outside the folder.
@@ -267,53 +257,51 @@ impl Backend {
                     if is_new {
                         let _ = std::fs::remove_file(self.root.join(&path));
                     }
-                    self.files
-                        .handle_drive_io_request(Request::DeviceCloseRequest(
-                            DeviceCloseRequest {
-                                device_io_request: DeviceIoRequest {
-                                    file_id,
-                                    major_function: MajorFunction::Close,
-                                    ..request
-                                },
-                            },
-                        ))?;
+                    let close = DeviceCloseRequest {
+                        device_io_request: DeviceIoRequest {
+                            file_id,
+                            major_function: MajorFunction::Close,
+                            ..request
+                        },
+                    };
+                    self.files.handle_drive_io_request(close.into())?;
                     return Ok(refused);
                 };
                 let identity = writer.identity;
                 if is_new || empties {
                     self.broken.remove(&identity);
-                } else if is_marked(&writer.file) {
-                    let mut others = self.open.values();
-                    if !others.any(|other| other.writing && other.identity == identity) {
-                        self.broken.entry(identity).or_default();
-                    }
+                } else if is_marked(&writer.file) && !self.has_writer(identity) {
+                    self.broken.entry(identity).or_default();
                 }
                 self.open.insert(file_id, writer);
-                return Ok(reply);
+                Ok(reply)
             }
             // An empty write saves nothing, so it must not make a broken save look complete.
             Request::DeviceWriteRequest(write) if !write.write_data.is_empty() => {
                 let file_id = write.device_io_request.file_id;
-                let (start, length) = (write.offset, write.write_data.len());
-                let reply = self.changing_request(file_id, req)?;
+                let start = write.offset;
+                let end = start.saturating_add(write.write_data.len() as u64);
+                let reply = self.changing_request(file_id, end, req)?;
                 if let Some(writer) = self.open.get(&file_id)
                     && let Some(written) = self.broken.get_mut(&writer.identity)
                     && status(&reply) == Some(0)
                 {
-                    written.add(start..start.saturating_add(length as u64));
+                    written.add(start..end);
                 }
-                return Ok(reply);
+                Ok(reply)
             }
-            Request::ServerDriveSetInformationRequest(set)
-                if matches!(set.set_buffer, FileInformationClass::EndOfFile(_)) =>
-            {
+            Request::ServerDriveSetInformationRequest(set) => {
+                let FileInformationClass::EndOfFile(end) = &set.set_buffer else {
+                    return self.files.handle_drive_io_request(req);
+                };
                 let file_id = set.device_io_request.file_id;
+                let end = u64::try_from(end.end_of_file).unwrap_or(0);
                 let length = |backend: &Self| {
                     let metadata = backend.open.get(&file_id)?.file.metadata();
                     metadata.ok().map(|metadata| metadata.len())
                 };
                 let before = length(self);
-                let reply = self.changing_request(file_id, req)?;
+                let reply = self.changing_request(file_id, end, req)?;
                 // What a broken save left empty says nothing when it is emptied again.
                 if before != Some(0)
                     && length(self) == Some(0)
@@ -322,25 +310,28 @@ impl Backend {
                 {
                     written.add(0..0);
                 }
-                return Ok(reply);
+                Ok(reply)
             }
             Request::DeviceCloseRequest(close) => {
                 let writer = self.open.remove(&close.device_io_request.file_id);
                 let reply = self.files.handle_drive_io_request(req)?;
                 if let Some(writer) = writer
-                    && !self
-                        .open
-                        .values()
-                        .any(|other| other.writing && other.identity == writer.identity)
+                    && !self.has_writer(writer.identity)
                     && self.is_whole(&writer)
+                    && writer.writing
                 {
-                    writer.finish();
+                    unmark(&writer.file);
                 }
-                return Ok(reply);
+                Ok(reply)
             }
-            _ => {}
+            _ => self.files.handle_drive_io_request(req),
         }
-        self.files.handle_drive_io_request(req)
+    }
+
+    fn has_writer(&self, identity: (u64, u64)) -> bool {
+        self.open
+            .values()
+            .any(|other| other.writing && other.identity == identity)
     }
 
     /// Whether nothing of a broken save is left in a file that every program is done with.
@@ -389,19 +380,9 @@ impl Backend {
     fn changing_request(
         &mut self,
         file_id: u32,
+        end: u64,
         req: ServerDriveIoRequest,
     ) -> PduResult<Vec<SvcMessage>> {
-        use ServerDriveIoRequest as Request;
-        let end = match &req {
-            Request::DeviceWriteRequest(write) => {
-                write.offset.saturating_add(write.write_data.len() as u64)
-            }
-            Request::ServerDriveSetInformationRequest(set) => match &set.set_buffer {
-                FileInformationClass::EndOfFile(end) => u64::try_from(end.end_of_file).unwrap_or(0),
-                _ => 0,
-            },
-            _ => 0,
-        };
         let refused = self
             .open
             .get_mut(&file_id)

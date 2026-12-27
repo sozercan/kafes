@@ -40,15 +40,15 @@ final class ProgramLauncherTests: XCTestCase {
         let target = try XCTUnwrap(ProgramLaunchers.target(for: document, defaults: saved))
         XCTAssertEqual(target.program, paint)
         settings.host = "workpc:3391"
-        XCTAssertTrue(target.matches(settings))
+        XCTAssertTrue(target.matches(settings.persistentPC))
         settings.host = "WorkPC"
-        XCTAssertFalse(target.matches(settings))
+        XCTAssertFalse(target.matches(settings.persistentPC))
         settings.host = target.host
         settings.domain = "Other"
-        XCTAssertFalse(target.matches(settings))
+        XCTAssertFalse(target.matches(settings.persistentPC))
         settings.domain = target.domain
         settings.username = "someone"
-        XCTAssertFalse(target.matches(settings))
+        XCTAssertFalse(target.matches(settings.persistentPC))
 
         // An identical file elsewhere has no local launch record.
         let copy = root.appendingPathComponent("Other.app")
@@ -95,7 +95,7 @@ final class ProgramLauncherTests: XCTestCase {
         try launchers.completed(paint, ok: true, settings: settings)
         let bundle = try XCTUnwrap(launchers.bundle(for: paint))
         func saved(_ session: ConnectionSettings) -> [String: URL] {
-            ProgramLaunchers.savedPrograms(for: session, defaults: preferences)
+            ProgramLaunchers.savedPrograms(for: session.persistentPC, defaults: preferences)
         }
         XCTAssertEqual(saved(settings)[paint]?.path, bundle.url.resolvingSymlinksInPath().path)
         var other = settings
@@ -133,6 +133,14 @@ final class ProgramLauncherTests: XCTestCase {
         try restarted.completed(paint, ok: true, settings: settings)
         let other = try XCTUnwrap(restarted.bundle(for: paint))
         XCTAssertNotEqual(other.bundleID, original.bundleID)
+    }
+
+    func testLaunchersCompareEachAccountFieldAndKeepUnassignedFilesPortable() {
+        let pc = SavedPC(host: "office", username: "user", domain: "team")
+        let other = ProgramLaunchers.Target(host: pc.host, username: #"team\user"#, domain: "", program: "a.exe")
+        XCTAssertFalse(other.matches(pc))
+        XCTAssertFalse(other.matches(nil))
+        XCTAssertTrue(ProgramLaunchers.Target.defaultProgram(for: []).matches(nil))
     }
 
     func testBatchKeepsAllMatchingLaunchersInOrderAndSeparatesOtherAccounts() throws {
@@ -269,7 +277,7 @@ final class ProgramLauncherTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: executable), Data("updated".utf8))
         XCTAssertEqual(launchers.bundle(for: id)?.bundleID, pin.bundleID)
         XCTAssertEqual(target()?.program, "calc.exe")
-        XCTAssertEqual(target()?.matches(settings), true)
+        XCTAssertEqual(target()?.matches(settings.persistentPC), true)
 
         var other = settings
         other.username = "another"
@@ -279,7 +287,7 @@ final class ProgramLauncherTests: XCTestCase {
         let second = try XCTUnwrap(launchers.bundle(for: "calc.exe"))
         XCTAssertEqual(launchers.bundle(for: id)?.bundleID, second.bundleID)
         try FileManager.default.removeItem(at: second.url)
-        XCTAssertEqual(target()?.matches(settings), true)
+        XCTAssertEqual(target()?.matches(settings.persistentPC), true)
     }
 
     func testBareProgramCannotOverrideAnAmbiguousFilename() throws {

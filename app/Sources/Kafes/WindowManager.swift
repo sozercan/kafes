@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import CKafes
 
 /// Keeps one Mac window per remote window and keeps focus, order and size in step with the server.
+@MainActor
 final class WindowManager: NSObject, NSWindowDelegate {
     let control: RemoteControl
     private(set) var geometry: DesktopGeometry
@@ -58,10 +59,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
         let center = NotificationCenter.default
         observers.append(center.addObserver(
             forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.applicationDidResignActive() })
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.applicationDidResignActive() } })
         observers.append(center.addObserver(
             forName: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.readInputSource() })
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.readInputSource() } })
         readInputSource()
     }
 
@@ -106,12 +107,12 @@ final class WindowManager: NSObject, NSWindowDelegate {
         host.makeKeyAndOrderFront(nil)
     }
 
-    func sessionReconnecting(resizeFallback: Bool = false) {
+    func sessionReconnecting(_ reason: SessionEvent.Reconnect = .interruption) {
         releaseKeys()
         guard let (workspace, view) = desktop else { return }
         // A successful reconnect can precede the first paint. Keep input
         // detached until the new desktop is actually on screen.
-        workspace.stopResizing(resizeFallback: resizeFallback)
+        workspace.stopResizing(resizeFallback: reason == .resize)
         view.retireDesktop()
         desktop = (workspace, RemoteContentView(target: self))
         workspace.showProgress("Reconnecting to Windows Desktop…")
@@ -175,8 +176,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
             window.placed = window.placed.map {
                 ($0.screen, $0.frame.offset(dx: dx, dy: dy), $0.visible.offset(dx: dx, dy: dy))
             }
-            if let restored = window.fullScreen?.restored {
-                window.fullScreen?.restored = restored.offset(dx: dx, dy: dy)
+            if case let .restored(frame) = window.fullScreen?.placement {
+                window.fullScreen?.placement = .restored(frame.offset(dx: dx, dy: dy))
             }
             if let after = window.afterFullScreen { window.afterFullScreen = after.offset(dx: dx, dy: dy) }
             guard let visible = window.info.visible else { continue }
@@ -329,7 +330,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     private func windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
         if let (workspace, desktopView) = desktop {
-            if desktopView.surface?.width != contentWidth || desktopView.surface?.height != contentHeight {
+            if desktopView.surface?.matches(contentWidth, contentHeight) != true {
                 // Windows may choose a different resolution from the one requested.
                 let scale = desktopView.superview == nil ? geometry.scale : workspace.backingScaleFactor
                 let bounds = CGRect(x: 0, y: 0, width: CGFloat(contentWidth) / scale,
@@ -457,7 +458,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     /// Asks the server to put a window where the Mac shows it.
-    private func requestFrame(of window: RemoteWindow, timeout: TimeInterval = WindowManager.moveTimeout) {
+    private func requestFrame(of window: RemoteWindow, timeout: TimeInterval? = nil) {
         window.drag = nil
         guard window.info.visible != nil, let placed = window.placed else { return }
         guard !window.remoteView.isInterrupted else {
@@ -471,7 +472,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
             placed.frame, visible: placed.visible, movedFrom: placed.screen, to: window.frame, geometry: geometry
         )
         send(.move(id: window.info.id, frame: frame))
-        awaitServer(window, frame: frame, timeout: timeout)
+        awaitServer(window, frame: frame, timeout: timeout ?? Self.moveTimeout)
     }
 
     func windowDidMove(_ notification: Notification) { frameChanged(notification) }
@@ -519,9 +520,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     private func beginFullScreen(_ window: RemoteWindow) {
-        let maximized = window.info.isMaximized
-        window.fullScreen = .init(wasMaximized: maximized, isRestored: !maximized,
-                                  maximized: maximized ? window.info.frame : nil, borders: borders(of: window))
+        let info = window.info
+        window.fullScreen = .init(placement: info.isMaximized ? .maximized(info.frame) : .normal,
+                                  borders: borders(of: window))
     }
 
     /// Measured on the desktop the window is on, whose edges can cut it off.
@@ -538,7 +539,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.fullScreenTimeout) { [weak self, weak window] in
             guard let self, let window else { return }
             switch (window.fullScreen?.phase, window.styleMask.contains(.fullScreen)) {
-            case (.entering, false): self.windowDidFailToEnterFullScreen(window)
+            case (.entering, false), (.exitAfterEntry, false): self.windowDidFailToEnterFullScreen(window)
             case (.leaving, true): self.windowDidFailToExitFullScreen(window)
             default: break
             }
@@ -547,12 +548,13 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     private func leaveFullScreen(_ window: RemoteWindow) {
         // AppKit ignores a request during the animation.
-        guard window.fullScreen?.phase == .active else {
-            window.fullScreen?.mustLeave = true
-            return
+        switch window.fullScreen?.phase {
+        case .entering: window.fullScreen?.phase = .exitAfterEntry
+        case .active:
+            window.fullScreen?.phase = .leaving
+            animate(window)
+        case .exitAfterEntry, .leaving, nil: break
         }
-        window.fullScreen?.phase = .leaving
-        animate(window)
     }
 
     /// Asks Windows for the size of the display.
@@ -561,7 +563,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
         // macOS can move the Space to a display Windows does not have.
         guard geometry.screenFrame.insetBy(dx: -1, dy: -1).contains(window.frame) else { return leaveFullScreen(window) }
         // Moving a maximized window would leave it maximized. `updateFullScreen` continues.
-        guard fullScreen.isRestored else { return send(.restore(window.info.id)) }
+        if case .maximized = fullScreen.placement { return send(.restore(window.info.id)) }
         send(.move(id: window.info.id, frame: LocalMoveSize.frame(
             filling: window.frame, borders: fullScreen.borders, geometry: geometry
         )))
@@ -576,15 +578,15 @@ final class WindowManager: NSObject, NSWindowDelegate {
             leaveFullScreen(window)
             return true
         }
-        if !fullScreen.isRestored {
+        if case let .maximized(frame) = fullScreen.placement {
             if info.isMaximized {
-                window.fullScreen?.maximized = info.frame
-            } else if info.frame != fullScreen.maximized {
+                window.fullScreen?.placement = .maximized(info.frame)
+            } else if info.frame != frame {
                 windowRestored(window)
             } else {
                 // Its new place can come separately, unless it is the same one.
                 DispatchQueue.main.asyncAfter(deadline: .now() + Self.moveTimeout) { [weak self, weak window] in
-                    guard let self, let window, window.fullScreen?.isRestored == false,
+                    guard let self, let window, case .maximized = window.fullScreen?.placement,
                           window.info.visible != nil, !window.info.isMaximized else { return }
                     self.windowRestored(window)
                 }
@@ -597,8 +599,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     /// Also during the animation, when it was on its way before. `fillScreen` waits for the end.
     private func windowRestored(_ window: RemoteWindow) {
-        window.fullScreen?.isRestored = true
-        window.fullScreen?.restored = window.info.frame
+        window.fullScreen?.placement = .restored(window.info.frame)
         window.fullScreen?.borders = borders(of: window)
         fillScreen(window)
     }
@@ -609,8 +610,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
         if window.fullScreen == nil {
             beginFullScreen(window)
         }
+        let mustLeave = window.fullScreen?.phase == .exitAfterEntry
         window.fullScreen?.phase = .active
-        if window.fullScreen?.mustLeave == true { return leaveFullScreen(window) }
+        if mustLeave { return leaveFullScreen(window) }
         if let visible = window.info.visible { place(window, frame: window.info.frame, visible: visible) }
         requestFrame(of: window)
     }
@@ -863,25 +865,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     /// An image from straight-alpha RGBA rows, `scale` pixels per point.
-    static func image(width: Int, height: Int, rgba: Data, scale: CGFloat) -> NSImage? {
-        guard width > 0, height > 0, rgba.count >= width * height * 4,
-              let provider = CGDataProvider(data: rgba as CFData),
-              let image = CGImage(
-                  width: width,
-                  height: height,
-                  bitsPerComponent: 8,
-                  bitsPerPixel: 32,
-                  bytesPerRow: width * 4,
-                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-                  provider: provider,
-                  decode: nil,
-                  shouldInterpolate: false,
-                  intent: .defaultIntent
-              )
-        else {
-            return nil
-        }
+    nonisolated static func image(width: Int, height: Int, rgba: Data, scale: CGFloat) -> NSImage? {
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let image = CGImage.bitmap(width: width, height: height, pixels: rgba, space: space) else { return nil }
         return NSImage(cgImage: image, size: NSSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale))
     }
 }

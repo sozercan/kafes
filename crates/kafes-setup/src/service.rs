@@ -24,7 +24,7 @@ use windows::Win32::System::Services::{
     SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::core::{PWSTR, w};
+use windows::core::{Owned, PWSTR, w};
 use windows_registry::LOCAL_MACHINE;
 
 use crate::files::Files;
@@ -227,29 +227,20 @@ pub fn remote_desktop_port() -> u32 {
         .unwrap_or(3389)
 }
 
-struct Job(HANDLE);
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        // SAFETY: The handle is ours.
-        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
-    }
-}
-
-fn end_with_us(child: &Child) -> Option<Job> {
+fn end_with_us(child: &Child) -> Option<Owned<HANDLE>> {
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     // SAFETY: The handles are valid, and Windows copies the limits.
     unsafe {
-        let job = Job(CreateJobObjectW(None, None).ok()?);
+        let job = Owned::new(CreateJobObjectW(None, None).ok()?);
         SetInformationJobObject(
-            job.0,
+            *job,
             JobObjectExtendedLimitInformation,
             (&raw const limits).cast(),
             size_of_val(&limits) as u32,
         )
         .ok()?;
-        AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())).ok()?;
+        AssignProcessToJobObject(*job, HANDLE(child.as_raw_handle())).ok()?;
         Some(job)
     }
 }

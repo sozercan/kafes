@@ -19,30 +19,31 @@ enum TailcatTunnel {
     }
 
     /// The operations of the helper that need no network. `nil` if one fails.
-    static func run(_ operation: String, input: String?) -> String? {
+    static func run(_ operation: Tailcat.Operation) -> String? {
         switch operation {
-        case "generate": return try? Identity.generate().json
-        case "validate": return input.flatMap(TailcatAddress.init(rawValue:)).flatMap { try? $0.parse().serverPublicKey.rawValue }
-        default: return nil
+        case .generate: return try? Identity.generate().json
+        case let .validate(address): return try? TailcatAddress(rawValue: address)?.parse().serverPublicKey.rawValue
         }
     }
 
     /// The end of the socket that the core handed over.
-    private final class Socket: @unchecked Sendable {
+    private final class Socket: Sendable {
         private let descriptor: Int32
+        private let output: FileHandle
         private let writes = DispatchQueue(label: "dev.kafes.tailcat.writes")
+        let outgoing = AsyncStream.makeStream(of: Data.self)
+        let room = DispatchSemaphore(value: 8)
 
         init(_ descriptor: Int32) {
             self.descriptor = descriptor
+            output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
             // Without this, writing after the core closed its end would end the app.
             var on: Int32 = 1
             setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         }
 
-        deinit { close(descriptor) }
-
-        /// Empty once the core has closed its end.
-        func read(_ limit: Int = 64 << 10) -> Data {
+        /// Return whatever is available. FileHandle.read(upToCount:) can wait for a full buffer.
+        private func read(_ limit: Int = 64 << 10) -> Data {
             var data = Data(count: limit)
             let count = data.withUnsafeMutableBytes { buffer in
                 var count: Int
@@ -66,24 +67,32 @@ enum TailcatTunnel {
 
         func write(_ data: Data) async throws {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                writes.async { [self] in
-                    continuation.resume(with: Result {
-                        try data.withUnsafeBytes { buffer in
-                            var sent = 0
-                            while sent < buffer.count {
-                                let count = Darwin.write(descriptor, buffer.baseAddress! + sent, buffer.count - sent)
-                                if count < 0, errno == EINTR { continue }
-                                guard count > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EPIPE) }
-                                sent += count
-                            }
-                        }
-                    })
+                writes.async { [output] in
+                    continuation.resume(with: Result { try output.write(contentsOf: data) })
                 }
             }
         }
 
+        /// Read on this thread, keeping at most eight chunks queued for the sending task.
+        func forward() {
+            while true {
+                let data = read()
+                if data.isEmpty { return }
+                // A stalled connection may never make room. Notice when the core gives up.
+                while room.wait(timeout: .now() + .seconds(1)) == .timedOut {
+                    if isHungUp { return }
+                }
+                if case .terminated = outgoing.continuation.yield(data) { return }
+            }
+        }
+
+        func finish() {
+            outgoing.continuation.finish()
+            room.signal()
+        }
+
         /// Whether the core has closed its end, even if there is something left to read.
-        var isHungUp: Bool {
+        private var isHungUp: Bool {
             var state = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
             return poll(&state, 1, 0) > 0 && state.revents & Int16(POLLHUP) != 0
         }
@@ -96,15 +105,14 @@ enum TailcatTunnel {
     private static func serve(_ socket: Socket, port: UInt16, seconds: UInt32) {
         guard let address = socket.readLine().flatMap(TailcatAddress.init(rawValue:)),
               let identity = socket.readLine().flatMap({ try? Identity(json: $0) }) else { return socket.shutDown() }
-        let outgoing = Outgoing()
         let task = Task {
             defer {
-                outgoing.finish()
+                socket.finish()
                 socket.shutDown()
             }
             do {
-                let (client, connection) = try await connect(address, identity, port, .seconds(Int(seconds)))
-                try? await exchange(socket, outgoing, connection)
+                let (client, connection) = try await TailcatClient.open(address, identity, port, .seconds(seconds))
+                try? await exchange(socket, connection)
                 await connection.close()
                 // Closing does not wait until the PC knows, which would then keep the connection.
                 // This task can be cancelled, so another one waits.
@@ -117,38 +125,20 @@ enum TailcatTunnel {
                 if case TailcatError.timeout = error { try? await socket.write(Data([1])) }
             }
         }
-        while true {
-            let data = socket.read()
-            if data.isEmpty || !outgoing.send(data, unless: { socket.isHungUp }) { break }
-        }
+        socket.forward()
         // The core gave up, or the connection is over.
-        outgoing.finish()
+        socket.finish()
         task.cancel()
     }
 
-    /// Tailcat itself gives up after ten seconds. Somebody may need longer to allow this device.
-    private static func connect(_ server: TailcatAddress, _ identity: Identity, _ port: UInt16, _ limit: Duration)
-        async throws -> (TailcatClient, TailcatKit.Connection) {
-        let deadline = ContinuousClock.now + limit
-        while true {
-            let client = try TailcatClient(address: server, identity: identity)
-            do {
-                return (client, try await client.connect(port: port, timeout: deadline - .now))
-            } catch {
-                await client.close()
-                guard case TailcatError.timeout = error, .now < deadline, !Task.isCancelled else { throw error }
-            }
-        }
-    }
-
-    private static func exchange(_ socket: Socket, _ outgoing: Outgoing, _ connection: TailcatKit.Connection) async throws {
+    private static func exchange(_ socket: Socket, _ connection: TailcatKit.Connection) async throws {
         // The core waits for this byte before it writes RDP data.
         try await socket.write(Data([0]))
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
-                for await data in outgoing.stream {
+                for await data in socket.outgoing.stream {
                     try await connection.send(data)
-                    outgoing.sent()
+                    socket.room.signal()
                 }
             }
             group.addTask {
@@ -157,41 +147,11 @@ enum TailcatTunnel {
             // Either direction ends the other, also when it fails. The group waits for both, and
             // cancelling does not end a write to the core that is waiting.
             let first = await group.nextResult()
-            outgoing.finish()
+            socket.finish()
             socket.shutDown()
             group.cancelAll()
             await connection.close()
             try first?.get()
-        }
-    }
-
-    /// Hands data from the reading thread to a task, a few pieces at a time.
-    private final class Outgoing: @unchecked Sendable {
-        let stream: AsyncStream<Data>
-        private let continuation: AsyncStream<Data>.Continuation
-        private let room = DispatchSemaphore(value: 8)
-        private let lock = NSLock()
-        private var isFinished = false
-
-        init() { (stream, continuation) = AsyncStream.makeStream() }
-
-        /// Waits while the connection is behind. `false` once it is over, or the core gave up:
-        /// a connection that lost its network can stay behind forever.
-        func send(_ data: Data, unless isOver: () -> Bool) -> Bool {
-            while room.wait(timeout: .now() + .seconds(1)) == .timedOut {
-                if isOver() { return false }
-            }
-            guard !lock.withLock({ isFinished }) else { return false }
-            continuation.yield(data)
-            return true
-        }
-
-        func sent() { room.signal() }
-
-        func finish() {
-            lock.withLock { isFinished = true }
-            continuation.finish()
-            room.signal()
         }
     }
     #else
@@ -199,6 +159,6 @@ enum TailcatTunnel {
 
     static func register() {}
 
-    static func run(_ operation: String, input: String?) -> String? { nil }
+    static func run(_ operation: Tailcat.Operation) -> String? { nil }
     #endif
 }

@@ -173,7 +173,7 @@ struct ConnectView: View {
     /// The PC whose apps are here, whatever the form is for at the moment.
     private var home: SavedPC? {
         let last = UserDefaults.standard.string(forKey: "lastHost")?.lowercased()
-        return connection.savedPCs.first { $0.account.lowercased() == homePC }
+        return connection.savedPCs.first { $0.accountKey == homePC }
             ?? connection.savedPCs.first { $0.host.lowercased() == last } ?? connection.savedPCs.first
     }
 
@@ -205,8 +205,7 @@ struct ConnectView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: pc, initial: true) { _, pc in
-            let account = ConnectionSettings(host: pc.host, username: pc.username, password: "", domain: pc.domain)
-            installed = InstalledApps(for: account).apps
+            installed = InstalledApps.saved(for: pc)
         }
         .toolbar {
             Button("Settings", systemImage: "gearshape") { path = [.settings] }.disabled(preparing != nil)
@@ -249,7 +248,7 @@ struct ConnectView: View {
     }
 
     private func pcPicker(_ pc: SavedPC) -> some View {
-        Picker("PC", selection: Binding(get: { pc }, set: { homePC = $0.account.lowercased() })) {
+        Picker("PC", selection: Binding(get: { pc }, set: { homePC = $0.accountKey })) {
             ForEach(connection.savedPCs, id: \.self) { pc in
                 // Two users can have the same PC.
                 let isAlone = connection.savedPCs.filter { $0.host.lowercased() == pc.host.lowercased() }.count == 1
@@ -411,7 +410,7 @@ struct ConnectView: View {
         if tunnel.pendingPairing == nil {
             // What the last PC with this name got is not for a new one.
             if !address.trimmed.isEmpty {
-                CaptureChoices(host: "").save(host: host, tailcat: true)
+                DeviceSharing().save(host: host, tailcat: true)
                 connection.replacements[host.lowercased(), default: 0] += 1
             }
             address = ""
@@ -484,13 +483,13 @@ struct ConnectView: View {
 
     /// For a shortcut, which cannot sign in with a work account by itself.
     private func take(_ request: ConnectRequest?) {
-        guard let request, request.window === appWindow, !request.isTaken else { return }
-        request.isTaken = true
+        guard let request, request.window === appWindow, request.state == .waiting else { return }
+        request.state = .preparing
         // Another connection can be on its way.
-        guard preparing == nil else { return request.isFinished = true }
+        guard preparing == nil else { return request.state = .finished }
         connect(to: request.pc, for: request.opensApp ? .apps : nil)
         // The user can have to enter something first.
-        if preparing == nil { request.isFinished = true } else { self.request = request }
+        if preparing == nil { request.state = .finished } else { self.request = request }
     }
 
     private func select(_ pc: SavedPC) {
@@ -525,22 +524,21 @@ struct ConnectView: View {
         var choices = Choices.saved(host: name, tailcat: usesTailcat)
         if usesTailcat, !address.trimmed.isEmpty {
             // It can be another PC with the same name, which gets nothing without being asked for.
-            choices.capture = CaptureChoices(host: "")
+            choices.capture = DeviceSharing()
             connection.setExtras(.init(), host: name, tailcat: true)
         } else {
             choices.extras = connection.extras(host: name, tailcat: usesTailcat)
         }
-        let mode: ConnectionSettings.Mode = switch target {
-        case .app, .apps: .apps
-        case .desktop: .desktop
-        case nil: self.mode
+        let (mode, startup): (ConnectionSettings.Mode, ConnectionSettings.Startup?) = switch target {
+        case let .app(program): (.apps, .requested(program))
+        case .apps: (.apps, nil)
+        case .desktop: (.desktop, nil)
+        case nil: (self.mode, .saved(startProgram))
         }
         var settings = ConnectionSettings(
             host: name, username: username.trimmed, password: signsIn ? "" : password, domain: signsIn ? "" : domain.trimmed,
-            mode: mode, savesPassword: savesPassword, startProgram: target == nil ? startProgram : target?.program ?? "",
-            opensStartProgram: target?.program != nil
+            mode: mode, choices: choices, savesPassword: savesPassword, startup: startup
         )
-        settings.choices = choices
         let capture = choices.capture
         homePC = settings.accountKey
         let (signsIn, staysSignedIn) = (signsIn, staysSignedIn)
@@ -548,7 +546,7 @@ struct ConnectView: View {
         preparation = Task {
             defer {
                 (preparing, signIn) = (nil, nil)
-                request?.isFinished = true
+                request?.state = .finished
                 request = nil
             }
             do { settings.tunnel = try await tunnel(to: settings.host) } catch {

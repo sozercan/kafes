@@ -5,6 +5,12 @@ import XCTest
 
 @testable import Kafes
 
+private func dockChannels() throws -> (DockChannel<DockRequest>, DockChannel<DockCommand>) {
+    var fds: [Int32] = [0, 0]
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    return (DockChannel(fd: fds[0]), DockChannel(fd: fds[1]))
+}
+
 /// Records what the window code asks of the Windows side.
 private final class RecordingControl: RemoteControl {
     var calls: [RemoteInput] = []
@@ -47,6 +53,7 @@ private final class FakeLink: DockAppLink {
     }
 }
 
+@MainActor
 final class DockRouterTests: XCTestCase {
     private let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 600), scale: 1)
     private var control: RecordingControl!
@@ -63,7 +70,7 @@ final class DockRouterTests: XCTestCase {
     private var toggles = 0
     private var delays: (settle: TimeInterval, move: TimeInterval, moveSizeEnd: TimeInterval, resize: TimeInterval)!
 
-    override func setUp() {
+    override func setUp() async throws {
         _ = NSApplication.shared
         // The same order of events at a fraction of the wall-clock time. Waits below scale with these.
         delays = (WindowManager.settleDelay, WindowManager.moveTimeout,
@@ -90,7 +97,7 @@ final class DockRouterTests: XCTestCase {
         router.endGrace = 0.05
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         router.closeAll()
         managers.forEach { $0.closeAll() }
         managers = []
@@ -1094,7 +1101,7 @@ final class DockRouterTests: XCTestCase {
 
         // A resize fallback already requested that size. Do not immediately
         // retry when the server chooses a smaller bitmap.
-        local.sessionReconnecting(resizeFallback: true)
+        local.sessionReconnecting(.resize)
         local.handle(.desktopReset(width: 1600, height: 1000))
         local.handle(frame)
         waitPastResizeDelay()
@@ -1371,7 +1378,7 @@ final class DockRouterTests: XCTestCase {
                                     using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
         func resetSpringLoading() {}
 
-        init(_ files: [URL]) {
+        @MainActor init(_ files: [URL]) {
             super.init()
             draggingPasteboard.clearContents()
             draggingPasteboard.writeObjects(files as [NSURL])
@@ -1404,13 +1411,10 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(dropped.count, 1)
     }
 
-    func testDockAppPassesDroppedFilesOn() {
+    func testDockAppPassesDroppedFilesOn() throws {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let host = DockAppHost(bundle: bundle, geometry: geometry, takesFiles: true, control: control)
-        var fds: [Int32] = [0, 0]
-        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-        let kafes = DockChannel<DockRequest>(fd: fds[0])
-        let app = DockChannel<DockCommand>(fd: fds[1])
+        let (kafes, app) = try dockChannels()
         defer { host.end(); app.close() }
         let file = URL(fileURLWithPath: "/tmp/ü.txt")
         app.onMessage = { [unowned app] command in
@@ -1506,15 +1510,21 @@ final class DockRouterTests: XCTestCase {
 
     func testScrollingKeepsFractionsButNeverQueuesWholeStepsBehindAReversal() {
         var scroll = ScrollDelta()
-        XCTAssertEqual(scroll.units(0.125, precise: true), 0)
-        XCTAssertEqual(scroll.units(0.125, precise: true), 1)
-        XCTAssertEqual(scroll.units(180.125, precise: true), 720)
-        XCTAssertEqual(scroll.units(-2, precise: true), -8)
-        XCTAssertEqual(scroll.units(3, precise: false), 360)
-        XCTAssertEqual(scroll.units(-1, precise: false), -120)
-        XCTAssertEqual(scroll.units(.nan, precise: true), 0)
-        XCTAssertEqual(scroll.units(100_000, precise: true), .max)
-        XCTAssertEqual(scroll.units(-1, precise: true), -4)
+        func units(_ y: CGFloat, precise: Bool) -> Int16 {
+            scroll.units(x: 0, y: y, precise: precise).vertical
+        }
+        XCTAssertEqual(units(0.125, precise: true), 0)
+        XCTAssertEqual(units(0.125, precise: true), 1)
+        XCTAssertEqual(units(180.125, precise: true), 720)
+        XCTAssertEqual(units(-2, precise: true), -8)
+        XCTAssertEqual(units(3, precise: false), 360)
+        XCTAssertEqual(units(-1, precise: false), -120)
+        XCTAssertEqual(units(.nan, precise: true), 0)
+        XCTAssertEqual(units(100_000, precise: true), .max)
+        XCTAssertEqual(units(-1, precise: true), -4)
+        XCTAssertEqual(scroll.units(x: 0.125, y: 1, precise: true).horizontal, 0)
+        XCTAssertEqual(scroll.units(x: 0.125, y: -1, precise: true).horizontal, -1)
+        XCTAssertEqual(scroll.units(x: -1, y: 0, precise: false).horizontal, 120)
     }
 
     func testScrollingPresentsCompleteFramesWithoutWritingTheCurrentBuffer() throws {
@@ -2072,10 +2082,7 @@ final class DockRouterTests: XCTestCase {
         router.handle(.activeWindow(4))
         host.send(.activate)
 
-        var fds: [Int32] = [0, 0]
-        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-        let kafes = DockChannel<DockRequest>(fd: fds[0])
-        let app = DockChannel<DockCommand>(fd: fds[1])
+        let (kafes, app) = try dockChannels()
         defer { host.end(); app.close() }
         let received = expectation(description: "all current bitmaps")
         received.expectedFulfillmentCount = 3
@@ -2184,10 +2191,12 @@ final class DockRouterTests: XCTestCase {
         // Simulate AppKit making the owner key during the dialog's initial layout,
         // even when the test process is in the background.
         let layout = expectation(forNotification: NSWindow.didResizeNotification, object: nil) { [local] notification in
-            guard let dialog = notification.object as? RemoteWindow, dialog.info.id == 3,
-                  let local, let owner = local.remoteWindows.first(where: { $0.info.id == 1 }) else { return false }
-            local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: owner))
-            return true
+            MainActor.assumeIsolated {
+                guard let dialog = notification.object as? RemoteWindow, dialog.info.id == 3,
+                      let local, let owner = local.remoteWindows.first(where: { $0.info.id == 1 }) else { return false }
+                local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: owner))
+                return true
+            }
         }
         router.handle(.applicationID(window: 1, id: "paint"))
         wait(for: [layout], timeout: 0)
@@ -2279,11 +2288,26 @@ final class DockRouterTests: XCTestCase {
 }
 
 final class DockChannelTests: XCTestCase {
+    @MainActor func testHubRejectsEachUnregisteredDockApp() throws {
+        let path = "/tmp/kafes-\(UUID().uuidString).sock"
+        let hub = try XCTUnwrap(DockHub(path: path))
+        defer { hub.removeSocketFile() }
+        let rejected = expectation(description: "both apps disconnected")
+        rejected.expectedFulfillmentCount = 2
+        let apps = try ["one", "two"].map { key in
+            let app = try XCTUnwrap(DockChannel<DockCommand>.connect(path: path))
+            app.onClose = { rejected.fulfill() }
+            app.start()
+            app.send(.hello(key: key))
+            return app
+        }
+        defer { apps.forEach { $0.close() } }
+        wait(for: [rejected], timeout: 5)
+        XCTAssertNil(DockChannel<DockCommand>.connect(path: String(repeating: "a", count: 104)))
+    }
+
     func testLargePaintWaitsForLastReferenceBeforeReusingSharedStorage() throws {
-        var fds: [Int32] = [0, 0]
-        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-        let host = DockChannel<DockRequest>(fd: fds[0])
-        let app = DockChannel<DockCommand>(fd: fds[1])
+        let (host, app) = try dockChannels()
         defer { host.close(); app.close() }
         let region = KafesRect(x: 0, y: 0, width: 512, height: 512)
         let count = 512 * 512 * 4
@@ -2339,11 +2363,8 @@ final class DockChannelTests: XCTestCase {
         XCTAssertEqual(held?.first, 4)
     }
 
-    func testScrollWithMissingRowsClosesChannelBeforeDelivery() {
-        var fds: [Int32] = [0, 0]
-        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-        let host = DockChannel<DockRequest>(fd: fds[0])
-        let app = DockChannel<DockCommand>(fd: fds[1])
+    func testScrollWithMissingRowsClosesChannelBeforeDelivery() throws {
+        let (host, app) = try dockChannels()
         let closed = expectation(description: "malformed scroll rejected")
         app.onMessage = { _ in XCTFail("invalid scroll reached the renderer") }
         app.onClose = { closed.fulfill() }
@@ -2357,10 +2378,7 @@ final class DockChannelTests: XCTestCase {
     }
 
     func testMessagesAndPayloadsCrossTheSocket() throws {
-        var fds: [Int32] = [0, 0]
-        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-        let kafes = DockChannel<DockRequest>(fd: fds[0])
-        let app = DockChannel<DockCommand>(fd: fds[1])
+        let (kafes, app) = try dockChannels()
 
         var commands: [DockCommand] = []
         var requests: [DockRequest] = []
@@ -2555,7 +2573,7 @@ final class DeliveryTests: XCTestCase {
         wait(for: [completed], timeout: 1)
     }
 
-    func testDockStartupAllowsOneLargeUpdateAlongsideSetupMessages() {
+    @MainActor func testDockStartupAllowsOneLargeUpdateAlongsideSetupMessages() {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let control = RecordingControl()
         let host = DockAppHost(bundle: bundle, geometry: DesktopGeometry(screenFrame: .zero, scale: 1), control: control)
@@ -2572,14 +2590,11 @@ final class DeliveryTests: XCTestCase {
         XCTAssertTrue(failed)
     }
 
-    func testQueuedYieldCancelsDeferredActivation() throws {
+    @MainActor func testQueuedYieldCancelsDeferredActivation() throws {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let geometry = DesktopGeometry(screenFrame: .zero, scale: 1)
         let host = DockAppHost(bundle: bundle, geometry: geometry, control: RecordingControl())
-        var fds: [Int32] = [0, 0]
-        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-        let kafes = DockChannel<DockRequest>(fd: fds[0])
-        let app = DockChannel<DockCommand>(fd: fds[1])
+        let (kafes, app) = try dockChannels()
         defer { host.end(); app.close() }
         let flushed = expectation(description: "second write batch received")
         let handoff = DockCommand.yieldActivation(bundleID: "other")
@@ -2599,15 +2614,12 @@ final class DeliveryTests: XCTestCase {
         XCTAssertEqual(focus, [handoff])
     }
 
-    func testSlowDockLaunchMergesOnlySupersededPaints() throws {
+    @MainActor func testSlowDockLaunchMergesOnlySupersededPaints() throws {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let geometry = DesktopGeometry(screenFrame: .zero, scale: 1)
         let control = RecordingControl()
         let host = DockAppHost(bundle: bundle, geometry: geometry, control: control)
-        var fds: [Int32] = [0, 0]
-        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-        let kafes = DockChannel<DockRequest>(fd: fds[0])
-        let app = DockChannel<DockCommand>(fd: fds[1])
+        let (kafes, app) = try dockChannels()
         defer {
             host.end()
             app.close()

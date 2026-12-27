@@ -10,6 +10,12 @@ typedef void (*ReleaseContext)(void *);
 
 enum { FPS = 30 };
 
+// Release temporary images after every capture operation, including during a long stream.
+static inline dispatch_queue_t captureQueue(const char *label) {
+    return dispatch_queue_create(label, dispatch_queue_attr_make_with_autorelease_frequency(
+        DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM));
+}
+
 // Discovery, startup and shutdown run here, one at a time.
 dispatch_queue_t cameraQueue(void);
 

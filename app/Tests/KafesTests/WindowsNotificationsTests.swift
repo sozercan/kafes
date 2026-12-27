@@ -3,6 +3,7 @@ import XCTest
 
 @testable import Kafes
 
+@MainActor
 final class WindowsNotificationsTests: XCTestCase {
     private final class FakeNotifications: Notifications {
         var shown: [WindowsNotification] = []
@@ -23,7 +24,7 @@ final class WindowsNotificationsTests: XCTestCase {
         return acceptsLaunches
     }
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         notifications = WindowsNotifications(
@@ -32,7 +33,7 @@ final class WindowsNotificationsTests: XCTestCase {
         )
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         notifications.close()
         try? FileManager.default.removeItem(at: folder)
     }
@@ -93,6 +94,18 @@ final class WindowsNotificationsTests: XCTestCase {
         notifications.handle(.denied)
         XCTAssertEqual(launches.count, 1)
         XCTAssertEqual(failures.count, 1)
+    }
+
+    func testNotificationTitlesOmitBlankAndRepeatedAppNames() {
+        XCTAssertEqual(WindowsNotification(id: 1).content.title, "Windows")
+        let app = WindowsNotification(id: 2, appName: "Mail", appID: "mail", title: "Mail", body: "Hello").content
+        XCTAssertEqual(app.title, "Mail")
+        XCTAssertEqual(app.subtitle, "")
+        XCTAssertEqual(app.threadIdentifier, "mail")
+        XCTAssertEqual(app.body, "Hello")
+        let message = WindowsNotification(id: 3, appName: "Mail", title: "Inbox").content
+        XCTAssertEqual(message.title, "Inbox")
+        XCTAssertEqual(message.subtitle, "Mail")
     }
 
     func testNotificationsComeGoAndOpenTheirApp() {

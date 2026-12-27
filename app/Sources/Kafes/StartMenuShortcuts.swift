@@ -67,11 +67,8 @@ struct StartMenuShortcuts {
 
     /// What the Start menu has while this PC is connected.
     init(for pc: SavedPC, defaults: UserDefaults = .standard) {
-        let session = ConnectionSettings(
-            host: pc.host, username: pc.username, password: "", domain: pc.domain, commandAsControl: false, insecure: false
-        )
-        self.init(saved: ProgramLaunchers.savedPrograms(for: session, defaults: defaults),
-                  preferences: Self.load(for: session, defaults: defaults))
+        self.init(saved: ProgramLaunchers.savedPrograms(for: pc, defaults: defaults),
+                  preferences: Self.load(for: pc, defaults: defaults))
     }
 
     var preferences: [Entry] { entries == standard ? [] : entries }
@@ -170,23 +167,13 @@ struct StartMenuShortcuts {
         return entries.count - 1
     }
 
-    /// Names what Kafes keeps for one account on one PC.
-    static func key(_ name: String = "startMenu", for session: ConnectionSettings) -> String {
-        // Separate encoded fields so punctuation in a user name or host:port
-        // cannot create a key belonging to another account.
-        let account = [session.host, session.domain, session.username]
-            .map { Data($0.lowercased().utf8).base64EncodedString() }
-        return name + "." + account.joined(separator: ".")
-    }
-
-    static func load(for session: ConnectionSettings, defaults: UserDefaults = .standard) -> [Entry] {
-        guard !session.insecure, let data = defaults.data(forKey: key(for: session)) else { return [] }
+    static func load(for pc: SavedPC?, defaults: UserDefaults = .standard) -> [Entry] {
+        guard let pc, let data = defaults.data(forKey: pc.preferenceKey("startMenu")) else { return [] }
         return (try? PropertyListDecoder().decode([Entry].self, from: data)) ?? []
     }
 
     func save(for session: ConnectionSettings, defaults: UserDefaults = .standard) {
-        guard !session.insecure else { return }
-        let key = Self.key(for: session)
+        guard let key = session.persistentPC?.preferenceKey("startMenu") else { return }
         if preferences.isEmpty {
             defaults.removeObject(forKey: key)
         } else if let data = try? PropertyListEncoder().encode(preferences) {

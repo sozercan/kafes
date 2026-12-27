@@ -44,22 +44,7 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
 
     func showProgress(_ message: String?) {
         progress?.removeFromSuperview()
-        progress = nil
-        guard let message, let contentView else { return }
-        let spinner = NSProgressIndicator()
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.startAnimation(nil)
-        let label = NSTextField(labelWithString: message)
-        let row = NSStackView(views: [spinner, label])
-        row.appearance = NSAppearance(named: .darkAqua)
-        row.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(row)
-        NSLayoutConstraint.activate([
-            row.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            row.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-        ])
-        progress = row
+        progress = message.flatMap { contentView?.addProgress($0) }
     }
 
     /// Use the content area, excluding the title bar, on the window's current display.
@@ -108,17 +93,19 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
         resizeTimer?.invalidate()
         guard onResize != nil, !inLiveResize, !transitioning, !awaitingResize else { return }
         resizeTimer = Timer.scheduledTimer(withTimeInterval: Self.resizeDelay, repeats: false) { [weak self] _ in
-            guard let self, let onResize, !inLiveResize, !transitioning else { return }
-            let next = desktopGeometry
-            let size = next.pixelSize
-            guard size.width >= 200, size.height >= 200 else { return }
-            if let lastRequested, lastRequested.pixelSize == size, lastRequested.scalePercent == next.scalePercent {
-                return
-            }
-            guard onResize(next) else { return }
-            lastRequested = next
-            resizePhase = .requested
+            MainActor.assumeIsolated { self?.requestResize() }
         }
+    }
+
+    private func requestResize() {
+        guard let onResize, !inLiveResize, !transitioning else { return }
+        let next = desktopGeometry
+        let size = next.pixelSize
+        guard size.width >= 200, size.height >= 200 else { return }
+        if let lastRequested, lastRequested.pixelSize == size, lastRequested.scalePercent == next.scalePercent { return }
+        guard onResize(next) else { return }
+        lastRequested = next
+        resizePhase = .requested
     }
 
     // Fit the last complete frame while the window is being dragged.
@@ -199,5 +186,25 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
         if onClose == nil { close() }
         else if closeAfterExit { finishClosing() }
         else { scheduleResize() }
+    }
+}
+
+extension NSView {
+    @discardableResult
+    func addProgress(_ message: String) -> NSView {
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.startAnimation(nil)
+        let label = NSTextField(labelWithString: message)
+        let row = NSStackView(views: [spinner, label])
+        row.appearance = NSAppearance(named: .darkAqua)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.centerXAnchor.constraint(equalTo: centerXAnchor),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        return row
     }
 }

@@ -106,45 +106,38 @@ struct Shared {
     state: Mutex<State>,
 }
 
-/// The last copy counts, on whichever side it was. Everything else is out of date.
+/// Only the latest copy can be offered, fetched, or delivered to the app.
+#[derive(Default)]
+enum CopyState {
+    #[default]
+    Initial,
+    PendingOffer,
+    Offered,
+    PendingRequest(ClipboardFormatId),
+    Remote,
+    Received(Kind, Vec<u8>),
+}
+
 #[derive(Default)]
 struct State {
     ready: bool,
-    /// Whether something was copied on iOS since Windows got its first list.
-    unsent: bool,
-    /// Whether Windows should have the list of iOS, and nothing was copied there since.
-    offered: bool,
+    copy: CopyState,
+    /// A new copy invalidates responses still on the wire or being decoded.
+    generation: u64,
     /// How many lists in a row Windows refused.
     refused: u8,
-    /// Counts what was copied on both sides.
-    copies: u64,
     /// What the pasteboard of iOS has.
     text: bool,
     image: bool,
-    /// What Windows gets next, in the order of its requests: answers do not say what they are for.
+    /// Windows gives no request IDs. Answer in order and fetch only one format at a time.
     replies: VecDeque<Reply>,
-    /// The number of the last request, and those that the app took and has yet to answer. Some
-    /// can be refused by then.
-    requests: u64,
-    taken: VecDeque<u64>,
-    /// What Windows was asked for. Only one at a time, as answers do not say what they are for.
-    awaited: Option<Awaited>,
-    /// What to ask Windows for next: it was copied while an answer was awaited, or before
-    /// Windows takes requests.
-    next: Option<ClipboardFormatId>,
-    events: VecDeque<Event>,
+    awaited: Option<(ClipboardFormatId, u64)>,
 }
 
 enum Reply {
-    /// From the app, for the request with this number.
-    Wanted(u64, ClipboardFormatId),
+    Wanted(Kind, ClipboardFormatId),
+    Reading(u64, ClipboardFormatId),
     Known(Option<Vec<u8>>),
-}
-
-struct Awaited {
-    format: ClipboardFormatId,
-    /// Whether something else was copied since. The answer still has to come.
-    stale: bool,
 }
 
 impl State {
@@ -165,15 +158,8 @@ impl State {
         formats
     }
 
-    /// Something was copied on either side, so nothing from before may replace it.
-    fn supersede(&mut self) {
-        self.copies += 1;
-        if let Some(awaited) = &mut self.awaited {
-            awaited.stale = true;
-        }
-        self.next = None;
-        self.events
-            .retain(|event| !matches!(event, Event::Copied(..)));
+    fn local(&self) -> bool {
+        matches!(self.copy, CopyState::PendingOffer | CopyState::Offered)
     }
 
     fn has(&self, kind: Kind) -> bool {
@@ -191,10 +177,9 @@ impl Shared {
 
     /// The first list, which Windows waits for even if it is empty. Call with the state locked.
     fn announce(&self, state: &mut State) {
-        state.unsent = false;
         // Even a retry must finish the handshake, but a newer copy in Windows takes priority.
-        let formats = if state.copies == 0 || state.offered {
-            state.offered = true;
+        let formats = if state.local() || matches!(state.copy, CopyState::Initial) {
+            state.copy = CopyState::Offered;
             state.formats()
         } else {
             Vec::new()
@@ -202,25 +187,13 @@ impl Shared {
         (self.send)(ClipboardMessage::SendInitiateCopy(formats));
     }
 
-    /// Refuses everything that waits for the app. Call with the state locked.
+    /// Complete every outstanding request, refusing any still waiting for the app.
     fn refuse(&self, state: &mut State) {
-        state
-            .events
-            .retain(|event| !matches!(event, Event::Wanted(_)));
-        for reply in &mut state.replies {
-            if matches!(reply, Reply::Wanted(..)) {
-                *reply = Reply::Known(None);
-            }
-        }
-        self.send_replies(state);
-    }
-
-    /// Sends what is known up to the next request that waits for the app.
-    fn send_replies(&self, state: &mut State) {
-        while let Some(Reply::Known(_)) = state.replies.front() {
-            if let Some(Reply::Known(data)) = state.replies.pop_front() {
-                self.respond(data);
-            }
+        for reply in state.replies.drain(..) {
+            self.respond(match reply {
+                Reply::Known(data) => data,
+                _ => None,
+            });
         }
     }
 
@@ -229,12 +202,10 @@ impl Shared {
         self.send_replies(state);
     }
 
-    /// Call with the state locked, as for `request`.
-    fn offer(&self, state: &State) {
-        let formats = state.formats();
-        // Windows keeps its own clipboard when there is nothing it could take.
-        if !formats.is_empty() {
-            (self.send)(ClipboardMessage::SendInitiateCopy(formats));
+    fn send_replies(&self, state: &mut State) {
+        while let Some(Reply::Known(data)) = state.replies.front_mut() {
+            self.respond(data.take());
+            state.replies.pop_front();
         }
     }
 
@@ -246,19 +217,46 @@ impl Shared {
         (self.send)(ClipboardMessage::SendFormatData(response.into_owned()));
     }
 
-    /// Call with the state locked, so that the messages keep the order of the copies.
-    fn request(&self, state: &mut State, format: ClipboardFormatId) {
-        state.awaited = Some(Awaited {
-            format,
-            stale: false,
-        });
-        // Not only when it is pasted: iOS may have suspended the app by then.
-        (self.send)(ClipboardMessage::SendInitiatePaste(format));
+    /// The previous copy must never be read in response to a newer request, or vice versa.
+    fn copied(&self, state: &mut State, copy: CopyState) {
+        state.generation += 1;
+        state.copy = copy;
+        self.refuse(state);
+        self.send_pending(state);
+    }
+
+    /// Keep the lock until the message is sent so concurrent copies cannot pass each other.
+    fn send_pending(&self, state: &mut State) {
+        match state.copy {
+            CopyState::PendingOffer if state.ready => {
+                state.copy = CopyState::Offered;
+                let formats = state.formats();
+                // Windows keeps its clipboard when there is nothing it can take.
+                if !formats.is_empty() {
+                    (self.send)(ClipboardMessage::SendInitiateCopy(formats));
+                }
+            }
+            CopyState::PendingOffer if state.refused > RETRIES => {
+                state.refused = 0;
+                self.announce(state);
+            }
+            CopyState::PendingRequest(format) if state.ready && state.awaited.is_none() => {
+                state.copy = CopyState::Remote;
+                state.awaited = Some((format, state.generation));
+                // Fetch now, as iOS may suspend the app before the user pastes.
+                (self.send)(ClipboardMessage::SendInitiatePaste(format));
+            }
+            _ => {}
+        }
     }
 }
 
-/// The app's side, on the main thread.
-pub(crate) struct Pasteboard(Arc<Shared>);
+/// The app's side, on the main thread. Its outstanding reads outlive a reconnection.
+pub(crate) struct Pasteboard {
+    shared: Arc<Shared>,
+    taken: u64,
+    answered: u64,
+}
 
 pub(crate) fn open(
     mode: ClipboardMode,
@@ -273,89 +271,75 @@ pub(crate) fn open(
             let _ = sender.send_clipboard(message);
         };
         let pasteboard = Pasteboard::new(mode, Arc::new(send), waker);
-        let factory = Factory(pasteboard.0.clone());
+        let factory = Factory(pasteboard.shared.clone());
         (pasteboard, Box::new(factory) as Box<_>)
     })
 }
 
 impl Pasteboard {
     fn new(mode: ClipboardMode, send: Send, waker: ClipboardWaker) -> Self {
-        Self(Arc::new(Shared {
-            mode,
-            send,
-            waker,
-            state: Mutex::default(),
-        }))
+        Self {
+            shared: Arc::new(Shared {
+                mode,
+                send,
+                waker,
+                state: Mutex::default(),
+            }),
+            taken: 0,
+            answered: 0,
+        }
     }
 
     /// Everything happens in `next`.
     pub(crate) fn poll(&mut self) {}
 
     pub(crate) fn next(&mut self) -> Option<Event> {
-        let mut state = self.0.state();
-        let event = state.events.pop_front();
-        if let Some(Event::Copied(kind, _)) = &event {
-            // The app puts it on the pasteboard, which a new connection offers.
-            state.text = *kind == Kind::Text;
-            state.image = *kind == Kind::Image;
+        let mut state = self.shared.state();
+        if let CopyState::Received(kind, data) = &mut state.copy {
+            let (kind, data) = (*kind, std::mem::take(data));
+            // The app puts this on the pasteboard, which a new connection offers.
+            state.copy = CopyState::Remote;
+            state.text = kind == Kind::Text;
+            state.image = kind == Kind::Image;
+            return Some(Event::Copied(kind, data));
         }
-        if let Some(Event::Wanted(_)) = &event {
-            let next = state.replies.iter().find_map(|reply| match reply {
-                Reply::Wanted(number, _) if !state.taken.contains(number) => Some(*number),
-                _ => None,
-            });
-            state.taken.extend(next);
-        }
-        event
-    }
-
-    /// Something else was copied on iOS.
-    pub(crate) fn offer(&mut self, text: bool, image: bool) {
-        let mut state = self.0.state();
-        state.text = text;
-        state.image = image && self.0.mode == ClipboardMode::Full;
-        state.supersede();
-        state.offered = true;
-        // What Windows wanted is gone, and it must not get this instead.
-        self.0.refuse(&mut state);
-        if state.ready {
-            self.0.offer(&state);
-        } else if state.refused > RETRIES {
-            // Nothing else is on its way.
-            state.refused = 0;
-            self.0.announce(&mut state);
-        } else {
-            state.unsent = true;
-        }
-    }
-
-    /// Answers the first `Event::Wanted` that `next` gave and that has no answer. `None` if the user refused, or
-    /// something else was copied since.
-    pub(crate) fn answer(&mut self, data: Option<&[u8]>) {
-        let (number, format) = {
-            let mut state = self.0.state();
-            let Some(number) = state.taken.pop_front() else {
-                return;
-            };
-            let format = state.replies.iter().find_map(|reply| match reply {
-                Reply::Wanted(found, format) if *found == number => Some(*format),
-                _ => None,
-            });
-            // It was refused meanwhile.
-            let Some(format) = format else {
-                return;
-            };
-            (number, format)
-        };
-        // Without the lock, as a large picture takes a moment.
-        let mut data = Some(data.and_then(|data| Kind::encode(format, data)));
-        let mut state = self.0.state();
         for reply in &mut state.replies {
-            if matches!(reply, Reply::Wanted(found, _) if *found == number) {
-                *reply = Reply::Known(data.take().flatten());
+            if let Reply::Wanted(kind, format) = *reply {
+                self.taken += 1;
+                *reply = Reply::Reading(self.taken, format);
+                return Some(Event::Wanted(kind));
             }
         }
-        self.0.send_replies(&mut state);
+        None
+    }
+
+    pub(crate) fn offer(&mut self, text: bool, image: bool) {
+        let mut state = self.shared.state();
+        state.text = text;
+        state.image = image && self.shared.mode == ClipboardMode::Full;
+        self.shared.copied(&mut state, CopyState::PendingOffer);
+    }
+
+    /// The app answers reads in order. If the request was refused meanwhile, discard its answer.
+    pub(crate) fn answer(&mut self, data: Option<&[u8]>) {
+        if self.answered == self.taken {
+            return;
+        }
+        self.answered += 1;
+        let format = match self.shared.state().replies.front() {
+            Some(Reply::Reading(number, format)) if *number == self.answered => *format,
+            _ => return,
+        };
+        // Encode large pictures outside the lock, then recheck that this is still the same read.
+        let data = data.and_then(|bytes| Kind::encode(format, bytes));
+        let mut state = self.shared.state();
+        if let Some(Reply::Reading(number, _)) = state.replies.front()
+            && *number == self.answered
+        {
+            state.replies.pop_front();
+            self.shared.respond(data);
+            self.shared.send_replies(&mut state);
+        }
     }
 }
 
@@ -368,8 +352,6 @@ impl CliprdrBackendFactory for Factory {
         *state = State {
             text: state.text,
             image: state.image,
-            requests: state.requests,
-            taken: std::mem::take(&mut state.taken),
             ..State::default()
         };
         Box::new(Backend(self.0.clone()))
@@ -406,12 +388,7 @@ impl CliprdrBackend for Backend {
     fn on_ready(&mut self) {
         let mut state = self.0.state();
         state.ready = true;
-        if std::mem::take(&mut state.unsent) {
-            self.0.offer(&state);
-        }
-        if let Some(next) = state.next.take() {
-            self.0.request(&mut state, next);
-        }
+        self.0.send_pending(&mut state);
     }
 
     fn on_request_format_list(&mut self) {
@@ -426,7 +403,7 @@ impl CliprdrBackend for Backend {
         }
         state.refused = state.refused.saturating_add(1);
         // Once connected, a list that was refused must not replace a later copy in Windows.
-        if state.refused <= RETRIES && (state.offered || !state.ready) {
+        if state.refused <= RETRIES && (state.local() || !state.ready) {
             self.0.announce(&mut state);
         }
     }
@@ -443,23 +420,12 @@ impl CliprdrBackend for Backend {
             let mut offered = formats.iter().map(|format| format.id);
             offered.find(|&id| images && Kind::of(id) == Some(Kind::Image))
         };
-        let mut state = self.0.state();
-        state.supersede();
-        state.offered = false;
-        state.unsent = false;
-        // Nobody pastes the last copy of iOS any more, which it would ask the user about.
-        self.0.refuse(&mut state);
-        match format {
-            Some(format) if state.ready && state.awaited.is_none() => {
-                self.0.request(&mut state, format)
-            }
-            format => state.next = format,
-        }
+        let copy = format.map_or(CopyState::Remote, CopyState::PendingRequest);
+        self.0.copied(&mut self.0.state(), copy);
     }
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
         let format = request.format;
-        // Locked until both queues have it, so that a new copy refuses it as a whole.
         let mut state = self.0.state();
         if state.replies.len() >= REQUESTS {
             self.0.refuse(&mut state);
@@ -469,12 +435,9 @@ impl CliprdrBackend for Backend {
             return self.0.reply(&mut state, Some(vec![0; 4]));
         }
         // A request can cross a copy in Windows, whose text the pasteboard gets by then.
-        match Kind::of(format).filter(|&kind| state.offered && state.has(kind)) {
+        match Kind::of(format).filter(|&kind| state.local() && state.has(kind)) {
             Some(kind) => {
-                state.requests += 1;
-                let number = state.requests;
-                state.replies.push_back(Reply::Wanted(number, format));
-                state.events.push_back(Event::Wanted(kind));
+                state.replies.push_back(Reply::Wanted(kind, format));
                 drop(state);
                 self.0.waker.wake();
             }
@@ -483,30 +446,28 @@ impl CliprdrBackend for Backend {
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
-        let (format, copies) = {
+        let (format, generation) = {
             let mut state = self.0.state();
-            let Some(Awaited { format, stale }) = state.awaited.take() else {
+            let Some((format, generation)) = state.awaited.take() else {
                 return;
             };
-            if let Some(next) = state.next.take() {
-                self.0.request(&mut state, next);
-            }
-            if stale {
+            self.0.send_pending(&mut state);
+            if state.generation != generation
+                || response.is_error()
+                || response.data().len() > LIMIT
+            {
                 return;
             }
-            (format, state.copies)
+            (format, generation)
         };
-        if response.is_error() || response.data().len() > LIMIT {
-            return;
-        }
         if let (Some(kind), Some(data)) = (Kind::of(format), Kind::decode(format, response.data()))
         {
             // It takes a moment to decode a large picture.
             let mut state = self.0.state();
-            if state.copies != copies {
+            if state.generation != generation {
                 return;
             }
-            state.events.push_back(Event::Copied(kind, data));
+            state.copy = CopyState::Received(kind, data);
             drop(state);
             self.0.waker.wake();
         }
@@ -542,7 +503,7 @@ mod tests {
         let sender = Mutex::new(sender);
         let send = Arc::new(move |message| sender.lock().unwrap().send(message).unwrap());
         let pasteboard = Pasteboard::new(mode, send, ClipboardWaker::new(None));
-        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        let mut backend = Factory(pasteboard.shared.clone()).build_cliprdr_backend();
         backend.on_ready();
         (pasteboard, backend, sent)
     }
@@ -719,6 +680,25 @@ mod tests {
     }
 
     #[test]
+    fn reads_taken_together_keep_their_order_across_a_new_copy() {
+        let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
+        pasteboard.offer(true, false);
+        for _ in 0..2 {
+            backend.on_format_data_request(FormatDataRequest { format: TEXT });
+            assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
+        }
+        pasteboard.offer(true, false);
+        sent.try_iter().for_each(drop);
+        backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
+        pasteboard.answer(Some(b"stale"));
+        pasteboard.answer(None);
+        assert!(sent.try_recv().is_err());
+        pasteboard.answer(Some(b"current"));
+        assert_eq!(answered(&sent), Some(encode_text("current")));
+    }
+
+    #[test]
     fn a_late_answer_is_not_for_a_newer_request() {
         let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
         pasteboard.offer(true, false);
@@ -733,7 +713,7 @@ mod tests {
         assert!(sent.try_recv().is_err());
         assert_eq!(pasteboard.next(), Some(Event::Wanted(Kind::Text)));
         // The same with another connection.
-        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        let mut backend = Factory(pasteboard.shared.clone()).build_cliprdr_backend();
         backend.on_request_format_list();
         sent.try_iter().for_each(drop);
         backend.on_format_data_request(FormatDataRequest { format: TEXT });
@@ -781,7 +761,7 @@ mod tests {
             pasteboard.next(),
             Some(Event::Copied(Kind::Text, _))
         ));
-        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        let mut backend = Factory(pasteboard.shared.clone()).build_cliprdr_backend();
         sent.try_iter().for_each(drop);
         backend.on_request_format_list();
         assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
@@ -790,7 +770,7 @@ mod tests {
     #[test]
     fn what_is_copied_while_connecting_is_offered_once_ready() {
         let (mut pasteboard, _, sent) = connected(ClipboardMode::Full);
-        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        let mut backend = Factory(pasteboard.shared.clone()).build_cliprdr_backend();
         backend.on_request_format_list();
         assert!(ids(sent.try_recv().unwrap()).is_empty());
         pasteboard.offer(true, false);
@@ -802,7 +782,7 @@ mod tests {
     #[test]
     fn what_windows_copies_while_connecting_is_asked_for_once_ready() {
         let (mut pasteboard, _, sent) = connected(ClipboardMode::Full);
-        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        let mut backend = Factory(pasteboard.shared.clone()).build_cliprdr_backend();
         backend.on_request_format_list();
         pasteboard.offer(true, false);
         sent.try_iter().for_each(drop);
@@ -855,7 +835,7 @@ mod tests {
     #[test]
     fn retrying_the_first_list_does_not_replace_a_newer_windows_copy() {
         let (mut pasteboard, _, sent) = connected(ClipboardMode::Full);
-        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        let mut backend = Factory(pasteboard.shared.clone()).build_cliprdr_backend();
         pasteboard.offer(true, false);
         backend.on_request_format_list();
         assert_eq!(ids(sent.try_recv().unwrap()), [TEXT, EXCLUDE]);
@@ -872,7 +852,7 @@ mod tests {
     #[test]
     fn a_refused_list_is_sent_again_but_not_forever() {
         let (mut pasteboard, _, sent) = connected(ClipboardMode::Full);
-        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        let mut backend = Factory(pasteboard.shared.clone()).build_cliprdr_backend();
         backend.on_request_format_list();
         pasteboard.offer(true, false);
         for _ in 0..10 {
@@ -911,7 +891,7 @@ mod tests {
         let (mut pasteboard, mut backend, sent) = connected(ClipboardMode::Full);
         pasteboard.offer(true, false);
         backend.on_format_data_request(FormatDataRequest { format: TEXT });
-        let mut backend = Factory(pasteboard.0.clone()).build_cliprdr_backend();
+        let mut backend = Factory(pasteboard.shared.clone()).build_cliprdr_backend();
         assert_eq!(pasteboard.next(), None);
         sent.try_iter().for_each(drop);
         pasteboard.answer(Some(b"for the last connection"));

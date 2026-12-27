@@ -11,12 +11,14 @@ struct WindowsSessions: Equatable {
     var getsNotifications: Bool
 
     static let timeout: TimeInterval = 60
-    private static let accepted = "OK", quiet = "quiet"
-    typealias Completion = (Result<WindowsSessions, Error>) -> Void
+    private static let accepted: Substring = "OK", quiet: Substring = "quiet"
+    enum Request {
+        case list, signOut(Set<UInt32>), signOutHere
+    }
 
     init(answer: Data) throws {
         let text = String(decoding: answer, as: UTF8.self)
-        var words = text.split(separator: " ").map(String.init)[...]
+        var words = text.split(separator: " ")[...]
         guard words.popFirst() == Self.accepted else { throw SessionError(message: text) }
         getsNotifications = words.first != Self.quiet
         if !getsNotifications { words.removeFirst() }
@@ -24,35 +26,26 @@ struct WindowsSessions: Equatable {
         guard others.count == words.count else { throw SessionError(message: text) }
     }
 
-    /// Call this only while a Windows app is open: Windows signs a session out soon after its last
-    /// program ends, and PowerShell must not be that one. Returns whether Kafes could ask for it.
-    static func look(folder: URL, with powerShell: PowerShell, completion: @escaping Completion) -> Bool {
-        run("", folder: folder, with: powerShell, completion: completion)
-    }
-
-    /// Signs out of those of `sessions` that are still there, and gives what is left.
-    static func signOut(
-        of sessions: Set<UInt32>, folder: URL, with powerShell: PowerShell, completion: @escaping Completion
-    ) -> Bool {
-        let ids = sessions.sorted().map(String.init).joined(separator: ",")
-        return run("""
-        $others = @(foreach ($id in $others) { if ($id -in \(ids)) { \(logoff("$id")) } else { $id } });
-        """, folder: folder, with: powerShell, completion: completion)
-    }
-
-    /// Signs out of the connected session, which ends the connection. Only a failure gets an answer.
-    static func signOutHere(folder: URL, with powerShell: PowerShell, completion: @escaping Completion) -> Bool {
-        run(logoff("$session"), folder: folder, with: powerShell, completion: completion)
-    }
-
     private static func logoff(_ session: String) -> String {
         "logoff \(session) 2>&1 | Out-Null; "
             + "if ($LASTEXITCODE) { throw ('Windows answered with error ' + $LASTEXITCODE + '.') };"
     }
 
-    private static func run(
-        _ action: String, folder: URL, with powerShell: PowerShell, completion: @escaping Completion
+    /// Ask only while a Windows app is open. Windows can sign out after the last program ends.
+    @MainActor
+    static func run(
+        _ request: Request, folder: URL, with powerShell: PowerShell,
+        completion: @escaping (Result<WindowsSessions, Error>) -> Void
     ) -> Bool {
+        let action: String
+        switch request {
+        case .list: action = ""
+        case .signOutHere: action = logoff("$session")
+        case let .signOut(sessions):
+            // Sign out only those of the selected sessions that are still there.
+            let ids = sessions.sorted().map(String.init).joined(separator: ",")
+            action = "$others = @(foreach ($id in $others) { if ($id -in \(ids)) { \(logoff("$id")) } else { $id } });"
+        }
         let file = PowerShell.file("sessions-", ".txt", in: folder)
         return powerShell.run(script(action, writingTo: file.lastPathComponent), file: file,
                               limit: 1 << 12, timeout: timeout) { result in
@@ -64,7 +57,7 @@ struct WindowsSessions: Equatable {
     /// tell whose the ones of other people are, except to administrators. The error is
     /// WPN_E_PLATFORM_UNAVAILABLE, and a new session may need a moment to get over it.
     private static func script(_ action: String, writingTo file: String) -> String {
-        #"""
+        PowerShell.command(#"""
         $ErrorActionPreference = 'Stop';
         try {
           $session = (Get-Process -Id $PID).SessionId;
@@ -87,6 +80,6 @@ struct WindowsSessions: Equatable {
           $answer = ($answer + $others) -join ' '
         } catch { $answer = $_.Exception.Message };
         [IO.File]::WriteAllBytes('\\tsclient\Kafes\\#(file)', [Text.Encoding]::UTF8.GetBytes($answer))
-        """#.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+        """#)
     }
 }

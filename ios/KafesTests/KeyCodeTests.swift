@@ -23,6 +23,9 @@ final class KeyCodeTests: XCTestCase {
         XCTAssertEqual(KeyCode.shiftedKey(for: "?"), KeyCode.key(for: "/"))
         XCTAssertEqual(KeyCode.shiftedKey(for: "|"), KeyCode.key(for: "\\"))
         XCTAssertNil(KeyCode.shiftedKey(for: "="))
+        XCTAssertNil(KeyCode.key(for: "#"))
+        XCTAssertNil(KeyCode.key(for: "İ"))
+        XCTAssertEqual(KeyCode.shiftedKey(for: "#"), KeyCode.place(.keyboard3))
     }
 
     func testTheMenuAndNumLockKeysAreSentAsKeys() {
@@ -37,6 +40,8 @@ final class KeyCodeTests: XCTestCase {
         XCTAssertEqual(KeyCode.modifiers([.command, .shift]), [.control, .shift])
         XCTAssertEqual(KeyCode.modifiers(.alternate), [.alt])
         XCTAssertEqual(KeyCode.modifiers(.alternate, optionIsAlt: false), [])
+        XCTAssertEqual(KeyCode.modifiers([.alternate, .command], sticky: [.control, .shift, .windows]),
+                       [.control, .alt, .shift, .windows])
         XCTAssertTrue(KeyCode.isNamed(.keyboardLeftArrow))
         XCTAssertFalse(KeyCode.isNamed(.keyboardQ))
     }

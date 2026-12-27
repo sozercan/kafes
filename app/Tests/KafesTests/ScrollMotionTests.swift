@@ -6,9 +6,30 @@ import XCTest
 @testable import Kafes
 
 final class ScrollMotionTests: XCTestCase {
+    func testStraightAlphaImageRejectsShortOrOverflowingRows() throws {
+        let rgba = Data([0xff, 0, 0, 0x80])
+        let icon = try XCTUnwrap(WindowManager.image(width: 1, height: 1, rgba: rgba, scale: 2))
+        XCTAssertEqual(icon.size, CGSize(width: 0.5, height: 0.5))
+        XCTAssertNil(WindowManager.image(width: 1, height: 2, rgba: rgba, scale: 1))
+        XCTAssertNil(WindowManager.image(width: .max, height: 2, rgba: rgba, scale: 1))
+    }
+
+    func testFrameWaitsForAFreeBufferWithoutDiscardingPaints() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 2, height: 2))
+        var buffers: [WindowSurface.Buffer] = []
+        guard case let .ready(front) = surface.frame(in: &buffers, replacing: nil, limit: 1) else { return XCTFail() }
+        let dirty = CGRect(x: 0, y: 0, width: 1, height: 1)
+        buffers[0].invalidate(dirty)
+        guard case .busy = surface.frame(in: &buffers, replacing: front, limit: 1) else { return XCTFail() }
+        XCTAssertEqual(buffers[0].dirty, [dirty])
+        guard case let .ready(next) = surface.frame(in: &buffers, replacing: front, limit: 2) else { return XCTFail() }
+        XCTAssertFalse(next === front)
+        XCTAssertTrue(buffers[1].dirty.isEmpty)
+    }
+
     func testScatteredUpdatesStaySmallUntilTheDisplayBufferIsReused() throws {
         let surface = try XCTUnwrap(WindowSurface(width: 640, height: 360))
-        var buffer = SurfaceView.Buffer(storage: try XCTUnwrap(surface.makeDisplayBuffer()), dirty: [])
+        var buffer = WindowSurface.Buffer(storage: try XCTUnwrap(surface.makeDisplayBuffer()), dirty: [])
         var changes: [CGRect] = []
         // A spare buffer can collect changes from two consecutive presentations.
         for row in 0..<6 {

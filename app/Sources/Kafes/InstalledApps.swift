@@ -5,6 +5,28 @@ import Combine
 import Foundation
 #endif
 
+/// RemoteApp accepts a path with arguments or a packaged app ID. For other IDs
+/// (Word, for example) it stalls the launch queue. Explorer can open those.
+enum WindowsLaunch: Equatable {
+    case executable(String, arguments: String = "")
+    case appID(String)
+
+    init(_ program: String, arguments: String = "") {
+        guard let id = InstalledApp.id(ofProgram: program) else {
+            self = .executable(program, arguments: arguments)
+            return
+        }
+        // Quote spaces and commas without letting the ID end the argument early.
+        self = InstalledApp.isPackaged(id) ? .appID(id)
+            : .executable("explorer.exe", arguments: "\"" + program.replacingOccurrences(of: "\"", with: "") + "\"")
+    }
+
+    /// Windows echoes only this field when it answers a launch.
+    var program: String {
+        switch self { case let .executable(name, _), let .appID(name): return name }
+    }
+}
+
 /// An app in the Start menu of a Windows account.
 struct InstalledApp: Codable, Equatable {
     let name: String
@@ -42,8 +64,14 @@ struct InstalledApp: Codable, Equatable {
     static func isPackaged(_ id: String) -> Bool { id.contains("!") }
 
     static func id(ofProgram program: String) -> String? {
-        guard program.count > folder.count, program.lowercased().hasPrefix(folder.lowercased()) else { return nil }
-        return String(program.dropFirst(folder.count))
+        if program.count > folder.count, program.lowercased().hasPrefix(folder.lowercased()) {
+            return String(program.dropFirst(folder.count))
+        }
+        #if os(iOS)
+        // The iOS launcher also accepts a bare package ID typed by the user.
+        if program.contains("_"), isPackaged(program), !program.contains(where: { "\\/ ".contains($0) }) { return program }
+        #endif
+        return nil
     }
 
     #if os(macOS)
@@ -148,54 +176,55 @@ final class InstalledApps: ObservableObject {
     @Published private(set) var apps: [InstalledApp]
     #endif
     var onChange: (() -> Void)?
-    private let settings: ConnectionSettings
     private let defaults: UserDefaults
-    private var requested = false
-    private(set) var answered = false
+    private let pc: SavedPC?
+    private let folder: URL?
+    private enum Request { case idle, pending, answered }
+    private var request = Request.idle
+    var answered: Bool { request == .answered }
 
     init(for settings: ConnectionSettings, defaults: UserDefaults = .standard) {
-        self.settings = settings
         self.defaults = defaults
-        let saved = settings.insecure ? nil : defaults.data(forKey: Self.key(for: settings))
-        let apps = saved.flatMap { try? PropertyListDecoder().decode([InstalledApp].self, from: $0) } ?? []
+        pc = settings.persistentPC
+        folder = settings.openedFiles
+        let apps = pc.map { Self.saved(for: $0, defaults: defaults) } ?? []
         self.apps = apps
         #if os(macOS)
         icons = InstalledApp.icons(of: apps)
         #endif
     }
 
-    private static func key(for settings: ConnectionSettings) -> String {
-        #if os(macOS)
-        StartMenuShortcuts.key("installedApps", for: settings)
-        #else
-        "installedApps." + settings.accountKey
-        #endif
+    static func saved(for pc: SavedPC, defaults: UserDefaults = .standard) -> [InstalledApp] {
+        guard let data = defaults.data(forKey: pc.preferenceKey("installedApps")) else { return [] }
+        return (try? PropertyListDecoder().decode([InstalledApp].self, from: data)) ?? []
     }
 
     /// Reads the list once per connection. Call this only while a Windows app is open: Windows
     /// signs a session out soon after its last program ends, and PowerShell must not be that one.
+    @MainActor
     func refresh(with powerShell: PowerShell) {
-        guard !requested, !answered, !settings.insecure, let folder = settings.openedFiles else { return }
+        guard request == .idle, let pc, let folder else { return }
         // A list can arrive after Kafes stopped waiting for it, which this removes.
         let file = PowerShell.file("installed-apps-", ".json", in: folder)
-        requested = powerShell.run(Self.script(writingTo: file.lastPathComponent), file: file,
-                                   limit: Self.sizeLimit, timeout: Self.timeout) { [weak self] result in
-            do { try self?.take(result.get()) }
+        let started = powerShell.run(Self.script(writingTo: file.lastPathComponent), file: file,
+                                     limit: Self.sizeLimit, timeout: Self.timeout) { [weak self] result in
+            do { try self?.take(result.get(), for: pc) }
             catch { NSLog("Kafes: could not list the installed apps: %@", error.localizedDescription) }
         }
+        if started { request = .pending }
     }
 
     /// Windows may never have got the request. A late answer to it still counts.
     func connectionLost() {
-        requested = false
+        if !answered { request = .idle }
     }
 
-    private func take(_ data: Data) throws {
+    private func take(_ data: Data, for pc: SavedPC) throws {
         let list = try InstalledApp.list(from: data)
-        answered = true
+        request = .answered
         guard !list.isEmpty, list != apps else { return }
         apps = list
-        defaults.set(try PropertyListEncoder().encode(list), forKey: Self.key(for: settings))
+        defaults.set(try PropertyListEncoder().encode(list), forKey: pc.preferenceKey("installedApps"))
         onChange?()
     }
 
@@ -232,7 +261,7 @@ final class InstalledApps: ObservableObject {
         """# : #"""
                 $bitmap = [Drawing.Icon]::ExtractAssociatedIcon($program).ToBitmap();
         """#
-        return #"""
+        return PowerShell.command(#"""
         $ErrorActionPreference = 'Stop'; $file = '\\tsclient\Kafes\\#(file)';
         try {
           Add-Type -AssemblyName System.Drawing;
@@ -269,6 +298,6 @@ final class InstalledApps: ObservableObject {
         } catch {
           try { if (-not $stream) { $stream = $open.EndInvoke($opening)[0] }; $stream.Close() } catch {};
           ConvertTo-Json -Compress @(Get-StartApps | Select-Object Name, AppID) | Set-Content -Encoding UTF8 -LiteralPath $file }
-        """#.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+        """#)
     }
 }

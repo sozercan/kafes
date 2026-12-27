@@ -11,10 +11,8 @@ final class WorkAccount: NSObject {
     private let staysSignedIn: Bool
     private let defaults: UserDefaults
     private let redirect = Bundle.main.object(forInfoDictionaryKey: "KafesEntraRedirectURI") as? String ?? EntraRequest.nativeRedirect
-    private var browser: ASWebAuthenticationSession?
-    private var response: CheckedContinuation<URL, Error>?
-    private var isCancelled = false
-    private var stopWaiting: (() -> Void)?
+    private enum Stage { case ready, waiting(cancel: () -> Void), cancelled }
+    private var stage = Stage.ready
 
     /// Where the user signs in. An iPad can show two windows of the app.
     private weak var window: UIWindow?
@@ -56,7 +54,6 @@ final class WorkAccount: NSObject {
             try checkCancelled()
             guard isAccepted else { throw error }
         }
-        try checkCancelled()
         // A renewed sign-in needs no browser.
         if request.profileID == nil {
             guard let url = request.url else { throw SessionError(message: "Could not prepare Microsoft sign-in.") }
@@ -71,73 +68,67 @@ final class WorkAccount: NSObject {
     }
 
     func cancel() {
-        isCancelled = true
-        stopWaiting?()
-        browser?.cancel()
-        respond(.failure(CancellationError()))
-    }
-
-    /// Runs what blocks elsewhere. Nothing can stop the core, which may wait for minutes until
-    /// somebody allows the device. After `cancel`, this leaves it to end by itself, and what it
-    /// used goes away then.
-    func work<Value: Sendable>(_ body: @escaping @Sendable () throws -> Value) async throws -> Value {
-        try checkCancelled()
-        defer { stopWaiting = nil }
-        return try await withCheckedThrowingContinuation { continuation in
-            let answer = Answer(continuation)
-            stopWaiting = { answer.give(.failure(CancellationError())) }
-            // Not in a task: Swift has few threads for those, and Tailcat needs one meanwhile.
-            Thread.detachNewThread {
-                let result = Result { try body() }
-                DispatchQueue.main.async { MainActor.assumeIsolated { answer.give(result) } }
-            }
-        }
-    }
-
-    /// Takes the first of two results.
-    @MainActor
-    private final class Answer<Value: Sendable> {
-        private var continuation: CheckedContinuation<Value, Error>?
-        init(_ continuation: CheckedContinuation<Value, Error>) { self.continuation = continuation }
-
-        func give(_ result: Result<Value, Error>) {
-            continuation?.resume(with: result)
-            continuation = nil
-        }
+        let previous = stage
+        stage = .cancelled
+        if case let .waiting(cancel) = previous { cancel() }
     }
 
     private func checkCancelled() throws {
-        if isCancelled { throw CancellationError() }
+        if case .cancelled = stage { throw CancellationError() }
+    }
+
+    /// Only the first answer counts. Both the PC and the browser can reply after cancellation.
+    private func wait<Value: Sendable>(
+        _ start: (@escaping @MainActor @Sendable (Result<Value, Error>) -> Void) -> (() -> Void)?
+    ) async throws -> Value {
+        try checkCancelled()
+        defer { if case .waiting = stage { stage = .ready } }
+        return try await withCheckedThrowingContinuation { continuation in
+            var pending: CheckedContinuation<Value, Error>? = continuation
+            let finish: @MainActor @Sendable (Result<Value, Error>) -> Void = { result in
+                pending?.resume(with: result)
+                pending = nil
+            }
+            let stop = start(finish)
+            let cancel = {
+                finish(.failure(CancellationError()))
+                stop?()
+            }
+            // Presenting a browser can call back into the app before start returns.
+            if case .cancelled = stage { cancel() } else { stage = .waiting(cancel: cancel) }
+        }
+    }
+
+    /// The core can wait minutes for someone to allow the device. Leave it its own thread
+    /// so Tailcat can still run, even after the user cancels.
+    func work<Value: Sendable>(_ body: @escaping @Sendable () throws -> Value) async throws -> Value {
+        try await wait { finish in
+            Thread.detachNewThread {
+                let result = Result { try body() }
+                DispatchQueue.main.async { finish(result) }
+            }
+            return nil
+        }
     }
 
     private func browse(_ url: URL) async throws -> URL {
         guard let scheme = URL(string: redirect)?.scheme, scheme != "https" else {
             throw SessionError(message: "This build has an invalid Kafes Entra redirect URI.")
         }
-        defer { browser = nil }
-        return try await withCheckedThrowingContinuation { continuation in
-            response = continuation
-            let browser = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { [weak self] callback, error in
-                let isCancelled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
+        return try await wait { finish in
+            let browser = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { callback, error in
+                let cancelled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        if let callback { self?.respond(.success(callback)) }
-                        else if isCancelled { self?.respond(.failure(CancellationError())) }
-                        // The error can contain private sign-in parameters.
-                        else { self?.respond(.failure(SessionError(message: "Could not complete Microsoft sign-in."))) }
-                    }
+                    if let callback { finish(.success(callback)) }
+                    else if cancelled { finish(.failure(CancellationError())) }
+                    // The error can contain private sign-in parameters.
+                    else { finish(.failure(SessionError(message: "Could not complete Microsoft sign-in."))) }
                 }
             }
             browser.presentationContextProvider = self
-            self.browser = browser
-            if !browser.start() { respond(.failure(SessionError(message: "Could not open Microsoft sign-in."))) }
+            if !browser.start() { finish(.failure(SessionError(message: "Could not open Microsoft sign-in."))) }
+            return browser.cancel
         }
-    }
-
-    /// Only the first response counts: a browser that is cancelled may still answer.
-    private func respond(_ result: Result<URL, Error>) {
-        response?.resume(with: result)
-        response = nil
     }
 
     // MARK: What stays
@@ -155,11 +146,11 @@ final class WorkAccount: NSObject {
         defaults.string(forKey: setupKey(host))
     }
 
-    private static func loginKey(_ pc: SavedPC) -> String { "entraLogin." + pc.account.lowercased() }
-    private static func staysKey(_ pc: SavedPC) -> String { "rememberEntra." + pc.account.lowercased() }
+    private static func loginKey(_ pc: SavedPC) -> String { "entraLogin." + pc.accountKey }
+    private static func staysKey(_ pc: SavedPC) -> String { "rememberEntra." + pc.accountKey }
     private static func setupKey(_ host: String) -> String { "entraSetup." + host.lowercased() }
     private static func profileKeys(_ pc: SavedPC) -> [String] {
-        ["entraProfiles.", "entraProfile."].map { $0 + pc.account.lowercased() }
+        ["entraProfiles.", "entraProfile."].map { $0 + pc.accountKey }
     }
 
     /// Who signed in must be who did before, for the same PC and user name.
@@ -200,9 +191,7 @@ final class WorkAccount: NSObject {
         defaults.set(setup, forKey: setupKey(settings.host))
         try tailcat.rememberPairing(tunnel, host: settings.host)
         if tunnel.pendingPairing != nil {
-            var capture = CaptureChoices(host: "")
-            (capture.microphone, capture.camera) = (settings.microphone, settings.camera)
-            capture.save(host: settings.host, tailcat: true, defaults: defaults)
+            settings.choices.capture.save(host: settings.host, tailcat: true, defaults: defaults)
         }
     }
 
