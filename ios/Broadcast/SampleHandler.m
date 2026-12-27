@@ -165,7 +165,11 @@ static bool ensure(CVPixelBufferRef *buffer, size_t width, size_t height) {
     size_t scaledWidth = MAX(2, (size_t)(width * scale) & ~(size_t)1);
     size_t scaledHeight = MAX(2, (size_t)(height * scale) & ~(size_t)1);
     if (!ensure(&_scaled, scaledWidth, scaledHeight) || VTPixelTransferSessionTransferImage(_scaler, image, _scaled)) return NULL;
-    if (rotation == kVTRotation_0) return _scaled;
+    if (rotation == kVTRotation_0) {
+        CVPixelBufferRelease(_upright);
+        _upright = NULL;
+        return _scaled;
+    }
     if (!ensure(&_upright, turned ? scaledHeight : scaledWidth, turned ? scaledWidth : scaledHeight)
         || VTSessionSetProperty(_turner, kVTPixelRotationPropertyKey_Rotation, rotation)
         || VTPixelRotationSessionRotateImage(_turner, _scaled, _upright)) return NULL;
