@@ -24,8 +24,19 @@ struct ShortcutApp: AppEntity {
     }
 
     static func all(in defaults: UserDefaults = .standard) -> [ShortcutApp] {
-        let pcs = SavedPC.all(in: defaults)
-        return ProgramLaunchers.savedPrograms(for: pcs, defaults: defaults).flatMap { pc, programs in
+        apps(for: SavedPC.all(in: defaults), defaults: defaults)
+    }
+
+    static func resolve(_ identifiers: [String], in defaults: UserDefaults = .standard) -> [ShortcutApp] {
+        let ids = Set(identifiers)
+        let accounts = Set(ids.map { String($0.prefix { $0 != "\n" }) })
+        // Different saved PCs can share an account key but have separate menus.
+        let pcs = SavedPC.all(in: defaults).filter { accounts.contains($0.accountKey) }
+        return apps(for: pcs, defaults: defaults).filter { ids.contains($0.id) }
+    }
+
+    private static func apps(for pcs: [SavedPC], defaults: UserDefaults) -> [ShortcutApp] {
+        ProgramLaunchers.savedPrograms(for: pcs, defaults: defaults).flatMap { pc, programs in
             let shortcuts = StartMenuShortcuts(for: pc, defaults: defaults, saved: programs)
             return shortcuts.entries.map { ShortcutApp(pc: pc, entry: $0) }
         }
@@ -34,7 +45,7 @@ struct ShortcutApp: AppEntity {
     struct AppQuery: EntityStringQuery {
         // A shortcut keeps working when its program is hidden from the Start menu.
         func entities(for identifiers: [String]) async -> [ShortcutApp] {
-            ShortcutApp.all().filter { identifiers.contains($0.id) }
+            ShortcutApp.resolve(identifiers)
         }
 
         func entities(matching string: String) async -> [ShortcutApp] {
