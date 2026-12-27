@@ -29,19 +29,46 @@ final class ScrollMotionTests: XCTestCase {
 
     func testScatteredUpdatesStaySmallUntilTheDisplayBufferIsReused() throws {
         let surface = try XCTUnwrap(WindowSurface(width: 640, height: 360))
-        var buffer = WindowSurface.Buffer(storage: try XCTUnwrap(surface.makeDisplayBuffer()), dirty: [])
-        var changes: [CGRect] = []
-        // A spare buffer can collect changes from two consecutive presentations.
-        for row in 0..<6 {
-            for column in 0..<4 {
-                let rect = CGRect(x: column * 160, y: row * 60, width: 16, height: 16)
-                changes.append(rect)
-                buffer.invalidate(rect)
+        var buffers: [WindowSurface.Buffer] = []
+        guard case let .ready(first) = surface.frame(in: &buffers, replacing: nil, limit: 2) else { return XCTFail() }
+        // Each frame changes a different half of the grid. The first buffer
+        // must catch up on both frames when it becomes the spare.
+        func paint(_ parity: Int) {
+            let tile = Data(repeating: UInt8(parity + 1), count: 16 * 16 * 4)
+            for i in stride(from: parity, to: 96, by: 2) {
+                let rect = KafesRect(x: Int32(i % 8 * 80), y: Int32(i / 8 * 30), width: 16, height: 16)
+                XCTAssertTrue(surface.write(region: rect, bgra: tile))
+                for index in buffers.indices { buffers[index].invalidate(rect.cgRect) }
             }
         }
-        XCTAssertEqual(buffer.dirty.reduce(0) { $0 + $1.width * $1.height }, CGFloat(changes.count * 16 * 16))
-        for rect in changes {
-            XCTAssertTrue(buffer.dirty.contains { $0.contains(rect) })
+        paint(0)
+        guard case let .ready(second) = surface.frame(in: &buffers, replacing: first, limit: 2) else { return XCTFail() }
+        paint(1)
+        XCTAssertEqual(buffers[0].dirty.reduce(0) { $0 + $1.width * $1.height }, 96 * 16 * 16)
+        guard case let .ready(next) = surface.frame(in: &buffers, replacing: second, limit: 2) else { return XCTFail() }
+        XCTAssertTrue(next === first)
+        XCTAssertTrue(buffers[0].dirty.isEmpty)
+        XCTAssertEqual(next.lock(options: .readOnly, seed: nil), 0)
+        defer { _ = next.unlock(options: .readOnly, seed: nil) }
+        for y in 0..<surface.height {
+            let row = Data(bytes: next.baseAddress + y * next.bytesPerRow, count: surface.width * 4)
+            XCTAssertEqual(row, surface.bgra(rows: y..<(y + 1)), "Row \(y)")
+        }
+    }
+
+    func testDirtyRegionsMergeTouchingStripsAndBoundScatteredPaints() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 512, height: 32))
+        var buffer = WindowSurface.Buffer(storage: try XCTUnwrap(surface.makeDisplayBuffer()), dirty: [])
+        for x in 0..<512 {
+            buffer.invalidate(CGRect(x: x, y: 0, width: 1, height: 16))
+        }
+        XCTAssertEqual(buffer.dirty, [CGRect(x: 0, y: 0, width: 512, height: 16)])
+        for x in stride(from: 0, to: 512, by: 2) {
+            buffer.invalidate(CGRect(x: x, y: 31, width: 1, height: 1))
+            XCTAssertLessThanOrEqual(buffer.dirty.count, 128)
+        }
+        for x in stride(from: 0, to: 512, by: 2) {
+            XCTAssertTrue(buffer.dirty.contains { $0.contains(CGRect(x: x, y: 31, width: 1, height: 1)) })
         }
     }
 
