@@ -77,15 +77,19 @@ final class WindowSurface {
             // just because the caret and the status bar changed together.
             for index in dirty.indices {
                 let old = dirty[index]
+                // A gap always adds pixels. Skip the union for scattered tiles
+                // but keep touching edges eligible for merging into strips.
+                if old.maxY < rect.minY || rect.maxY < old.minY ||
+                    old.maxX < rect.minX || rect.maxX < old.minX { continue }
                 let joined = old.union(rect)
                 if joined.width * joined.height <= old.width * old.height + rect.width * rect.height {
                     dirty[index] = joined
                     return
                 }
             }
-            // Two presentations of a grid of small updates can touch a spare
-            // before reuse. Bound the search without copying the entire grid.
-            if dirty.count < 32 {
+            // Keep up to two frames of 64 scattered tiles per spare. Beyond
+            // that, bound both the search and the number of copies.
+            if dirty.count < 128 {
                 dirty.append(rect)
             } else {
                 dirty = [dirty.reduce(rect) { $0.union($1) }]
