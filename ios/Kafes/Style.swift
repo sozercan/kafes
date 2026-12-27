@@ -90,11 +90,27 @@ extension View {
     }
 
     /// Controls at an edge of a list, which fades out below them.
-    @ViewBuilder func floating<Bar: View>(at edge: VerticalEdge, @ViewBuilder _ bar: () -> Bar) -> some View {
-        if #available(iOS 26, *) { safeAreaBar(edge: edge, content: bar) } else { safeAreaInset(edge: edge, content: bar) }
+    func floating<Bar: View>(at edge: VerticalEdge, @ViewBuilder _ bar: () -> Bar) -> some View {
+        mask(EdgeFade()).safeAreaInset(edge: edge, content: bar)
     }
 
     @ViewBuilder func glassButton() -> some View {
         if #available(iOS 26, *) { buttonStyle(.glass) } else { buttonStyle(.bordered) }
+    }
+}
+
+/// Hides a list bit by bit where the safe area ends, which the controls on top of it are a part of.
+private struct EdgeFade: View {
+    var body: some View {
+        GeometryReader { proxy in
+            VStack(spacing: 0) {
+                LinearGradient(stops: [.init(color: .clear, location: 0.4), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: proxy.safeAreaInsets.top)
+                Color.black
+                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .clear, location: 0.6)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: proxy.safeAreaInsets.bottom)
+            }
+            .ignoresSafeArea()
+        }
     }
 }

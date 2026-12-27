@@ -28,6 +28,9 @@ struct LauncherView: View {
         var body: some View { content(installed.apps) }
     }
 
+    /// Two next to each other on an iPhone, and room for more of the title on an iPad.
+    private let paneWidth: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 180 : 130
+
     private var text: String { search.trimmingCharacters(in: .whitespaces) }
 
     private func page(_ installed: [InstalledApp]) -> some View {
@@ -47,7 +50,7 @@ struct LauncherView: View {
                 }
                 if text.isEmpty, !connection.apps.isEmpty {
                     section("Open now") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130, maximum: 260), spacing: 16)], alignment: .leading, spacing: 20) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: paneWidth, maximum: 260), spacing: 16)], alignment: .leading, spacing: 20) {
                             ForEach(connection.apps, id: \.id) { app in
                                 WindowPane(title: app.title, window: connection.windows[app.id]) { connection.show(app.id, in: appWindow) }
                             }

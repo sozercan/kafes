@@ -136,12 +136,12 @@ struct ConnectView: View {
                     .listRowInsets(EdgeInsets())
                 }
                 Section {
-                    TextField("Name or address", text: $host)
+                    TextField("Name or address", text: $host, prompt: hint("Name or address"))
                         .keyboardType(.URL)
                         .focused($focus, equals: .host)
                         .onSubmit { focus = .username }
                         .submitLabel(.next)
-                    TextField(signsIn ? "Work email" : "User name", text: $username)
+                    TextField(signsIn ? "Work email" : "User name", text: $username, prompt: hint(signsIn ? "Work email" : "User name"))
                         .textContentType(.username)
                         .focused($focus, equals: .username)
                         .onSubmit { if signsIn { connect() } else { focus = .password } }
@@ -149,12 +149,12 @@ struct ConnectView: View {
                     if signsIn {
                         Toggle("Keep me signed in", isOn: $staysSignedIn)
                     } else {
-                        SecureField("Password", text: $password)
+                        SecureField("Password", text: $password, prompt: hint("Password"))
                             .textContentType(.password)
                             .focused($focus, equals: .password)
                             .onSubmit(connect)
                             .submitLabel(.go)
-                        TextField("Domain (optional)", text: $domain)
+                        TextField("Domain (optional)", text: $domain, prompt: hint("Domain (optional)"))
                             .focused($focus, equals: .domain)
                         Toggle("Save password in Keychain", isOn: $savesPassword)
                     }
@@ -165,7 +165,7 @@ struct ConnectView: View {
                         }
                     }
                     if usesTailcat {
-                        TextField("Pairing code", text: $address, prompt: Text("Pairing code, or empty if saved"))
+                        TextField("Pairing code", text: $address, prompt: hint("Pairing code, or empty if saved"))
                         Button("Copy Key of This Device", systemImage: "doc.on.doc", action: copyKey)
                         Toggle("Sign in with Microsoft Entra", isOn: $usesWorkAccount)
                     }
@@ -221,6 +221,7 @@ struct ConnectView: View {
                 .listRowBackground(pane)
             }
             .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar(.hidden, for: .navigationBar)
             .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
                 switch result {
@@ -300,6 +301,11 @@ struct ConnectView: View {
             signIn?.cancel()
             if let replacement { answer(replacement, false) }
         }
+    }
+
+    /// The one of iOS is too faint on a pane.
+    private func hint(_ text: String) -> Text {
+        Text(text).foregroundStyle(scheme == .dark ? Color.white.opacity(0.5) : Color.black.opacity(0.4))
     }
 
     /// Lets the light through, in both appearances.
