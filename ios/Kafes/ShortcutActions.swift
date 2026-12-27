@@ -183,6 +183,11 @@ extension Connection {
         } else {
             var settings = try ConnectionSettings.saved(for: pc, program: program)
             settings.choices.extras = extras(host: pc.host, tailcat: settings.tunnel != nil)
+            // The user can have turned them on since the last connection.
+            if let refused = await settings.choices.capture.request() {
+                throw SessionError(message: "Kafes cannot use the \(refused). Allow it in Settings → Apps → Kafes, or do not share it with \(pc.host).")
+            }
+            guard phase == .disconnected else { throw SessionError(message: "Kafes connected to a PC meanwhile. Try again.") }
             connect(settings, from: window)
         }
         try await untilConnected(to: pc)

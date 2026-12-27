@@ -235,13 +235,7 @@ struct ConnectView: View {
                     }
                     Button("Add PC", action: addPC)
                 }
-                Section {
-                    Picker("When I connect, open", selection: start) {
-                        Text("All Apps").tag("")
-                        Text("Windows Desktop").tag(Self.desktop)
-                        ForEach(startPrograms) { Text($0.title).tag($0.id) }
-                    }
-                } footer: {
+                Section { startPicker } footer: {
                     Text("This is for the arrow on the page of a PC. Tapping an app opens that one.")
                 }
             }
@@ -264,6 +258,14 @@ struct ConnectView: View {
         }
         .pickerStyle(.inline)
         .disabled(preparing != nil)
+    }
+
+    private var startPicker: some View {
+        Picker("When I connect, open", selection: start) {
+            Text("All Apps").tag("")
+            Text("Windows Desktop").tag(Self.desktop)
+            ForEach(startPrograms) { Text($0.title).tag($0.id) }
+        }
     }
 
     /// The color that iOS has for these is hard to read.
@@ -316,6 +318,8 @@ struct ConnectView: View {
             }
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
+            // One that is not set up for single apps still shows its desktop.
+            if edited == nil { Section { startPicker } }
             if let edited, connection.savedPCs.contains(edited) {
                 Section {
                     Button("Remove PC…", role: .destructive) { removes = true }
