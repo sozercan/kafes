@@ -181,13 +181,19 @@ extension Connection {
         } else if WorkAccount.isUsed(for: pc) {
             try await connectFromStartScreen(to: pc, opensApp: program != nil, in: window)
         } else {
-            connect(try .saved(for: pc, program: program), from: window)
+            var settings = try ConnectionSettings.saved(for: pc, program: program)
+            settings.choices.extras = extras(host: pc.host, tailcat: settings.tunnel != nil)
+            connect(settings, from: window)
         }
         try await untilConnected(to: pc)
-        try checkMode(for: program)
         guard let program else { return }
-        // Windows may still be listing what is open from before.
-        if isNew { try await Task.sleep(nanoseconds: 1_000_000_000) }
+        if isNew {
+            // Windows may still be listing what is open from before.
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            // The user can have gone on to another PC meanwhile.
+            try await untilConnected(to: pc)
+        }
+        try checkMode(for: program)
         // The user can have closed it meanwhile.
         guard let target = appWindows.contains(where: { $0 === window }) ? window : focused ?? appWindows.first else {
             throw SessionError(message: "Kafes has no window for \(Program.named(program).title).")

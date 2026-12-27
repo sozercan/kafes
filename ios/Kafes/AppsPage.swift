@@ -41,14 +41,26 @@ struct AppsPage<Title: View, Controls: View>: View {
         }
     }
 
-    /// What the search finds, each once.
-    private var found: [Program] {
-        var seen = Set<String>()
-        return (known + installed.map(program)).filter { $0.title.localizedStandardContains(text) && seen.insert($0.key).inserted }
+    /// A program with its icon, if Windows has one.
+    private struct Entry: Identifiable {
+        let program: Program
+        let icon: Data?
+        var id: String { program.id }
+        var image: UIImage? { icon.flatMap(UIImage.init(data:)) }
     }
 
-    private func program(_ app: InstalledApp) -> Program {
-        Program(id: app.program, title: app.name, symbol: Program.named(app.program).symbol)
+    private var favorites: [Entry] {
+        known.map { program in Entry(program: program, icon: installed.first { Program.isSame(program.id, as: $0.id) }?.icon) }
+    }
+
+    private var all: [Entry] {
+        installed.map { Entry(program: Program(id: $0.program, title: $0.name, symbol: Program.named($0.program).symbol), icon: $0.icon) }
+    }
+
+    /// What the search finds, each once.
+    private var found: [Entry] {
+        var seen = Set<String>()
+        return (favorites + all).filter { $0.program.title.localizedStandardContains(text) && seen.insert($0.program.key).inserted }
     }
 
     var body: some View {
@@ -90,9 +102,9 @@ struct AppsPage<Title: View, Controls: View>: View {
             }
             section(windows.isEmpty ? nil : "Apps") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 64, maximum: 92), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 22) {
-                    ForEach(known) { program in
-                        AppTile(title: program.title, symbol: program.symbol, icon: icon(of: program.id), isBusy: program.id == opening) { start(program.id) }
-                            .contextMenu { homeScreenButton(program) }
+                    ForEach(favorites) { entry in
+                        AppTile(title: entry.program.title, symbol: entry.program.symbol, icon: entry.image, isBusy: entry.id == opening) { start(entry.id) }
+                            .contextMenu { homeScreenButton(entry) }
                     }
                 }
             }
@@ -109,7 +121,7 @@ struct AppsPage<Title: View, Controls: View>: View {
             if !installed.isEmpty {
                 section("All Apps") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], alignment: .leading, spacing: 2) {
-                        ForEach(installed, id: \.id) { row(program($0)) }
+                        ForEach(all) { row($0) }
                     }
                 }
             }
@@ -165,18 +177,18 @@ struct AppsPage<Title: View, Controls: View>: View {
         }
     }
 
-    private func row(_ program: Program) -> some View {
-        Button { start(program.id) } label: {
+    private func row(_ entry: Entry) -> some View {
+        Button { start(entry.id) } label: {
             HStack(spacing: 14) {
                 Group {
-                    if let icon = icon(of: program.id) {
-                        Image(uiImage: icon).resizable().scaledToFit()
+                    if let image = entry.image {
+                        Image(uiImage: image).resizable().scaledToFit()
                     } else {
-                        Image(systemName: program.symbol).foregroundStyle(.secondary)
+                        Image(systemName: entry.program.symbol).foregroundStyle(.secondary)
                     }
                 }
                 .frame(width: 28, height: 28)
-                Text(program.title).lineLimit(1)
+                Text(entry.program.title).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .frame(minHeight: 44)
@@ -184,20 +196,15 @@ struct AppsPage<Title: View, Controls: View>: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
-        .contextMenu { homeScreenButton(program) }
+        .contextMenu { homeScreenButton(entry) }
     }
 
-    @ViewBuilder private func homeScreenButton(_ program: Program) -> some View {
+    @ViewBuilder private func homeScreenButton(_ entry: Entry) -> some View {
         if let pc {
             Button("Add to Home Screen…", systemImage: "plus.square.on.square") {
-                forHomeScreen = HomeScreenApp(pc: pc, program: program, icon: icon(of: program.id))
+                forHomeScreen = HomeScreenApp(pc: pc, program: entry.program, icon: entry.image)
             }
         }
-    }
-
-    /// Windows has the real icon of most of them.
-    private func icon(of program: String) -> UIImage? {
-        installed.first { Program.isSame(program, as: $0.id) }?.icon.flatMap(UIImage.init(data:))
     }
 
     private func start(_ program: String) {

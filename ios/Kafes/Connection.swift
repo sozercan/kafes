@@ -428,11 +428,16 @@ final class Connection: ObservableObject {
     }
 
     func extras(host: String, tailcat: Bool) -> Choices.Extras {
-        extras[(tailcat ? "tailcat." : "") + host.lowercased()] ?? .init()
+        extras[Self.extrasKey(host, tailcat)] ?? .init()
     }
 
     func setExtras(_ value: Choices.Extras, host: String, tailcat: Bool) {
-        extras[(tailcat ? "tailcat." : "") + host.lowercased()] = value
+        extras[Self.extrasKey(host, tailcat)] = value
+    }
+
+    /// The same name can lead to another PC through Tailcat. No name has a line break.
+    private static func extrasKey(_ host: String, _ tailcat: Bool) -> String {
+        (tailcat ? "tailcat\n" : "direct\n") + host.lowercased()
     }
 
     /// Accepts the certificate the user was asked about.
@@ -627,7 +632,7 @@ final class Connection: ObservableObject {
     func open(_ program: String, in window: AppWindow) -> Bool {
         let open = apps.first { windows[$0.id]?.appID.map { Program.isSame(program, as: $0) } == true }
         guard let open, phase == .connected, !isDesktop else { return launch(program, in: window) }
-        show(open.id, in: appWindows.first { $0.windowID == open.id } ?? window)
+        show(open.id, in: window)
         remember(program)
         return true
     }
