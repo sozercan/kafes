@@ -56,10 +56,13 @@ struct SessionView: View {
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
-            guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            // One that floats leaves room, as it is not as wide as the screen.
-            let isDocked = frame.width >= size.width - 1
-            withAnimation(.snappy) { covered = isDocked ? max(0, UIScreen.main.bounds.height - frame.minY) : 0 }
+            guard let window = canvas.canvas?.window,
+                  let screen = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            // An iPad can show this window anywhere on the screen.
+            let frame = window.convert(screen, from: window.screen.coordinateSpace)
+            // One that floats leaves room beside it.
+            let isDocked = frame.minX <= 1 && frame.maxX >= window.bounds.width - 1
+            withAnimation(.snappy) { covered = isDocked ? max(0, window.bounds.height - frame.minY) : 0 }
         }
         .sheet(isPresented: $sharesScreen) { ScreenShare() }
         // A broadcast goes on while the connection comes back, and this can stop it.

@@ -65,7 +65,7 @@ struct PaneMark: View {
         }
         .frame(width: size, height: size, alignment: .topLeading)
         .onAppear { turns = isWorking && !reducesMotion }
-        .onChange(of: isWorking) { _, isWorking in turns = isWorking && !reducesMotion }
+        .onChange(of: isWorking && !reducesMotion) { _, turns in self.turns = turns }
         .accessibilityHidden(true)
     }
 

@@ -33,9 +33,12 @@ struct LauncherView: View {
 
     private var text: String { search.trimmingCharacters(in: .whitespaces) }
 
+    /// Those that Kafes offers by itself, and what the user ran before.
+    private var known: [Program] { (Program.builtIn + Program.recent(recents)).map { connection.program($0.id) } }
+
     private func page(_ installed: [InstalledApp]) -> some View {
         let all = text.isEmpty ? installed : installed.filter { $0.name.localizedStandardContains(text) }
-        let known = (Program.builtIn + Program.recent(recents)).map { connection.program($0.id) }
+        let known = known
         let favorites = text.isEmpty ? known : known.filter { $0.title.localizedStandardContains(text) }
         return ScrollView {
             VStack(alignment: .leading, spacing: 32) {
@@ -163,13 +166,13 @@ struct LauncherView: View {
         installed.first { Program.isSame(program.id, as: $0.id) }?.icon.flatMap(UIImage.init(data:))
     }
 
-    /// The best match, or the text itself, such as a path.
+    /// The first of those that are found, or the text itself, such as a path.
     private func run(_ installed: [InstalledApp]) {
         let text = text
         guard !text.isEmpty else { return }
-        let app = installed.first { $0.name.localizedStandardContains(text) }?.program
         search = ""
-        open(app ?? Program.builtIn.first { $0.title.localizedStandardContains(text) }?.id ?? text)
+        open(known.first { $0.title.localizedStandardContains(text) }?.id
+            ?? installed.first { $0.name.localizedStandardContains(text) }?.program ?? text)
     }
 
     private func open(_ program: String) {
