@@ -105,24 +105,24 @@ private struct EdgeFade: View {
     /// Where controls are, which are a part of the safe area. Glass would show what is left of the list.
     let covered: VerticalEdge?
     /// Less than the lists keep free there, so that their first and last lines are never dimmed.
-    private let length: CGFloat = 14
+    private let lengths: (top: CGFloat, bottom: CGFloat) = (14, 8)
 
     var body: some View {
         GeometryReader { proxy in
             let (top, bottom) = (proxy.safeAreaInsets.top, proxy.safeAreaInsets.bottom)
             VStack(spacing: 0) {
-                fade(top, isCovered: covered == .top)
+                fade(top, covered == .top ? lengths.top : nil)
                 Color.black
-                fade(bottom, isCovered: covered == .bottom).scaleEffect(y: -1)
+                fade(bottom, covered == .bottom ? lengths.bottom : nil).scaleEffect(y: -1)
             }
             .ignoresSafeArea()
         }
     }
 
-    /// From nothing to all of the list.
-    private func fade(_ inset: CGFloat, isCovered: Bool) -> some View {
-        let height = isCovered ? inset + length : inset
-        let start = isCovered ? inset / max(height, 1) : 0.4
+    /// From nothing to all of the list, over `length` before the controls, or else up to the edge.
+    private func fade(_ inset: CGFloat, _ length: CGFloat?) -> some View {
+        let height = inset + (length ?? 0)
+        let start = length == nil ? 0.4 : inset / max(height, 1)
         return LinearGradient(stops: [.init(color: .clear, location: start), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
             .frame(height: height)
     }

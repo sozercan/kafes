@@ -340,6 +340,7 @@ struct ConnectView: View {
         }
         .frame(maxWidth: 480)
         .padding(.horizontal, 20)
+        .padding(.top, 6)
         .padding(.bottom, 8)
         .animation(.snappy, value: canConnect)
     }
