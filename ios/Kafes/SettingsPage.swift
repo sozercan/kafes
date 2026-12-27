@@ -168,12 +168,15 @@ struct SettingsPage<Header: View>: View {
 
     private func reconnect() {
         let choices = choices
+        guard let destination = connection.settings?.destination else { return }
         Task {
             if let refused = await choices.capture.request() {
                 problem = "Kafes cannot use the \(refused). Allow it in Settings → Apps → Kafes, or do not share it with this PC."
                 return
             }
             dismiss()
+            // Kafes can be connected to another PC by now, which does not get these.
+            guard connection.settings?.destination == destination else { return }
             connection.reconnect(with: choices, from: appWindow)
         }
     }
