@@ -213,6 +213,20 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(connection.apps.count, 2)
     }
 
+    func testAChangeInSettingsReconnectsAndKeepsTheApps() throws {
+        let window = appWindow(1000, 800)
+        try connect(.apps, keeping: true, opening: "explorer.exe", window)
+        wait(for: "the app") { self.connection.apps.count == 1 }
+        var choices = try XCTUnwrap(connection.settings?.choices)
+        choices.scalePercent = 150
+        connection.reconnect(with: choices, from: window)
+        XCTAssertNotEqual(connection.phase, .connected)
+        wait(for: "the connection") { self.connection.phase == .connected }
+        XCTAssertEqual(connection.settings?.scalePercent, 150)
+        wait(for: "the app from before") { self.connection.apps.first?.title.hasPrefix("explorer.exe") == true }
+        XCTAssertEqual(connection.apps.count, 1)
+    }
+
     /// Starts to connect through a real Tailcat server, which knows only the key of the tests.
     private func connectThroughTailcat(as identity: String? = nil, _ window: AppWindow) throws {
         let environment = ProcessInfo.processInfo.environment

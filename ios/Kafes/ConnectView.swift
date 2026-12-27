@@ -3,7 +3,6 @@ import SwiftUI
 struct ConnectView: View {
     let appWindow: AppWindow
     @EnvironmentObject private var connection: Connection
-    @Environment(\.horizontalSizeClass) private var width
 
     /// Saved only to connect: a pasted pairing code is here for a moment, and it is a secret.
     @State private var host = UserDefaults.standard.string(forKey: "lastHost") ?? ""
@@ -11,27 +10,12 @@ struct ConnectView: View {
     @State private var username = UserDefaults.standard.string(forKey: "lastUsername") ?? ""
     @State private var domain = UserDefaults.standard.string(forKey: "lastDomain") ?? ""
     @AppStorage("mode") private var mode = ConnectionSettings.Mode.apps
-    @AppStorage("audio") private var audio = true
     @State private var savesPassword = UserDefaults.standard.object(forKey: "savesPassword") as? Bool ?? true
-    @AppStorage("scalePercent") private var scalePercent = ConnectView.defaultScale
     @AppStorage("startProgram") private var startProgram = ""
     @AppStorage("recentPrograms") private var recents = ""
-    @AppStorage("removesEcho") private var removesEcho = true
-    @State private var clipboard = ClipboardMode.text
-    /// Only for this connection, as on the Mac.
-    @State private var folder: URL?
-    @State private var printer = false
-    @State private var screen = false
-    @State private var choosesFolder = false
-    /// The PC that the folder is being chosen for.
-    @State private var folderDestination: Captured?
-    @AppStorage("windowsNotifications") private var notifications = false
     @State private var usesTailcat = false
     /// The pairing code or address of a Tailcat server. Empty to use the saved one.
     @State private var address = ""
-    @State private var capture = CaptureChoices(host: "")
-    /// What the choices below `capture` were loaded for.
-    @State private var captured = Captured(host: "", tailcat: false, address: "", replacements: 0)
     @State private var addressHost = ""
     @State private var usesWorkAccount = false
     @State private var staysSignedIn = true
@@ -64,25 +48,6 @@ struct ConnectView: View {
         func updateUIView(_ view: UIView, context: Context) {}
     }
 
-    private struct Captured: Equatable {
-        let host: String
-        let tailcat: Bool
-        /// One that was just entered can lead to another PC with the same name.
-        let address: String
-        /// So can one that another window of this app saved.
-        let replacements: Int
-    }
-
-    private var destination: Captured {
-        Captured(host: host.trimmed, tailcat: usesTailcat, address: usesTailcat ? address.trimmed : "",
-                 replacements: connection.replacements[host.trimmed.lowercased()] ?? 0)
-    }
-
-    /// What the user shared with the PC before. A new one gets nothing without being asked for.
-    private static func choices(for destination: Captured) -> CaptureChoices {
-        CaptureChoices(host: destination.address.isEmpty ? destination.host : "", tailcat: destination.tailcat)
-    }
-
     @State private var password = ""
     @FocusState private var focus: Field?
     /// What to open there, or `nil` for what the options say.
@@ -100,17 +65,17 @@ struct ConnectView: View {
     @State private var request: ConnectRequest?
     /// `accountKey` of the PC that the user chose.
     @AppStorage("homePC") private var homePC = ""
-    /// Whether the form is on top of the apps, and what it is for.
-    @State private var showsForm = false
-    @State private var formTitle = ""
+    private enum Step: Hashable { case settings, form }
+
+    /// What is on top of the apps.
+    @State private var path: [Step] = []
+    /// The PC that the form is for, or `nil` for a new one.
+    @State private var edited: SavedPC?
     @State private var asksForPassword = false
     /// Whether to ask before the PC goes away.
     @State private var removes = false
 
     private enum Field { case host, username, password, domain }
-
-    /// Text on an iPhone is read from closer than on an iPad, but its pixels are also smaller.
-    static let defaultScale = UIDevice.current.userInterfaceIdiom == .pad ? 200 : 250
 
     private var canConnect: Bool {
         preparing == nil && !host.trimmed.isEmpty && !username.trimmed.isEmpty && (signsIn || !password.isEmpty)
@@ -119,27 +84,22 @@ struct ConnectView: View {
     private var signsIn: Bool { usesTailcat && usesWorkAccount }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
-                if let home { page(of: home) } else { form.navigationTitle("Connect to a PC") }
+                if let home { page(of: home) } else { form.navigationTitle("Connect to a PC").navigationBarTitleDisplayMode(.inline) }
             }
-            .navigationDestination(isPresented: $showsForm) {
-                form.navigationTitle(formTitle).navigationBarTitleDisplayMode(.inline)
-                    .task {
-                        guard asksForPassword else { return }
-                        asksForPassword = false
-                        // Not before the form is in place.
-                        try? await Task.sleep(for: .seconds(0.6))
-                        focus = .password
-                    }
-            }
-            .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
-                switch result {
-                case let .success(url):
-                    // Another window of this app can have replaced the PC meanwhile.
-                    if folderDestination == destination { folder = url }
-                case let .failure(error):
-                    connection.problem = .init(title: "Could not choose the folder", message: error.localizedDescription)
+            .navigationDestination(for: Step.self) { step in
+                switch step {
+                case .settings: settingsPage
+                case .form:
+                    form.navigationTitle(edited?.host ?? "New PC").navigationBarTitleDisplayMode(.inline)
+                        .task {
+                            guard asksForPassword else { return }
+                            asksForPassword = false
+                            // Not before the form is in place.
+                            try? await Task.sleep(for: .seconds(0.6))
+                            focus = .password
+                        }
                 }
             }
             .alert(
@@ -170,7 +130,6 @@ struct ConnectView: View {
         .onChange(of: connection.savedPCs) { before, now in
             if before.contains(entered), !now.contains(entered) { password = "" }
         }
-        // Nor may what was shared with one PC go to another.
         .onChange(of: host.trimmed, initial: true) { _, host in
             if let code = Tailcat.PairingCode(host) { return fill(code) }
             // An address belongs to the PC it was entered for.
@@ -182,15 +141,11 @@ struct ConnectView: View {
             }
             // Never silently switch from a tunnel to a direct connection.
             if TailcatRoute.isUsed(host: host) { usesTailcat = true }
-            loadSharing()
         }
-        .onChange(of: usesTailcat) { loadSharing() }
         .onChange(of: address) { _, address in
             if let code = Tailcat.PairingCode(address) { return fill(code) }
             addressHost = host.trimmed
-            if captured != destination { loadSharing() }
         }
-        .onChange(of: connection.replacements) { if captured != destination { loadSharing() } }
         // A work account has no domain here, and is looked up without one.
         .onChange(of: signsIn, initial: true) { _, signsIn in if signsIn { domain = "" } }
         // A PC that is removed meanwhile would come back once it is connected.
@@ -253,21 +208,32 @@ struct ConnectView: View {
             installed = InstalledApps(for: account).apps
         }
         .toolbar {
-            Menu("More", systemImage: "ellipsis") {
-                Button("Options for \(pc.host)", systemImage: "slider.horizontal.3") { showOptions(of: pc) }
-                Button("Add PC", systemImage: "plus", action: addPC)
+            Button("Settings", systemImage: "gearshape") { path = [.settings] }.disabled(preparing != nil)
+        }
+    }
+
+    @ViewBuilder private var settingsPage: some View {
+        if let home {
+            SettingsPage(host: home.host, tailcat: TailcatRoute.isUsed(host: home.host), appWindow: appWindow) {
                 Section {
-                    Button("Remove \(pc.host)…", systemImage: "trash", role: .destructive) { removes = true }
+                    ForEach(connection.savedPCs, id: \.self) { pc in
+                        Button { showForm(of: pc) } label: {
+                            HStack {
+                                Label {
+                                    Text(pc.host)
+                                    Text(pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)")
+                                } icon: {
+                                    Image(systemName: "desktopcomputer").foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button("Add PC", action: addPC)
                 }
-            }
-            .disabled(preparing != nil)
-            .confirmationDialog("Remove \(pc.host)?", isPresented: $removes, titleVisibility: .visible) {
-                Button("Remove", role: .destructive) {
-                    connection.forget(pc)
-                    if pc == entered { password = "" }
-                }
-            } message: {
-                Text("Kafes forgets how to sign in to it. Nothing changes on the PC.")
             }
         }
     }
@@ -286,21 +252,6 @@ struct ConnectView: View {
         }
         .pickerStyle(.inline)
         .disabled(preparing != nil)
-    }
-
-    /// Lines that fill an iPad are too long to follow.
-    private struct Page: ViewModifier {
-        let width: UserInterfaceSizeClass?
-
-        func body(content: Content) -> some View {
-            content
-                .scrollContentBackground(.hidden)
-                .frame(maxWidth: 680)
-                .frame(maxWidth: .infinity)
-                .background(Color.page)
-                // A large title would not line up with them.
-                .toolbarTitleDisplayMode(width == .regular ? .inline : .automatic)
-        }
     }
 
     /// The color that iOS has for these is hard to read.
@@ -351,46 +302,32 @@ struct ConnectView: View {
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             Section {
-                Picker("Show", selection: $mode) {
-                    Text("Windows apps").tag(ConnectionSettings.Mode.apps)
-                    Text("Windows desktop").tag(ConnectionSettings.Mode.desktop)
+                Picker("When I connect, open", selection: start) {
+                    Text("All Apps").tag("")
+                    Text("Windows Desktop").tag(Self.desktop)
+                    ForEach(startPrograms) { Text($0.title).tag($0.id) }
                 }
-                if mode == .apps {
-                    Picker("Open", selection: $startProgram) {
-                        Text("Choose later").tag("")
-                        ForEach(startPrograms) { Text($0.title).tag($0.id) }
-                    }
-                }
-                Picker("Size of text and buttons", selection: $scalePercent) {
-                    ForEach([150, 200, 250, 300], id: \.self) { Text("\($0)%").tag($0) }
-                }
-                Toggle("Play sound", isOn: $audio)
-            }
-            Section {
-                Picker("Clipboard", selection: $clipboard) {
-                    ForEach(ClipboardMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                Toggle("Microphone", isOn: $capture.microphone)
-                if capture.microphone { Toggle("Remove echo", isOn: $removesEcho) }
-                Toggle("Camera", isOn: $capture.camera)
-                if ScreenShare.isAvailable { Toggle("Screen as a camera", isOn: $screen) }
-                LabeledContent("Folder") {
-                    Button(folder?.lastPathComponent ?? "Choose…") { (folderDestination, choosesFolder) = (destination, true) }
-                    if folder != nil {
-                        Button("Remove Folder", systemImage: "xmark.circle.fill") { folder = nil }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                    }
-                }
-                Toggle("Printer", isOn: $printer)
-                if mode == .apps { Toggle("Show Windows notifications", isOn: $notifications) }
-            } header: {
-                Text("Share with this PC")
             } footer: {
-                Text("The microphone and camera are for calls. Any app on the PC can use what you share while you are connected. For notifications, Kafes runs a small helper on the PC.")
+                Text("The arrow button connects and opens this. Tapping an app opens that one.")
+            }
+            if let edited, connection.savedPCs.contains(edited) {
+                Section {
+                    Button("Remove PC…", role: .destructive) { removes = true }
+                        .frame(maxWidth: .infinity)
+                        .confirmationDialog("Remove \(edited.host)?", isPresented: $removes, titleVisibility: .visible) {
+                            Button("Remove", role: .destructive) {
+                                password = ""
+                                connection.forget(edited)
+                                path = []
+                            }
+                        } message: {
+                            Text("Kafes forgets how to sign in to it. Nothing changes on the PC.")
+                        }
+                }
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .modifier(Page(width: width))
+        .modifier(PageWidth())
         .safeAreaInset(edge: .bottom) { signInNote.padding(.horizontal, 20).padding(.bottom, 8) }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -412,13 +349,6 @@ struct ConnectView: View {
             .frame(maxWidth: 420)
             .glass(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         }
-    }
-
-    private func loadSharing() {
-        capture = Self.choices(for: destination)
-        clipboard = Self.clipboard(for: host.trimmed)
-        (folder, printer, screen) = (nil, false, false)
-        captured = destination
     }
 
     private func fill(_ code: Tailcat.PairingCode) {
@@ -488,9 +418,14 @@ struct ConnectView: View {
         replacement.answer.resume(returning: accepted)
     }
 
-    private static func clipboard(for host: String) -> ClipboardMode {
-        let saved = UserDefaults.standard.object(forKey: "clipboardMode." + host.lowercased()) as? Int
-        return saved.flatMap(ClipboardMode.init) ?? .text
+    /// No program can have this name.
+    private static let desktop = "\n"
+
+    private var start: Binding<String> {
+        Binding(get: { mode == .desktop ? Self.desktop : startProgram }, set: {
+            mode = $0 == Self.desktop ? .desktop : .apps
+            if $0 != Self.desktop { startProgram = $0 }
+        })
     }
 
     private var startPrograms: [Program] {
@@ -517,13 +452,15 @@ struct ConnectView: View {
         guard preparing == nil else { return }
         (host, username, domain, password, address, addressHost) = ("", "", "", "", "", "")
         (usesTailcat, usesWorkAccount, target) = (false, false, nil)
-        (formTitle, showsForm) = ("New PC", true)
+        edited = nil
+        path.append(.form)
     }
 
-    private func showOptions(of pc: SavedPC) {
+    private func showForm(of pc: SavedPC) {
         guard preparing == nil else { return }
         select(pc)
-        (formTitle, target, showsForm) = (pc.host, nil, true)
+        (edited, target) = (pc, nil)
+        path.append(.form)
     }
 
     private func connect(to pc: SavedPC, for target: Target?) {
@@ -531,7 +468,8 @@ struct ConnectView: View {
         select(pc)
         self.target = target
         guard password.isEmpty, !signsIn else { return connect() }
-        (formTitle, asksForPassword, showsForm) = (pc.host, true, true)
+        (edited, asksForPassword) = (pc, true)
+        path = [.form]
     }
 
     /// For a shortcut, which cannot sign in with a work account by itself.
@@ -573,23 +511,27 @@ struct ConnectView: View {
         UserDefaults.standard.set(host.trimmed, forKey: "lastHost")
         UserDefaults.standard.set(username.trimmed, forKey: "lastUsername")
         UserDefaults.standard.set(signsIn ? "" : domain.trimmed, forKey: "lastDomain")
-        // Of this PC, even if the form did not follow a change of its name yet.
-        let isCurrent = captured == destination
-        let capture = isCurrent ? capture : Self.choices(for: destination)
-        let clipboard = isCurrent ? clipboard : Self.clipboard(for: host.trimmed)
-        let (folder, printer, screen) = isCurrent ? (folder, printer, screen) : (nil, false, false)
+        let name = host.trimmed
+        var choices = Choices.saved(host: name, tailcat: usesTailcat)
+        if usesTailcat, !address.trimmed.isEmpty {
+            // It can be another PC with the same name, which gets nothing without being asked for.
+            choices.capture = CaptureChoices(host: "")
+            connection.setExtras(.init(), host: name, tailcat: true)
+        } else {
+            choices.extras = connection.extras(host: name, tailcat: usesTailcat)
+        }
         let mode: ConnectionSettings.Mode = switch target {
         case .app, .apps: .apps
         case .desktop: .desktop
         case nil: self.mode
         }
         var settings = ConnectionSettings(
-            host: host.trimmed, username: username.trimmed, password: signsIn ? "" : password, domain: signsIn ? "" : domain.trimmed,
-            mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
-            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer, screen: screen,
-            notifications: notifications && mode == .apps, savesPassword: savesPassword, startProgram: target == nil ? startProgram : target?.program ?? "",
+            host: name, username: username.trimmed, password: signsIn ? "" : password, domain: signsIn ? "" : domain.trimmed,
+            mode: mode, savesPassword: savesPassword, startProgram: target == nil ? startProgram : target?.program ?? "",
             opensStartProgram: target?.program != nil
         )
+        settings.choices = choices
+        let capture = choices.capture
         homePC = settings.accountKey
         let (signsIn, staysSignedIn) = (signsIn, staysSignedIn)
         preparing = settings.pc
@@ -630,7 +572,6 @@ struct ConnectView: View {
             if isReplaced() { return }
             // What a PC with a new pairing gets is saved with the pairing.
             if settings.tunnel?.pendingPairing == nil { capture.save(host: settings.host, tailcat: settings.tunnel != nil) }
-            UserDefaults.standard.set(settings.clipboard.rawValue, forKey: "clipboardMode." + settings.host.lowercased())
             guard signsIn else { return connection.connect(settings, from: appWindow) }
             let signIn = WorkAccount(settings: settings, staysSignedIn: staysSignedIn, window: place.view?.window)
             self.signIn = signIn

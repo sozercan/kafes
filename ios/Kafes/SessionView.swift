@@ -12,6 +12,7 @@ struct SessionView: View {
     @State private var showsKeyboard = false
     @State private var canvas = CanvasReference()
     @State private var sharesScreen = false
+    @State private var showsSettings = false
     /// Where the button is, as a part of its area, so that it stays visible as that changes.
     @State private var button = UnitPoint(x: 1, y: 0.5)
     @State private var buttonOffset = CGSize.zero
@@ -67,6 +68,16 @@ struct SessionView: View {
             withAnimation(.snappy) { covered = isDocked ? max(0, window.bounds.height - frame.minY) : 0 }
         }
         .sheet(isPresented: $sharesScreen) { ScreenShare() }
+        .sheet(isPresented: $showsSettings) {
+            if let settings = connection.settings {
+                NavigationStack {
+                    SettingsPage(host: settings.host, tailcat: settings.tunnel != nil, appWindow: appWindow) {}
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { showsSettings = false } }
+                        }
+                }
+            }
+        }
         // A broadcast goes on while the connection comes back, and this can stop it.
         .onChange(of: connection.phase) { _, phase in if phase != .connected, phase != .interrupted { sharesScreen = false } }
         .environment(\.colorScheme, .dark)
@@ -117,6 +128,7 @@ struct SessionView: View {
                        systemImage: connection.isDesktop ? "macwindow.on.rectangle" : "desktopcomputer") {
                     connection.switchMode()
                 }
+                Button("Settings", systemImage: "gearshape") { showsSettings = true }
                 Button("Disconnect", systemImage: "eject", role: .destructive) { connection.disconnect() }
             }
         } label: {

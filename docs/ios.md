@@ -32,7 +32,11 @@ Tailcat from then on. For a Tailcat server of your own, choose **Through Tailcat
 
 After the first connection, Kafes starts with the apps of your PC. Tap one to connect and open it, or
 **Windows Desktop** for all of Windows. With more than one PC, tap the name at the top to change it.
-**…** has the options of the PC, and adds or removes one.
+
+**Settings**, behind the gear and in the Kafes button, has what you change most: the size of text,
+sound, notifications, and what the PC gets. Changes are saved at once. Windows takes them when Kafes
+connects, so while you are connected, choose **Reconnect Now** there. Tap a PC in Settings to change
+how to sign in to it or to remove it.
 
 Each Kafes window shows one Windows app, which fills it. The search field finds an app, and also runs
 a program by its name, its path, or the app ID of a packaged app, such as
@@ -56,7 +60,7 @@ Touch and hold the icon of Kafes for the four Windows apps that you opened last.
 
 ## Calls
 
-Turn on **Microphone** and **Camera** under **Share with this PC** before you connect. Kafes
+Turn on **Microphone** and **Camera** in **Settings**. Kafes
 remembers them for each PC, and iOS asks once. In Teams on the PC, choose **Kafes Camera**.
 
 - Kafes removes what the speaker plays from the microphone, so calls work without a headset.
@@ -66,7 +70,7 @@ remembers them for each PC, and iOS asks once. In Teams on the PC, choose **Kafe
 
 ### Share the screen of the device
 
-Turn on **Screen as a camera** before you connect. In a call, choose **Share Screen…** from the
+Turn on **Screen as a camera** in **Settings**. In a call, choose **Share Screen…** from the
 Kafes button and start the broadcast. Then choose **Share → Content from camera** in Teams and
 select **Kafes Screen**. Teams may offer this only with two cameras, so turn on **Camera** too.
 In apps without such a command, choose **Kafes Screen** in place of the camera. iOS shares
@@ -81,7 +85,7 @@ up to 1080p, without sound.
 
 ## Copy and paste
 
-Copy on one side and paste on the other. **Clipboard** on the connection form is **Text only**
+Copy on one side and paste on the other. **Clipboard** in **Settings** is **Text only**
 for each PC until you choose **Text and images** or **Off**.
 
 iOS asks before Kafes may read what another app copied. Kafes reads it only when you paste in
@@ -93,20 +97,20 @@ What you copy on the iPhone or iPad stays out of the clipboard history of Window
 - **Open a file in Windows:** choose **Open Files…** on the list of apps, or share or open a file
   with Kafes in another app. What Windows saves goes back to the original. If the original changed
   as well, the Windows version goes to **On My iPhone → Kafes** (or **On My iPad**) in the Files app.
-- **Share a folder:** choose it under **Share with this PC** before you connect. Windows finds it as
+- **Share a folder:** choose it in **Settings**. Windows finds it as
   `\\tsclient\Files`, and can read, change and delete what is in it. Do not change the same file from
   another app or device meanwhile, such as one in iCloud Drive: one of the changes can be lost.
-- **Print:** turn on **Printer**, and choose **Kafes Printer** in Windows. The print sheet of iOS
+- **Print:** turn on **Printer** in **Settings**, and choose **Kafes Printer** in Windows. The print sheet of iOS
   then opens, where you can also save the document as a PDF.
 
-A folder and the printer are shared for one connection only. Opening files needs a PC that allows
+A folder and the printer are shared until you close Kafes. Opening files needs a PC that allows
 drive redirection, and Windows apps rather than the desktop.
 
 ## All apps, notifications and Shortcuts
 
 - **All apps:** the list of apps includes everything in the Start menu of the PC, a moment after the
   first Windows app is open. It needs a PC that allows PowerShell and drive redirection.
-- **Notifications:** with **Show Windows notifications**, Kafes shows those of all Windows apps, as
+- **Notifications:** with **Windows notifications** in **Settings**, Kafes shows those of all Windows apps, as
   [on the Mac](using-windows-apps.md#notifications-of-all-windows-apps). They arrive while Kafes is
   connected, which ends soon after you leave the app unless a call or other sound goes on.
 - **Shortcuts and Siri:** **Connect to PC** and **Open Windows App** work for PCs whose password is

@@ -152,16 +152,9 @@ extension ConnectionSettings {
             throw SessionError(message: "Kafes has no password for \(pc.host). Connect once in the app, and save it.")
         }
         let tailcat = TailcatRoute.isUsed(host: pc.host, defaults: defaults)
-        let capture = CaptureChoices(host: pc.host, tailcat: tailcat, defaults: defaults)
         var settings = ConnectionSettings(host: pc.host, username: pc.username, password: password, domain: pc.domain)
         settings.mode = program == nil ? defaults.string(forKey: "mode").flatMap(Mode.init) ?? .apps : .apps
-        settings.scalePercent = defaults.object(forKey: "scalePercent") as? Int ?? ConnectView.defaultScale
-        settings.audio = defaults.object(forKey: "audio") as? Bool ?? true
-        settings.microphone = capture.microphone
-        settings.camera = capture.camera
-        settings.removesEcho = defaults.object(forKey: "removesEcho") as? Bool ?? true
-        settings.clipboard = (defaults.object(forKey: "clipboardMode." + pc.host.lowercased()) as? Int).flatMap(ClipboardMode.init) ?? .text
-        settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
+        settings.choices = .saved(host: pc.host, tailcat: tailcat, defaults: defaults)
         // The shortcut opens its own one, also if something else is open.
         settings.startProgram = program == nil ? defaults.string(forKey: "startProgram") ?? "" : ""
         if tailcat {

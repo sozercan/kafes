@@ -109,6 +109,8 @@ final class Connection: ObservableObject {
     /// The Windows apps that are open, the most recently used first.
     @Published private(set) var apps: [RemoteWindowInfo] = []
     @Published private(set) var savedPCs: [SavedPC]
+    /// What each PC gets until Kafes ends.
+    @Published private var extras: [String: Choices.Extras] = [:]
     /// What a shortcut leaves to the start screen of an app window.
     @Published private(set) var request: ConnectRequest?
     /// How often each PC got a new Tailcat address. It can be another PC since.
@@ -400,17 +402,37 @@ final class Connection: ObservableObject {
 
     /// Windows cannot change this while connected.
     func switchMode() {
-        guard var settings, let window = focused ?? appWindows.first else { return }
+        guard let window = focused ?? appWindows.first else { return }
+        reconnect(from: window) { [defaults] settings in
+            settings.mode = settings.mode == .desktop ? .apps : .desktop
+            // The desktop shows its own.
+            settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
+        }
+    }
+
+    /// Nor most of these.
+    func reconnect(with choices: Choices, from window: AppWindow) {
+        reconnect(from: window) { $0.choices = choices }
+    }
+
+    private func reconnect(from window: AppWindow, _ change: (inout ConnectionSettings) -> Void) {
+        guard var settings else { return }
         // Keep the connection, as another one could not start.
         guard authorization?.isCurrent != false else {
-            problem = Problem(title: "Sign in again to switch",
+            problem = Problem(title: "Sign in again to reconnect",
                               message: "The sign-in to \(settings.host) expired. Disconnect, then connect again.")
             return
         }
-        settings.mode = isDesktop ? .apps : .desktop
-        // The desktop shows its own.
-        settings.notifications = settings.mode == .apps && defaults.bool(forKey: "windowsNotifications")
+        change(&settings)
         connect(settings, authorization: authorization, from: window)
+    }
+
+    func extras(host: String, tailcat: Bool) -> Choices.Extras {
+        extras[(tailcat ? "tailcat." : "") + host.lowercased()] ?? .init()
+    }
+
+    func setExtras(_ value: Choices.Extras, host: String, tailcat: Bool) {
+        extras[(tailcat ? "tailcat." : "") + host.lowercased()] = value
     }
 
     /// Accepts the certificate the user was asked about.
