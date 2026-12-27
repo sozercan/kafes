@@ -31,9 +31,12 @@ struct AppsPage<Title: View, Controls: View>: View {
 
     /// Those that Kafes offers by itself, and what the user ran before, under the names of the PC.
     private var known: [Program] {
-        (Program.builtIn + Program.recent(recents)).map { program in
-            guard !Program.builtIn.contains(where: { $0.id == program.id }),
-                  let app = installed.first(where: { Program.key(of: $0.program) == program.key }) else { return program }
+        (Program.builtIn + Program.recent(recents)).compactMap { program in
+            guard !Program.builtIn.contains(where: { $0.id == program.id }) else { return program }
+            guard let app = installed.first(where: { Program.key(of: $0.program) == program.key }) else {
+                // The user can have opened it on another PC, which has other apps.
+                return Program.target(of: program.id).isAppID && !installed.isEmpty ? nil : program
+            }
             return Program(id: program.id, title: app.name, symbol: program.symbol)
         }
     }
@@ -43,7 +46,8 @@ struct AppsPage<Title: View, Controls: View>: View {
         let favorites = text.isEmpty ? known : known.filter { $0.title.localizedStandardContains(text) }
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
-                title
+                // An iPhone on its side has room for little else above the keyboard.
+                if text.isEmpty { title }
                 if text.isEmpty, !windows.isEmpty {
                     section("Open") {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: paneWidth, maximum: 260), spacing: 16)], alignment: .leading, spacing: 20) {
@@ -260,7 +264,8 @@ private struct AppTile: View {
                 .overlay { if isBusy { ProgressView() } }
                 .frame(width: 64, height: 64)
                 .background(Color.tile, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.85)
+                // The icon says whose it is.
+                Text(title.hasPrefix("Microsoft ") ? String(title.dropFirst(10)) : title).font(.caption).lineLimit(1).minimumScaleFactor(0.85)
             }
             .frame(width: 68)
             .contentShape(Rectangle())

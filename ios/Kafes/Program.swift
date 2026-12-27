@@ -19,9 +19,9 @@ struct Program: Identifiable {
     static func named(_ id: String) -> Program {
         let (name, isAppID) = target(of: id)
         if let known = builtIn.first(where: { target(of: $0.id).name.caseInsensitiveCompare(name) == .orderedSame }) { return known }
-        // The ID of a packaged app is Publisher.Name_hash!Entry.
+        // The ID of a packaged app is Publisher.Name_hash!Entry, and that of Word Microsoft.Office.WINWORD.EXE.15.
         let title = isAppID
-            ? name.split(separator: "_").first?.split(separator: ".").last.map(String.init) ?? name
+            ? name.split(separator: "_").first?.split(separator: ".").last { Int($0) == nil && $0.uppercased() != "EXE" }.map(String.init) ?? name
             : name.split(whereSeparator: { "\\/".contains($0) }).last.map(String.init) ?? name
         return Program(id: id, title: title.lowercased().hasSuffix(".exe") ? String(title.dropLast(4)) : title,
                        symbol: "app.fill")

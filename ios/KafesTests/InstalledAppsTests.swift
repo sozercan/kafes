@@ -26,6 +26,11 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertEqual(offered.filter { $0.program.title.contains("Teams") }.map(\.program.title), ["Teams"])
     }
 
+    func testAnAppThatThePCDidNotListHasAName() {
+        XCTAssertEqual(Program.named(#"shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15"#).title, "WINWORD")
+        XCTAssertEqual(Program.named("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App").title, "WindowsTerminal")
+    }
+
     @MainActor func testTheMenuOfTheIconHasTheAppsOpenedLast() {
         let defaults = emptyDefaults()
         defer { UIApplication.shared.shortcutItems = [] }

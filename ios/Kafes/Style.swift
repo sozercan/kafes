@@ -39,17 +39,12 @@ private struct BottomFade: View {
     private let length: CGFloat = 14
 
     var body: some View {
-        GeometryReader { proxy in
-            // The controls are a part of the safe area.
-            let bottom = proxy.safeAreaInsets.bottom
-            VStack(spacing: 0) {
-                Color.black
-                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .clear, location: length / (bottom + length))],
-                               startPoint: .top, endPoint: .bottom)
-                    .frame(height: bottom + length)
-            }
-            .ignoresSafeArea()
+        VStack(spacing: 0) {
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: length)
         }
+        // Not at the bottom, where the controls and the keyboard are a part of the safe area.
+        .ignoresSafeArea(edges: [.top, .horizontal])
     }
 }
 

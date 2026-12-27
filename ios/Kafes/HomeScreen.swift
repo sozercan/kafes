@@ -123,12 +123,12 @@ struct HomeScreenGuide: View {
                             .disabled(isSaved)
                         if let problem { Text(problem).font(.footnote).foregroundStyle(.secondary) }
                     }
-                    step(2, "Open Shortcuts. Add the action “Open Windows App” of Kafes, and choose \(app.program.title) on \(app.pc.host).") {
+                    step(2, "Open Shortcuts. If it asks for a description, tap Edit. Search for Kafes, add Open Windows App, and choose \(app.program.title) on \(app.pc.host).") {
                         Button("Open Shortcuts", systemImage: "arrow.up.forward.app") {
                             if let url = URL(string: "shortcuts://create-shortcut") { openURL(url) }
                         }
                     }
-                    step(3, "Choose Add to Home Screen there. Tap the icon to use the picture from Photos.") {}
+                    step(3, "Tap the name at the top and choose Add to Home Screen. Tap the icon there to use the picture from Photos.") {}
                 } footer: {
                     Text("iOS lets only you add icons to the Home Screen.")
                 }
@@ -151,6 +151,7 @@ struct HomeScreenGuide: View {
             }
         }
         .padding(.vertical, 4)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 
     private func save(_ picture: UIImage) {
