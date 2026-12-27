@@ -259,14 +259,14 @@ struct ConnectView: View {
                 }
             }
             .disabled(preparing != nil)
-        }
-        .confirmationDialog("Remove \(pc.host)?", isPresented: $removes, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) {
-                connection.forget(pc)
-                if pc == entered { password = "" }
+            .confirmationDialog("Remove \(pc.host)?", isPresented: $removes, titleVisibility: .visible) {
+                Button("Remove", role: .destructive) {
+                    connection.forget(pc)
+                    if pc == entered { password = "" }
+                }
+            } message: {
+                Text("Kafes forgets how to sign in to it. Nothing changes on the PC.")
             }
-        } message: {
-            Text("Kafes forgets how to sign in to it. Nothing changes on the PC.")
         }
     }
 
@@ -301,16 +301,19 @@ struct ConnectView: View {
         }
     }
 
+    /// The color that iOS has for these is hard to read.
+    private func hint(_ text: String) -> Text { Text(text).foregroundStyle(.secondary) }
+
     private var form: some View {
         Form {
             waitingFiles
             Section {
-                TextField("Name or address", text: $host)
+                TextField("Name or address", text: $host, prompt: hint("Name or address"))
                     .keyboardType(.URL)
                     .focused($focus, equals: .host)
                     .onSubmit { focus = .username }
                     .submitLabel(.next)
-                TextField(signsIn ? "Work email" : "User name", text: $username)
+                TextField(signsIn ? "Work email" : "User name", text: $username, prompt: hint(signsIn ? "Work email" : "User name"))
                     .textContentType(.username)
                     .focused($focus, equals: .username)
                     .onSubmit { if signsIn { connect() } else { focus = .password } }
@@ -318,12 +321,12 @@ struct ConnectView: View {
                 if signsIn {
                     Toggle("Keep me signed in", isOn: $staysSignedIn)
                 } else {
-                    SecureField("Password", text: $password)
+                    SecureField("Password", text: $password, prompt: hint("Password"))
                         .textContentType(.password)
                         .focused($focus, equals: .password)
                         .onSubmit(connect)
                         .submitLabel(.go)
-                    TextField("Domain (optional)", text: $domain)
+                    TextField("Domain (optional)", text: $domain, prompt: hint("Domain (optional)"))
                         .focused($focus, equals: .domain)
                     Toggle("Save password in Keychain", isOn: $savesPassword)
                 }
@@ -334,7 +337,7 @@ struct ConnectView: View {
                     }
                 }
                 if usesTailcat {
-                    TextField("Pairing code", text: $address, prompt: Text("Pairing code, or empty if saved"))
+                    TextField("Pairing code", text: $address, prompt: hint("Pairing code, or empty if saved"))
                     Button("Copy Key of This Device", systemImage: "doc.on.doc", action: copyKey)
                     Toggle("Sign in with Microsoft Entra", isOn: $usesWorkAccount)
                 }
