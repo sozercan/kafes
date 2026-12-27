@@ -20,6 +20,7 @@
 		B5498C51BDECE2E85F2014F9 /* ScrollMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1237D02A12300E4AACAFED8B /* ScrollMotion.swift */; };
 		9FF78C88A7D8E16DE70278EF /* ServerTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */; };
 		E3AADEA776A8A1CA5D15F828 /* Tailcat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6955A0D497E383F8CEC77582 /* Tailcat.swift */; };
+		7550FE327DEE4FE8A3D27DC2 /* Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC161DFDF0E04461992A2160 /* Client.swift */; };
 		8459C63FF2BA65DD83315AF5 /* EntraEnrollment.swift in Sources */ = {isa = PBXBuildFile; fileRef = B148C4C26530C6301F8F8802 /* EntraEnrollment.swift */; };
 		D8FDC1C810F4FD2E738560C9 /* EntraRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA3D74DDBC7AF4B9B95C688C /* EntraRequest.swift */; };
 		800800872633A1B49D1665D8 /* InstalledApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 543843EAE20AEE31B4D8C9DA /* InstalledApps.swift */; };
@@ -82,6 +83,7 @@
 		1237D02A12300E4AACAFED8B /* ScrollMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScrollMotion.swift; path = ../app/Sources/Kafes/ScrollMotion.swift; sourceTree = SOURCE_ROOT; };
 		A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServerTrust.swift; path = ../app/Sources/Kafes/ServerTrust.swift; sourceTree = SOURCE_ROOT; };
 		6955A0D497E383F8CEC77582 /* Tailcat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Tailcat.swift; path = ../app/Sources/Kafes/Tailcat.swift; sourceTree = SOURCE_ROOT; };
+		FC161DFDF0E04461992A2160 /* Client.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Client.swift; path = ../tailcat/Client.swift; sourceTree = SOURCE_ROOT; };
 		B148C4C26530C6301F8F8802 /* EntraEnrollment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EntraEnrollment.swift; path = ../app/Sources/Kafes/EntraEnrollment.swift; sourceTree = SOURCE_ROOT; };
 		BA3D74DDBC7AF4B9B95C688C /* EntraRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EntraRequest.swift; path = ../app/Sources/Kafes/EntraRequest.swift; sourceTree = SOURCE_ROOT; };
 		543843EAE20AEE31B4D8C9DA /* InstalledApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InstalledApps.swift; path = ../app/Sources/Kafes/InstalledApps.swift; sourceTree = SOURCE_ROOT; };
@@ -163,6 +165,7 @@
 				1237D02A12300E4AACAFED8B /* ScrollMotion.swift */,
 				A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */,
 				6955A0D497E383F8CEC77582 /* Tailcat.swift */,
+				FC161DFDF0E04461992A2160 /* Client.swift */,
 				B148C4C26530C6301F8F8802 /* EntraEnrollment.swift */,
 				BA3D74DDBC7AF4B9B95C688C /* EntraRequest.swift */,
 				543843EAE20AEE31B4D8C9DA /* InstalledApps.swift */,
@@ -378,6 +381,7 @@
 				B5498C51BDECE2E85F2014F9 /* ScrollMotion.swift in Sources */,
 				9FF78C88A7D8E16DE70278EF /* ServerTrust.swift in Sources */,
 				E3AADEA776A8A1CA5D15F828 /* Tailcat.swift in Sources */,
+				7550FE327DEE4FE8A3D27DC2 /* Client.swift in Sources */,
 				8459C63FF2BA65DD83315AF5 /* EntraEnrollment.swift in Sources */,
 				D8FDC1C810F4FD2E738560C9 /* EntraRequest.swift in Sources */,
 				800800872633A1B49D1665D8 /* InstalledApps.swift in Sources */,

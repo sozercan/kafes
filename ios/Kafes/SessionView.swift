@@ -321,12 +321,7 @@ private struct TrackpadView: UIViewRepresentable {
             gesture.setTranslation(.zero, in: self)
         }
 
-        @objc private func scrolled(_ gesture: UIPanGestureRecognizer) {
-            if gesture.state == .began { reference.canvas?.startScrolling() }
-            reference.canvas?.scroll(by: gesture.translation(in: self))
-            gesture.setTranslation(.zero, in: self)
-        }
-
+        @objc private func scrolled(_ gesture: UIPanGestureRecognizer) { reference.canvas?.scrollPointer(gesture) }
         @objc private func held(_ gesture: UILongPressGestureRecognizer) { reference.canvas?.holdPointer(gesture) }
         @objc private func tapped() { reference.canvas?.tapPointer(.left) }
         @objc private func rightTapped() { reference.canvas?.tapPointer(.right) }

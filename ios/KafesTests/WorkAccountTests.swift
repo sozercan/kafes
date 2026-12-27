@@ -92,6 +92,11 @@ final class WorkAccountTests: XCTestCase {
             gate.signal()
             await fulfillment(of: [ended], timeout: 30)
             try await Task.sleep(nanoseconds: 100_000_000)
+            account.cancel()
+            do {
+                _ = try await account.work { XCTFail("Cancelled sign-in started more work") }
+                XCTFail("A late answer revived the cancelled sign-in")
+            } catch is CancellationError {}
         }
     }
 

@@ -2,7 +2,6 @@
 //! access, to ask the user for permission, to download a file from iCloud or to wake a disk,
 //! and the session must keep drawing and taking input meanwhile.
 
-use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -54,6 +53,7 @@ enum Job {
 }
 
 /// Hands requests to a backend on another thread, which answers them in the order they came.
+#[derive(Debug)]
 struct DeviceThread {
     /// `None` only while dropping.
     jobs: Option<Sender<Job>>,
@@ -106,11 +106,12 @@ impl DeviceThread {
         })
     }
 
-    /// Returns whether the thread still takes jobs.
-    fn send(&self, job: Job) -> bool {
+    fn send(&self, job: Job) -> PduResult<()> {
         self.jobs
             .as_ref()
-            .is_some_and(|jobs| jobs.send(job).is_ok())
+            .ok_or_else(stopped)?
+            .send(job)
+            .map_err(|_| stopped())
     }
 
     /// Leaves the reply for later. Returns earlier replies if too many requests wait.
@@ -118,7 +119,7 @@ impl DeviceThread {
         &mut self,
         handle: impl FnOnce(&mut dyn RdpdrBackend) -> Reply + Send + 'static,
     ) -> Reply {
-        if !self.send(Job::Request(Box::new(handle))) {
+        if self.send(Job::Request(Box::new(handle))).is_err() {
             // The reply that says why is still there.
             return self.poll_deferred_messages().and_then(|_| Err(stopped()));
         }
@@ -146,23 +147,13 @@ impl Drop for DeviceThread {
     }
 }
 
-impl fmt::Debug for DeviceThread {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DeviceThread")
-            .field("unanswered", &self.unanswered)
-            .finish_non_exhaustive()
-    }
-}
-
 impl_as_any!(DeviceThread);
 
 impl RdpdrBackend for DeviceThread {
     /// Windows has forgotten what it asked before.
     fn reset(&mut self) -> PduResult<()> {
         let (done, result) = mpsc::channel();
-        if !self.send(Job::Reset(done)) {
-            return Err(stopped());
-        }
+        self.send(Job::Reset(done))?;
         result.recv().map_err(|_| stopped())??;
         self.replies.try_iter().for_each(drop);
         self.unanswered = 0;
@@ -193,13 +184,10 @@ impl RdpdrBackend for DeviceThread {
         pdu: ServerDeviceAnnounceResponse,
     ) -> PduResult<()> {
         // Not counted against MAX_UNANSWERED, since `Rdpdr` accepts one response per device.
-        let job = Job::Request(Box::new(move |backend| {
+        self.send(Job::Request(Box::new(move |backend| {
             backend.handle_server_device_announce_response(pdu)?;
             Ok(Vec::new())
-        }));
-        if !self.send(job) {
-            return Err(stopped());
-        }
+        })))?;
         self.unanswered += 1;
         Ok(())
     }

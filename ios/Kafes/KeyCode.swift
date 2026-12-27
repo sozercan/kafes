@@ -51,24 +51,20 @@ enum KeyCode {
         }
     }
 
-    /// Where `character` is on a US keyboard, for shortcuts from the on-screen keyboard.
+    // US shortcuts use the same HID positions as hardware keys, skipping control keys
+    // and the non-US # key between backslash and semicolon.
+    private static let positions = Dictionary(uniqueKeysWithValues: zip(
+        "abcdefghijklmnopqrstuvwxyz1234567890 -=[]\\;'`,./".map(String.init),
+        Array(0..<36) + Array(40..<46) + Array(47..<53)
+    ))
+    private static let unshifted = Dictionary(uniqueKeysWithValues: zip("!@#$%^&*()_+{}|:\"~<>?", "1234567890-=[]\\;'`,./"))
+
     static func key(for character: Character) -> UInt16? {
-        let usage: Int
-        if let position = Array("abcdefghijklmnopqrstuvwxyz1234567890").firstIndex(of: Character(character.lowercased())) {
-            usage = position
-        } else if let position = Array(" -=[]\\").firstIndex(of: character) {
-            usage = 40 + position
-        } else if let position = Array(";'`,./").firstIndex(of: character) {
-            usage = 47 + position
-        } else {
-            return nil
-        }
-        return places[usage]
+        positions[character.lowercased()].flatMap { places[$0] }
     }
 
-    /// The key that types `character` together with Shift on a US keyboard, for the same shortcuts.
     static func shiftedKey(for character: Character) -> UInt16? {
-        Array("!@#$%^&*()_+{}|:\"~<>?").firstIndex(of: character).flatMap { key(for: Array("1234567890-=[]\\;'`,./")[$0]) }
+        unshifted[character].flatMap(key(for:))
     }
 
     /// What a modifier key itself is in Windows.
@@ -83,11 +79,11 @@ enum KeyCode {
 
     /// The Windows modifiers for those held on a hardware keyboard. Command is Ctrl, as in
     /// the Mac app. Option is Alt unless it types special characters.
-    static func modifiers(_ flags: UIKeyModifierFlags, optionIsAlt: Bool = true) -> [Modifier] {
-        var result: [Modifier] = []
-        if !flags.isDisjoint(with: [.command, .control]) { result.append(.control) }
-        if flags.contains(.alternate), optionIsAlt { result.append(.alt) }
-        if flags.contains(.shift) { result.append(.shift) }
-        return result
+    static func modifiers(_ flags: UIKeyModifierFlags, optionIsAlt: Bool = true, sticky: Set<Modifier> = []) -> [Modifier] {
+        var held = sticky
+        if !flags.isDisjoint(with: [.command, .control]) { held.insert(.control) }
+        if flags.contains(.alternate), optionIsAlt { held.insert(.alt) }
+        if flags.contains(.shift) { held.insert(.shift) }
+        return Modifier.allCases.filter(held.contains)
     }
 }

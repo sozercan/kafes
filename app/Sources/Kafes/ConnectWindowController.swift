@@ -6,41 +6,31 @@ import SwiftUI
 final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
     var onConnect: ((ConnectionSettings) -> Void)?
     var confirmRegistration: (String, String, UUID, UUID?) -> Bool = { host, username, client, previous in
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Use a new Microsoft app registration for “\(host)”?"
-        alert.informativeText = """
+        let alert = NSAlert("Use a new Microsoft app registration for “\(host)”?", """
         Microsoft identifies accounts differently for each registration. Kafes can’t verify that \(username) is the same person as before.
 
         Continue only if you verified the account and client ID with your administrator. This gives the account access to the saved launchers for this PC.
 
         Client ID: \(client.uuidString)
-        """
+        """)
         if let previous {
             alert.informativeText += "\n\nYou’ll also need to verify the saved account with client ID \(previous.uuidString)."
         }
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Use New Registration")
-        return alert.runModal() == .alertSecondButtonReturn
+        return alert.confirm("Use New Registration")
     }
     var confirmReplacement: (EntraEnrollment) -> Bool = { identity in
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Replace the pairing for “\(identity.pc)”?"
-        alert.informativeText = """
+        let alert = NSAlert("Replace the pairing for “\(identity.pc)”?", """
         The Tailcat server key, device, tenant or signing certificate changed. Verify the change with your administrator before continuing. Kafes saves it after a successful connection.
 
         Tenant: \(identity.tenant.uuidString)
         Device: \(identity.device.uuidString)
-        """
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Use New Pairing")
-        return alert.runModal() == .alertSecondButtonReturn
+        """)
+        return alert.confirm("Use New Pairing")
     }
 
     struct SharingPrompts {
         var status: (AVMediaType) -> AVAuthorizationStatus = AVCaptureDevice.authorizationStatus
-        var request: (AVMediaType, @escaping (Bool) -> Void) -> Void = { type, reply in
+        var request: (AVMediaType, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = { type, reply in
             AVCaptureDevice.requestAccess(for: type) { granted in
                 DispatchQueue.main.async { reply(granted) }
             }
@@ -57,9 +47,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     }
 
     var confirmRemoval: (SavedPC) -> Bool = { pc in
-        let alert = NSAlert()
-        alert.messageText = "Remove “\(pc.host)” from Kafes?"
-        alert.informativeText = "This also deletes the password or Microsoft sign-in Kafes saved for \(pc.username). Nothing changes on the PC."
+        let alert = NSAlert("Remove “\(pc.host)” from Kafes?",
+                            "This also deletes the password or Microsoft sign-in Kafes saved for \(pc.username). Nothing changes on the PC.")
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn

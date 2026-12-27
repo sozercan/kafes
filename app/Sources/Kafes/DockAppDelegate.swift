@@ -129,9 +129,7 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         guard let main = DockAppBundle.mainApplication(info: Bundle.main.infoDictionary ?? [:]) else {
-            let alert = NSAlert()
-            alert.messageText = "Open Kafes once to register it on this Mac."
-            alert.runModal()
+            NSAlert.show("Open Kafes once to register it on this Mac.")
             if quitAfterOpening { NSApp.terminate(nil) }
             return
         }

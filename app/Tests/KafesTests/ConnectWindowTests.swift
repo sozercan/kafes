@@ -5,6 +5,7 @@ import XCTest
 
 @testable import Kafes
 
+@MainActor
 final class ConnectWindowTests: XCTestCase {
     private func visibleControls(in view: NSView) -> [NSControl] {
         guard !view.isHidden else { return [] }
@@ -13,9 +14,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testMigrationRetriesOnlyTheOriginalDomainAccount() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set("pc:3390", forKey: "host")
         defaults.set("me", forKey: "username")
         defaults.set("Work", forKey: "domain")
@@ -37,9 +36,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testMigrationPreservesSeparateLocalAndDomainPasswords() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set("pc", forKey: "host")
         defaults.set("me", forKey: "username")
         defaults.set("Work", forKey: "domain")
@@ -59,9 +56,7 @@ final class ConnectWindowTests: XCTestCase {
 
     func testDomainAwarePreferencesNeverClaimTheLocalPassword() throws {
         for saving in [false, true] {
-            let suite = "KafesTest-\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let defaults = try isolatedDefaults()
             defaults.set("pc", forKey: "host")
             defaults.set("me", forKey: "username")
             defaults.set("Work", forKey: "domain")
@@ -79,9 +74,7 @@ final class ConnectWindowTests: XCTestCase {
 
     func testOptOutResolvesPendingAccountBeforeDeletingOnlyTheDomainPassword() throws {
         for result in [errSecSuccess, errSecDuplicateItem, errSecItemNotFound] {
-            let suite = "KafesTest-\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let defaults = try isolatedDefaults()
             defaults.set("pc", forKey: "host")
             defaults.set("me", forKey: "username")
             defaults.set("Work", forKey: "domain")
@@ -116,9 +109,7 @@ final class ConnectWindowTests: XCTestCase {
 
     func testConnectRecoversPasswordAfterUnlockWithoutSavingABlank() throws {
         for recovered: String? in ["saved", nil] {
-            let suite = "KafesTest-\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let defaults = try isolatedDefaults()
             defaults.set("pc", forKey: "host")
             defaults.set("me", forKey: "username")
             defaults.set("Work", forKey: "domain")
@@ -143,9 +134,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testLockedOptOutIsRetriedForAnAlreadyScopedAccount() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set(true, forKey: "video")
         let scoped = #"Work\me@pc"#
         var removed: [String] = []
@@ -168,9 +157,7 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertTrue(Keychain.spellings(of: "you@pc", in: saved).isEmpty)
 
         // Otherwise a password saved under the new spelling would go with the old one.
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: "Me@PC", remove: { _ in errSecInteractionNotAllowed })
         XCTAssertTrue(Keychain.isPendingAccount("me@pc", defaults: defaults))
         XCTAssertFalse(Keychain.isPendingAccount("me@pc:3390", defaults: defaults))
@@ -189,9 +176,7 @@ final class ConnectWindowTests: XCTestCase {
 
     func testRetryScopedLookupOnlyForAnUntouchedPasswordField() throws {
         for edited in [false, true] {
-            let suite = "KafesTest-\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let defaults = try isolatedDefaults()
             defaults.set("pc", forKey: "host")
             defaults.set("me", forKey: "username")
             defaults.set("Work", forKey: "domain")
@@ -223,9 +208,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testLocalOptOutDoesNotRetireAPendingDomainPassword() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set("pc", forKey: "host")
         defaults.set("me", forKey: "username")
         defaults.set("Work", forKey: "domain")
@@ -249,9 +232,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testLauncherBatchSurvivesFailedSignInAndRunsOnce() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set(false, forKey: "savePassword")
         let controller = ConnectWindowController(
             defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound })
@@ -281,9 +262,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testSignOutBeforeFirstWindowRestoresLaunchersAheadOfNewRequests() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set(false, forKey: "savePassword")
         let controller = ConnectWindowController(
             defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound })
@@ -322,9 +301,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testSeparateLauncherEventsKeepTheFirstProgramAndTypedPassword() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set(false, forKey: "savePassword")
         let controller = ConnectWindowController(
             defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound })
@@ -351,9 +328,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testNonDomainAccountIsNeverMigratedAfterChangingDomain() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set("pc", forKey: "host")
         defaults.set("me", forKey: "username")
         for domain in ["", "Work"] {
@@ -366,9 +341,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testClipboardOptInIsLimitedToTheChosenHost() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         XCTAssertEqual(ClipboardMode.saved(for: "Office", defaults: defaults), .text)
         ClipboardMode.full.save(for: "Office", defaults: defaults)
         XCTAssertEqual(ClipboardMode.saved(for: "office", defaults: defaults), .full)
@@ -381,16 +354,12 @@ final class ConnectWindowTests: XCTestCase {
         tailcat: Tailcat = Tailcat(),
         prompts: ConnectWindowController.SharingPrompts
     ) throws -> (ConnectWindowController, NSView) {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try isolatedDefaults()
         defaults.set(false, forKey: "savePassword")
         let controller = ConnectWindowController(
             defaults: defaults, keychain: .init(remove: { _ in errSecItemNotFound }), tailcat: tailcat, prompts: prompts
         )
-        addTeardownBlock {
-            controller.close()
-            defaults.removePersistentDomain(forName: suite)
-        }
+        addTeardownBlock { controller.close() }
         controller.fill(host: "pc", username: "me", password: "typed")
         let content = try XCTUnwrap(controller.window?.contentView)
         let button = try XCTUnwrap(visibleControls(in: content).compactMap { $0 as? NSButton }.first {
@@ -609,9 +578,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testPlainSignInIgnoresTheOldProgramAndKeepsCollapsedSettings() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set("old.exe", forKey: "program")
         defaults.set(false, forKey: "audio") // Chosen in Settings.
         defaults.set(false, forKey: "savePassword")
@@ -639,9 +606,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testOptionsCollapseToFitAndKeepAConfiguredDomainVisible() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         let controller = ConnectWindowController(defaults: defaults)
         defer { controller.close() }
         let content = try XCTUnwrap(controller.window?.contentView)
@@ -781,9 +746,7 @@ final class ConnectWindowTests: XCTestCase {
 
     // The code is what crates/kafes-setup/src/tunnel.rs makes.
     func testPairingCodeFillsTheForm() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         let details = Data(#"{"pc":"DESK-42","user":"Zoë","domain":"CORP"}"#.utf8).base64EncodedString()
         for label in ["PC", "Tailcat"] {
             let controller = ConnectWindowController(
@@ -895,9 +858,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testClientChangeRequiresConsentAndKeepsEachProfileBound() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         let first = UUID(), second = UUID()
         let oldSetup = try enrollment(client: first)
         let newSetup = try EntraEnrollment.setup(host: "desk-42", supplied: nil, saved: oldSetup, clientID: second.uuidString)
@@ -992,9 +953,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testImplicitAndExplicitDefaultClientShareTheLegacyBinding() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         let implicit = try EntraEnrollment.setup(host: "desk-42", supplied: enrollment(), saved: nil, clientID: nil)
         let explicit = try EntraEnrollment.setup(
             host: "desk-42", supplied: nil, saved: implicit, clientID: EntraEnrollment.defaultClient.uuidString
@@ -1016,9 +975,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testForgetEntraSignInIsScopedAndPreservesTheEnrolledIdentity() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set("Desk-42", forKey: "host")
         defaults.set("user@example.com", forKey: "username")
         let account = "user@example.com@desk-42"
@@ -1061,9 +1018,7 @@ final class ConnectWindowTests: XCTestCase {
 
     func testOptingOutStillSignsInWhenKeychainRemovalFailsAndCanRetry() throws {
         let helper = try entraHelper()
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         let host = "desk-42"
         let username = "user@example.com"
         let account = "\(username)@\(host)"
@@ -1126,14 +1081,14 @@ final class ConnectWindowTests: XCTestCase {
         let info: [String: Any] = ["CFBundleIdentifier": bundle, "KafesEntraRedirectURI": redirect]
         let mode = try EntraMode(info)
         XCTAssertEqual(mode, .broker(redirect: redirect))
-        XCTAssertEqual(try EntraMode(["CFBundleIdentifier": bundle]), .embedded(redirect: EntraBrowser.nativeRedirect))
+        XCTAssertEqual(try EntraMode(["CFBundleIdentifier": bundle]), .embedded(redirect: EntraRequest.nativeRedirect))
         let embedded = EntraMode.embedded(redirect: redirect)
         XCTAssertEqual(try EntraMode(["CFBundleIdentifier": "dev.kafes.Kafes", "KafesEntraRedirectURI": redirect]), embedded)
         XCTAssertEqual(try EntraMode(info.merging(["KafesEntraBroker": true]) { _, new in new }), mode)
         XCTAssertEqual(try EntraMode(info.merging(["KafesEntraBroker": false]) { _, new in new }), embedded)
-        XCTAssertEqual(try EntraMode(["KafesEntraBroker": true]), .broker(redirect: EntraBrowser.nativeRedirect))
+        XCTAssertEqual(try EntraMode(["KafesEntraBroker": true]), .broker(redirect: EntraRequest.nativeRedirect))
         XCTAssertEqual(try EntraMode(["KafesEntraRedirectURI": redirect]), embedded)
-        for browser in [EntraBrowser.nativeRedirect, redirect + "/extra"] {
+        for browser in [EntraRequest.nativeRedirect, redirect + "/extra"] {
             XCTAssertNotEqual(mode, .broker(redirect: browser))
         }
         let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment())
@@ -1171,7 +1126,7 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertThrowsError(try EntraMode(["KafesEntraBrowser": "invalid"]))
         XCTAssertThrowsError(try EntraMode(["KafesEntraBrowser": false]))
         XCTAssertThrowsError(try EntraMode(["KafesEntraBroker": "false"]))
-        XCTAssertEqual(try EntraMode([:]), .embedded(redirect: EntraBrowser.nativeRedirect))
+        XCTAssertEqual(try EntraMode([:]), .embedded(redirect: EntraRequest.nativeRedirect))
     }
 
     func testSafariNativeModeUsesTheSystemBrowserWithoutTheBroker() throws {
@@ -1227,7 +1182,7 @@ final class ConnectWindowTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false },
-                                 mode: .embedded(redirect: EntraBrowser.nativeRedirect), ssoAvailable: {
+                                 mode: .embedded(redirect: EntraRequest.nativeRedirect), ssoAvailable: {
             XCTFail("An embedded browser does not need the Company Portal extension")
             return false
         })
@@ -1329,25 +1284,23 @@ final class ConnectWindowTests: XCTestCase {
         wait(for: [opened], timeout: 5)
         let authorization = try XCTUnwrap(url)
         let query = try XCTUnwrap(URLComponents(url: authorization, resolvingAgainstBaseURL: false)?.queryItems)
-        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [EntraBrowser.nativeRedirect])
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [EntraRequest.nativeRedirect])
         XCTAssertEqual(query.filter { $0.name == "webauthn" }.compactMap(\.value), ["1"])
         XCTAssertFalse(query.contains { $0.name == "prompt" })
         let state = try XCTUnwrap(query.first { $0.name == "state" }?.value)
         XCTAssertThrowsError(try signIn.pasteSafariURL(nil))
-        XCTAssertThrowsError(try signIn.pasteSafariURL(EntraBrowser.nativeRedirect + "?code=secret&state=wrong"))
+        XCTAssertThrowsError(try signIn.pasteSafariURL(EntraRequest.nativeRedirect + "?code=secret&state=wrong"))
         XCTAssertNoThrow(try signIn.pasteSafariURL(
-            EntraBrowser.nativeRedirect + "?state=\(state)&error=access_denied&error_description=secret"))
+            EntraRequest.nativeRedirect + "?state=\(state)&error=access_denied&error_description=secret"))
         wait(for: [completed], timeout: 5)
-        XCTAssertThrowsError(try signIn.pasteSafariURL(EntraBrowser.nativeRedirect + "?code=secret&state=\(state)"))
+        XCTAssertThrowsError(try signIn.pasteSafariURL(EntraRequest.nativeRedirect + "?code=secret&state=\(state)"))
     }
 
     func testSafariPasteButtonOnlyReadsTheClipboardOnUserAction() throws {
         var value: String?
         var reads = 0
         var received: String?
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         let controller = ConnectWindowController(defaults: defaults, safariClipboard: {
             reads += 1
             return value
@@ -1438,7 +1391,7 @@ final class ConnectWindowTests: XCTestCase {
         let tunnel = Tailcat.Tunnel(
             helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: try enrollment(client: client))
         let redirect = "msauth.com.microsoft.rdc.macos://auth"
-        for callback in [EntraBrowser.nativeRedirect, redirect, "msauth.dev.kafes.Kafes://auth"] {
+        for callback in [EntraRequest.nativeRedirect, redirect, "msauth.dev.kafes.Kafes://auth"] {
             let request = try EntraRequest(
                 host: "desk-42", username: "user@example.com", tunnel: tunnel, redirect: callback, broker: false)
             let url = try XCTUnwrap(request.url)
@@ -1461,7 +1414,7 @@ final class ConnectWindowTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let signIn = EntraSignIn(window: window, confirmReplacement: { _ in false },
-                                 mode: .broker(redirect: EntraBrowser.nativeRedirect))
+                                 mode: .broker(redirect: EntraRequest.nativeRedirect))
         let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/unused"), input: "", entraSetup: "unused")
         var outcome: Result<EntraRequest, Error>?
         signIn.start(host: "desk-42", username: "user@example.com", tunnel: tunnel, remember: false,
@@ -1660,7 +1613,7 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(request.setup, setup)
         let url = try XCTUnwrap(request.url)
         let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [EntraBrowser.nativeRedirect])
+        XCTAssertEqual(query.filter { $0.name == "redirect_uri" }.compactMap(\.value), [EntraRequest.nativeRedirect])
         XCTAssertTrue(url.absoluteString.contains("offline_access"))
         XCTAssertNil(request.profileID)
         XCTAssertFalse(request.remember())
@@ -1806,9 +1759,7 @@ final class ConnectWindowTests: XCTestCase {
     }
 
     func testSavedTailcatNeverFallsBackToDirect() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set("pc", forKey: "host")
         defaults.set("me", forKey: "username")
         defaults.set(false, forKey: "savePassword")
@@ -2055,9 +2006,7 @@ final class ConnectWindowTests: XCTestCase {
 
     /// Every control stays inside the window, even with a long error message.
     func testControlsFitInsideTheWindow() throws {
-        let suite = "KafesTest-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         defaults.set("windows.example", forKey: "host")
         defaults.set(true, forKey: "tailcat.windows.example")
         let controller = ConnectWindowController(defaults: defaults)

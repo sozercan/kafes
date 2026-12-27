@@ -3,6 +3,7 @@ import XCTest
 
 @testable import Kafes
 
+@MainActor
 final class WindowsNotificationsTests: XCTestCase {
     private final class FakeNotifications: Notifications {
         var shown: [WindowsNotification] = []
@@ -23,7 +24,7 @@ final class WindowsNotificationsTests: XCTestCase {
         return acceptsLaunches
     }
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         notifications = WindowsNotifications(
@@ -32,7 +33,7 @@ final class WindowsNotificationsTests: XCTestCase {
         )
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         notifications.close()
         try? FileManager.default.removeItem(at: folder)
     }

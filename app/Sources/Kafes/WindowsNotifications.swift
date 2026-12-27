@@ -30,8 +30,92 @@ enum WindowsNotificationEvent: Equatable {
     case denied
 }
 
-/// Shows the notifications of all Windows apps on the Mac, with a helper that Kafes runs on the
-/// PC. Only for those who turned this on.
+/// Notification IDs are local to one Windows connection. The OS can still be asking
+/// for permission when an app replaces or withdraws a notification.
+@MainActor
+class Notifications: NSObject {
+    let connection = UUID().uuidString
+    var onOpen: ((_ appID: String) -> Void)?
+    private var pending: [String: UNNotificationRequest] = [:]
+    private var center: UNUserNotificationCenter { .current() }
+
+    #if os(macOS)
+    static let category = "tray"
+    var onAnswer: ((TrayIcon.ID, _ token: Int, _ message: Int) -> Void)?
+
+    private func identifier(_ id: TrayIcon.ID) -> String { "\(connection)-\(id.window)-\(id.icon)" }
+
+    func show(_ balloon: TrayBalloon, token: Int, shown: @escaping @MainActor @Sendable () -> Void) {
+        let content = UNMutableNotificationContent()
+        content.title = balloon.title
+        content.body = balloon.text
+        content.sound = balloon.isSilent ? nil : .default
+        content.categoryIdentifier = Self.category
+        content.threadIdentifier = identifier(balloon.id)
+        content.userInfo = ["connection": connection, "token": token, "window": balloon.id.window, "icon": balloon.id.icon]
+        add(content, as: content.threadIdentifier, shown: shown)
+    }
+
+    func remove(_ id: TrayIcon.ID) { remove(identifier(id)) }
+    /// Too late to show it. One already delivered stays in Notification Center.
+    func expire(_ id: TrayIcon.ID) { pending[identifier(id)] = nil }
+    #else
+    private let pc: String
+
+    init(pc: String) {
+        self.pc = pc
+        super.init()
+        // The first notification can arrive while the app is in the background.
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+    #endif
+
+    func show(_ notification: WindowsNotification) {
+        let content = notification.content
+        #if os(macOS)
+        content.userInfo = ["connection": connection, "app": notification.appID]
+        #else
+        // A tap can launch Kafes again. It belongs to this PC and account.
+        content.userInfo = ["pc": pc, "app": notification.appID]
+        #endif
+        add(content, as: "\(connection)-\(notification.id)")
+    }
+
+    private func add(_ content: UNNotificationContent, as id: String, shown: (@MainActor @Sendable () -> Void)? = nil) {
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        pending[id] = request
+        let deliver: @MainActor @Sendable (Bool) -> Void = { [self] allowed in
+            guard pending[id] === request else { return }
+            pending[id] = nil
+            guard allowed else { return }
+            center.add(request) { error in
+                if error == nil, let shown { DispatchQueue.main.async(execute: shown) }
+            }
+        }
+        center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
+            DispatchQueue.main.async { deliver(allowed) }
+        }
+    }
+
+    func close() {
+        onOpen = nil
+        #if os(iOS)
+        // iOS opens apps by saved PC, even after Kafes quits. Only post while connected.
+        pending.removeAll()
+        #endif
+    }
+
+    func remove(windowsID id: UInt32) { remove("\(connection)-\(id)") }
+
+    private func remove(_ id: String) {
+        pending[id] = nil
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+}
+
+/// Runs the optional notification helper on the PC.
+@MainActor
 final class WindowsNotifications {
     static let timeout: TimeInterval = 60
     /// The launch takes 8000 characters with the script. Windows keeps 20 for each app.
@@ -52,7 +136,7 @@ final class WindowsNotifications {
     init(
         folder: URL?, powerShell: PowerShell, notifications: Notifications?,
         helper: @escaping () -> Data? = WindowsNotifications.bundledHelper,
-        onOpen: @escaping (_ appID: String) -> Void, onFailure: @escaping (String) -> Void
+        onOpen: ((_ appID: String) -> Void)? = nil, onFailure: @escaping (String) -> Void
     ) {
         self.folder = folder
         self.powerShell = powerShell
@@ -62,7 +146,7 @@ final class WindowsNotifications {
         notifications?.onOpen = onOpen
     }
 
-    static func bundledHelper() -> Data? {
+    nonisolated static func bundledHelper() -> Data? {
         Bundle.main.url(forResource: "KafesHelper", withExtension: "exe").flatMap { try? Data(contentsOf: $0) }
     }
 
@@ -119,7 +203,7 @@ final class WindowsNotifications {
 
     func close() {
         connectionLost()
-        notifications?.onOpen = nil
+        notifications?.close()
     }
 
     /// Runs a copy, as the shared folder goes away with the connection. A helper that ends right

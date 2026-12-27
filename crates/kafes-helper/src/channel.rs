@@ -3,7 +3,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use kafes_helper::protocol::CHANNEL;
-use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_DATA, ERROR_IO_PENDING, HANDLE};
+use windows::Win32::Foundation::{ERROR_INVALID_DATA, ERROR_IO_PENDING, HANDLE};
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::RemoteDesktop::{
@@ -11,7 +11,7 @@ use windows::Win32::System::RemoteDesktop::{
     WTSFreeMemory, WTSVirtualChannelOpenEx, WTSVirtualChannelQuery, WTSVirtualFileHandle,
 };
 use windows::Win32::System::Threading::CreateEventW;
-use windows::core::{Error, PCSTR, Result};
+use windows::core::{Error, Owned, PCSTR, Result};
 
 /// Windows closes the channel with the program.
 #[derive(Clone, Copy)]
@@ -83,17 +83,18 @@ impl Channel {
 fn finish(file: HANDLE, start: impl FnOnce(*mut OVERLAPPED) -> Result<()>) -> Result<usize> {
     // SAFETY: The event and the operation live until the wait is over.
     unsafe {
-        let event = CreateEventW(None, true, false, None)?;
+        let event = Owned::new(CreateEventW(None, true, false, None)?);
         let mut operation = OVERLAPPED {
-            hEvent: event,
+            hEvent: *event,
             ..OVERLAPPED::default()
         };
         let mut moved = 0;
-        let result = match start(&mut operation) {
-            Err(error) if error != ERROR_IO_PENDING.into() => Err(error),
-            _ => GetOverlappedResult(file, &operation, &mut moved, true),
-        };
-        let _ = CloseHandle(event);
-        result.map(|()| moved as usize)
+        if let Err(error) = start(&mut operation)
+            && error != ERROR_IO_PENDING.into()
+        {
+            return Err(error);
+        }
+        GetOverlappedResult(file, &operation, &mut moved, true)?;
+        Ok(moved as usize)
     }
 }

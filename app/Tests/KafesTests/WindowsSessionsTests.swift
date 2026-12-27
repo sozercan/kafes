@@ -6,7 +6,7 @@ final class WindowsSessionsTests: XCTestCase {
     private var folder: URL!
     private var arguments: [String] = []
     private var results: [String] = []
-    private lazy var powerShell = PowerShell { [unowned self] _, argument in
+    @MainActor private lazy var powerShell = PowerShell { [unowned self] _, argument in
         arguments.append(argument)
         return true
     }
@@ -34,24 +34,24 @@ final class WindowsSessionsTests: XCTestCase {
         RunLoop.main.run(until: Date() + 0.3)
     }
 
-    func testReadsWhatWindowsAnswers() throws {
+    @MainActor func testReadsWhatWindowsAnswers() throws {
         for text in ["OK", "OK 5 12", "OK quiet", "OK quiet 5", "Access denied", "OK 5 x", "OK 5 quiet"] {
-            XCTAssertTrue(WindowsSessions.look(folder: folder, with: powerShell, completion: note))
+            XCTAssertTrue(WindowsSessions.run(.list, folder: folder, with: powerShell, completion: note))
             try answer(text)
         }
         XCTAssertEqual(results, ["[] true", "[5, 12] true", "[] false", "[5] false", "Access denied", "OK 5 x", "OK 5 quiet"])
         XCTAssertFalse(try XCTUnwrap(arguments.first).contains("logoff"), "looking changes nothing")
     }
 
-    func testSignsOutOnlyOfTheGivenSessions() throws {
-        XCTAssertTrue(WindowsSessions.signOut(of: [12, 5], folder: folder, with: powerShell, completion: note))
+    @MainActor func testSignsOutOnlyOfTheGivenSessions() throws {
+        XCTAssertTrue(WindowsSessions.run(.signOut([12, 5]), folder: folder, with: powerShell, completion: note))
         let command = try XCTUnwrap(arguments.last)
         XCTAssertTrue(command.contains("if ($id -in 5,12) { logoff $id "))
         XCTAssertEqual(command.filter { $0 == "\"" }.count, 2, "Windows would end the command early")
         try answer("OK quiet")
         XCTAssertEqual(results, ["[] false"])
 
-        XCTAssertTrue(WindowsSessions.signOutHere(folder: folder, with: powerShell, completion: note))
+        XCTAssertTrue(WindowsSessions.run(.signOutHere, folder: folder, with: powerShell, completion: note))
         XCTAssertTrue(try XCTUnwrap(arguments.last).contains("logoff $session 2>&1 | Out-Null; if ($LASTEXITCODE) { throw "))
     }
 }

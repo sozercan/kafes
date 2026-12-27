@@ -450,7 +450,7 @@ final class ConnectionTests: XCTestCase {
 
     func testAPCThatDoesNotKnowTheDeviceSaysSo() throws {
         let window = appWindow(1000, 800)
-        let stranger = try XCTUnwrap(TailcatTunnel.isAvailable ? TailcatTunnel.run("generate", input: nil) : "")
+        let stranger = try XCTUnwrap(TailcatTunnel.isAvailable ? TailcatTunnel.run(.generate) : "")
         try connectThroughTailcat(as: stranger, window)
         wait(for: "the refusal", timeout: 120) { self.connection.phase == .disconnected }
         let message = try XCTUnwrap(connection.problem?.message)
@@ -597,6 +597,23 @@ final class ConnectionTests: XCTestCase {
         wait(for: "what changed meanwhile") { self.keys(in: app) == 1 }
         XCTAssertTrue(connection.windows[app.info.id] === app, "it is the same connection")
         XCTAssertEqual(connection.phase, .connected)
+    }
+
+    func testRepeatingKeyEndsWithItsModifierOrReplacement() {
+        let canvas = RemoteCanvas(connection: connection, appWindow: appWindow(1000, 800))
+        XCTAssertTrue(canvas.keyDown(.keyboardC, flags: .command))
+        XCTAssertFalse(canvas.keyUp(.keyboardLeftShift))
+        XCTAssertTrue(canvas.keyUp(.keyboardC))
+        XCTAssertTrue(canvas.keyDown(.keyboardC, flags: .control))
+        XCTAssertFalse(canvas.keyUp(.keyboardLeftControl))
+        XCTAssertFalse(canvas.keyUp(.keyboardC))
+        XCTAssertTrue(canvas.keyDown(.keyboardLeftArrow, flags: []))
+        XCTAssertTrue(canvas.keyDown(.keyboardRightArrow, flags: []))
+        XCTAssertFalse(canvas.keyUp(.keyboardLeftArrow))
+        XCTAssertTrue(canvas.keyUp(.keyboardRightArrow))
+        XCTAssertFalse(canvas.keyDown(.keyboardRightAlt, flags: .alternate))
+        XCTAssertFalse(canvas.keyDown(.keyboardC, flags: .alternate))
+        XCTAssertFalse(canvas.keyUp(.keyboardRightAlt))
     }
 
     func testKeysReachWindows() throws {

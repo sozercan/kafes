@@ -12,9 +12,9 @@ final class TrayIconsTests: XCTestCase {
         var removed: [TrayIcon.ID] = []
         var expired: [TrayIcon.ID] = []
         /// The user has yet to allow notifications.
-        var waiting: (() -> Void)?
+        var waiting: (@MainActor @Sendable () -> Void)?
         var waits = false
-        override func show(_ balloon: TrayBalloon, token: Int, shown: @escaping () -> Void) {
+        override func show(_ balloon: TrayBalloon, token: Int, shown: @escaping @MainActor @Sendable () -> Void) {
             self.shown.append(balloon)
             tokens.append(token)
             if waits { waiting = shown } else { shown() }

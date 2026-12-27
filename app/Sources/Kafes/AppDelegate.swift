@@ -288,8 +288,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let batch = ProgramLaunchers.batch(for: urls, session: settings, pending: connectWindow.pendingLauncher)
         if settings?.mode == .desktop, !batch.matching.isEmpty {
             let files = batch.matching.contains { !$0.files.isEmpty }
-            alert(files ? "Opening Mac files requires Windows Apps." : "Program launchers require Windows Apps.",
-                  "Choose Switch to Windows Apps in the Kafes menu bar, then open the \(files ? "file" : "launcher") again.")
+            NSAlert.show(files ? "Opening Mac files requires Windows Apps." : "Program launchers require Windows Apps.",
+                         "Choose Switch to Windows Apps in the Kafes menu bar, then open the \(files ? "file" : "launcher") again.")
         } else if let apps {
             launch(batch.matching, in: apps)
         } else if !batch.matching.isEmpty {
@@ -297,12 +297,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         if !batch.other.isEmpty {
             let programs = batch.other.map { "\($0.program) as \($0.username) on \($0.host)" }
-            alert("Some programs require another Windows session.",
-                  "Open these separately after disconnecting.\n" + programs.joined(separator: "\n"))
+            NSAlert.show("Some programs require another Windows session.",
+                         "Open these separately after disconnecting.\n" + programs.joined(separator: "\n"))
         }
         if !batch.unclaimed.isEmpty {
-            alert("Kafes can't tell which PC these files are for.",
-                  "Open the app from the Start menu, then drop the files on its Dock icon, or drop them on the Kafes icon.")
+            NSAlert.show("Kafes can't tell which PC these files are for.",
+                         "Open the app from the Start menu, then drop the files on its Dock icon, or drop them on the Kafes icon.")
         }
     }
 
@@ -341,13 +341,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: update)
     }
 
-    private func alert(_ title: String, _ detail: String) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
-        alert.runModal()
-    }
-
     func applicationWillTerminate(_ notification: Notification) {
         if case let .signingIn(_, attempt) = phase { attempt.cancel() }
         connection?.session.close()
@@ -362,19 +355,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard !showingPrintFailure else { return }
         showingPrintFailure = true
         defer { showingPrintFailure = false }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Couldn’t send a Windows print job to the Mac printer."
-        alert.informativeText = "Check your default printer in System Settings → Printers & Scanners. Windows needs the Microsoft Print to PDF driver for Mac Printer."
-        alert.runModal()
+        NSAlert.show("Couldn’t send a Windows print job to the Mac printer.",
+                     "Check your default printer in System Settings → Printers & Scanners. Windows needs the Microsoft Print to PDF driver for Mac Printer.")
     }
 
     static func reportNotificationFailure(_ reason: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Couldn’t get the notifications of Windows apps."
-        alert.informativeText = "\(reason)\n\nEverything else works as before. You can turn this off in Settings."
-        alert.runModal()
+        NSAlert.show("Couldn’t get the notifications of Windows apps.",
+                     "\(reason)\n\nEverything else works as before. You can turn this off in Settings.")
     }
 
     // MARK: Shortcuts
@@ -527,7 +514,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func startDockApp(appID: String, name: String) -> DockAppLink? {
-        if hub == nil { hub = DockHub() }
+        if hub == nil, let path = try? DockAppBundle.socketPath() { hub = DockHub(path: path) }
         guard let hub, let connection, let router = connection.router else { return nil }
         do {
             // Two distinct application IDs must never share one running proxy.
@@ -582,7 +569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard case let .pending(request) = authorization else { return }
         authorization = .active(request)
         if !request.remember() {
-            alert("Couldn’t update the saved Microsoft sign-in", "Windows is connected. Unlock Keychain before you sign in again.")
+            NSAlert.show("Couldn’t update the saved Microsoft sign-in", "Windows is connected. Unlock Keychain before you sign in again.")
         }
     }
 
@@ -674,19 +661,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         connection.updateDockMenus()
         if let failure {
             let name = connection.installed.apps.first { $0.id == program }?.name ?? program
-            alert("Windows could not start “\(name)”.", failure)
+            NSAlert.show("Windows could not start “\(name)”.", failure)
         }
     }
 
     /// Looks once per connection.
     private func lookForSessions(in live: Connection) {
         guard !live.askedForSessions, !live.settings.insecure, let folder = live.settings.openedFiles else { return }
-        live.askedForSessions = WindowsSessions.look(folder: folder, with: live.powerShell) { [weak self, weak live] result in
+        live.askedForSessions = ask(.list, folder: folder, in: live)
+    }
+
+    private func ask(_ request: WindowsSessions.Request, folder: URL, in live: Connection) -> Bool {
+        WindowsSessions.run(request, folder: folder, with: live.powerShell) { [weak self, weak live] result in
             guard let self, let live, self.connection === live else { return }
-            switch result {
-            case let .success(sessions): self.offerSignOut(sessions, folder: folder, in: live)
-            case let .failure(error):
+            switch (request, result) {
+            case (.signOutHere, .success): break // Signing out ends this connection.
+            case let (_, .success(sessions)): self.offerSignOut(sessions, folder: folder, in: live)
+            case let (.list, .failure(error)):
                 NSLog("Kafes: could not look for other sessions: %@", error.localizedDescription)
+            case let (_, .failure(error)): NSAlert.show("Couldn’t sign out of the Windows session.", error.localizedDescription)
             }
         }
     }
@@ -699,6 +692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard here || !others.isEmpty else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
+        let request: WindowsSessions.Request
         if here {
             alert.messageText = "Windows sends no notifications to this session on “\(live.settings.host)”."
             alert.informativeText = """
@@ -707,6 +701,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
             Signing out closes all Windows apps. Work that you did not save is lost.
             """
+            alert.addButton(withTitle: "Not Now")
+            alert.addButton(withTitle: "Sign Out of Windows Apps").hasDestructiveAction = true
+            request = .signOutHere
         } else {
             alert.messageText = "You are still signed in to another Windows session on “\(live.settings.host)”."
             alert.informativeText = """
@@ -715,25 +712,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
             Signing out closes everything in the other session. Work that you did not save there is lost.
             """
+            alert.addButton(withTitle: "Keep Session")
+            alert.addButton(withTitle: "Sign Out of Other Session").hasDestructiveAction = true
+            request = .signOut(others)
         }
-        alert.addButton(withTitle: here ? "Not Now" : "Keep Session")
-        alert.addButton(withTitle: here ? "Sign Out of Windows Apps" : "Sign Out of Other Session").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else {
             keptSessions[pc, default: []].formUnion(others)
             return
         }
-        let done: WindowsSessions.Completion = { [weak self, weak live] result in
-            guard let self, let live, self.connection === live else { return }
-            switch result {
-            case let .success(sessions): if !here { self.offerSignOut(sessions, folder: folder, in: live) }
-            case let .failure(error): self.alert("Couldn’t sign out of the Windows session.", error.localizedDescription)
-            }
-        }
-        let asked = connection === live && (here
-            ? WindowsSessions.signOutHere(folder: folder, with: live.powerShell, completion: done)
-            : WindowsSessions.signOut(of: others, folder: folder, with: live.powerShell, completion: done))
-        if !asked {
-            self.alert("Couldn’t sign out of the Windows session.", "Check that Kafes is connected and try again.")
+        if connection !== live || !ask(request, folder: folder, in: live) {
+            NSAlert.show("Couldn’t sign out of the Windows session.", "Check that Kafes is connected and try again.")
         }
     }
 
@@ -753,10 +741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         } else {
             before = "Trusted until now: certificates from an authority your Mac trusts."
         }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "The certificate of “\(settings.host)” has changed."
-        alert.informativeText = """
+        let alert = NSAlert("The certificate of “\(settings.host)” has changed.", """
         Kafes stopped before sending your password. Windows presents a new certificate after it is \
         reinstalled or renews its Remote Desktop certificate, but a new certificate can also mean \
         that someone is intercepting the connection.
@@ -765,10 +750,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
         Presented now:
         \(ServerTrust.readable(sha256))
-        """
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Trust New Certificate")
-        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        """)
+        guard alert.confirm("Trust New Certificate") else { return }
         if !settings.insecure {
             trustStore.remember(.fingerprint(sha256), host: settings.host)
         }
@@ -1054,14 +1037,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func requestFailed() {
-        alert("Could not send the program request.", "Check that the session is connected and try again.")
+        NSAlert.show("Could not send the program request.", "Check that the session is connected and try again.")
     }
 
     /// Starts the program once for each file, as Windows programs take one.
     private func open(_ target: ProgramLaunchers.Target, in live: Connection) {
         guard live.settings.openedFiles != nil else {
-            return alert("Kafes does not share Mac files with this PC.",
-                         "Turn on Settings → Open Mac files in Windows apps, then connect again.")
+            return NSAlert.show("Kafes does not share Mac files with this PC.",
+                                "Turn on Settings → Open Mac files in Windows apps, then connect again.")
         }
         files.open(target.files, account: live.settings.filesKey) { [weak self, weak live] paths in
             guard let self, let live, self.connection === live else { return }
@@ -1070,7 +1053,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 switch path {
                 case let .success(path): sent = self.start(target, arguments: "\"\(path)\"", in: live) && sent
                 case let .failure(error):
-                    self.alert("Couldn’t open “\(file.lastPathComponent)” in Windows.", error.localizedDescription)
+                    NSAlert.show("Couldn’t open “\(file.lastPathComponent)” in Windows.", error.localizedDescription)
                 }
             }
             if !sent { self.requestFailed() }
@@ -1110,8 +1093,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let deadline = giveUp ?? Date() + 2
         guard live.session.userInput.actions == actions, Date() < deadline else {
             live.isPasting = false
-            return alert("Couldn’t paste the files into this window.",
-                         "They are on the Windows clipboard. Paste them where you want them.")
+            return NSAlert.show("Couldn’t paste the files into this window.",
+                                "They are on the Windows clipboard. Paste them where you want them.")
         }
         // A Shift still held would change what this does.
         guard live.activeWindow == window, live.session.userInput.modifiers.isEmpty else {
@@ -1130,31 +1113,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func pasteFailed(_ reason: String) {
-        alert("Couldn’t copy the files to Windows.", reason)
+        NSAlert.show("Couldn’t copy the files to Windows.", reason)
     }
 
     private func report(_ problem: OpenedFiles.Problem) {
-        let alert = NSAlert()
+        let alert: NSAlert
         let shown: URL
         switch problem {
         case let .conflict(name, copy):
             shown = copy
-            alert.messageText = "“\(name)” also changed on this Mac."
-            alert.informativeText = "Kafes saved the Windows version beside it as “\(copy.lastPathComponent)”. Further changes go there."
+            alert = NSAlert("“\(name)” also changed on this Mac.",
+                            "Kafes saved the Windows version beside it as “\(copy.lastPathComponent)”. Further changes go there.")
         case let .notSaved(name, copy, reason):
             shown = copy
-            alert.alertStyle = .warning
-            alert.messageText = "Couldn’t save the changes from Windows to “\(name)”."
-            alert.informativeText = "\(reason) Kafes keeps the Windows version until the next change saves."
+            alert = NSAlert("Couldn’t save the changes from Windows to “\(name)”.",
+                            "\(reason) Kafes keeps the Windows version until the next change saves.")
         case let .unfinished(name, copy):
             shown = copy
-            alert.alertStyle = .warning
-            alert.messageText = "Windows did not finish saving “\(name)”."
-            alert.informativeText = "The connection ended first. The file on this Mac is as it was before, and Kafes keeps what Windows had written."
+            alert = NSAlert("Windows did not finish saving “\(name)”.",
+                            "The connection ended first. The file on this Mac is as it was before, and Kafes keeps what Windows had written.")
         }
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: "Show in Finder")
         Self.activateKafes()
         if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([shown]) }
+    }
+}
+
+extension NSAlert {
+    convenience init(_ title: String, _ detail: String = "") {
+        self.init()
+        messageText = title
+        informativeText = detail
+    }
+
+    static func show(_ title: String, _ detail: String = "") {
+        NSAlert(title, detail).runModal()
+    }
+
+    /// For changes that must default to Cancel.
+    func confirm(_ action: String) -> Bool {
+        addButton(withTitle: "Cancel")
+        addButton(withTitle: action)
+        return runModal() == .alertSecondButtonReturn
     }
 }

@@ -36,7 +36,7 @@ enum EntraMode: Equatable {
         case "embedded":
             let bundle = info["CFBundleIdentifier"] as? String ?? ""
             let inferred = !bundle.isEmpty && configured == "msauth.\(bundle)://auth"
-            let redirect = configured ?? EntraBrowser.nativeRedirect
+            let redirect = configured ?? EntraRequest.nativeRedirect
             self = (broker ?? inferred) ? .broker(redirect: redirect) : .embedded(redirect: redirect)
             return
         case "safari": self = .safari
@@ -71,15 +71,16 @@ enum EntraMode: Equatable {
     }
 }
 
+@MainActor
 final class EntraSignIn: NSObject {
-    private static let providerURL = URL(string: "https://login.microsoftonline.com/")!
+    nonisolated private static let providerURL = URL(string: "https://login.microsoftonline.com/")!
 
     private let window: NSWindow
     private let confirmReplacement: (EntraEnrollment) -> Bool
     let mode: EntraMode
-    private let openURL: (URL, @escaping (Bool) -> Void) -> Void
+    private let openURL: EntraSystemBrowser.OpenURL
     private let sessionFactory: ((URL, String, @escaping (URL?, Error?) -> Void) -> any EntraAuthenticationSession)?
-    private let onBrowserReady: (() -> Void)?
+    private let onBrowserReady: (@MainActor @Sendable () -> Void)?
     private let ssoAvailable: () -> Bool
     // The broker hands off to a system session. Only the current step owns cancellation.
     private enum Presentation {
@@ -96,9 +97,9 @@ final class EntraSignIn: NSObject {
 
     init(
         window: NSWindow, confirmReplacement: @escaping (EntraEnrollment) -> Bool, mode: EntraMode,
-        openURL: @escaping (URL, @escaping (Bool) -> Void) -> Void = EntraSystemBrowser.openSafari,
+        openURL: @escaping EntraSystemBrowser.OpenURL = EntraSystemBrowser.openSafari,
         sessionFactory: ((URL, String, @escaping (URL?, Error?) -> Void) -> any EntraAuthenticationSession)? = nil,
-        onBrowserReady: (() -> Void)? = nil,
+        onBrowserReady: (@MainActor @Sendable () -> Void)? = nil,
         ssoAvailable: @escaping () -> Bool = {
             ASAuthorizationSingleSignOnProvider(identityProvider: EntraSignIn.providerURL).canPerformAuthorization
         }
@@ -120,7 +121,7 @@ final class EntraSignIn: NSObject {
         let redirect: String
         switch mode {
         case let .systemSession(callback), let .embedded(callback): redirect = callback
-        case .native: redirect = EntraBrowser.nativeRedirect
+        case .native: redirect = EntraRequest.nativeRedirect
         case .safari:
             do {
                 let browser = try EntraSystemBrowser(openURL: openURL)
@@ -232,7 +233,7 @@ final class EntraSignIn: NSObject {
         }
     }
 
-    private func callback(for request: EntraRequest) -> (Result<URL, Error>) -> Void {
+    private func callback(for request: EntraRequest) -> EntraSystemBrowser.Completion {
         { [weak self] result in
             guard let self, self.completion != nil else { return }
             do { self.exchange(request, callback: try result.get()) }

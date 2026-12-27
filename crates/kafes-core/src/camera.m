@@ -5,17 +5,13 @@
 #include <stdatomic.h>
 
 // Whether the default camera takes 1920x1080 pictures, as of the last look.
-static atomic_bool fullHD;
-static atomic_bool looked;
+typedef enum { CameraUnknown, CameraStandard, CameraFullHD } CameraSize;
+static _Atomic(CameraSize) cameraSize;
 
 dispatch_queue_t cameraQueue(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
-            DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
-        queue = dispatch_queue_create("dev.kafes.camera", attr);
-    });
+    dispatch_once(&once, ^{ queue = captureQueue("dev.kafes.camera"); });
     return queue;
 }
 
@@ -93,9 +89,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
 - (instancetype)init {
     if ((self = [super init])) {
         // Requests can arrive while the capture session is still starting.
-        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
-            DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
-        _frames = dispatch_queue_create("dev.kafes.camera.frames", attr);
+        _frames = captureQueue("dev.kafes.camera.frames");
     }
     return self;
 }
@@ -506,18 +500,18 @@ static dispatch_group_t cameraLooks(void) {
 void kafes_camera_look(void) {
     dispatch_group_async(cameraLooks(), cameraQueue(), ^{
         AVCaptureDevice *device = defaultCamera();
-        atomic_store(&fullHD, [device supportsAVCaptureSessionPreset:AVCaptureSessionPreset1920x1080]);
-        atomic_store(&looked, true);
+        bool hd = [device supportsAVCaptureSessionPreset:AVCaptureSessionPreset1920x1080];
+        atomic_store(&cameraSize, hd ? CameraFullHD : CameraStandard);
     });
 }
 
 // Answers with what the last look found. Windows picks a size from the first answer and keeps it,
 // so that one waits for the first look, but not for long, as the session waits too.
 bool kafes_camera_full_hd(void) {
-    if (!atomic_load(&looked)) {
+    if (atomic_load(&cameraSize) == CameraUnknown) {
         dispatch_group_wait(cameraLooks(), dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
     }
-    bool found = atomic_load(&fullHD);
+    bool found = atomic_load(&cameraSize) == CameraFullHD;
     kafes_camera_look();
     return found;
 }

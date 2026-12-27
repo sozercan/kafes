@@ -56,7 +56,7 @@ final class DockAppHost: DockAppLink {
         configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: bundle.url, configuration: configuration) { [weak self] _, error in
             guard let error else { return }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 NSLog("Kafes: could not start %@: %@", self?.bundle.url.path ?? "", error.localizedDescription)
                 self?.fail()
             }
@@ -192,16 +192,29 @@ final class DockAppHost: DockAppLink {
 /// Listens for Dock apps and hands each connection to the host of the app that sent it.
 @MainActor
 final class DockHub {
-    private let listener: DockListener
+    private let path: String
+    private let listener: DispatchSourceRead
     private var hosts: [String: DockAppHost] = [:]
 
-    init?() {
-        guard let path = try? DockAppBundle.socketPath(), let listener = DockListener(path: path) else {
+    init?(path: String) {
+        self.path = path
+        unlink(path)
+        guard let fd = dockSocket(path, Darwin.bind) else { return nil }
+        guard chmod(path, 0o600) == 0, listen(fd, 16) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
+            Darwin.close(fd)
+            unlink(path)
             return nil
         }
-        self.listener = listener
-        listener.onConnection = { [weak self] channel in self?.accept(channel) }
+        listener = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .userInitiated))
+        listener.acceptConnections { [weak self] client in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { Darwin.close(client); return }
+                self.accept(DockChannel(fd: client))
+            }
+        }
     }
+
+    deinit { listener.cancel() }
 
     /// Prepares the bundle for a Windows app and starts it.
     func start(
@@ -215,9 +228,7 @@ final class DockHub {
         return app
     }
 
-    func removeSocketFile() {
-        listener.removeSocketFile()
-    }
+    func removeSocketFile() { unlink(path) }
 
     private func accept(_ channel: DockChannel<DockRequest>) {
         // The first message says which app is calling; until then the channel keeps itself.

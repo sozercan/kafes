@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use ironrdp::pdu::geometry::{ExclusiveRectangle, Rectangle as _};
 use ironrdp::pdu::window::{
-    DesktopOrder, IconInfo, IconSource, MonitoredDesktop, NotifyIconOrder, ShowState, WindowIcon,
-    WindowOrder, WindowOrderBody, WindowState, WindowingOrder,
+    DesktopOrder, IconInfo, IconSource, MonitoredDesktop, NotifyIconOrder, ShowState, WindowOrder,
+    WindowOrderBody, WindowState, WindowingOrder,
 };
 
 /// Upper bound on windows kept for one session, so a server cannot grow the model without limit.
@@ -120,7 +120,7 @@ impl Window {
         }
     }
 
-    fn apply(&mut self, state: &WindowState) {
+    fn apply(&mut self, state: WindowState) {
         if let Some(owner) = state.owner_window_id {
             self.owner_id = (owner != 0).then_some(owner);
         }
@@ -128,11 +128,9 @@ impl Window {
             self.style = style.style;
             self.extended_style = style.extended_style;
         }
-        if let Some(show_state) = state.show_state {
-            self.show_state = show_state;
-        }
-        if let Some(title) = &state.title {
-            self.title.clone_from(title);
+        self.show_state = state.show_state.unwrap_or(self.show_state);
+        if let Some(title) = state.title {
+            self.title = title;
         }
         if let Some(offset) = state.window_offset {
             self.frame.x = offset.x;
@@ -387,7 +385,7 @@ impl WindowModel {
         let mut changes = Vec::new();
         for order in orders {
             match order {
-                WindowingOrder::Window(order) => self.apply_window_order(order, &mut changes),
+                WindowingOrder::Window(order) => changes.extend(self.apply_window_order(order)),
                 WindowingOrder::Desktop(desktop) => {
                     if desktop.resets_windows() {
                         changes.extend(self.clear_windows());
@@ -398,9 +396,7 @@ impl WindowModel {
                                 (active != MonitoredDesktop::NO_ACTIVE_WINDOW).then_some(active),
                             ));
                         }
-                        if let Some(z_order) = desktop.z_order {
-                            changes.push(Change::ZOrder(z_order));
-                        }
+                        changes.extend(desktop.z_order.map(Change::ZOrder));
                         if desktop.arc_completed {
                             changes.push(Change::Synchronized);
                         }
@@ -412,26 +408,29 @@ impl WindowModel {
         changes
     }
 
-    fn apply_window_order(&mut self, order: WindowOrder, changes: &mut Vec<Change>) {
+    fn apply_window_order(&mut self, order: WindowOrder) -> Option<Change> {
         let id = order.window_id;
         match order.body {
             WindowOrderBody::Deleted => {
                 self.cloaked.remove(&id);
                 self.resize_margins.entries().remove(&id);
-                if self.windows.remove(&id).is_some() {
-                    changes.push(Change::Deleted(id));
-                }
+                self.windows.remove(&id).map(|_| Change::Deleted(id))
             }
             WindowOrderBody::Icon(icon) => {
-                if let Some(change) = self.apply_icon(id, icon) {
-                    changes.push(change);
+                if icon.overlay {
+                    return None;
                 }
+                Some(Change::Icon {
+                    window_id: id,
+                    big: icon.big,
+                    icon: self.icon(&icon.icon)?,
+                })
             }
             WindowOrderBody::State(state) => {
                 if !self.windows.contains_key(&id)
                     && (!order.is_new || MAX_WINDOWS <= self.windows.len())
                 {
-                    return;
+                    return None;
                 }
                 let cloaked = self.cloaked.contains(&id);
                 self.resize_margins.apply(id, order.is_new, &state);
@@ -440,24 +439,11 @@ impl WindowModel {
                     ..Window::new(id)
                 });
                 let before = window.clone();
-                window.apply(&state);
+                window.apply(*state);
                 window.snap_bar = window.is_snap_bar(&self.work_area.lock().expect("work area"));
-                if order.is_new || *window != before {
-                    changes.push(Change::Upserted(id));
-                }
+                (order.is_new || *window != before).then_some(Change::Upserted(id))
             }
         }
-    }
-
-    fn apply_icon(&mut self, window_id: u32, icon: WindowIcon) -> Option<Change> {
-        if icon.overlay {
-            return None;
-        }
-        Some(Change::Icon {
-            window_id,
-            big: icon.big,
-            icon: self.icon(&icon.icon)?,
-        })
     }
 
     fn apply_notify_icon(&mut self, order: NotifyIconOrder, changes: &mut Vec<Change>) {
@@ -468,7 +454,7 @@ impl WindowModel {
             return;
         };
         let before = known.clone();
-        let mut icon = match known {
+        let icon = match known {
             Some(icon) => icon,
             None if order.is_new && self.notify_icons.len() < MAX_NOTIFY_ICONS => NotifyIcon {
                 window_id,
@@ -477,20 +463,17 @@ impl WindowModel {
             },
             None => return,
         };
-        if let Some(version) = state.version {
-            icon.version = version;
-        }
-        if let Some(tooltip) = state.tooltip {
-            icon.tooltip = tooltip;
-        }
-        if let Some(state) = state.state {
-            icon.hidden = state & 1 != 0;
-        }
-        if let Some(source) = &state.icon
-            && let Some(decoded) = self.icon(source)
-        {
-            icon.icon = Some(decoded);
-        }
+        let icon = NotifyIcon {
+            version: state.version.unwrap_or(icon.version),
+            tooltip: state.tooltip.unwrap_or(icon.tooltip),
+            hidden: state.state.map_or(icon.hidden, |flags| flags & 1 != 0),
+            icon: state
+                .icon
+                .as_ref()
+                .and_then(|source| self.icon(source))
+                .or(icon.icon),
+            ..icon
+        };
         if before.as_ref() != Some(&icon) {
             changes.push(Change::NotifyIcon(icon.clone()));
         }
@@ -622,7 +605,8 @@ fn decode_icon(icon: &IconInfo) -> Option<Icon> {
 #[cfg(test)]
 mod tests {
     use ironrdp::pdu::window::{
-        CachedIconInfo, NotifyIconInfoTip, NotifyIconState, WindowPoint, WindowSize, WindowStyle,
+        CachedIconInfo, NotifyIconInfoTip, NotifyIconState, WindowIcon, WindowPoint, WindowSize,
+        WindowStyle,
     };
 
     use super::*;

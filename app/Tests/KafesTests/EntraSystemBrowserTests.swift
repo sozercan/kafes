@@ -3,6 +3,7 @@ import XCTest
 
 @testable import Kafes
 
+@MainActor
 final class EntraSystemBrowserTests: XCTestCase {
     private func send(_ redirect: URL, query: String, completion: @escaping (Int, String) -> Void) throws {
         var components = try XCTUnwrap(URLComponents(url: redirect, resolvingAgainstBaseURL: false))
@@ -116,7 +117,7 @@ final class EntraSystemBrowserTests: XCTestCase {
     }
 
     func testNativeSafariCallbackAcceptsOnlyTheExactEndpointAndCurrentState() throws {
-        let endpoint = EntraBrowser.nativeRedirect
+        let endpoint = EntraRequest.nativeRedirect
         let valid = endpoint + "?code=a%2Bb&state=expected&session_state=extra"
         XCTAssertEqual(EntraSystemBrowser.nativeCallback(" \n\(valid) ", state: "expected")?.absoluteString, valid)
         XCTAssertEqual(EntraSystemBrowser.nativeCallback(endpoint + "?error=access_denied&state=expected",

@@ -866,24 +866,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     /// An image from straight-alpha RGBA rows, `scale` pixels per point.
     nonisolated static func image(width: Int, height: Int, rgba: Data, scale: CGFloat) -> NSImage? {
-        guard width > 0, height > 0, rgba.count >= width * height * 4,
-              let provider = CGDataProvider(data: rgba as CFData),
-              let image = CGImage(
-                  width: width,
-                  height: height,
-                  bitsPerComponent: 8,
-                  bitsPerPixel: 32,
-                  bytesPerRow: width * 4,
-                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-                  provider: provider,
-                  decode: nil,
-                  shouldInterpolate: false,
-                  intent: .defaultIntent
-              )
-        else {
-            return nil
-        }
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let image = CGImage.bitmap(width: width, height: height, pixels: rgba, space: space) else { return nil }
         return NSImage(cgImage: image, size: NSSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale))
     }
 }

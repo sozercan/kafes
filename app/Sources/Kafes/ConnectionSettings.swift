@@ -138,7 +138,7 @@ struct ConnectionSettings {
         return accountKey + "\n" + (tunnel.serverKey ?? tunnel.input)
         #else
         let address = String(tunnel.input.prefix { $0 != "\n" })
-        return accountKey + "\n" + (TailcatTunnel.run("validate", input: address) ?? address)
+        return accountKey + "\n" + (TailcatTunnel.run(.validate(address)) ?? address)
         #endif
     }
 

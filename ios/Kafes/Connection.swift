@@ -11,9 +11,9 @@ final class RemoteWindow {
     var surface: WindowSurface?
     /// How often Windows changed the picture.
     var paints = 0
-    /// The frame Windows was last asked for. Windows and its programs may decide otherwise,
-    /// so it is asked once for each place.
-    var requested: KafesRect?
+    /// Windows can decline a size. Ask only once per frame, and restore before moving.
+    enum Placement: Equatable { case idle, restoring, requested(KafesRect) }
+    var placement = Placement.idle
     /// The column this was last placed in.
     var slot: CGRect?
     /// The border of a window that keeps its size. Windows leaves it out of the frame that it
@@ -23,10 +23,8 @@ final class RemoteWindow {
     fileprivate var expected: (size: CGSize, since: Date)?
     /// How much larger than a column of this size the window is at its smallest.
     fileprivate var excess: (slot: CGSize, factor: CGFloat)?
-    /// Maximized windows can cover the whole desktop. How often this one was told not to, and
-    /// whether Windows has yet to do so.
+    /// Some programs insist on maximizing. Limit restore attempts in each column.
     var restores = 0
-    var isRestoring = false
     /// Whether this is from before the connection was lost. Windows may have closed or changed
     /// it since, so it takes no input until Windows lists or paints it again.
     var isStale = false
@@ -39,10 +37,9 @@ final class RemoteWindow {
 
     /// Ask again, in the same column or another one.
     func forgetPlace() {
-        requested = nil
+        placement = .idle
         slot = nil
         restores = 0
-        isRestoring = false
     }
 
     init(_ info: RemoteWindowInfo) {
@@ -215,7 +212,7 @@ final class Connection: ObservableObject {
         self.defaults = defaults
         self.files = files
         savedPCs = SavedPC.all(in: defaults)
-        files.onProblem = { [weak self] problem in MainActor.assumeIsolated { self?.report(problem) } }
+        files.onProblem = { [weak self] in self?.report($0) }
         // Changes may be left from a session that Kafes did not see end.
         files.watch(false)
         network.pathUpdateHandler = { [weak self] path in
@@ -312,12 +309,9 @@ final class Connection: ObservableObject {
         self.installed = installed
         guard settings.notifications, notifications == nil else { return }
         notifications = WindowsNotifications(
-            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications.system(pc: settings.destination),
-            onOpen: { _ in },
+            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications(pc: settings.destination),
             onFailure: { [weak self] reason in
-                MainActor.assumeIsolated {
-                    self?.problem = Problem(title: "Windows notifications are not available", message: reason)
-                }
+                self?.problem = Problem(title: "Windows notifications are not available", message: reason)
             }
         )
     }
@@ -778,40 +772,38 @@ final class Connection: ObservableObject {
         window.opening = nil
         window.isLaunching = true
         files.open(urls, account: settings.filesKey) { [weak self, weak session] paths in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                guard let session, self.session === session else {
-                    let names = urls.map(\.lastPathComponent).formatted()
-                    self.later(Problem(title: "Could not open “\(names)”", message: "The connection ended first. Open it again."))
-                    return
-                }
-                // Another program can still be on its way.
-                window.isLaunching = self.launches.contains { $0.window === window }
-                // The app window can be closed by now.
-                guard let window = self.appWindows.contains(where: { $0 === window }) ? window : self.focused ?? self.appWindows.first else {
-                    let names = urls.map(\.lastPathComponent).formatted()
-                    self.later(Problem(title: "Could not open “\(names)”", message: "The window closed first. Open it again."))
-                    return
-                }
-                for (url, path) in zip(urls, paths) {
-                    switch path {
-                    case let .success(path):
-                        // Explorer hands the file to its program. The path cannot hold a quote.
-                        guard session.launch(.executable("explorer.exe", arguments: "\"\(path)\"")) else {
-                            self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: "The connection is busy. Try again."))
-                            continue
-                        }
-                        let name = OpenedFiles.windowsName(url.lastPathComponent)
-                        let others = self.openedPaths.insert(path).inserted
-                            ? Set(self.windows.values.filter { Self.title($0.info.title, names: name) }.map(\.info.id)) : []
-                        self.track(Launch("explorer.exe", .file(url.lastPathComponent, excluding: others), in: window))
-                    case let .failure(error):
-                        self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription))
-                    }
-                }
-                // One that is open already changes nothing in Windows.
-                self.windowsChanged()
+            guard let self else { return }
+            guard let session, self.session === session else {
+                let names = urls.map(\.lastPathComponent).formatted()
+                self.later(Problem(title: "Could not open “\(names)”", message: "The connection ended first. Open it again."))
+                return
             }
+            // Another program can still be on its way.
+            window.isLaunching = self.launches.contains { $0.window === window }
+            // The app window can be closed by now.
+            guard let window = self.appWindows.contains(where: { $0 === window }) ? window : self.focused ?? self.appWindows.first else {
+                let names = urls.map(\.lastPathComponent).formatted()
+                self.later(Problem(title: "Could not open “\(names)”", message: "The window closed first. Open it again."))
+                return
+            }
+            for (url, path) in zip(urls, paths) {
+                switch path {
+                case let .success(path):
+                    // Explorer hands the file to its program. The path cannot hold a quote.
+                    guard session.launch(.executable("explorer.exe", arguments: "\"\(path)\"")) else {
+                        self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: "The connection is busy. Try again."))
+                        continue
+                    }
+                    let name = OpenedFiles.windowsName(url.lastPathComponent)
+                    let others = self.openedPaths.insert(path).inserted
+                        ? Set(self.windows.values.filter { Self.title($0.info.title, names: name) }.map(\.info.id)) : []
+                    self.track(Launch("explorer.exe", .file(url.lastPathComponent, excluding: others), in: window))
+                case let .failure(error):
+                    self.later(Problem(title: "Could not open “\(url.lastPathComponent)”", message: error.localizedDescription))
+                }
+            }
+            // One that is open already changes nothing in Windows.
+            self.windowsChanged()
         }
     }
 
@@ -1127,20 +1119,18 @@ final class Connection: ObservableObject {
             let frame = info.frame.cgRect
             let area = area(of: window, in: slot)
             guard !fills(area, frame) || abs(frame.midX - area.midX) > 32,
-                  !window.isRestoring, window.restores < 3 else { return }
-            window.isRestoring = true
+                  window.placement != .restoring, window.restores < 3 else { return }
+            window.placement = .restoring
             window.restores += 1
-            window.requested = nil
             session.send(.restore(info.id))
             return
         }
-        window.isRestoring = false
         // Windows without a sizing border keep their size. Once for each column, as they can
         // answer each move with another size.
-        guard info.canResize || window.requested == nil else { return keepSize(of: window, session) }
+        if !info.canResize, case .requested = window.placement { return keepSize(of: window, session) }
         let target = info.canResize ? KafesRect(area(of: window, in: slot)) : KafesRect(centered(info.frame.cgRect.size, in: slot))
-        guard window.requested != target else { return }
-        window.requested = target
+        guard window.placement != .requested(target) else { return }
+        window.placement = .requested(target)
         guard info.frame != target else { return }
         move(window, to: target.cgRect, session)
         if info.canResize, target == KafesRect(slot) { measure(window, in: slot) }
@@ -1155,12 +1145,12 @@ final class Connection: ObservableObject {
                 try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
                 if window.info.frame != before { break }
             }
-            guard let self, windows[id] === window, window.slot == slot, window.requested == KafesRect(slot),
+            guard let self, windows[id] === window, window.slot == slot, window.placement == .requested(KafesRect(slot)),
                   !window.isStale, window.info.visible != nil, !window.info.isMaximized, moving?.id != id else { return }
             let frame = window.info.frame.cgRect
             guard frame.width > slot.width + 64 || frame.height > slot.height + 64 else { return }
             window.excess = (slot.size, max(frame.width / slot.width, frame.height / slot.height))
-            window.requested = nil
+            window.placement = .idle
             arrange()
         }
     }
@@ -1238,7 +1228,7 @@ final class Connection: ObservableObject {
     }
 
     private func updateCanvases() {
-        for canvas in canvases.allObjects { canvas.windowsChanged() }
+        for canvas in canvases.allObjects { canvas.setNeedsFrame() }
     }
 
     // MARK: Events
@@ -1445,7 +1435,7 @@ final class Connection: ObservableObject {
     private func painted(_ id: UInt32, _ region: KafesRect, isNew: Bool) {
         windows[id]?.paints += 1
         for canvas in canvases.allObjects {
-            if isNew { canvas.windowsChanged() }
+            if isNew { canvas.setNeedsFrame() }
             canvas.painted(id, region)
         }
     }
@@ -1684,9 +1674,11 @@ final class Connection: ObservableObject {
     /// Where the button went down.
     private var grabbed: DesktopPoint?
 
-    func wheel(vertical: Bool, units: Int16, in window: AppWindow) {
+    func wheel(vertical: Int16, horizontal: Int16, in window: AppWindow) {
         // Windows scrolls what is under its pointer.
-        if pointed === window, units != 0 { session(for: window)?.send(.mouseWheel(vertical: vertical, units: units)) }
+        guard pointed === window, let session = session(for: window) else { return }
+        if vertical != 0 { session.send(.mouseWheel(vertical: true, units: vertical)) }
+        if horizontal != 0 { session.send(.mouseWheel(vertical: false, units: horizontal)) }
     }
 
     func key(_ code: UInt16, pressed: Bool, in window: AppWindow) {

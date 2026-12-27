@@ -1,22 +1,23 @@
 import AppKit
 import Darwin
+import os
 
 /// Safari owns the passkey ceremony. Kafes never reads Safari's cookies or
 /// credentials; only the selected callback mode receives an OAuth response.
-final class EntraSystemBrowser {
+final class EntraSystemBrowser: Sendable {
+    typealias OpenURL = @MainActor @Sendable (URL, @escaping @Sendable (Bool) -> Void) -> Void
+    typealias Completion = @MainActor @Sendable (Result<URL, Error>) -> Void
     let redirect: URL
 
-    private let descriptor: Int32
     private let source: DispatchSourceRead
-    private let lock = NSLock()
-    private let openURL: (URL, @escaping (Bool) -> Void) -> Void
-    private enum Phase {
+    private let openURL: OpenURL
+    private enum Phase: Sendable {
         case ready, ended
-        case waiting(state: String, completion: (Result<URL, Error>) -> Void)
+        case waiting(state: String, completion: Completion)
     }
-    private var phase = Phase.ready
+    private let phase = OSAllocatedUnfairLock(initialState: Phase.ready)
 
-    init(openURL: @escaping (URL, @escaping (Bool) -> Void) -> Void = EntraSystemBrowser.openSafari) throws {
+    init(openURL: @escaping OpenURL = EntraSystemBrowser.openSafari) throws {
         self.openURL = openURL
         let descriptor = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw Self.unavailable }
@@ -29,7 +30,7 @@ final class EntraSystemBrowser {
                 Darwin.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        guard bound == 0, Darwin.listen(descriptor, 8) == 0 else {
+        guard bound == 0, Darwin.listen(descriptor, 8) == 0, fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0 else {
             Darwin.close(descriptor)
             throw Self.unavailable
         }
@@ -43,24 +44,26 @@ final class EntraSystemBrowser {
             throw Self.unavailable
         }
         _ = Darwin.fcntl(descriptor, F_SETFD, FD_CLOEXEC)
-        _ = Darwin.fcntl(descriptor, F_SETFL, O_NONBLOCK)
-        self.descriptor = descriptor
         self.redirect = redirect
         source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: .global(qos: .userInitiated))
-        source.setEventHandler { [weak self] in self?.accept() }
-        source.setCancelHandler { Darwin.close(descriptor) }
-        source.resume()
+        source.acceptConnections { [weak self] client in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { Darwin.close(client); return }
+                self.handle(client)
+            }
+        }
     }
 
     deinit { source.cancel() }
 
-    func open(_ url: URL, onOpen: (() -> Void)? = nil, completion: @escaping (Result<URL, Error>) -> Void) {
+    @MainActor
+    func open(_ url: URL, onOpen: (@MainActor @Sendable () -> Void)? = nil, completion: @escaping Completion) {
         guard let state = Self.authorizationState(in: url) else {
             cancel()
             completion(.failure(SessionError(message: "Could not prepare Microsoft sign-in.")))
             return
         }
-        let started = lock.withLock {
+        let started = phase.withLock { phase in
             guard case .ready = phase else { return false }
             phase = .waiting(state: state, completion: completion)
             return true
@@ -74,7 +77,7 @@ final class EntraSystemBrowser {
                 self?.finish(.failure(SessionError(message: "Could not open Safari for Microsoft sign-in.")))
             } else if let onOpen {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, case .waiting = self.lock.withLock({ self.phase }) else { return }
+                    guard let self, case .waiting = self.phase.withLock({ $0 }) else { return }
                     onOpen()
                 }
             }
@@ -99,7 +102,7 @@ final class EntraSystemBrowser {
 
     static func nativeCallback(_ text: String, state: String) -> URL? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.utf8.count <= 16384, text.hasPrefix(EntraBrowser.nativeRedirect + "?"), !text.contains("#"),
+        guard text.utf8.count <= 16384, text.hasPrefix(EntraRequest.nativeRedirect + "?"), !text.contains("#"),
               let components = URLComponents(string: text), let items = components.queryItems,
               matches(items, state: state), let url = URL(string: text) else { return nil }
         return url
@@ -110,7 +113,7 @@ final class EntraSystemBrowser {
         return uniqueState(in: items) == state && result.count == 1 && result.first?.value?.isEmpty == false
     }
 
-    static func openSafari(_ url: URL, completion: @escaping (Bool) -> Void) {
+    static let openSafari: OpenURL = { url, completion in
         guard let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") else {
             return completion(false)
         }
@@ -119,28 +122,12 @@ final class EntraSystemBrowser {
         }
     }
 
-    private func accept() {
-        while true {
-            let client = Darwin.accept(descriptor, nil, nil)
-            if client < 0 {
-                if errno == EINTR { continue }
-                return
-            }
-            _ = Darwin.fcntl(client, F_SETFD, FD_CLOEXEC)
-            _ = Darwin.fcntl(client, F_SETFL, 0)
-            var timeout = timeval(tv_sec: 2, tv_usec: 0)
-            _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-            var noSignal: Int32 = 1
-            _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let self else { Darwin.close(client); return }
-                self.handle(client)
-            }
-        }
-    }
-
     private func handle(_ client: Int32) {
         defer { Darwin.close(client) }
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var noSignal: Int32 = 1
+        _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
         var data = Data()
         var bytes = [UInt8](repeating: 0, count: 1024)
         while data.count < 16384 {
@@ -176,7 +163,7 @@ final class EntraSystemBrowser {
         let target = String(parts[1])
         guard target.hasPrefix("/?"), !target.contains("#"),
               let items = URLComponents(string: target)?.queryItems else { return nil }
-        guard case let .waiting(expected, _) = lock.withLock({ phase }),
+        guard case let .waiting(expected, _) = phase.withLock({ $0 }),
               Self.matches(items, state: expected) else { return nil }
         return URL(string: redirect.absoluteString + String(target.dropFirst()))
     }
@@ -195,7 +182,7 @@ final class EntraSystemBrowser {
     }
 
     private func finish(_ result: Result<URL, Error>) {
-        let previous = lock.withLock {
+        let previous = phase.withLock { phase in
             defer { phase = .ended }
             return phase
         }

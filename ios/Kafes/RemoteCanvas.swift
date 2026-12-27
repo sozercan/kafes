@@ -44,7 +44,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         )
         connection.register(self)
         cursorChanged()
-        windowsChanged()
+        setNeedsFrame()
     }
 
     required init?(coder: NSCoder) {
@@ -80,13 +80,9 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         setNeedsFrame()
     }
 
-    private func setNeedsFrame() {
+    func setNeedsFrame() {
         needsArranging = true
         link?.isPaused = false
-    }
-
-    func windowsChanged() {
-        setNeedsFrame()
     }
 
     func painted(_ id: UInt32, _ region: KafesRect) {
@@ -179,7 +175,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             pointerSize = CGSize(width: Self.arrow.size.width * scale, height: Self.arrow.size.height * scale)
             hotspot = .zero
         case let .bitmap(width, height, x, y, rgba):
-            pointer.contents = Self.image(width: width, height: height, rgba: rgba)
+            pointer.contents = CGImage.bitmap(width: width, height: height, pixels: rgba,
+                                              space: CGColorSpaceCreateDeviceRGB(), interpolate: true)
             pointerSize = CGSize(width: width, height: height)
             hotspot = CGPoint(x: x, y: y)
         }
@@ -210,13 +207,6 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             path.stroke()
         }
     }()
-
-    private static func image(width: Int, height: Int, rgba: Data) -> CGImage? {
-        guard width > 0, height > 0, rgba.count >= width * height * 4, let provider = CGDataProvider(data: rgba as CFData) else { return nil }
-        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-    }
 
     private func centerPointer() {
         position = viewport.desktop(CGPoint(x: bounds.midX, y: (bounds.height - viewport.covered) / 2))
@@ -291,8 +281,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     /// They make a mouse of the fingers, for a PC that takes no touch.
     private var mouseGestures: [UIGestureRecognizer] = []
     private lazy var twoFingers = UIPanGestureRecognizer(target: self, action: #selector(pannedWithTwo(_:)))
-    private var scrollX = ScrollDelta()
-    private var scrollY = ScrollDelta()
+    private var wheel = ScrollDelta()
     /// Points per second, after the finger left the screen.
     private var momentum = CGPoint.zero
     private var lastTap: (time: TimeInterval, position: CGPoint)?
@@ -306,7 +295,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         let rightTap = UITapGestureRecognizer(target: self, action: #selector(rightTapped(_:)))
         rightTap.numberOfTouchesRequired = 2
         press.minimumPressDuration = 0.35
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(scroll(_:)))
         pan.maximumNumberOfTouches = 1
         twoFingers.minimumNumberOfTouches = 2
         twoFingers.maximumNumberOfTouches = 2
@@ -371,32 +360,23 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         click(.right, at: target(gesture))
     }
 
-    private lazy var press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+    private lazy var press = UILongPressGestureRecognizer(target: self, action: #selector(holdPointer(_:)))
     private var pressStart = CGPoint.zero
     private var pressPosition = CGPoint.zero
     /// The finger that holds, which can be on the trackpad below the fold.
     private weak var holding: UIGestureRecognizer?
-    private var holdMovesPointer = false
 
-    @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
-        hold(gesture, movesPointer: false)
-    }
-
-    /// For the trackpad below the fold.
-    func holdPointer(_ gesture: UIGestureRecognizer) {
-        if gesture.state == .began, !showPointer() { return }
-        hold(gesture, movesPointer: true)
-    }
-
-    /// Holding and then moving drags. Only holding is a right click.
-    private func hold(_ gesture: UIGestureRecognizer, movesPointer: Bool) {
+    /// The canvas and the trackpad below the fold can each recognize a hold.
+    /// Moving drags. Only holding is a right click.
+    @objc func holdPointer(_ gesture: UIGestureRecognizer) {
+        let movesPointer = gesture !== press
+        if movesPointer, gesture.state == .began, !showPointer() { return }
         // One finger at a time: the other view can have one too.
         guard gesture.state == .began ? holding == nil : holding === gesture else { return }
         let location = gesture.location(in: gesture.view)
         switch gesture.state {
         case .began:
             holding = gesture
-            holdMovesPointer = movesPointer
             momentum = .zero
             pressStart = location
             pressPosition = movesPointer ? position : viewport.desktop(location)
@@ -409,7 +389,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
                 connection.mouseMove(to: pressPosition, in: appWindow)
                 connection.mouseButton(.left, pressed: true, at: pressPosition, in: appWindow)
             }
-            if holdMovesPointer {
+            if movesPointer {
                 movePointer(by: CGPoint(x: location.x - pressStart.x, y: location.y - pressStart.y))
                 pressStart = location
             } else {
@@ -420,7 +400,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             holding = nil
             if isDragging {
                 isDragging = false
-                connection.mouseButton(.left, pressed: false, at: holdMovesPointer ? position : viewport.desktop(location), in: appWindow)
+                connection.mouseButton(.left, pressed: false, at: movesPointer ? position : viewport.desktop(location), in: appWindow)
                 releaseModifiers()
             } else if gesture.state == .ended {
                 click(.right, at: pressPosition)
@@ -429,21 +409,14 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         }
     }
 
-    @objc private func panned(_ gesture: UIPanGestureRecognizer) {
-        scroll(with: gesture)
-    }
-
     @objc private func pannedWithTwo(_ gesture: UIPanGestureRecognizer) {
         if gesture.state == .began { hasPinched = pinch.state == .began || pinch.state == .changed }
+        guard viewport.canPan || hasPinched else { return scroll(gesture) }
         if viewport.canPan {
             viewport.pan(by: gesture.translation(in: self))
-            gesture.setTranslation(.zero, in: self)
             setNeedsFrame()
-        } else if hasPinched {
-            gesture.setTranslation(.zero, in: self)
-        } else {
-            scroll(with: gesture)
         }
+        gesture.setTranslation(.zero, in: self)
     }
 
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
@@ -454,13 +427,10 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         setNeedsFrame()
     }
 
-    private func scroll(with gesture: UIPanGestureRecognizer) {
+    @objc private func scroll(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
         case .began:
-            momentum = .zero
-            scrollX = ScrollDelta()
-            scrollY = ScrollDelta()
-            // Windows scrolls what is under the pointer.
+            resetScroll()
             connection.mouseMove(to: target(gesture), in: appWindow)
         case .ended:
             momentum = gesture.velocity(in: self)
@@ -472,18 +442,24 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         gesture.setTranslation(.zero, in: self)
     }
 
-    /// For the trackpad below the fold: Windows scrolls what is under the pointer.
-    func startScrolling() {
+    private func resetScroll() {
         momentum = .zero
-        (scrollX, scrollY) = (ScrollDelta(), ScrollDelta())
-        if showPointer() { connection.mouseMove(to: position, in: appWindow) }
+        wheel = ScrollDelta()
     }
 
-    /// Scrolls about as far as the finger moved.
-    func scroll(by offset: CGPoint) {
-        let speed: CGFloat = 0.4
-        connection.wheel(vertical: true, units: scrollY.units(offset.y * speed, precise: true), in: appWindow)
-        connection.wheel(vertical: false, units: scrollX.units(-offset.x * speed, precise: true), in: appWindow)
+    /// The trackpad scrolls under the pointer, without adding momentum.
+    func scrollPointer(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .began {
+            resetScroll()
+            if showPointer() { connection.mouseMove(to: position, in: appWindow) }
+        }
+        scroll(by: gesture.translation(in: gesture.view))
+        gesture.setTranslation(.zero, in: gesture.view)
+    }
+
+    private func scroll(by offset: CGPoint, speed: CGFloat = 0.4) {
+        let units = wheel.units(x: offset.x * speed, y: offset.y * speed, precise: true)
+        connection.wheel(vertical: units.vertical, horizontal: units.horizontal, in: appWindow)
     }
 
     private func coast(_ interval: TimeInterval) {
@@ -514,15 +490,9 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     }
 
     @objc private func wheeled(_ gesture: UIPanGestureRecognizer) {
-        if gesture.state == .began {
-            momentum = .zero
-            scrollX = ScrollDelta()
-            scrollY = ScrollDelta()
-        }
-        let offset = gesture.translation(in: self)
+        if gesture.state == .began { resetScroll() }
+        scroll(by: gesture.translation(in: self), speed: 1)
         gesture.setTranslation(.zero, in: self)
-        connection.wheel(vertical: true, units: scrollY.units(offset.y, precise: true), in: appWindow)
-        connection.wheel(vertical: false, units: scrollX.units(-offset.x, precise: true), in: appWindow)
     }
 
     private var pressing: (touch: UITouch, button: RemoteInput.Button)?
@@ -585,7 +555,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     private func pressModifiers(_ flags: UIKeyModifierFlags) {
         letGoOfModifiers()
-        pressedModifiers = KeyCode.Modifier.allCases.filter { sticky.contains($0) || KeyCode.modifiers(flags).contains($0) }
+        pressedModifiers = KeyCode.modifiers(flags, sticky: sticky)
         for modifier in pressedModifiers { connection.key(modifier.rawValue, pressed: true, in: appWindow) }
     }
 
@@ -684,78 +654,64 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     // MARK: Hardware keyboard
 
-    private var heldKeys: [UIKeyboardHIDUsage: (code: UInt16, modifiers: [KeyCode.Modifier])] = [:]
-    private var repeating: Timer?
+    /// A second key always releases the one that was repeating.
+    private var heldKey: (usage: UIKeyboardHIDUsage, code: UInt16, modifiers: [KeyCode.Modifier], timer: Timer)?
     private var rightOptionHeld = false
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let others = presses.filter { !($0.key.map(keyDown) ?? false) }
+        let others = presses.filter { $0.key.map { keyDown($0.keyCode, flags: $0.modifierFlags) } != true }
         if !others.isEmpty { super.pressesBegan(others, with: event) }
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let others = presses.filter { !($0.key.map(keyUp) ?? false) }
+        let others = presses.filter { $0.key.map { keyUp($0.keyCode) } != true }
         if !others.isEmpty { super.pressesEnded(others, with: event) }
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let others = presses.filter { !($0.key.map(keyUp) ?? false) }
+        let others = presses.filter { $0.key.map { keyUp($0.keyCode) } != true }
         if !others.isEmpty { super.pressesCancelled(others, with: event) }
     }
 
     /// Whether Windows gets the key. Others type text through `insertText`, which follows the
     /// keyboard layout chosen in iOS and repeats.
-    private func keyDown(_ key: UIKey) -> Bool {
-        if key.keyCode == .keyboardRightAlt { rightOptionHeld = true }
-        // As in the Mac app, the right Option key types special characters.
-        let held = KeyCode.modifiers(key.modifierFlags, optionIsAlt: !rightOptionHeld)
-        // Those on the bar count too: a keyboard for the iPad has no Windows key.
-        let modifiers = KeyCode.Modifier.allCases.filter { held.contains($0) || sticky.contains($0) }
-        guard KeyCode.isNamed(key.keyCode) || modifiers.contains(where: { $0 != .shift }),
-              let code = KeyCode.place(key.keyCode) else { return false }
-        releaseHeldKeys()
+    func keyDown(_ usage: UIKeyboardHIDUsage, flags: UIKeyModifierFlags) -> Bool {
+        if usage == .keyboardRightAlt { rightOptionHeld = true }
+        let modifiers = KeyCode.modifiers(flags, optionIsAlt: !rightOptionHeld, sticky: sticky)
+        guard KeyCode.isNamed(usage) || modifiers.contains(where: { $0 != .shift }),
+              let code = KeyCode.place(usage) else { return false }
+        releaseHeldKey()
         for modifier in modifiers { connection.key(modifier.rawValue, pressed: true, in: appWindow) }
         connection.key(code, pressed: true, in: appWindow)
-        heldKeys[key.keyCode] = (code, modifiers)
         if !sticky.isEmpty { sticky = [] }
-        // Windows expects the client to repeat keys.
+        // After a 400 ms delay, repeat at 25 Hz while this app still has focus.
         let app = appWindow.windowID
-        repeating = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.startRepeating(code, for: app) }
-        }
-        return true
-    }
-
-    private func startRepeating(_ code: UInt16, for app: UInt32?) {
-        repeating = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
+        let timer = Timer(fire: Date(timeIntervalSinceNow: 0.44), interval: 0.04, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
-                guard let self, !self.connection.repeatKey(code, for: app, in: self.appWindow) else { return }
-                self.releaseHeldKeys()
+                guard let self else { return timer.invalidate() }
+                if !self.connection.repeatKey(code, for: app, in: self.appWindow) { self.releaseHeldKey() }
             }
         }
-    }
-
-    private func keyUp(_ key: UIKey) -> Bool {
-        if key.keyCode == .keyboardRightAlt { rightOptionHeld = false }
-        guard heldKeys[key.keyCode] != nil else {
-            // Without its modifier, a key that repeats would do something else.
-            if let modifier = KeyCode.modifier(key.keyCode), heldKeys.values.contains(where: { $0.modifiers.contains(modifier) }) {
-                releaseHeldKeys()
-            }
-            return false
-        }
-        releaseHeldKeys()
+        heldKey = (usage, code, modifiers, timer)
+        RunLoop.main.add(timer, forMode: .default)
         return true
     }
 
-    private func releaseHeldKeys() {
-        repeating?.invalidate()
-        repeating = nil
-        for (code, modifiers) in heldKeys.values {
-            connection.key(code, pressed: false, in: appWindow)
-            for modifier in modifiers.reversed() { connection.key(modifier.rawValue, pressed: false, in: appWindow) }
-        }
-        heldKeys = [:]
+    func keyUp(_ usage: UIKeyboardHIDUsage) -> Bool {
+        if usage == .keyboardRightAlt { rightOptionHeld = false }
+        guard let heldKey else { return false }
+        // Without its modifier, a repeating key would do something else.
+        let matches = heldKey.usage == usage
+        if matches || KeyCode.modifier(usage).map(heldKey.modifiers.contains) == true { releaseHeldKey() }
+        return matches
+    }
+
+    private func releaseHeldKey() {
+        guard let heldKey else { return }
+        self.heldKey = nil
+        heldKey.timer.invalidate()
+        connection.key(heldKey.code, pressed: false, in: appWindow)
+        for modifier in heldKey.modifiers.reversed() { connection.key(modifier.rawValue, pressed: false, in: appWindow) }
     }
 
     override func resignFirstResponder() -> Bool {
@@ -777,7 +733,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         }
         if isDragging {
             isDragging = false
-            connection.mouseButton(.left, pressed: false, at: holdMovesPointer ? position : pressPosition, in: appWindow)
+            connection.mouseButton(.left, pressed: false, at: holding === press ? pressPosition : position, in: appWindow)
         }
         // Ends the gesture as well, or it would start another drag.
         connection.cancelFingers(in: appWindow)
@@ -787,7 +743,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         }
         holding = nil
         releaseModifiers()
-        releaseHeldKeys()
+        releaseHeldKey()
         rightOptionHeld = false
         momentum = .zero
     }

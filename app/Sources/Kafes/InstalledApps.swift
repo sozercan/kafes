@@ -201,6 +201,7 @@ final class InstalledApps: ObservableObject {
 
     /// Reads the list once per connection. Call this only while a Windows app is open: Windows
     /// signs a session out soon after its last program ends, and PowerShell must not be that one.
+    @MainActor
     func refresh(with powerShell: PowerShell) {
         guard request == .idle, let pc, let folder else { return }
         // A list can arrive after Kafes stopped waiting for it, which this removes.

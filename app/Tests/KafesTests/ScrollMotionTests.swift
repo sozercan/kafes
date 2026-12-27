@@ -6,6 +6,14 @@ import XCTest
 @testable import Kafes
 
 final class ScrollMotionTests: XCTestCase {
+    func testStraightAlphaImageRejectsShortOrOverflowingRows() throws {
+        let rgba = Data([0xff, 0, 0, 0x80])
+        let icon = try XCTUnwrap(WindowManager.image(width: 1, height: 1, rgba: rgba, scale: 2))
+        XCTAssertEqual(icon.size, CGSize(width: 0.5, height: 0.5))
+        XCTAssertNil(WindowManager.image(width: 1, height: 2, rgba: rgba, scale: 1))
+        XCTAssertNil(WindowManager.image(width: .max, height: 2, rgba: rgba, scale: 1))
+    }
+
     func testFrameWaitsForAFreeBufferWithoutDiscardingPaints() throws {
         let surface = try XCTUnwrap(WindowSurface(width: 2, height: 2))
         var buffers: [WindowSurface.Buffer] = []

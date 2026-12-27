@@ -11,6 +11,7 @@ enum DroppedFiles {
     }
 
     /// `paths` are as Windows sees them. Returns whether Kafes could ask for it.
+    @MainActor
     static func copy(
         _ paths: [String], folder: URL, with powerShell: PowerShell, completion: @escaping (Result<Void, Error>) -> Void
     ) -> Bool {

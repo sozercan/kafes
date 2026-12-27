@@ -64,7 +64,7 @@ final class OpenedFiles {
     /// How often to try again what could not be saved.
     static let retryDelay: TimeInterval = 30
 
-    var onProblem: ((Problem) -> Void)?
+    var onProblem: (@MainActor (Problem) -> Void)?
     private let root: URL
     private let queue = DispatchQueue(label: "dev.kafes.opened-files", qos: .userInitiated)
     private let lock = NSLock()
@@ -103,7 +103,7 @@ final class OpenedFiles {
     }
 
     /// Copies `files` for `account` and gives the path of each on Windows, on the main thread.
-    func open(_ files: [URL], account: String, completion: @escaping ([Result<String, Error>]) -> Void) {
+    func open(_ files: [URL], account: String, completion: @escaping @MainActor @Sendable ([Result<String, Error>]) -> Void) {
         queue.async {
             let paths = files.map { file in Result { try self.copy(file, account: account) } }
             DispatchQueue.main.async { completion(paths) }
@@ -111,8 +111,10 @@ final class OpenedFiles {
     }
 
     private func copy(_ file: URL, account: String) throws -> String {
-        let grant = FileAccess(file)
-        defer { grant.end() }
+        #if os(iOS)
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        #endif
         let original = file.resolvingSymlinksInPath()
         var directory: ObjCBool = false
         if FileManager.default.fileExists(atPath: original.path, isDirectory: &directory), directory.boolValue {
@@ -134,8 +136,7 @@ final class OpenedFiles {
             rename(copy.path, copy.deletingLastPathComponent().path + "/" + entries[index].name)
             return Self.path(of: entries[index])
         }
-        var entry: Entry?
-        try Self.coordinate(reading: original) { source in
+        let entry = try Self.coordinate(.read, original) { source in
             let id = UUID().uuidString.prefix(8).lowercased()
             let name = Self.windowsName(original.lastPathComponent)
             let parent = self.root.appendingPathComponent(account)
@@ -148,9 +149,7 @@ final class OpenedFiles {
                 let copy = folder.appendingPathComponent(name)
                 guard let before = Version(source) else { throw CocoaError(.fileReadUnknown) }
                 let unnamed = folder.appendingPathComponent("copy")
-                if clonefile(source.path, unnamed.path, UInt32(CLONE_NOFOLLOW)) != 0 {
-                    try Self.copyData(from: source, to: unnamed)
-                }
+                try Self.snapshot(source, to: unnamed)
                 // A copy of a locked original must not be locked itself, so it can go later.
                 chflags(unnamed.path, 0)
                 try Self.clearMark(of: unnamed)
@@ -161,15 +160,14 @@ final class OpenedFiles {
                 Self.matchAccess(of: copy, to: source)
                 guard let version = Version(copy) else { throw CocoaError(.fileReadUnknown) }
                 // A Mac app may have moved it by now, which only `source` tells.
-                entry = Entry(folder: account, id: id, name: name, original: source,
-                              bookmark: try? source.bookmarkData(), originalVersion: before,
-                              copyVersion: version, used: Date())
+                return Entry(folder: account, id: id, name: name, original: source,
+                             bookmark: try? source.bookmarkData(), originalVersion: before,
+                             copyVersion: version, used: Date())
             } catch {
                 try? FileManager.default.removeItem(at: folder)
                 throw error
             }
         }
-        guard let entry else { throw CocoaError(.fileReadUnknown) }
         entries.append(entry)
         try save()
         return Self.path(of: entry)
@@ -254,7 +252,7 @@ final class OpenedFiles {
 
     /// Saves everything before Kafes quits, on the main thread. The main queue no longer runs then,
     /// so this reports every problem itself.
-    func finish() {
+    @MainActor func finish() {
         queue.sync { check(final: true) }
         reportAll()
     }
@@ -283,10 +281,7 @@ final class OpenedFiles {
                     report(.conflict(name: entry.original.lastPathComponent, copy: conflict))
                 }
             } catch {
-                failed[entry.id] = (version, Date())
-                // Once is enough. The next tries may still work.
-                guard failure == nil else { continue }
-                report(.notSaved(name: entry.original.lastPathComponent, copy: copy, reason: error.localizedDescription))
+                failedToSave(entry, version: version, error: error)
             }
         }
     }
@@ -307,9 +302,7 @@ final class OpenedFiles {
         } catch {
             // Such as without room, which can also leave a part of it. The next tries may still work.
             if (error as? POSIXError)?.code != .EEXIST { try? FileManager.default.removeItem(at: reachable) }
-            let isKnown = failed[entry.id]?.version == version
-            failed[entry.id] = (version, Date())
-            if !isKnown { report(.notSaved(name: entry.original.lastPathComponent, copy: copy, reason: error.localizedDescription)) }
+            failedToSave(entry, version: version, error: error)
             return
         }
         copy = reachable
@@ -319,12 +312,18 @@ final class OpenedFiles {
         report(.unfinished(name: entry.original.lastPathComponent, copy: copy))
     }
 
+    private func failedToSave(_ entry: Entry, version: Version, error: Error) {
+        // Report each failed version once, even if several retries fail.
+        guard failed.updateValue((version, Date()), forKey: entry.id)?.version != version else { return }
+        report(.notSaved(name: entry.original.lastPathComponent, copy: url(of: entry), reason: error.localizedDescription))
+    }
+
     private func report(_ problem: Problem) {
         lock.withLock { unreported.append(problem) }
         DispatchQueue.main.async { self.reportAll() }
     }
 
-    private func reportAll() {
+    @MainActor private func reportAll() {
         // One at a time, as each can wait for the user while more come up.
         while let problem = lock.withLock({ unreported.isEmpty ? nil : unreported.removeFirst() }) { onProblem?(problem) }
     }
@@ -339,29 +338,26 @@ final class OpenedFiles {
         // before it writes, so without one the snapshot holds what the program last saved.
         let copy = root.appendingPathComponent("\(UUID().uuidString).saved")
         defer { try? FileManager.default.removeItem(at: copy) }
-        if clonefile(live.path, copy.path, UInt32(CLONE_NOFOLLOW)) != 0 { try Self.copyData(from: live, to: copy) }
+        try Self.snapshot(live, to: copy)
         guard Version(live) == version, !Self.isBeingWritten(live) else { return nil }
         let expected = entries[index].originalVersion
-        var original = entries[index].location
-        let grant = FileAccess(original)
-        defer { grant.end() }
-        var conflict: URL?
-        var saved: Version?
-        try Self.coordinate(writing: original) { target in
+        let file = entries[index].location
+        #if os(iOS)
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        #endif
+        var (original, saved) = try Self.coordinate(.write, file) { target -> (URL, Version?) in
             // Only now is every Mac app done with the original, and it may have moved.
-            original = target
-            if Self.exists(target), Version(target) != expected { return }
+            if Self.exists(target), Version(target) != expected { return (target, nil) }
             try replace(target, with: copy)
-            saved = Version(target)
+            return (target, Version(target))
         }
-        if saved == nil {
-            original = Self.freeName(beside: original)
-            try Self.coordinate(writing: original) { target in
+        let conflict = saved == nil
+        if conflict {
+            (original, saved) = try Self.coordinate(.write, Self.freeName(beside: original)) { target in
                 try Self.copyData(from: copy, to: target)
-                saved = Version(target)
-                original = target
+                return (target, Version(target))
             }
-            conflict = original
         }
         guard let saved else { throw CocoaError(.fileWriteUnknown) }
         entries[index].original = original
@@ -372,7 +368,7 @@ final class OpenedFiles {
         seen[entries[index].id] = nil
         failed[entries[index].id] = nil
         try save()
-        return conflict
+        return conflict ? original : nil
     }
 
     /// Writes in place, so the original keeps its tags, permissions and Finder info, and Kafes
@@ -441,6 +437,10 @@ final class OpenedFiles {
         _ = try check(ftruncate(output, info.st_size))
     }
 
+    private static func snapshot(_ source: URL, to target: URL) throws {
+        if clonefile(source.path, target.path, UInt32(CLONE_NOFOLLOW)) != 0 { try copyData(from: source, to: target) }
+    }
+
     /// Fails if there is anything at `target`: another program may have saved it just now.
     private static func copyData(from source: URL, to target: URL) throws {
         let flags = COPYFILE_DATA | COPYFILE_NOFOLLOW_SRC | COPYFILE_EXCL
@@ -449,25 +449,20 @@ final class OpenedFiles {
         }
     }
 
-    /// Lets iCloud Drive download the file first, and Mac apps that have it open take part.
-    private static func coordinate(reading url: URL, _ body: (URL) throws -> Void) throws {
-        var refused: NSError?
-        var result = Result<Void, Error> { throw CocoaError(.fileReadUnknown) }
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &refused) { url in
-            result = Result { try body(url) }
-        }
-        if let refused { throw refused }
-        try result.get()
-    }
+    private enum Access { case read, write }
 
-    private static func coordinate(writing url: URL, _ body: (URL) throws -> Void) throws {
+    /// Lets iCloud Drive download the file first, and Mac apps that have it open take part.
+    private static func coordinate<T>(_ access: Access, _ url: URL, _ body: (URL) throws -> T) throws -> T {
+        let coordinator = NSFileCoordinator()
         var refused: NSError?
-        var result = Result<Void, Error> { throw CocoaError(.fileWriteUnknown) }
-        NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &refused) { url in
-            result = Result { try body(url) }
+        var result: Result<T, Error> = .failure(CocoaError(access == .read ? .fileReadUnknown : .fileWriteUnknown))
+        func use(_ url: URL) { result = Result { try body(url) } }
+        switch access {
+        case .read: coordinator.coordinate(readingItemAt: url, options: [], error: &refused, byAccessor: use)
+        case .write: coordinator.coordinate(writingItemAt: url, options: [], error: &refused, byAccessor: use)
         }
         if let refused { throw refused }
-        try result.get()
+        return try result.get()
     }
 
     // MARK: Index
@@ -512,20 +507,4 @@ final class OpenedFiles {
         }
         if entries.count != count { try? save() }
     }
-}
-
-/// On iOS an app has to ask for each file outside its own folder while it uses it. The Mac app
-/// is not sandboxed and needs nothing.
-private struct FileAccess {
-    #if os(iOS)
-    private let url: URL?
-
-    init(_ url: URL) { self.url = url.startAccessingSecurityScopedResource() ? url : nil }
-
-    func end() { url?.stopAccessingSecurityScopedResource() }
-    #else
-    init(_: URL) {}
-
-    func end() {}
-    #endif
 }

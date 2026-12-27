@@ -2,35 +2,23 @@ import Foundation
 
 /// PowerShell commands that Kafes runs on the PC, apart from what the user starts there. Each
 /// answers in a file of its own, in the folder that Kafes shares for opened files.
+@MainActor
 final class PowerShell {
     // Windows echoes this in the launch result.
-    static let program = "powershell.exe"
-
-    private final class Command {
-        let file: URL
-        let completion: (Result<Data, Error>) -> Void
-        var timer: Timer?
-
-        init(file: URL, completion: @escaping (Result<Data, Error>) -> Void) {
-            self.file = file
-            self.completion = completion
-        }
-
-        deinit { timer?.invalidate() }
-    }
+    nonisolated static let program = "powershell.exe"
 
     private let launch: (_ program: String, _ arguments: String) -> Bool
-    private var running: [Command] = []
+    private var running: [UUID: (timer: Timer, file: URL, completion: (Result<Data, Error>) -> Void)] = [:]
     /// Launches of `program` without a result yet, and the command each is for. The user can
     /// start PowerShell as well. Windows answers in the order of the launches.
-    private var launches: [Command?] = []
+    private var launches: [UUID?] = []
 
     init(launch: @escaping (_ program: String, _ arguments: String) -> Bool) {
         self.launch = launch
     }
 
     /// A new file for one command. Removes those of earlier ones that ended without Kafes.
-    static func file(_ prefix: String, _ suffix: String, in folder: URL) -> URL {
+    nonisolated static func file(_ prefix: String, _ suffix: String, in folder: URL) -> URL {
         let old = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         for file in old {
             // Windows apps can save files of their own in the folder.
@@ -43,12 +31,12 @@ final class PowerShell {
     }
 
     /// PowerShell gets a single command line. Only Kafes supplies the script and filename.
-    static func command(_ lines: String) -> String {
+    nonisolated static func command(_ lines: String) -> String {
         lines.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
     }
 
     /// Read a request and replace it with "OK" or the error in one round trip to the shared drive.
-    static func exchange(file: String, _ body: String) -> String {
+    nonisolated static func exchange(file: String, _ body: String) -> String {
         command(#"""
         $ErrorActionPreference = 'Stop';
         $file = [IO.File]::Open('\\tsclient\Kafes\\#(file)', 'Open', 'ReadWrite');
@@ -86,27 +74,27 @@ final class PowerShell {
             unlink(file.path)
             return false
         }
-        let command = Command(file: file, completion: completion)
-        running.append(command)
-        launches.append(command)
+        let id = UUID()
         let deadline = Date() + timeout
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self, weak command] timer in
-            guard let self, let command else { return timer.invalidate() }
-            if let answer = Self.answer(in: file, to: request, limit: limit) {
-                self.end(command, answer)
-            } else if Date() > deadline {
-                self.end(command, .failure(SessionError(message: "The PC did not answer.")))
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            MainActor.assumeIsolated {
+                if let answer = Self.answer(in: file, to: request, limit: limit) {
+                    self.end(id, answer)
+                } else if Date() > deadline {
+                    self.end(id, .failure(SessionError(message: "The PC did not answer.")))
+                }
             }
         }
+        running[id] = (timer, file, completion)
+        launches.append(id)
         RunLoop.main.add(timer, forMode: .common)
-        command.timer = timer
         return true
     }
 
-    private func end(_ command: Command, _ result: Result<Data, Error>) {
-        guard let index = running.firstIndex(where: { $0 === command }) else { return }
-        running.remove(at: index)
-        command.timer?.invalidate()
+    private func end(_ id: UUID, _ result: Result<Data, Error>) {
+        guard let command = running.removeValue(forKey: id) else { return }
+        command.timer.invalidate()
         unlink(command.file.path)
         command.completion(result)
     }
@@ -140,7 +128,7 @@ final class PowerShell {
     /// PowerShell opens a console window for a moment before it hides it.
     func isConsole(appID: String) -> Bool { isRunning && Self.isConsole(appID: appID) }
 
-    static func isConsole(appID: String) -> Bool {
+    nonisolated static func isConsole(appID: String) -> Bool {
         let id = appID.lowercased()
         return id == "microsoft.windowsterminal_8wekyb3d8bbwe!app" || id.hasSuffix("\\" + program)
     }
@@ -157,8 +145,8 @@ final class PowerShell {
 
     /// Whether this was the answer to one of the commands above, which the user did not start.
     func completed(_ program: String, failure: String?) -> Bool {
-        guard program == Self.program, !launches.isEmpty, let command = launches.removeFirst() else { return false }
-        if let failure { end(command, .failure(SessionError(message: failure))) }
+        guard program == Self.program, !launches.isEmpty, let id = launches.removeFirst() else { return false }
+        if let failure { end(id, .failure(SessionError(message: failure))) }
         return true
     }
 }

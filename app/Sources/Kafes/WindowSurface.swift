@@ -292,14 +292,9 @@ final class WindowSurface {
     }
 
     private func makeImage(rows: Range<Int>, columns: Range<Int>) -> CGImage? {
-        let data = bgra(rows: rows, columns: columns)
-        guard !data.isEmpty, let provider = CGDataProvider(data: data as CFData),
-              let space = context.colorSpace else { return nil }
-        return CGImage(
-            width: columns.count, height: rows.count, bitsPerComponent: 8, bitsPerPixel: 32,
-            bytesPerRow: columns.count * 4, space: space, bitmapInfo: context.bitmapInfo,
-            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
-        )
+        guard let space = context.colorSpace else { return nil }
+        return CGImage.bitmap(width: columns.count, height: rows.count, pixels: bgra(rows: rows, columns: columns),
+                              space: space, format: context.bitmapInfo)
     }
 
     /// A snapshot of the pixels. Later writes do not change it.
@@ -317,5 +312,19 @@ final class WindowSurface {
         if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return nil }
         defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
         return base.load(fromByteOffset: y * context.bytesPerRow + x * 4, as: UInt32.self) & 0x00FF_FFFF
+    }
+}
+
+extension CGImage {
+    /// Contiguous 32-bit rows. Window regions use the drawing context’s BGRA format,
+    /// cursors and icons arrive from Windows as straight-alpha RGBA.
+    static func bitmap(width: Int, height: Int, pixels: Data, space: CGColorSpace,
+                       format: CGBitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                       interpolate: Bool = false) -> CGImage? {
+        guard width > 0, height > 0, width <= pixels.count / 4 / height,
+              let provider = CGDataProvider(data: pixels as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: width * 4, space: space, bitmapInfo: format,
+                       provider: provider, decode: nil, shouldInterpolate: interpolate, intent: .defaultIntent)
     }
 }

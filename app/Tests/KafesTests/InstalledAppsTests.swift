@@ -84,7 +84,7 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertEqual(icons["calc.exe"]?.size, NSSize(width: 16, height: 16))
     }
 
-    func testReadsTheListOnceItIsWrittenAndKeepsItForTheAccount() throws {
+    @MainActor func testReadsTheListOnceItIsWrittenAndKeepsItForTheAccount() throws {
         let installed = InstalledApps(for: settings, defaults: defaults)
         XCTAssertTrue(installed.apps.isEmpty)
         let leftover = folder.appendingPathComponent("installed-apps-\(UUID().uuidString).json")
@@ -133,7 +133,7 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertTrue(InstalledApps(for: other, defaults: defaults).apps.isEmpty)
     }
 
-    func testRefusesAListThatIsTooLargeOrALink() throws {
+    @MainActor func testRefusesAListThatIsTooLargeOrALink() throws {
         let list = Data(#"[{"Name":"Teams","AppID":"MSTeams!App"}]"#.utf8)
         let elsewhere = folder.appendingPathComponent("elsewhere.json")
         try list.write(to: elsewhere)
@@ -156,7 +156,7 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: elsewhere.path))
     }
 
-    func testReconnectRetriesOnlyUntilAListDecodes() throws {
+    @MainActor func testReconnectRetriesOnlyUntilAListDecodes() throws {
         let installed = InstalledApps(for: settings, defaults: defaults)
         var requests: [String] = []
         let shell = PowerShell { _, arguments in requests.append(arguments); return true }
@@ -183,7 +183,7 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertEqual(requests.count, 2, "a valid late answer still counts")
     }
 
-    func testNeedsTheSharedFolder() {
+    @MainActor func testNeedsTheSharedFolder() {
         settings.openedFiles = nil
         let powerShell = PowerShell { _, _ in XCTFail("nowhere to write, or a mock host"); return true }
         InstalledApps(for: settings, defaults: defaults).refresh(with: powerShell)

@@ -6,9 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_SERVICE_DOES_NOT_EXIST, HLOCAL, LocalFree,
-};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SERVICE_DOES_NOT_EXIST, HLOCAL};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -23,18 +21,18 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile,
 };
 use windows::Win32::System::Services::{
-    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
-    CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_ACTION,
-    SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_ALL_ACCESS, SERVICE_ALL_ACCESS, SERVICE_AUTO_START,
-    SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_FAILURE_ACTIONS,
-    SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW,
-    SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_REQUIRED_PRIVILEGES_INFOW,
-    SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS, StartServiceW,
+    ChangeServiceConfig2W, ChangeServiceConfigW, ControlService, CreateServiceW, DeleteService,
+    OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_ACTION, SC_ACTION_RESTART, SC_HANDLE,
+    SC_MANAGER_ALL_ACCESS, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
+    SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, SERVICE_CONTROL_STOP,
+    SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW,
+    SERVICE_REQUIRED_PRIVILEGES_INFOW, SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STOPPED,
+    SERVICE_WIN32_OWN_PROCESS, StartServiceW,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_Windows, IShellLinkW, ShellLink,
 };
-use windows::core::{HSTRING, Interface as _, PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, Interface as _, Owned, PCWSTR, PWSTR, w};
 use windows_registry::{Key, LOCAL_MACHINE};
 
 use crate::files::{Files, known_folder};
@@ -157,7 +155,7 @@ fn set_up(files: &Files, services: &Services) -> Result<()> {
         if created {
             // Do not start an incomplete installation at the next boot.
             // SAFETY: The handle is open.
-            let _ = unsafe { DeleteService(service.0) };
+            let _ = unsafe { DeleteService(*service.0) };
         }
     })
 }
@@ -170,7 +168,7 @@ pub fn uninstall() -> Result<()> {
     if let Some(service) = services.find()? {
         service.stop()?;
         // SAFETY: The handle is open.
-        unsafe { DeleteService(service.0) }?;
+        unsafe { DeleteService(*service.0) }?;
     }
     restore_settings()?;
     restore_hosts(&files.hosts)?;
@@ -338,14 +336,14 @@ fn protect(path: &Path) -> Result<()> {
             &mut descriptor,
             None,
         )?;
-        let set = SetFileSecurityW(
+        let _descriptor = Owned::new(HLOCAL(descriptor.0));
+        SetFileSecurityW(
             &HSTRING::from(path),
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             descriptor,
         )
-        .ok();
-        LocalFree(Some(HLOCAL(descriptor.0)));
-        Ok(set?)
+        .ok()?;
+        Ok(())
     }
 }
 
@@ -369,9 +367,8 @@ fn sid(account: &str) -> Result<String> {
             &mut kind,
         )?;
         ConvertSidToStringSidW(id, &mut text)?;
-        let result = text.to_string();
-        LocalFree(Some(HLOCAL(text.0.cast())));
-        Ok(result?)
+        let _text = Owned::new(HLOCAL(text.0.cast()));
+        Ok(text.to_string()?)
     }
 }
 
@@ -392,27 +389,24 @@ fn shortcut(program: &Path) -> Result<()> {
     Ok(())
 }
 
-struct Services(Service);
-struct Service(SC_HANDLE);
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        // SAFETY: The handle is ours.
-        let _ = unsafe { CloseServiceHandle(self.0) };
-    }
-}
+struct Services(Owned<SC_HANDLE>);
+struct Service(Owned<SC_HANDLE>);
 
 impl Services {
     fn open() -> Result<Self> {
         // SAFETY: The call has no other requirements.
-        let handle = unsafe { OpenSCManagerW(None, None, SC_MANAGER_ALL_ACCESS) }?;
-        Ok(Self(Service(handle)))
+        Ok(Self(unsafe {
+            Owned::new(OpenSCManagerW(None, None, SC_MANAGER_ALL_ACCESS)?)
+        }))
     }
 
     fn find(&self) -> Result<Option<Service>> {
-        // SAFETY: The handle is open.
-        match unsafe { OpenServiceW(self.0.0, &HSTRING::from(SERVICE), SERVICE_ALL_ACCESS) } {
-            Ok(service) => Ok(Some(Service(service))),
+        // SAFETY: The manager is open and the returned handle belongs to us.
+        match unsafe {
+            OpenServiceW(*self.0, &HSTRING::from(SERVICE), SERVICE_ALL_ACCESS)
+                .map(|handle| Owned::new(handle))
+        } {
+            Ok(handle) => Ok(Some(Service(handle))),
             Err(error) if error.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -427,7 +421,7 @@ impl Services {
                 // SAFETY: The handle is open and the strings outlive the call.
                 unsafe {
                     ChangeServiceConfigW(
-                        service.0,
+                        *service.0,
                         SERVICE_WIN32_OWN_PROCESS,
                         SERVICE_AUTO_START,
                         SERVICE_ERROR_NORMAL,
@@ -444,8 +438,8 @@ impl Services {
             }
             // SAFETY: The handle is open and the strings outlive the call.
             None => Service(unsafe {
-                CreateServiceW(
-                    self.0.0,
+                Owned::new(CreateServiceW(
+                    *self.0,
                     &HSTRING::from(SERVICE),
                     w!("Kafes tunnel"),
                     SERVICE_ALL_ACCESS,
@@ -458,8 +452,8 @@ impl Services {
                     None,
                     &HSTRING::from(ACCOUNT),
                     None,
-                )
-            }?),
+                )?)
+            }),
         };
         Ok((service, created))
     }
@@ -491,17 +485,17 @@ impl Service {
         // SAFETY: Windows copies the structures and what they point to.
         unsafe {
             ChangeServiceConfig2W(
-                self.0,
+                *self.0,
                 SERVICE_CONFIG_DESCRIPTION,
                 Some((&raw const description).cast()),
             )?;
             ChangeServiceConfig2W(
-                self.0,
+                *self.0,
                 SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO,
                 Some((&raw const privileges).cast()),
             )?;
             ChangeServiceConfig2W(
-                self.0,
+                *self.0,
                 SERVICE_CONFIG_FAILURE_ACTIONS,
                 Some((&raw const failure).cast()),
             )?;
@@ -511,13 +505,13 @@ impl Service {
 
     fn start(&self) -> Result<()> {
         // SAFETY: The handle is open.
-        Ok(unsafe { StartServiceW(self.0, None) }?)
+        Ok(unsafe { StartServiceW(*self.0, None) }?)
     }
 
     fn state(&self) -> Result<SERVICE_STATUS> {
         let mut status = SERVICE_STATUS::default();
         // SAFETY: The handle is open.
-        unsafe { QueryServiceStatus(self.0, &mut status) }?;
+        unsafe { QueryServiceStatus(*self.0, &mut status) }?;
         Ok(status)
     }
 
@@ -531,7 +525,7 @@ impl Service {
                 SERVICE_RUNNING if !asked => {
                     let mut status = SERVICE_STATUS::default();
                     // SAFETY: The handle is open.
-                    asked = unsafe { ControlService(self.0, SERVICE_CONTROL_STOP, &mut status) }
+                    asked = unsafe { ControlService(*self.0, SERVICE_CONTROL_STOP, &mut status) }
                         .is_ok();
                 }
                 _ => {}

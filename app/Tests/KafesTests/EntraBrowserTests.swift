@@ -29,9 +29,9 @@ final class EntraBrowserTests: XCTestCase {
     }
 
     func testFederatedWindowCanReturnToItsOpener() throws {
-        let browser = EntraBrowser(redirect: EntraBrowser.nativeRedirect)
+        let browser = EntraBrowser(redirect: EntraRequest.nativeRedirect)
         let done = expectation(description: "Provider returned to the main sign-in page")
-        let callback = EntraBrowser.nativeRedirect + "?code=federated&state=synthetic"
+        let callback = EntraRequest.nativeRedirect + "?code=federated&state=synthetic"
         let web = try openBrowser(browser) { result in
             XCTAssertEqual(try? result.get().absoluteString, callback)
             done.fulfill()
@@ -52,7 +52,7 @@ final class EntraBrowserTests: XCTestCase {
     }
 
     func testOnlyTopLevelRedirectCompletesSignIn() throws {
-        try checkTopLevelRedirect(EntraBrowser.nativeRedirect)
+        try checkTopLevelRedirect(EntraRequest.nativeRedirect)
         try checkTopLevelRedirect("msauth.com.microsoft.rdc.macos://auth")
     }
 
@@ -79,7 +79,7 @@ final class EntraBrowserTests: XCTestCase {
     }
 
     func testCancelFinishesOnlyOnce() throws {
-        let browser = EntraBrowser(redirect: EntraBrowser.nativeRedirect)
+        let browser = EntraBrowser(redirect: EntraRequest.nativeRedirect)
         var results: [Result<URL, Error>] = []
         let web = try openBrowser(browser) { results.append($0) }
         browser.cancel()
@@ -90,11 +90,11 @@ final class EntraBrowserTests: XCTestCase {
     }
 
     func testLoadFailureKeepsSignInParametersPrivate() throws {
-        let browser = EntraBrowser(redirect: EntraBrowser.nativeRedirect)
+        let browser = EntraBrowser(redirect: EntraRequest.nativeRedirect)
         var outcome: Result<URL, Error>?
         let web = try openBrowser(browser) { outcome = $0 }
         let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse, userInfo: [
-            NSLocalizedDescriptionKey: "Could not load \(EntraBrowser.nativeRedirect)?code=synthetic"
+            NSLocalizedDescriptionKey: "Could not load \(EntraRequest.nativeRedirect)?code=synthetic"
         ])
         browser.webView(web, didFailProvisionalNavigation: nil, withError: error)
         guard case .failure(let failure) = outcome else { return XCTFail("Expected sign-in failure") }
