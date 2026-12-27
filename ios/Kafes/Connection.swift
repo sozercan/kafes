@@ -1050,6 +1050,8 @@ final class Connection: ObservableObject {
     private func comeBack(_ info: RemoteWindowInfo) -> RemoteWindow? {
         guard let (window, since) = gone.removeValue(forKey: info.id), since.timeIntervalSinceNow > -5 else { return nil }
         window.info = info
+        // It can have gone from the list right after the connection came back.
+        window.isStale = false
         window.forgetPlace()
         returned.insert(info.id)
         return window
