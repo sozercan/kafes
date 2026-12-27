@@ -2,7 +2,6 @@
 //! windows to the macOS and iOS apps through a C interface (see `include/kafes.h`).
 
 mod camera;
-#[cfg(not(target_os = "ios"))]
 mod clipboard;
 mod device_thread;
 #[cfg(not(target_os = "ios"))]
@@ -21,4 +20,4 @@ mod video;
 pub mod windows;
 
 #[cfg(target_os = "ios")]
-use ios::{clipboard, drives};
+use ios::drives;

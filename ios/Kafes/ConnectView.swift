@@ -14,6 +14,7 @@ struct ConnectView: View {
     @AppStorage("startProgram") private var startProgram = ""
     @AppStorage("recentPrograms") private var recents = ""
     @AppStorage("removesEcho") private var removesEcho = true
+    @State private var clipboard = ClipboardMode.text
     @State private var capture = CaptureChoices(host: "")
     @State private var capturedHost = ""
     /// While iOS asks for the microphone or the camera.
@@ -98,13 +99,16 @@ struct ConnectView: View {
                     Toggle("Play sound", isOn: $audio)
                 }
                 Section {
+                    Picker("Clipboard", selection: $clipboard) {
+                        ForEach(ClipboardMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
                     Toggle("Microphone", isOn: $capture.microphone)
                     if capture.microphone { Toggle("Remove echo", isOn: $removesEcho) }
                     Toggle("Camera", isOn: $capture.camera)
                 } header: {
                     Text("Share with this PC")
                 } footer: {
-                    Text("For calls. Any app on the PC can use them while you are connected.")
+                    Text("The microphone and camera are for calls. Any app on the PC can use what you share while you are connected.")
                 }
             }
             .navigationTitle("Kafes")
@@ -124,7 +128,13 @@ struct ConnectView: View {
         .onChange(of: host.trimmed, initial: true) { _, host in
             capture = CaptureChoices(host: host)
             capturedHost = host
+            clipboard = Self.clipboard(for: host)
         }
+    }
+
+    private static func clipboard(for host: String) -> ClipboardMode {
+        let saved = UserDefaults.standard.object(forKey: "clipboardMode." + host.lowercased()) as? Int
+        return saved.flatMap(ClipboardMode.init) ?? .text
     }
 
     private var startPrograms: [Program] {
@@ -158,10 +168,11 @@ struct ConnectView: View {
         UserDefaults.standard.set(savesPassword, forKey: "savesPassword")
         // Of this PC, even if the form did not follow a change of its name yet.
         let capture = capturedHost == host.trimmed ? capture : CaptureChoices(host: host.trimmed)
+        let clipboard = capturedHost == host.trimmed ? clipboard : Self.clipboard(for: host.trimmed)
         let settings = ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
-            removesEcho: removesEcho, savesPassword: savesPassword, startProgram: startProgram
+            removesEcho: removesEcho, clipboard: clipboard, savesPassword: savesPassword, startProgram: startProgram
         )
         isPreparing = true
         Task {
@@ -176,6 +187,7 @@ struct ConnectView: View {
             // Another window of this app can have connected meanwhile.
             guard connection.phase == .disconnected else { return }
             capture.save(host: settings.host)
+            UserDefaults.standard.set(settings.clipboard.rawValue, forKey: "clipboardMode." + settings.host.lowercased())
             connection.connect(settings, from: appWindow)
         }
     }

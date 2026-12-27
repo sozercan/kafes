@@ -443,6 +443,26 @@ void kafes_set_visible(KafesSession *session, bool visible);
  */
 void kafes_poll_clipboard(KafesSession *session);
 
+/*
+ * Only on iOS, where the app reads and writes the pasteboard itself. After kafes_poll_clipboard,
+ * call kafes_clipboard_next until it returns KAFES_CLIPBOARD_NONE. `body` gets the text (UTF-8)
+ * or image (PNG) that was copied in Windows, before the function returns.
+ */
+enum {
+    KAFES_CLIPBOARD_NONE = 0,
+    /* A program in Windows pastes. Call kafes_clipboard_answer once for each of these. */
+    KAFES_CLIPBOARD_TEXT_WANTED = 1,
+    KAFES_CLIPBOARD_IMAGE_WANTED = 2,
+    KAFES_CLIPBOARD_TEXT_COPIED = 3,
+    KAFES_CLIPBOARD_IMAGE_COPIED = 4,
+};
+uint32_t kafes_clipboard_next(KafesSession *session, void *context,
+                              void (*body)(void *context, const uint8_t *data, size_t len));
+/* NULL if the user refused, or something else was copied since. */
+void kafes_clipboard_answer(KafesSession *session, const uint8_t *data, size_t len);
+/* Something was copied on iOS. Windows reads it only when a program there pastes it. */
+void kafes_clipboard_offer(KafesSession *session, bool text, bool image);
+
 /* Sends log lines at `level` ("error", "warn", "info", "debug", "trace") to stderr. Call once. */
 void kafes_init_logging(const char *level);
 
