@@ -334,6 +334,8 @@ typedef struct {
     void (*notification_removed)(void *context, uint32_t id);
     /* Windows does not let the helper see notifications. */
     void (*notifications_denied)(void *context);
+    /* Whether Windows takes `kafes_touch` now, or only a mouse. A new connection starts without. */
+    void (*touch_available)(void *context, bool available);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */
@@ -383,6 +385,32 @@ void kafes_mouse_move(KafesSession *session, uint16_t x, uint16_t y);
 void kafes_mouse_button(KafesSession *session, uint16_t x, uint16_t y, uint8_t button, bool pressed);
 /* 120 units are one wheel notch; positive is up or right. */
 void kafes_mouse_wheel(KafesSession *session, bool vertical, int16_t units);
+
+/* A finger on the screen. */
+typedef struct {
+    /* Tells it from the other fingers for as long as it is down. */
+    uint64_t id;
+    /* In microseconds, on any clock that does not go back. */
+    uint64_t time;
+    /* In pixels of the desktop. */
+    int32_t x, y;
+    /* A KAFES_TOUCH_* value. */
+    uint32_t phase;
+} KafesTouch;
+
+enum {
+    KAFES_TOUCH_STARTED = 0,
+    KAFES_TOUCH_MOVED = 1,
+    KAFES_TOUCH_ENDED = 2,
+    /* It was not meant for Windows after all. */
+    KAFES_TOUCH_CANCELED = 3,
+};
+
+/* Sends fingers to Windows, which then acts as on a tablet. Send each one that stays down again
+ * at least every tenth of a second, or Windows takes it for gone. */
+void kafes_touch(KafesSession *session, const KafesTouch *touches, size_t count);
+/* Call when the connection is lost: no finger is down in the next one. */
+void kafes_touches_forget(KafesSession *session);
 
 /*
  * Presses or releases a key by its macOS virtual key code (kVK_*), taken as a place on the

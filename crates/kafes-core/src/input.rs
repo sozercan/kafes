@@ -1,10 +1,12 @@
 //! Preserve input ordering while the RDP transport is busy. AppKit must never wait for it.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use ironrdp::client::rdp::{RdpInputEvent, RdpInputSender};
 use ironrdp::input::{Database, Operation, Scancode, WheelRotations};
+use ironrdp::rdpei::contact::is_steady;
+use ironrdp::rdpei::pdu::{TouchEventPdu, TouchFrame};
 use tokio::sync::{Notify, mpsc::Permit, mpsc::error::TrySendError};
 
 use crate::keymap;
@@ -27,6 +29,25 @@ impl Input {
         matches!(self, Self::Operations(ops)
             if ops.iter().any(|op| matches!(op, Operation::KeyPressed(pressed) if *pressed == key)))
     }
+}
+
+/// If `next` can take the place of `last`: the time since the frame before both. Each can have
+/// several frames, as iOS tells of all positions between two pictures at once.
+fn replaced_by(last: &TouchEventPdu, next: &TouchEventPdu) -> Option<u64> {
+    let moves = |event: &TouchEventPdu| {
+        let mut contacts = event.frames.iter().flat_map(|frame| &frame.contacts);
+        contacts.all(|contact| is_steady(contact.contact_flags))
+    };
+    // Fingers that only move are the same ones in each frame.
+    let ids = |frame: &TouchFrame| -> BTreeSet<u8> {
+        let contacts = frame.contacts.iter();
+        contacts.map(|contact| contact.contact_id).collect()
+    };
+    let (before, after) = (last.frames.first()?, next.frames.first()?);
+    (moves(last) && moves(next) && ids(before) == ids(after)).then(|| {
+        let skipped = last.frames.iter().map(|frame| frame.frame_offset);
+        skipped.fold(after.frame_offset, u64::saturating_add)
+    })
 }
 
 struct State {
@@ -96,6 +117,17 @@ impl InputQueue {
         let mut state = self.state.lock().expect("input lock");
         state.note(&item);
         if item.is_motion() && state.pending.back().is_some_and(Input::is_motion) {
+            state.pending.pop_back();
+        }
+        // Fingers that only move: the last positions are enough, with the time since the frame
+        // before.
+        if let (
+            Some(Input::Event(RdpInputEvent::Touch(last))),
+            Input::Event(RdpInputEvent::Touch(next)),
+        ) = (state.pending.back(), &mut item)
+            && let Some(time) = replaced_by(last, next)
+        {
+            next.frames[0].frame_offset = time;
             state.pending.pop_back();
         }
         // Only combine unsent samples. Never delay live input or merge across
@@ -252,6 +284,66 @@ mod tests {
     use ironrdp::pdu::input::fast_path::FastPathInputEvent;
     use ironrdp::pdu::input::mouse::PointerFlags;
     use std::time::Duration;
+
+    #[test]
+    fn only_moving_fingers_make_room_for_newer_positions() {
+        use ironrdp::rdpei::contact::{TouchFrameBuilder, TouchPhase};
+
+        let (tx, _rx) = RdpInputSender::channel(1);
+        let input = InputQueue::new(tx);
+        // Nothing takes this, so that the rest waits.
+        assert!(input.push(Input::Event(RdpInputEvent::DisplayUpdates {
+            enabled: true
+        })));
+        let mut builder = TouchFrameBuilder::new(10);
+        let mut touch = |id, phase, x, time| {
+            builder.push(id, phase, x, 5, None, time);
+            input.push(Input::Event(RdpInputEvent::Touch(
+                builder.take_event(time).unwrap(),
+            )));
+        };
+        touch(1, TouchPhase::Started, 0, 1000);
+        touch(1, TouchPhase::Moved, 1, 2000);
+        touch(1, TouchPhase::Moved, 2, 4000);
+        touch(1, TouchPhase::Moved, 3, 7000);
+        touch(2, TouchPhase::Started, 90, 8000);
+        touch(1, TouchPhase::Moved, 4, 9000);
+        touch(1, TouchPhase::Ended, 5, 9500);
+        // Several positions at once, twice.
+        for (first, time) in [(10, 10_000), (20, 13_000)] {
+            builder.push(2, TouchPhase::Moved, first, 5, None, time);
+            builder.push(2, TouchPhase::Moved, first + 1, 5, None, time + 1000);
+            input.push(Input::Event(RdpInputEvent::Touch(
+                builder.take_event(time + 1000).unwrap(),
+            )));
+        }
+        let state = input.state.lock().unwrap();
+        let frames: Vec<_> = state
+            .pending
+            .iter()
+            .flat_map(|item| match item {
+                Input::Event(RdpInputEvent::Touch(event)) => &event.frames,
+                _ => panic!("only fingers wait"),
+            })
+            .map(|frame| {
+                let contacts = frame.contacts.iter();
+                let first = contacts.min_by_key(|contact| contact.contact_id);
+                (first.unwrap().x, frame.contacts.len(), frame.frame_offset)
+            })
+            .collect();
+        assert_eq!(
+            frames,
+            [
+                (0, 1, 0),
+                (3, 1, 6000),
+                (3, 2, 1000),
+                (4, 2, 1000),
+                (4, 2, 500),
+                (20, 1, 3500),
+                (21, 1, 1000)
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn queued_input_resumes_as_soon_as_the_transport_frees_a_slot() {

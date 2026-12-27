@@ -1,14 +1,6 @@
 import CKafes
 import UIKit
 
-/// How fingers control Windows.
-enum TouchMode: String {
-    /// They point at what they touch.
-    case direct
-    /// They move a pointer, for targets too small to touch.
-    case trackpad
-}
-
 /// Draws the Windows app or desktop of one app window, and turns touches, pointers and keys
 /// into Windows input.
 final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
@@ -124,6 +116,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             // A swipe in the last one does not go on in this one.
             momentum = .zero
         }
+        // Only fingers that work as a mouse zoom the picture.
+        if connection.takesTouch, viewport.zoom != 1 { viewport.fit() }
         viewport.source = picture.source
         viewport.reach = picture.reach
         // Another app, or another place for this one: do not leave the pointer in the old one.
@@ -160,17 +154,10 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         accessibilityLabel = connection.isDesktop ? "Windows desktop" : picture.windows.first?.info.title
         accessibilityValue = picture.windows.isEmpty ? "empty" : "\(Int(picture.source.width))×\(Int(picture.source.height)), \(picture.windows.count) shown"
         placePointer()
+        chooseGestures()
     }
 
     // MARK: Pointer
-
-    var touchMode = TouchMode.direct {
-        didSet {
-            guard touchMode != oldValue else { return }
-            if touchMode == .trackpad, !isPointerShown { centerPointer() }
-            isPointerShown = touchMode == .trackpad
-        }
-    }
 
     /// In desktop pixels.
     private var position = CGPoint.zero
@@ -244,7 +231,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         return true
     }
 
-    /// Moves the pointer of the trackpad mode by a distance on the screen.
+    /// Moves the pointer for the trackpad below the fold, by a distance on the screen.
     func movePointer(by offset: CGPoint) {
         guard showPointer() else { return }
         // Fast movements go further, so that one swipe crosses the desktop.
@@ -263,8 +250,47 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         if viewport != before { setNeedsFrame() }
     }
 
+    // MARK: Fingers
+
+    /// Each Windows program decides what a finger does, as on a tablet: it scrolls a page, and draws
+    /// in Paint.
+    private func send(_ touches: Set<UITouch>, _ phase: Int, _ event: UIEvent?) {
+        let fingers = touches.filter { $0.type == .direct }
+        guard !fingers.isEmpty else { return }
+        if phase == KAFES_TOUCH_STARTED {
+            guard connection.takesTouch else { return }
+            becomeFirstResponder()
+            isPointerShown = false
+        }
+        let changes = fingers.flatMap { finger in
+            // Everything between two pictures, for a smooth line.
+            (phase == KAFES_TOUCH_MOVED ? event?.coalescedTouches(for: finger) ?? [finger] : [finger]).map {
+                Connection.Finger(id: UInt64(UInt(bitPattern: ObjectIdentifier(finger))), phase: phase,
+                                  position: viewport.desktop($0.preciseLocation(in: self)), time: $0.timestamp)
+            }
+        }
+        // The modifiers chosen on the bar go down with the first finger, and up with the last.
+        let isDone = connection.touch(changes.sorted { $0.time < $1.time }, in: appWindow) {
+            if pressedModifiers.isEmpty { pressModifiers([]) }
+        }
+        // A Pencil or a mouse can hold them too.
+        if isDone, pressing == nil, !isDragging { releaseModifiers() }
+    }
+
+    /// Kafes needs none of its own once Windows takes fingers, except to show the rest of a picture
+    /// that does not fit, such as above the keyboard.
+    private func chooseGestures() {
+        let takesTouch = connection.takesTouch
+        for gesture in mouseGestures where gesture.isEnabled == takesTouch { gesture.isEnabled = !takesTouch }
+        let pans = !takesTouch || viewport.canPan
+        if twoFingers.isEnabled != pans { twoFingers.isEnabled = pans }
+    }
+
     // MARK: Gestures
 
+    /// They make a mouse of the fingers, for a PC that takes no touch.
+    private var mouseGestures: [UIGestureRecognizer] = []
+    private lazy var twoFingers = UIPanGestureRecognizer(target: self, action: #selector(pannedWithTwo(_:)))
     private var scrollX = ScrollDelta()
     private var scrollY = ScrollDelta()
     /// Points per second, after the finger left the screen.
@@ -282,10 +308,10 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         press.minimumPressDuration = 0.35
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.maximumNumberOfTouches = 1
-        let pan2 = UIPanGestureRecognizer(target: self, action: #selector(pannedWithTwo(_:)))
-        pan2.minimumNumberOfTouches = 2
-        pan2.maximumNumberOfTouches = 2
-        for gesture in [tap, rightTap, press, pan, pan2, pinch] {
+        twoFingers.minimumNumberOfTouches = 2
+        twoFingers.maximumNumberOfTouches = 2
+        mouseGestures = [tap, rightTap, press, pan, pinch]
+        for gesture in mouseGestures + [twoFingers] {
             // Pointers and the Pencil press buttons themselves.
             gesture.allowedTouchTypes = [UITouch.TouchType.direct.rawValue as NSNumber]
             gesture.delegate = self
@@ -314,16 +340,15 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         }
     }
 
-    /// Where a gesture points: at the finger, or at the pointer in trackpad mode.
     private func target(_ gesture: UIGestureRecognizer) -> CGPoint {
-        touchMode == .trackpad ? position : viewport.desktop(gesture.location(in: self))
+        viewport.desktop(gesture.location(in: self))
     }
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-        if touchMode == .trackpad { tapPointer(.left) } else { tap(at: target(gesture)) }
+        tap(at: target(gesture))
     }
 
-    /// Also for the trackpad below the fold.
+    /// For the trackpad below the fold.
     func tapPointer(_ button: MouseButton) {
         guard showPointer() else { return }
         if button == .left { tap(at: position) } else { click(button, at: position) }
@@ -343,7 +368,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     }
 
     @objc private func rightTapped(_ gesture: UITapGestureRecognizer) {
-        if touchMode == .trackpad { tapPointer(.right) } else { click(.right, at: target(gesture)) }
+        click(.right, at: target(gesture))
     }
 
     private lazy var press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
@@ -354,7 +379,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     private var holdMovesPointer = false
 
     @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
-        hold(gesture, movesPointer: touchMode == .trackpad)
+        hold(gesture, movesPointer: false)
     }
 
     /// For the trackpad below the fold.
@@ -405,18 +430,12 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     }
 
     @objc private func panned(_ gesture: UIPanGestureRecognizer) {
-        if touchMode == .trackpad {
-            let offset = gesture.translation(in: self)
-            gesture.setTranslation(.zero, in: self)
-            movePointer(by: offset)
-        } else {
-            scroll(with: gesture)
-        }
+        scroll(with: gesture)
     }
 
     @objc private func pannedWithTwo(_ gesture: UIPanGestureRecognizer) {
         if gesture.state == .began { hasPinched = pinch.state == .began || pinch.state == .changed }
-        if viewport.canPan, touchMode == .direct {
+        if viewport.canPan {
             viewport.pan(by: gesture.translation(in: self))
             gesture.setTranslation(.zero, in: self)
             setNeedsFrame()
@@ -490,7 +509,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             isPointerShown = true
             connection.mouseMove(to: position, in: appWindow)
         default:
-            isPointerShown = touchMode == .trackpad
+            isPointerShown = false
         }
     }
 
@@ -510,6 +529,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
+        send(touches, Int(KAFES_TOUCH_STARTED), event)
         guard pressing == nil, let touch = touches.first(where: { $0.type != .direct }) else { return }
         var button = MouseButton.left
         if touch.type == .indirectPointer, let mask = event?.buttonMask {
@@ -526,6 +546,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
+        send(touches, Int(KAFES_TOUCH_MOVED), event)
         guard let pressing, touches.contains(pressing.touch) else { return }
         for touch in event?.coalescedTouches(for: pressing.touch) ?? [pressing.touch] {
             position = viewport.desktop(touch.preciseLocation(in: self))
@@ -536,11 +557,13 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
+        send(touches, Int(KAFES_TOUCH_ENDED), event)
         endPress(touches)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
+        send(touches, Int(KAFES_TOUCH_CANCELED), event)
         endPress(touches)
     }
 
@@ -757,7 +780,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             connection.mouseButton(.left, pressed: false, at: holdMovesPointer ? position : pressPosition, in: appWindow)
         }
         // Ends the gesture as well, or it would start another drag.
-        for gesture in ([press, holding] as [UIGestureRecognizer?]).compactMap({ $0 }) {
+        connection.cancelFingers(in: appWindow)
+        for gesture in ([press, holding] as [UIGestureRecognizer?]).compactMap({ $0 }) where gesture.isEnabled {
             gesture.isEnabled = false
             gesture.isEnabled = true
         }

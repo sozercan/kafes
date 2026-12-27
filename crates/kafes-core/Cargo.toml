@@ -19,6 +19,7 @@ ironrdp = { workspace = true, features = [
     "pdu",
     "cliprdr",
     "rdpdr",
+    "rdpei",
     "svc",
     "rustls",
     "client-clipboard",

@@ -20,6 +20,8 @@ use ironrdp::client::rdp::{
 use ironrdp::input::{MouseButton, MousePosition, Operation};
 use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
+use ironrdp::rdpei::contact::TouchFrameBuilder;
+pub use ironrdp::rdpei::contact::TouchPhase;
 use ironrdp::session::GracefulDisconnectReason;
 use ironrdp_egfx::compositor::{WindowScrollSubscription, WindowUpdate};
 use ironrdp_rail::pdu::{
@@ -404,12 +406,26 @@ pub trait Sink: Send + 'static {
     fn move_size_ended(&mut self, id: u32);
     /// A program needs the display to stay on, such as for a video or a call, or no longer.
     fn display_required(&mut self, _required: bool) {}
+    /// Whether Windows takes fingers now, or only a mouse.
+    fn touch_available(&mut self, _available: bool) {}
     /// A Windows app posted a notification, on a PC with the helper.
     fn notification(&mut self, _notification: &Notification) {}
     /// It was dismissed on the PC, or its app took it back. Also called for ones from before.
     fn notification_removed(&mut self, _id: u32) {}
     /// Windows does not let the helper see notifications.
     fn notifications_denied(&mut self) {}
+}
+
+/// A finger on the screen, at a desktop position in pixels.
+#[derive(Debug, Clone, Copy)]
+pub struct Touch {
+    /// Tells it from the other fingers for as long as it is down.
+    pub id: u64,
+    pub phase: TouchPhase,
+    pub x: i32,
+    pub y: i32,
+    /// In microseconds, on any clock that does not go back.
+    pub time: u64,
 }
 
 /// The handle the embedding app keeps. Dropping it ends the session.
@@ -423,6 +439,7 @@ pub struct Session {
     clipboard: Option<NativeClipboard>,
     clipboard_waker: ClipboardWaker,
     network: watch::Sender<bool>,
+    touches: Mutex<TouchFrameBuilder>,
     /// Shared with `DeviceThreads`.
     closing: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -547,6 +564,9 @@ impl Session {
             clipboard,
             clipboard_waker,
             network,
+            touches: Mutex::new(TouchFrameBuilder::new(
+                ironrdp::client::rdp::RDPEI_MAX_TOUCH_CONTACTS,
+            )),
             closing,
             thread: Some(thread),
         })
@@ -574,6 +594,29 @@ impl Session {
             Operation::MouseButtonReleased(button)
         };
         self.apply([position, button]);
+    }
+
+    /// Sends fingers to Windows, which then acts as on a tablet. Every finger that stays down has
+    /// to be sent again within a tenth of a second, or Windows takes it for gone.
+    pub fn touch(&self, touches: &[Touch]) {
+        let mut builder = self.touches.lock().expect("touch lock");
+        for touch in touches {
+            // A finger goes up where Windows last saw it, so first tell of the rest of its way.
+            if touch.phase == TouchPhase::Ended {
+                let phase = TouchPhase::Moved;
+                builder.push(touch.id, phase, touch.x, touch.y, None, touch.time);
+            }
+            builder.push(touch.id, touch.phase, touch.x, touch.y, None, touch.time);
+        }
+        let now = touches.last().map_or(0, |touch| touch.time);
+        if let Some(event) = builder.take_event(now) {
+            self.input.push(Input::Event(RdpInputEvent::Touch(event)));
+        }
+    }
+
+    /// Forgets all fingers, as a new connection does.
+    pub fn forget_touches(&self) {
+        self.touches.lock().expect("touch lock").reset();
     }
 
     /// Scrolls by `units`, where 120 is one wheel notch. Positive is up or right.
@@ -1358,6 +1401,9 @@ impl<S: Sink> Router<S> {
             }
             Event::WindowSurfaceUpdates(mut updates) if !self.full_desktop => {
                 self.surface_updates(&mut updates)
+            }
+            Event::RdpeiInputState(state) => {
+                self.sink.touch_available(state.touch && !state.suspended);
             }
             Event::DesktopSize(size) if self.full_desktop => self
                 .sink

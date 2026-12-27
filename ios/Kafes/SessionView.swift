@@ -9,7 +9,6 @@ struct SessionView: View {
     @EnvironmentObject private var connection: Connection
     @Environment(\.openWindow) private var openWindow
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
-    @AppStorage("touchMode") private var touchMode = TouchMode.direct
     @State private var showsKeyboard = false
     @State private var canvas = CanvasReference()
     @State private var sharesScreen = false
@@ -21,7 +20,7 @@ struct SessionView: View {
         ZStack(alignment: .topLeading) {
             Color.black
             RemoteCanvasView(connection: connection, appWindow: appWindow, reference: canvas,
-                             touchMode: touchMode, showsKeyboard: $showsKeyboard)
+                             showsKeyboard: $showsKeyboard)
                 .frame(width: layout.canvas.width, height: layout.canvas.height)
                 .offset(x: layout.canvas.minX, y: layout.canvas.minY)
             if let trackpad = layout.trackpad {
@@ -75,11 +74,6 @@ struct SessionView: View {
     private var menuButton: some View {
         Menu {
             Button(showsKeyboard ? "Hide Keyboard" : "Show Keyboard", systemImage: "keyboard") { showsKeyboard.toggle() }
-            Picker("Touch", selection: $touchMode) {
-                Label("Touch Directly", systemImage: "hand.point.up.left").tag(TouchMode.direct)
-                Label("Use as Trackpad", systemImage: "cursorarrow.motionlines").tag(TouchMode.trackpad)
-            }
-            .pickerStyle(.inline)
             if !connection.isDesktop {
                 Section("Windows Apps") {
                     ForEach(connection.apps, id: \.id) { app in
@@ -305,7 +299,6 @@ private struct RemoteCanvasView: UIViewRepresentable {
     let connection: Connection
     let appWindow: AppWindow
     let reference: CanvasReference
-    let touchMode: TouchMode
     @Binding var showsKeyboard: Bool
 
     func makeUIView(context: Context) -> RemoteCanvas {
@@ -316,7 +309,6 @@ private struct RemoteCanvasView: UIViewRepresentable {
 
     func updateUIView(_ canvas: RemoteCanvas, context: Context) {
         canvas.onKeyboardHidden = { showsKeyboard = false }
-        canvas.touchMode = touchMode
         canvas.showsKeyboard = showsKeyboard
     }
 }

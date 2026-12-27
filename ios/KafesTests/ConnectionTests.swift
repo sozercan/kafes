@@ -278,6 +278,21 @@ final class ConnectionTests: XCTestCase {
         press("a")
         press("c")
         wait(for: "the paste") { UIPasteboard.general.string == "iOS iOS " }
+
+        // A finger, which Windows takes itself, puts the caret at the start of the line.
+        wait(for: "touch") { self.connection.takesTouch }
+        let slot = connection.slot(of: window)
+        for (phase, time) in [(KAFES_TOUCH_STARTED, 0), (KAFES_TOUCH_ENDED, 0.08)] {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: time))
+            connection.touch([Connection.Finger(id: 1, phase: Int(phase), position: CGPoint(x: slot.minX + 6, y: slot.minY + 60),
+                                                time: CACurrentMediaTime())], in: window)
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
+        canvas.insertText("X")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
+        press("a")
+        press("c")
+        wait(for: "the text after a touch") { UIPasteboard.general.string == "XiOS iOS " }
         XCTAssertEqual(connection.phase, .connected, connection.problem?.message ?? "")
     }
 
@@ -780,7 +795,6 @@ final class ConnectionTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let screen = UIWindow(windowScene: scene)
         let canvas = RemoteCanvas(connection: connection, appWindow: window)
-        canvas.touchMode = .trackpad
         canvas.frame = CGRect(x: 0, y: 0, width: 500, height: 400)
         screen.addSubview(canvas)
         screen.isHidden = false
