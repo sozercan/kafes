@@ -16,6 +16,11 @@ final class RemoteWindow {
     var requested: KafesRect?
     /// The column this was last placed in.
     var slot: CGRect?
+    /// The border of a window that keeps its size. Windows leaves it out of the frame that it
+    /// reports, but takes it off the size with every move. Zero until Kafes saw that.
+    var border = CGSize.zero
+    /// The size that such a window has to have after a move, and when that was asked for.
+    fileprivate var expected: (size: CGSize, since: Date)?
     /// Maximized windows can cover the whole desktop. How often this one was told not to, and
     /// whether Windows has yet to do so.
     var restores = 0
@@ -935,14 +940,13 @@ final class Connection: ObservableObject {
             for dialog in windows.values where dialog !== window && !dialog.info.isTransient && root(of: dialog.info.id) == id {
                 let frame = dialog.info.frame.cgRect
                 // Once for each column, so that the user can move it afterwards.
-                guard dialog.info.visible != nil, !dialog.isStale, dialog.slot != slot else { continue }
+                guard dialog.info.visible != nil, !dialog.isStale else { continue }
+                guard dialog.slot != slot else {
+                    keepSize(of: dialog, session)
+                    continue
+                }
                 dialog.slot = slot
-                guard !slot.contains(frame) else { continue }
-                let target = KafesRect(CGRect(
-                    x: max(slot.minX, slot.midX - frame.width / 2), y: max(slot.minY, slot.midY - frame.height / 2),
-                    width: frame.width, height: frame.height
-                ))
-                session.move(dialog.info.id, to: target)
+                if !slot.contains(frame) { move(dialog, to: centered(frame.size, in: slot), session) }
             }
         }
     }
@@ -966,15 +970,42 @@ final class Connection: ObservableObject {
             return
         }
         window.isRestoring = false
-        // Windows without a sizing border keep their size.
-        let target = info.canResize ? KafesRect(slot) : KafesRect(CGRect(
-            x: slot.minX + max(0, (slot.width - CGFloat(info.frame.width)) / 2),
-            y: slot.minY + max(0, (slot.height - CGFloat(info.frame.height)) / 2),
-            width: CGFloat(info.frame.width), height: CGFloat(info.frame.height)
-        ))
+        // Windows without a sizing border keep their size. Once for each column, as they can
+        // answer each move with another size.
+        guard info.canResize || window.requested == nil else { return keepSize(of: window, session) }
+        let target = info.canResize ? KafesRect(slot) : KafesRect(centered(info.frame.cgRect.size, in: slot))
         guard window.requested != target else { return }
         window.requested = target
-        if info.frame != target { session.move(info.id, to: target) }
+        if info.frame != target { move(window, to: target.cgRect, session) }
+    }
+
+    /// One that is larger starts at the top left corner.
+    private func centered(_ size: CGSize, in slot: CGRect) -> CGRect {
+        CGRect(x: slot.minX + max(0, (slot.width - size.width) / 2), y: slot.minY + max(0, (slot.height - size.height) / 2),
+               width: size.width, height: size.height)
+    }
+
+    private func move(_ window: RemoteWindow, to frame: CGRect, _ session: CoreSession) {
+        guard !window.info.canResize else { return session.move(window.info.id, to: KafesRect(frame)) }
+        window.expected = (frame.size, Date())
+        // Windows has it at both sides and at the bottom.
+        session.move(window.info.id, to: KafesRect(CGRect(
+            x: frame.minX - window.border.width / 2, y: frame.minY,
+            width: frame.width + window.border.width, height: frame.height + window.border.height
+        )))
+    }
+
+    /// Gives a window back what the first move took off its size.
+    private func keepSize(of window: RemoteWindow, _ session: CoreSession) {
+        let frame = window.info.frame.cgRect
+        guard let expected = window.expected, frame.size != expected.size, moving != window.info.id else { return }
+        window.expected = nil
+        let lost = CGSize(width: expected.size.width - frame.width, height: expected.size.height - frame.height)
+        // Its program can change the size, too.
+        guard window.border == .zero, expected.since.timeIntervalSinceNow > -5,
+              (0...64).contains(lost.width), (0...64).contains(lost.height) else { return }
+        window.border = lost
+        move(window, to: CGRect(origin: CGPoint(x: frame.minX - lost.width / 2, y: frame.minY), size: expected.size), session)
     }
 
     /// What `appWindow` draws, from back to front, and the part of the desktop it covers.
@@ -1367,12 +1398,12 @@ final class Connection: ObservableObject {
     /// Windows takes the frame from here. The Windows app of this app window stays where it is, and
     /// so does the size of everything. Its dialogs can be moved.
     private func finishMove(at point: DesktopPoint, in window: AppWindow) {
-        guard let moving, let info = windows[moving]?.info else { return }
-        var frame = info.frame
+        guard let session, let moving, let moved = windows[moving] else { return }
+        var frame = moved.info.frame
         if isMove, moving != window.windowID, let grabbed {
             frame = frame.offset(dx: Int32(point.x) - Int32(grabbed.x), dy: Int32(point.y) - Int32(grabbed.y))
         }
-        session?.move(moving, to: frame)
+        move(moved, to: frame.cgRect, session)
     }
 
     // MARK: Fingers

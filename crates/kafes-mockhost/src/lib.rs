@@ -67,6 +67,8 @@ const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_CAPTION: u32 = 0x00C0_0000;
 const WS_SYSMENU: u32 = 0x0008_0000;
 const WS_THICKFRAME: u32 = 0x0004_0000;
+/// Around a window that keeps its size, in pixels.
+const BORDER: u32 = 8;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
@@ -981,13 +983,20 @@ impl SvcProcessor for RailChannel {
                     .unwrap_or(0);
                 let height = u32::try_from(i32::from(rectangle.bottom) - i32::from(rectangle.top))
                     .unwrap_or(0);
+                // Windows counts the border of a window that keeps its size in moves, but not in
+                // the frame that it reports. Here only this one has any.
+                let border = desk
+                    .window(moved.window_id)
+                    .is_some_and(|window| window.title.starts_with("charmap.exe"))
+                    .then_some(BORDER)
+                    .unwrap_or_default();
                 desk.set_frame(
                     moved.window_id,
                     (
-                        i32::from(rectangle.left),
+                        i32::from(rectangle.left) + border as i32,
                         i32::from(rectangle.top),
-                        width,
-                        height,
+                        width.saturating_sub(2 * border),
+                        height.saturating_sub(border),
                     ),
                 );
             }

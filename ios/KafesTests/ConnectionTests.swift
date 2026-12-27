@@ -178,6 +178,26 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(second.windowID, notepad)
     }
 
+    /// Windows takes the border of such a window off its size with every move.
+    func testAWindowThatKeepsItsSizeDoesNotShrink() throws {
+        let window = appWindow(1600, 900)
+        try connect(.apps, window)
+        var first: CGSize?
+        connection.launch("charmap.exe", in: window)
+        let app = { window.windowID.flatMap { self.connection.windows[$0] } }
+        wait(for: "the app") {
+            if first == nil { first = self.connection.windows.values.first { $0.info.title.hasPrefix("charmap") }?.info.frame.cgRect.size }
+            return app()?.border != nil && app()?.border != .zero
+        }
+        let (size, slot) = (try XCTUnwrap(first), connection.slot(of: window))
+        wait(for: "its size") { app()?.info.frame.cgRect.size == size }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
+        let frame = try XCTUnwrap(app()?.info.frame.cgRect)
+        XCTAssertEqual(frame.size, size)
+        XCTAssertEqual(frame.midX, slot.midX, accuracy: 1)
+        XCTAssertEqual(frame.midY, slot.midY, accuracy: 1)
+    }
+
     /// As a tap on its icon on the start screen does.
     func testTheAppThatTheUserConnectsForOpensOverOthers() throws {
         let window = appWindow(1000, 800)
@@ -313,6 +333,18 @@ final class ConnectionTests: XCTestCase {
         let explorer = { self.connection.installed?.apps.first { $0.program == "explorer.exe" } }
         wait(for: "the list of apps", timeout: 120) { self.connection.installed?.answered == true }
         XCTAssertEqual(explorer()?.icon.flatMap(UIImage.init(data:))?.size.width, 96)
+
+        // One that keeps its size.
+        connection.launch("charmap.exe", in: window)
+        let map = { self.connection.windows.values.first { $0.info.title == "Character Map" } }
+        var first: CGSize?
+        wait(for: "Character Map", timeout: 120) {
+            if first == nil, map()?.surface != nil { first = map()?.info.frame.cgRect.size }
+            return first != nil && window.windowID == map()?.info.id
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 5))
+        XCTAssertEqual(map()?.info.frame.cgRect.size, first)
+        print("The border of Character Map: \(map()?.border ?? .zero)")
         XCTAssertEqual(connection.phase, .connected, connection.problem?.message ?? "")
     }
 
