@@ -68,13 +68,23 @@ impl Kind {
 }
 
 fn encode_text(text: &str) -> Vec<u8> {
-    let lines = text.replace("\r\n", "\n").replace('\r', "\n");
-    let units = lines.replace('\n', "\r\n");
-    units
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect()
+    const CR: u16 = b'\r' as u16;
+    const LF: u16 = b'\n' as u16;
+
+    // UTF-16 needs at most one unit per UTF-8 byte, plus room for CRLF expansion and NUL.
+    let breaks = text.bytes().filter(|b| matches!(b, b'\r' | b'\n')).count();
+    let mut bytes = Vec::with_capacity((text.len() + breaks + 1) * 2);
+    let mut after_cr = false;
+    for unit in text.encode_utf16() {
+        match unit {
+            LF if after_cr => {}
+            CR | LF => bytes.extend_from_slice(b"\r\0\n\0"),
+            _ => bytes.extend_from_slice(&unit.to_le_bytes()),
+        }
+        after_cr = unit == CR;
+    }
+    bytes.extend_from_slice(&[0, 0]);
+    bytes
 }
 
 fn decode_text(data: &[u8]) -> Option<String> {
@@ -523,6 +533,18 @@ mod tests {
                 (!response.is_error()).then(|| response.data().to_vec())
             }
             other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn windows_text_preserves_unicode_and_nuls_and_normalizes_line_endings() {
+        for (text, expected) in [
+            ("", "\0"),
+            ("\r\r\n\n\r", "\r\n\r\n\r\n\r\n\0"),
+            ("a\né\r💻\r\n\0尾\0", "a\r\né\r\n💻\r\n\0尾\0\0"),
+        ] {
+            let bytes: Vec<u8> = expected.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert_eq!(encode_text(text), bytes);
         }
     }
 
