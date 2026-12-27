@@ -879,8 +879,6 @@ pub(crate) fn build_config(
             );
     }
     let (camera, screen) = (sharing.camera, sharing.screen);
-    #[cfg(target_os = "ios")]
-    anyhow::ensure!(!screen, "the screen cannot be shared from iOS yet");
     if camera || screen {
         builder = builder.with_dvc_setup(move |channels, sender| {
             crate::camera::attach(channels, sender, camera, screen);

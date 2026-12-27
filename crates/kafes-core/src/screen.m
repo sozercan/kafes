@@ -1,15 +1,21 @@
 // A window or screen of the Mac, as a camera that Windows apps can show in a
 // call. Nothing leaves the Mac until the user picks it in the picker of macOS,
-// which is also what permits the capture.
+// which is also what permits the capture. On iOS it is the whole screen, once
+// the user starts a broadcast with the button of iOS.
 #import "camera.h"
 #import <CoreText/CoreText.h>
+#if TARGET_OS_OSX
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#else
+#include "broadcast.h"
+#include <pthread.h>
+#endif
 #include <stdatomic.h>
+
+#if TARGET_OS_OSX
 
 // Apps restart a camera to go from their preview to the call. Do not ask again for that.
 static const CFTimeInterval RestartTime = 5;
-// A still window makes no new pictures, but an app that waits for one takes the camera for broken.
-static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 
 bool kafes_screen_available(void) {
     if (@available(macOS 14.0, *)) return true;
@@ -100,16 +106,125 @@ static __weak KafesScreen *sharing;
 
 @end
 
+#else
+
+static NSString *const StartNote = @"Choose Share Screen in Kafes on the iPhone or iPad";
+static NSString *const EndNote = @"The iPhone or iPad stopped sharing";
+
+// Only one of these at a time, or a sweep would look like a broadcast that runs.
+static pthread_mutex_t probing = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t liveRun(Broadcast *broadcast, int lock) {
+    pthread_mutex_lock(&probing);
+    uint32_t run = broadcast_live(broadcast, lock, broadcast_clock());
+    pthread_mutex_unlock(&probing);
+    return run;
+}
+
+static bool sweep(Broadcast *broadcast, int lock) {
+    pthread_mutex_lock(&probing);
+    bool swept = broadcast_sweep(broadcast, lock);
+    pthread_mutex_unlock(&probing);
+    return swept;
+}
+
+bool kafes_screen_available(void) {
+    @autoreleasepool { return broadcast_path() != nil; }
+}
+
+static void useBroadcast(void (^body)(Broadcast *, int)) {
+    NSString *path = broadcast_path();
+    int lock;
+    Broadcast *broadcast = path ? broadcast_open(path.fileSystemRepresentation, &lock) : NULL;
+    if (!broadcast) return;
+    body(broadcast, lock);
+    broadcast_close(broadcast, lock);
+}
+
+// In the order of the calls. Not on cameraQueue: a camera can take a second to stop, and the end of
+// a connection must not wait for that.
+static dispatch_queue_t broadcastQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
+            DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
+        queue = dispatch_queue_create("dev.kafes.broadcast", attr);
+    });
+    return queue;
+}
+
+static void withBroadcast(void (^body)(Broadcast *, int)) {
+    dispatch_async(broadcastQueue(), ^{ useBroadcast(body); });
+}
+
+// A broadcast ends itself within a second or two, but iOS can end its process before that is
+// done. If another one runs by then, its connection goes on with this.
+static void sweepAgain(int attempts) {
+    if (!attempts) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), broadcastQueue(), ^{
+        useBroadcast(^(Broadcast *broadcast, int lock) {
+            if (!sweep(broadcast, lock)) sweepAgain(attempts - 1);
+        });
+    });
+}
+
+void kafes_screen_clear(bool end) {
+    withBroadcast(^(Broadcast *broadcast, int lock) {
+        if (end) broadcast_revoke(broadcast);
+        if (!sweep(broadcast, lock) && end) sweepAgain(5);
+    });
+}
+
+// A connection that shares the screen begins. One that comes back after an interruption keeps its
+// broadcast: the app calls `kafes_screen_clear` when a connection ends.
+void kafes_screen_forget(void) {
+    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_permit(broadcast, broadcast_clock()); });
+}
+
+void kafes_screen_connected(void) {
+    withBroadcast(^(Broadcast *broadcast, int lock) {
+        broadcast_beat(broadcast, broadcast_clock());
+        // iOS can end the extension at any time, also while Windows does not look.
+        sweep(broadcast, lock);
+    });
+}
+
+void kafes_screen_invite(bool invited) {
+    // Now, and not once this is its turn.
+    BroadcastTime now = broadcast_time();
+    withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_invite(broadcast, invited, now); });
+}
+
+#endif
+
+// A still window makes no new pictures, but an app that waits for one takes the camera for broken.
+static const int64_t RepeatTime = NSEC_PER_SEC / 10;
+
 @implementation KafesScreen {
+#if TARGET_OS_OSX
     SCStream *_stream;
     SCContentFilter *_filter;
     uint64_t _connection;
-    bool _sent;
     bool _blank;
+#else
+    Broadcast *_broadcast;
+    int _lock;
+    dispatch_source_t _timer;
+    uint64_t _seen;
+    // The broadcast that the last picture is from, or 0 for a note.
+    uint32_t _run;
+    // For pictures of the last size.
+    CVPixelBufferPoolRef _pool;
+    uint32_t _poolWidth, _poolHeight;
+#endif
+    bool _sent;
     // Requests of Windows without a picture. Briefly -1 when the picture comes first.
     int _wanted;
     bool _repeating;
 }
+
+#if TARGET_OS_OSX
 
 - (NSString *)start {
     if (self.stopped) return @"stopped";
@@ -258,6 +373,118 @@ static __weak KafesScreen *sharing;
     [self took:CMSampleBufferGetImageBuffer(sample)];
 }
 
+#else
+
+- (NSString *)start {
+    if (self.stopped) return @"stopped";
+    NSString *failure = [self prepareEncoder];
+    if (failure) return failure;
+    NSString *path = broadcast_path();
+    if (path) _broadcast = broadcast_open(path.fileSystemRepresentation, &_lock);
+    if (!_broadcast) return @"cannot share memory with the broadcast extension";
+    [self show:StartNote];
+    _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _frames);
+    dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / FPS, NSEC_PER_MSEC);
+    __weak KafesScreen *weak = self;
+    dispatch_source_set_event_handler(_timer, ^{ [weak look]; });
+    dispatch_resume(_timer);
+    return nil;
+}
+
+- (void)shutdown {
+    self.stopped = YES;
+    if (_timer) dispatch_source_cancel(_timer);
+    _timer = nil;
+    // Waits for the last look at the memory.
+    [super shutdown];
+    if (_broadcast) broadcast_close(_broadcast, _lock);
+    _broadcast = NULL;
+    CVPixelBufferPoolRelease(_pool);
+    _pool = NULL;
+}
+
+- (CVPixelBufferRef)bufferOfWidth:(uint32_t)width height:(uint32_t)height CF_RETURNS_RETAINED {
+    if (!_pool || width != _poolWidth || height != _poolHeight) {
+        CVPixelBufferPoolRelease(_pool);
+        _pool = NULL;
+        NSDictionary *attributes = @{
+            (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
+            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            (__bridge NSString *)kCVPixelBufferWidthKey: @(width),
+            (__bridge NSString *)kCVPixelBufferHeightKey: @(height),
+        };
+        if (CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attributes, &_pool)) return NULL;
+        _poolWidth = width;
+        _poolHeight = height;
+    }
+    CVPixelBufferRef image = NULL;
+    if (CVPixelBufferPoolCreatePixelBuffer(NULL, _pool, &image)) return NULL;
+    // As the extension made them.
+    CVBufferSetAttachment(image, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(image, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(image, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    return image;
+}
+
+// On _frames.
+- (void)look {
+    if (self.stopped) return;
+    broadcast_read(_broadcast, broadcast_clock());
+    uint32_t run = liveRun(_broadcast, _lock);
+    if (run != _run) {
+        if (_run) {
+            // Also if there is no memory for the note, or another broadcast is there already.
+            CVPixelBufferRelease(_latest);
+            _latest = NULL;
+        }
+        _run = run;
+        _seen = 0;
+        if (!run) {
+            sweep(_broadcast, _lock);
+            CVPixelBufferRef note = [self draw:EndNote];
+            [self took:note];
+            CVPixelBufferRelease(note);
+        }
+    }
+    // Windows gets the newest one when it can take one.
+    if (!run || !self.pending(self.context)) return;
+    // A sweep, which erases the pictures, waits for this.
+    pthread_mutex_lock(&probing);
+    CVPixelBufferRef image = [self copyLast];
+    pthread_mutex_unlock(&probing);
+    if (image) [self took:image];
+    CVPixelBufferRelease(image);
+}
+
+// The last picture, if there is a new one that stayed whole.
+- (CVPixelBufferRef)copyLast CF_RETURNS_RETAINED {
+    uint64_t sequence;
+    uint32_t width, height;
+    const uint8_t *pixels = broadcast_last(_broadcast, &sequence, &width, &height);
+    if (!pixels || sequence == _seen) return NULL;
+    CVPixelBufferRef image = [self bufferOfWidth:width height:height];
+    if (!image) return NULL;
+    if (CVPixelBufferLockBaseAddress(image, 0)) {
+        CVPixelBufferRelease(image);
+        return NULL;
+    }
+    for (size_t plane = 0; plane < 2; plane++) {
+        uint8_t *target = CVPixelBufferGetBaseAddressOfPlane(image, plane);
+        size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
+        for (uint32_t row = 0; row < height >> plane; row++, pixels += width) memcpy(target + row * stride, pixels, width);
+    }
+    CVPixelBufferUnlockBaseAddress(image, 0);
+    // The next look gets the picture that replaced this one meanwhile.
+    if (broadcast_is_intact(_broadcast, sequence)) {
+        _seen = sequence;
+        return image;
+    }
+    CVPixelBufferRelease(image);
+    return NULL;
+}
+
+#endif
+
 - (void)took:(CVPixelBufferRef)image {
     if (!image || self.stopped) return;
     CVPixelBufferRetain(image);
@@ -269,10 +496,20 @@ static __weak KafesScreen *sharing;
 
 - (void)send {
     if (!_latest || self.stopped || _encodingFailed || !self.pending(self.context)) return;
+#if !TARGET_OS_OSX
+    // The next look replaces a picture from a broadcast that has ended meanwhile.
+    if (![self isCurrent]) return;
+#endif
     [self submit:_latest];
     _sent = _delivered;
     if (_delivered) _wanted--;
 }
+
+#if !TARGET_OS_OSX
+- (bool)isCurrent {
+    return !_run || liveRun(_broadcast, _lock) == _run;
+}
+#endif
 
 - (void)request {
     dispatch_async(_frames, ^{
@@ -353,6 +590,8 @@ static __weak KafesScreen *sharing;
 
 @end
 
+#if TARGET_OS_OSX
+
 // Drive what an app sees before the user picks anything: a picture at once,
 // and the same one again for the next request.
 int kafes_screen_test_repeat(void *context, Pending pending, Deliver deliver, int width, int height) {
@@ -377,3 +616,5 @@ int kafes_screen_test_repeat(void *context, Pending pending, Deliver deliver, in
     }
     return 1;
 }
+
+#endif

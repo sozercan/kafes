@@ -304,9 +304,18 @@ static NSData *annexB(CMSampleBufferRef sample) {
         return @"encoder did not finish a frame within a second";
     if (dropped || self.stopped) return nil;
     if (!frame) return [NSString stringWithFormat:@"encoder produced no usable frame (%d)", (int)encoded];
+    // It can have ended while the encoder worked. Windows cannot use the next one without this one.
+    if (![self isCurrent]) {
+        _forceKey = true;
+        return nil;
+    }
     _delivered = _deliver(_context, frame.bytes, frame.length);
     _forceKey = !_delivered;
     return nil;
+}
+
+- (bool)isCurrent {
+    return true;
 }
 
 - (void)submit:(CVPixelBufferRef)image {
@@ -401,6 +410,20 @@ static NSData *annexB(CMSampleBufferRef sample) {
 
 @end
 
+// What the user shares ends while the encoder has the second picture.
+@interface KafesEndingCamera : KafesCamera
+@end
+
+@implementation KafesEndingCamera {
+    int _asked;
+}
+
+- (bool)isCurrent {
+    return ++_asked != 2;
+}
+
+@end
+
 static bool testPending(void *context) { return *(bool *)context; }
 
 // Drive the same selection logic without a camera, encoder or wall-clock sleeps.
@@ -453,9 +476,9 @@ bool kafes_camera_test_recent_frame(void) {
 }
 
 int kafes_camera_test_encode(void *context, Deliver deliver, size_t width, size_t height,
-                             int outputWidth, int outputHeight) {
+                             int outputWidth, int outputHeight, bool ends) {
     @autoreleasepool {
-        KafesCamera *camera = [KafesCamera new];
+        KafesCamera *camera = ends ? [KafesEndingCamera new] : [KafesCamera new];
         camera.context = context;
         camera.deliver = deliver;
         camera.width = outputWidth;
@@ -506,9 +529,7 @@ void *kafes_camera_start(void *context, Pending pending, Deliver deliver, Releas
     @autoreleasepool {
         KafesCamera *camera = nil;
         if (!screen) camera = [KafesCamera new];
-#if TARGET_OS_OSX
         else if (@available(macOS 14.0, *)) camera = [KafesScreen new];
-#endif
         if (!camera) {
             release(context);
             return NULL;
@@ -544,9 +565,3 @@ void kafes_camera_stop(void *handle) {
     camera.stopped = YES;
     dispatch_async(cameraQueue(), ^{ [camera shutdown]; });
 }
-
-#if !TARGET_OS_OSX
-// There is no screen to share yet.
-bool kafes_screen_available(void) { return false; }
-void kafes_screen_forget(void) {}
-#endif

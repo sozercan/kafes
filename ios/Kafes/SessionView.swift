@@ -12,6 +12,7 @@ struct SessionView: View {
     @AppStorage("touchMode") private var touchMode = TouchMode.direct
     @State private var showsKeyboard = false
     @State private var canvas = CanvasReference()
+    @State private var sharesScreen = false
     /// Where the button is, as a part of its area, so that it stays visible as that changes.
     @State private var button = UnitPoint(x: 1, y: 0.5)
     @State private var buttonOffset = CGSize.zero
@@ -49,6 +50,9 @@ struct SessionView: View {
             menuButton
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .sheet(isPresented: $sharesScreen) { ScreenShare() }
+        // A broadcast goes on while the connection comes back, and this can stop it.
+        .onChange(of: connection.phase) { _, phase in if phase != .connected, phase != .interrupted { sharesScreen = false } }
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -90,6 +94,9 @@ struct SessionView: View {
                 }
             }
             Section {
+                if connection.settings?.screen == true, connection.phase == .connected || connection.phase == .interrupted {
+                    Button("Share Screen…", systemImage: "rectangle.inset.filled.badge.record") { sharesScreen = true }
+                }
                 // There are two columns. More windows, which iOS can open, have to share the first.
                 if supportsMultipleWindows, !connection.isDesktop, connection.appWindows.count < Columns.count {
                     Button("New Window", systemImage: "rectangle.split.2x1") { openWindow(id: "main") }

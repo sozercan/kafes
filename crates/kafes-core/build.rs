@@ -1,15 +1,16 @@
 fn main() {
     println!("cargo:rerun-if-changed=src/video.c");
     cc::Build::new().file("src/video.c").compile("kafes_video");
-    for file in ["src/camera.h", "src/camera.m", "src/screen.m"] {
+    for file in [
+        "src/broadcast.h",
+        "src/camera.h",
+        "src/camera.m",
+        "src/screen.m",
+    ] {
         println!("cargo:rerun-if-changed={file}");
     }
-    let mut camera = cc::Build::new();
-    camera.file("src/camera.m");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
-        camera.file("src/screen.m");
-    }
-    camera
+    cc::Build::new()
+        .files(["src/camera.m", "src/screen.m"])
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .compile("kafes_camera");
