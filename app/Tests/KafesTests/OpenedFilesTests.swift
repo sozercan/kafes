@@ -95,6 +95,17 @@ extension OpenedFilesTests {
         XCTAssertEqual(try open(original), copy, "The copy stays in use")
     }
 
+    func testSpecialCharactersInCopyNamesSurviveRestartAndSaveBack() throws {
+        let document = folder.appendingPathComponent("Re\u{301}sume\u{301} #1 %2F.txt")
+        try write("first", to: document)
+        let copy = try open(document)
+        restart()
+        try write("second", to: copy)
+        saveBack()
+        XCTAssertEqual(try read(document), "second")
+        XCTAssertEqual(try open(document), copy)
+    }
+
     func testASaveCutShortNeverReachesTheOriginal() throws {
         let copy = try open(original)
         try write("sec", to: copy)
