@@ -147,6 +147,33 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: elsewhere.path))
     }
 
+    func testReconnectRetriesOnlyUntilAListDecodes() throws {
+        let installed = InstalledApps(for: settings, defaults: defaults)
+        var requests: [String] = []
+        let shell = PowerShell { _, arguments in requests.append(arguments); return true }
+        func answer(_ text: String) throws {
+            let argument = try XCTUnwrap(requests.last)
+            let start = try XCTUnwrap(argument.range(of: #"\\tsclient\Kafes\"#)).upperBound
+            let file = folder.appendingPathComponent(String(argument[start...].prefix { $0 != "'" }))
+            try Data(text.utf8).write(to: file)
+            let deadline = Date() + 5
+            while FileManager.default.fileExists(atPath: file.path), Date() < deadline {
+                RunLoop.main.run(until: Date() + 0.05)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        }
+        installed.refresh(with: shell)
+        try answer("[{")
+        installed.connectionLost()
+        installed.refresh(with: shell)
+        XCTAssertEqual(requests.count, 2, "an incomplete list should be retried")
+        installed.connectionLost()
+        try answer(#"[{"Name":"Word","AppID":"Word"}]"#)
+        installed.refresh(with: shell)
+        XCTAssertEqual(installed.apps.map(\.name), ["Word"])
+        XCTAssertEqual(requests.count, 2, "a valid late answer still counts")
+    }
+
     func testNeedsTheSharedFolder() {
         settings.openedFiles = nil
         let powerShell = PowerShell { _, _ in XCTFail("nowhere to write, or a mock host"); return true }

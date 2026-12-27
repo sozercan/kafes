@@ -109,11 +109,15 @@ final class PowerShell {
     }
 
     /// PowerShell opens a console window for a moment before it hides it.
-    func isConsole(appID: String) -> Bool {
+    func isConsole(appID: String) -> Bool { !running.isEmpty && Self.isConsole(appID: appID) }
+
+    static func isConsole(appID: String) -> Bool {
         let id = appID.lowercased()
-        return !running.isEmpty
-            && (id == "microsoft.windowsterminal_8wekyb3d8bbwe!app" || id.hasSuffix("\\" + Self.program))
+        return id == "microsoft.windowsterminal_8wekyb3d8bbwe!app" || id.hasSuffix("\\" + program)
     }
+
+    /// Whether a console window may come up now.
+    var isRunning: Bool { !running.isEmpty }
 
     func userLaunched(_ program: String) {
         if program == Self.program { launches.append(nil) }

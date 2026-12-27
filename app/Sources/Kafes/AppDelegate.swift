@@ -626,6 +626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             // Every attempt reports this. Launches made in between are still to come.
             if case .connected = phase {
                 connection.powerShell.connectionLost()
+                connection.installed.connectionLost()
                 connection.launchers?.connectionLost()
                 connection.notifications?.connectionLost()
             }

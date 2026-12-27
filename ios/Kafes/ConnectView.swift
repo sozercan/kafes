@@ -23,6 +23,7 @@ struct ConnectView: View {
     @State private var choosesFolder = false
     /// The PC that the folder is being chosen for.
     @State private var folderDestination: Captured?
+    @AppStorage("windowsNotifications") private var notifications = false
     @State private var usesTailcat = false
     /// The pairing code or address of a Tailcat server. Empty to use the saved one.
     @State private var address = ""
@@ -161,10 +162,11 @@ struct ConnectView: View {
                         }
                     }
                     Toggle("Printer", isOn: $printer)
+                    if mode == .apps { Toggle("Show Windows notifications", isOn: $notifications) }
                 } header: {
                     Text("Share with this PC")
                 } footer: {
-                    Text("The microphone and camera are for calls. Any app on the PC can use what you share while you are connected.")
+                    Text("The microphone and camera are for calls. Any app on the PC can use what you share while you are connected. For notifications, Kafes runs a small helper on the PC.")
                 }
             }
             .navigationTitle("Kafes")
@@ -306,7 +308,8 @@ struct ConnectView: View {
         let settings = ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
             mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
-            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer, tunnel: tunnel,
+            removesEcho: removesEcho, clipboard: clipboard, folder: folder, printer: printer,
+            notifications: notifications && mode == .apps, tunnel: tunnel,
             savesPassword: savesPassword, startProgram: startProgram
         )
         // Also counts the address that was just saved here.

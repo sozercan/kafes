@@ -11,6 +11,7 @@ struct KafesApp: App {
         kafes_prepare_connection()
         PrintedDocuments.register()
         TailcatTunnel.register()
+        NotificationTaps.register()
     }
 
     var body: some Scene {

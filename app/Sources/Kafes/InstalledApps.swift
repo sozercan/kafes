@@ -1,4 +1,9 @@
+#if os(macOS)
 import AppKit
+#else
+import Combine
+import Foundation
+#endif
 
 /// An app in the Start menu of a Windows account.
 struct InstalledApp: Codable, Equatable {
@@ -14,11 +19,21 @@ struct InstalledApp: Codable, Equatable {
     private static let folder = #"shell:AppsFolder\"#
 
     var program: String { Self.program(forAppID: id) }
+    #if os(macOS)
     var choice: StartMenuShortcuts.Choice { .init(program: program, name: name) }
+    #endif
+
+    /// Programs that Kafes offers by itself, by the ID that Windows has for them.
+    static let builtInPrograms = [
+        "microsoft.windows.explorer": "explorer.exe",
+        "microsoft.windowscalculator_8wekyb3d8bbwe!app": "calc.exe",
+        "microsoft.windowsnotepad_8wekyb3d8bbwe!app": "notepad.exe",
+        "microsoft.paint_8wekyb3d8bbwe!app": "mspaint.exe",
+    ]
 
     /// Programs without an ID of their own go by their path, which starts them as well.
     static func program(forAppID id: String) -> String {
-        if let builtIn = ProgramLaunchers.programsByAppID[id.lowercased()] { return builtIn }
+        if let builtIn = builtInPrograms[id.lowercased()] { return builtIn }
         let isPath = id.hasPrefix(#"\\"#) || id.dropFirst().hasPrefix(#":\"#)
         return isPath ? id : folder + id
     }
@@ -31,6 +46,7 @@ struct InstalledApp: Codable, Equatable {
         return String(program.dropFirst(folder.count))
     }
 
+    #if os(macOS)
     /// The icons by program, in lowercase, at the size of a menu.
     static func icons(of apps: [InstalledApp]) -> [String: NSImage] {
         Dictionary(apps.compactMap { app in
@@ -39,6 +55,7 @@ struct InstalledApp: Codable, Equatable {
             return (app.program.lowercased(), image)
         }, uniquingKeysWith: { first, _ in first })
     }
+    #endif
 
     /// Whether this is a PNG of a sensible size. A small file can hold a huge picture.
     private static func isIcon(_ data: Data) -> Bool {
@@ -70,6 +87,7 @@ struct InstalledApp: Codable, Equatable {
     }
 }
 
+#if os(macOS)
 /// The apps with open windows, whether or not they have a Dock icon.
 struct RunningApps {
     private var windows: [UInt32: (info: RemoteWindowInfo, appID: String)] = [:]
@@ -115,18 +133,25 @@ struct RunningApps {
     }
 }
 
+#endif
+
 /// The apps installed on the connected PC. Windows writes the list to the folder that Kafes
 /// shares for opened files. The last list stays available until then, and where that fails.
 final class InstalledApps: ObservableObject {
     static let timeout: TimeInterval = 60
     private static let sizeLimit = 1 << 22
 
+    #if os(macOS)
     @Published private(set) var apps: [InstalledApp] { didSet { icons = InstalledApp.icons(of: apps) } }
     private(set) var icons: [String: NSImage]
+    #else
+    @Published private(set) var apps: [InstalledApp]
+    #endif
     var onChange: (() -> Void)?
     private let settings: ConnectionSettings
     private let defaults: UserDefaults
     private var requested = false
+    private(set) var answered = false
 
     init(for settings: ConnectionSettings, defaults: UserDefaults = .standard) {
         self.settings = settings
@@ -134,17 +159,23 @@ final class InstalledApps: ObservableObject {
         let saved = settings.insecure ? nil : defaults.data(forKey: Self.key(for: settings))
         let apps = saved.flatMap { try? PropertyListDecoder().decode([InstalledApp].self, from: $0) } ?? []
         self.apps = apps
+        #if os(macOS)
         icons = InstalledApp.icons(of: apps)
+        #endif
     }
 
     private static func key(for settings: ConnectionSettings) -> String {
+        #if os(macOS)
         StartMenuShortcuts.key("installedApps", for: settings)
+        #else
+        "installedApps." + settings.accountKey
+        #endif
     }
 
     /// Reads the list once per connection. Call this only while a Windows app is open: Windows
     /// signs a session out soon after its last program ends, and PowerShell must not be that one.
     func refresh(with powerShell: PowerShell) {
-        guard !requested, !settings.insecure, let folder = settings.openedFiles else { return }
+        guard !requested, !answered, !settings.insecure, let folder = settings.openedFiles else { return }
         // A list can arrive after Kafes stopped waiting for it, which this removes.
         let file = PowerShell.file("installed-apps-", ".json", in: folder)
         requested = powerShell.run(Self.script(writingTo: file.lastPathComponent), file: file,
@@ -154,8 +185,14 @@ final class InstalledApps: ObservableObject {
         }
     }
 
+    /// Windows may never have got the request. A late answer to it still counts.
+    func connectionLost() {
+        requested = false
+    }
+
     private func take(_ data: Data) throws {
         let list = try InstalledApp.list(from: data)
+        answered = true
         guard !list.isEmpty, list != apps else { return }
         apps = list
         defaults.set(try PropertyListEncoder().encode(list), forKey: Self.key(for: settings))
