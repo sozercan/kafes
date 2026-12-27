@@ -232,7 +232,7 @@ struct ConnectView: View {
                     connection.problem = .init(title: "Could not choose the folder", message: error.localizedDescription)
                 }
             }
-            .floating(at: .bottom) { actions }
+            .floating(at: .bottom, isShown: canConnect || preparing != nil) { actions }
             // Lines of a form that fills an iPad are too long to follow.
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)

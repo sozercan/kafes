@@ -89,9 +89,10 @@ extension View {
         if #available(iOS 26, *) { buttonStyle(.glassProminent) } else { buttonStyle(.borderedProminent) }
     }
 
-    /// Controls at an edge of a list, which fades out below them.
-    func floating<Bar: View>(at edge: VerticalEdge, @ViewBuilder _ bar: () -> Bar) -> some View {
-        mask(EdgeFade()).safeAreaInset(edge: edge, content: bar)
+    /// Controls at an edge of a list, which fades out before it gets to them. While there are none, it
+    /// goes on to the edge of the screen.
+    func floating<Bar: View>(at edge: VerticalEdge, isShown: Bool = true, @ViewBuilder _ bar: () -> Bar) -> some View {
+        mask(EdgeFade(covered: isShown ? edge : nil).animation(.snappy, value: isShown)).safeAreaInset(edge: edge, content: bar)
     }
 
     @ViewBuilder func glassButton() -> some View {
@@ -99,18 +100,30 @@ extension View {
     }
 }
 
-/// Hides a list bit by bit where the safe area ends, which the controls on top of it are a part of.
+/// Hides a list bit by bit at both ends.
 private struct EdgeFade: View {
+    /// Where controls are, which are a part of the safe area. Glass would show what is left of the list.
+    let covered: VerticalEdge?
+    /// Less than the lists keep free there, so that their first and last lines are never dimmed.
+    private let length: CGFloat = 14
+
     var body: some View {
         GeometryReader { proxy in
+            let (top, bottom) = (proxy.safeAreaInsets.top, proxy.safeAreaInsets.bottom)
             VStack(spacing: 0) {
-                LinearGradient(stops: [.init(color: .clear, location: 0.4), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: proxy.safeAreaInsets.top)
+                fade(top, isCovered: covered == .top)
                 Color.black
-                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .clear, location: 0.6)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: proxy.safeAreaInsets.bottom)
+                fade(bottom, isCovered: covered == .bottom).scaleEffect(y: -1)
             }
             .ignoresSafeArea()
         }
+    }
+
+    /// From nothing to all of the list.
+    private func fade(_ inset: CGFloat, isCovered: Bool) -> some View {
+        let height = isCovered ? inset + length : inset
+        let start = isCovered ? inset / max(height, 1) : 0.4
+        return LinearGradient(stops: [.init(color: .clear, location: start), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+            .frame(height: height)
     }
 }
