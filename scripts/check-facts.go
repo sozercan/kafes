@@ -34,14 +34,14 @@ var facts = []struct {
 	}},
 	{"Tailcat helper", []place{
 		{"scripts/build-tailcat.sh", `tailcat@v(\S+)`},
-		{".github/workflows/ci.yml", `TAILCAT_VERSION: v(\S+)`},
+		{".github/actions/windows-host/action.yml", `TAILCAT_VERSION: v(\S+)`},
 	}},
 	{"Tailcat helper checksum", []place{
 		{"scripts/build-tailcat.sh", `'(h1:\S+)'`},
-		{".github/workflows/ci.yml", `TAILCAT_SUM: '(h1:\S+)'`},
+		{".github/actions/windows-host/action.yml", `TAILCAT_SUM: '(h1:\S+)'`},
 	}},
 	{"Tailcat server", []place{
-		{"scripts/test-tailcat.sh", `tailcat@v(\S+)`},
+		{"scripts/build-tailcat-server.sh", `tailcat@v(\S+)`},
 		{"scripts/build-setup.sh", `\nversion=(\S+)`},
 		{"docs/tailcat.md", `\[Tailcat (\S+) server\]`},
 		{"docs/tailcat.md", `tailcat/tree/v([\d.]+)\)`},
@@ -49,6 +49,7 @@ var facts = []struct {
 	{"Go", []place{
 		{".github/workflows/ci.yml", `GO_VERSION: '1\.(\d+)\.(\d+)'`},
 		{".github/workflows/release.yml", `GO_VERSION: '1\.(\d+)\.(\d+)'`},
+		{".github/workflows/ios.yml", `GO_VERSION: '1\.(\d+)\.(\d+)'`},
 		{"scripts/build.sh", `\(\$2 == (\d+) && \$3 \+ 0 >= (\d+)\)`},
 		{"docs/building.md", `Go 1\.(\d+)\.(\d+) or later`},
 	}},

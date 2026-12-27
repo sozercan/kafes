@@ -1,20 +1,33 @@
 //! One private, full-duplex socket to the bundled TailcatKit helper per RDP
 //! connection. A reconnect gets a new helper with the same client identity.
+//! iOS cannot start programs, so there the app serves the socket the same way.
 
-use std::io::{self, Read as _};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr};
-use std::os::fd::{AsFd as _, OwnedFd};
+use std::io;
+#[cfg(not(target_os = "ios"))]
+use std::io::Read as _;
+#[cfg(not(target_os = "ios"))]
+use std::net::Shutdown;
+use std::net::{Ipv4Addr, SocketAddr};
+#[cfg(not(target_os = "ios"))]
+use std::os::fd::AsFd as _;
+#[cfg(target_os = "ios")]
+use std::os::fd::IntoRawFd as _;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream as Socket;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+#[cfg(not(target_os = "ios"))]
 use std::process::{Child, Command, Stdio};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_os = "ios"))]
+use std::time::Instant;
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::net::UnixStream;
 
 /// How long a helper can take to end. It gives the PC two seconds of this.
+#[cfg(not(target_os = "ios"))]
 const END_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 4 });
 
 #[derive(Clone)]
@@ -45,19 +58,9 @@ impl Tunnel {
         local.set_nonblocking(true)?;
         let socket = UnixStream::from_std(local)?;
         let limit = if self.pairing { PAIRING } else { CONNECTING };
-        let child = Command::new(self.helper)
-            .arg("connect")
-            .arg(port.to_string())
-            .arg(limit.as_secs().to_string())
-            .stdin(OwnedFd::from(remote.try_clone()?))
-            .stdout(OwnedFd::from(remote))
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| io::Error::other("could not start the Tailcat helper"))?;
         let mut stream = Stream {
             socket,
-            child: Some(child),
-            is_ready: false,
+            peer: Peer::start(&self.helper, remote, port, limit)?,
         };
         // Wait for the helper to finish reading its configuration before RDP
         // can write to the same stream. Never forward diagnostics as RDP data.
@@ -67,9 +70,63 @@ impl Tunnel {
         })
         .await;
         ready_status(ready, &mac_number(&self.input))?;
-        stream.is_ready = true;
+        stream.peer.ready();
         Ok((stream, SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))
     }
+}
+
+/// Serves the other end of the socket.
+#[cfg(not(target_os = "ios"))]
+struct Peer {
+    child: Option<Child>,
+    is_ready: bool,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Peer {
+    fn start(helper: &Path, remote: Socket, port: u16, limit: Duration) -> io::Result<Self> {
+        Command::new(helper)
+            .arg("connect")
+            .arg(port.to_string())
+            .arg(limit.as_secs().to_string())
+            .stdin(OwnedFd::from(remote.try_clone()?))
+            .stdout(OwnedFd::from(remote))
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|child| Self {
+                child: Some(child),
+                is_ready: false,
+            })
+            .map_err(|_| io::Error::other("could not start the Tailcat helper"))
+    }
+
+    fn ready(&mut self) {
+        self.is_ready = true;
+    }
+}
+
+/// The app takes over the descriptor, and stops once the stream closes its own.
+#[cfg(target_os = "ios")]
+pub(crate) type Handler = extern "C" fn(descriptor: i32, port: u16, seconds: u32);
+
+#[cfg(target_os = "ios")]
+pub(crate) static HANDLER: std::sync::OnceLock<Handler> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "ios")]
+struct Peer;
+
+#[cfg(target_os = "ios")]
+impl Peer {
+    fn start(_: &Path, remote: Socket, port: u16, limit: Duration) -> io::Result<Self> {
+        let handler = HANDLER
+            .get()
+            .ok_or_else(|| io::Error::other("this build has no Tailcat"))?;
+        let seconds = u32::try_from(limit.as_secs()).unwrap_or(u32::MAX);
+        handler(OwnedFd::from(remote).into_raw_fd(), port, seconds);
+        Ok(Self)
+    }
+
+    fn ready(&mut self) {}
 }
 
 /// The part of this Mac's public key that Kafes Helper shows on the PC.
@@ -102,18 +159,18 @@ fn ready_status(
 
 pub(crate) struct Stream {
     socket: UnixStream,
-    child: Option<Child>,
-    is_ready: bool,
+    peer: Peer,
 }
 
+#[cfg(not(target_os = "ios"))]
 impl Drop for Stream {
     fn drop(&mut self) {
-        let Some(mut child) = self.child.take() else {
+        let Some(mut child) = self.peer.child.take() else {
             return;
         };
         let socket = self.socket.as_fd().try_clone_to_owned();
         match socket {
-            Ok(socket) if self.is_ready => {
+            Ok(socket) if self.peer.is_ready => {
                 // Whoever ends the connection must not wait for the PC. Without this thread, such
                 // as after the user quit Kafes, the helper still ends by itself.
                 let _ = std::thread::Builder::new()
@@ -131,6 +188,7 @@ impl Drop for Stream {
 
 /// Lets a helper send what is left and tell the PC that the connection is over. The PC would keep
 /// the connection for a long time otherwise.
+#[cfg(not(target_os = "ios"))]
 fn end(mut child: Child, mut socket: Socket) {
     let deadline = Instant::now() + END_TIMEOUT;
     let _ = socket.shutdown(Shutdown::Write);

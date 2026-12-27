@@ -953,6 +953,12 @@ pub extern "C" fn kafes_set_print_handler(print: extern "C" fn(*const c_char)) {
     let _ = PRINT.set(print);
 }
 
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn kafes_set_tunnel_handler(connect: crate::tailcat::Handler) {
+    let _ = crate::tailcat::HANDLER.set(connect);
+}
+
 /// Hands a document from Windows to the app, which copies it before this returns.
 #[cfg(target_os = "ios")]
 pub(crate) fn print(document: &std::path::Path) {

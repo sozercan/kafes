@@ -15,6 +15,8 @@
 		851AD1FFAA7AC0D53394D793 /* ScrollDelta.swift in Sources */ = {isa = PBXBuildFile; fileRef = A23D62D8F45BF80114FD2375 /* ScrollDelta.swift */; };
 		B5498C51BDECE2E85F2014F9 /* ScrollMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1237D02A12300E4AACAFED8B /* ScrollMotion.swift */; };
 		9FF78C88A7D8E16DE70278EF /* ServerTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */; };
+		E3AADEA776A8A1CA5D15F828 /* Tailcat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6955A0D497E383F8CEC77582 /* Tailcat.swift */; };
+		8459C63FF2BA65DD83315AF5 /* EntraEnrollment.swift in Sources */ = {isa = PBXBuildFile; fileRef = B148C4C26530C6301F8F8802 /* EntraEnrollment.swift */; };
 		6D6D1509E1D28E996D1E5DFF /* WindowSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1429636FDDE67536001E201 /* WindowSurface.swift */; };
 /* End PBXBuildFile section */
 
@@ -44,6 +46,8 @@
 		A23D62D8F45BF80114FD2375 /* ScrollDelta.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScrollDelta.swift; path = ../app/Sources/Kafes/ScrollDelta.swift; sourceTree = SOURCE_ROOT; };
 		1237D02A12300E4AACAFED8B /* ScrollMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScrollMotion.swift; path = ../app/Sources/Kafes/ScrollMotion.swift; sourceTree = SOURCE_ROOT; };
 		A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ServerTrust.swift; path = ../app/Sources/Kafes/ServerTrust.swift; sourceTree = SOURCE_ROOT; };
+		6955A0D497E383F8CEC77582 /* Tailcat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Tailcat.swift; path = ../app/Sources/Kafes/Tailcat.swift; sourceTree = SOURCE_ROOT; };
+		B148C4C26530C6301F8F8802 /* EntraEnrollment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = EntraEnrollment.swift; path = ../app/Sources/Kafes/EntraEnrollment.swift; sourceTree = SOURCE_ROOT; };
 		F1429636FDDE67536001E201 /* WindowSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WindowSurface.swift; path = ../app/Sources/Kafes/WindowSurface.swift; sourceTree = SOURCE_ROOT; };
 		E6D5E6FD25D984CC3EA7B970 /* Kafes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Kafes.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2FC03072F255815771F1CE88 /* KafesTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KafesTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -105,6 +109,8 @@
 				A23D62D8F45BF80114FD2375 /* ScrollDelta.swift */,
 				1237D02A12300E4AACAFED8B /* ScrollMotion.swift */,
 				A6A1030628C7EB4EE04E7B3E /* ServerTrust.swift */,
+				6955A0D497E383F8CEC77582 /* Tailcat.swift */,
+				B148C4C26530C6301F8F8802 /* EntraEnrollment.swift */,
 				F1429636FDDE67536001E201 /* WindowSurface.swift */,
 			);
 			name = "Shared with the Mac app";
@@ -280,6 +286,8 @@
 				851AD1FFAA7AC0D53394D793 /* ScrollDelta.swift in Sources */,
 				B5498C51BDECE2E85F2014F9 /* ScrollMotion.swift in Sources */,
 				9FF78C88A7D8E16DE70278EF /* ServerTrust.swift in Sources */,
+				E3AADEA776A8A1CA5D15F828 /* Tailcat.swift in Sources */,
+				8459C63FF2BA65DD83315AF5 /* EntraEnrollment.swift in Sources */,
 				6D6D1509E1D28E996D1E5DFF /* WindowSurface.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -330,12 +338,18 @@
 				GCC_OPTIMIZATION_LEVEL = 0;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				KAFES_TAILCAT_DIR = "$(SRCROOT)/../build/tailcat-$(PLATFORM_NAME)";
+				LIBRARY_SEARCH_PATHS = "$(KAFES_TAILCAT_DIR)";
 				MARKETING_VERSION = 0.0.1;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
-				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../app/Sources/CKafes/include";
+				SWIFT_INCLUDE_PATHS = (
+					"$(SRCROOT)/../app/Sources/CKafes/include",
+					"$(KAFES_TAILCAT_DIR)",
+					"$(KAFES_TAILCAT_DIR)/include",
+				);
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -357,11 +371,17 @@
 				GCC_NO_COMMON_BLOCKS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				KAFES_TAILCAT_DIR = "$(SRCROOT)/../build/tailcat-$(PLATFORM_NAME)";
+				LIBRARY_SEARCH_PATHS = "$(KAFES_TAILCAT_DIR)";
 				MARKETING_VERSION = 0.0.1;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
-				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../app/Sources/CKafes/include";
+				SWIFT_INCLUDE_PATHS = (
+					"$(SRCROOT)/../app/Sources/CKafes/include",
+					"$(KAFES_TAILCAT_DIR)",
+					"$(KAFES_TAILCAT_DIR)/include",
+				);
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALIDATE_PRODUCT = YES;
@@ -377,7 +397,10 @@
 				"KAFES_CORE_LIB_DIR[sdk=iphoneos*]" = "$(SRCROOT)/../target/aarch64-apple-ios/release";
 				"KAFES_CORE_LIB_DIR[sdk=iphonesimulator*]" = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				LIBRARY_SEARCH_PATHS = "$(KAFES_CORE_LIB_DIR)";
+				LIBRARY_SEARCH_PATHS = (
+					"$(KAFES_CORE_LIB_DIR)",
+					"$(KAFES_TAILCAT_DIR)",
+				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lkafes_core",
@@ -419,7 +442,10 @@
 				"KAFES_CORE_LIB_DIR[sdk=iphoneos*]" = "$(SRCROOT)/../target/aarch64-apple-ios/release";
 				"KAFES_CORE_LIB_DIR[sdk=iphonesimulator*]" = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				LIBRARY_SEARCH_PATHS = "$(KAFES_CORE_LIB_DIR)";
+				LIBRARY_SEARCH_PATHS = (
+					"$(KAFES_CORE_LIB_DIR)",
+					"$(KAFES_TAILCAT_DIR)",
+				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lkafes_core",

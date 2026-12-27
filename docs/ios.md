@@ -5,7 +5,8 @@ whole desktop in full screen. You build it yourself; it is not in the App Store.
 
 ## Build and install
 
-You need a Mac with Xcode 27.1 or later, and Rust through [`rustup`](https://rustup.rs).
+You need a Mac with Xcode 27.1 or later, and Rust through [`rustup`](https://rustup.rs). To
+connect [through Tailcat](tailcat.md) you also need Go; without it the app connects directly only.
 The app runs on iOS and iPadOS 17 or later.
 
 1. [Set up Windows](../README.md#2-set-up-windows) first.
@@ -16,6 +17,13 @@ The app runs on iOS and iPadOS 17 or later.
 
 Xcode builds the Rust core by itself. With a free Apple account the app stops opening after
 7 days; run it from Xcode again to renew it.
+
+## Away from home
+
+Paste the pairing code from Kafes Helper on the PC into **Name or address**, as on the
+[Mac](tailcat.md), and allow the device on the PC. Kafes remembers the PC and connects through
+Tailcat from then on. For a Tailcat server of your own, choose **Through Tailcat** and
+**Copy Key of This Device**.
 
 ## Apps and windows
 
@@ -88,7 +96,7 @@ keyboard has Ctrl, Alt, Shift and Win for the next key you type.
 ## What is missing
 
 - Sharing the screen of the iPhone or iPad in a call.
-- [Tailcat](tailcat.md) and [Microsoft Entra sign-in](entra.md).
+- [Microsoft Entra sign-in](entra.md).
 - Input methods that compose text, such as for Chinese or Japanese.
 - Multi-touch in Windows. Touches work as a mouse.
 - iOS stops Kafes soon after you leave it. It reconnects when you return.
@@ -97,3 +105,4 @@ keyboard has Ctrl, Alt, Shift and Win for the next key you type.
 
 `scripts/test-ios.sh 'iPhone Duo'` runs the tests in a simulator against a fake Windows PC and
 keeps screenshots in `build/ios`.
+GitHub Actions also uses Notepad on a real Windows PC through Tailcat.

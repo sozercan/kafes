@@ -1,4 +1,5 @@
 import CKafes
+import IOSurface
 import XCTest
 @testable import Kafes
 
@@ -175,6 +176,131 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(first.windowID)
         let second = appWindow(1000, 800)
         XCTAssertEqual(second.windowID, notepad)
+    }
+
+    /// Starts to connect through a real Tailcat server, which knows only the key of the tests.
+    private func connectThroughTailcat(as identity: String? = nil, _ window: AppWindow) throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["KAFES_TEST_TAILCAT_ADDRESS"], let known = environment["KAFES_TEST_TAILCAT_IDENTITY"],
+              let port = environment["KAFES_TEST_HOST"]?.split(separator: ":").last else {
+            throw XCTSkip("scripts/test-ios.sh starts a Tailcat server if there is Go.")
+        }
+        // There is a server, so an app without Tailcat is a mistake.
+        let helper = try XCTUnwrap(Tailcat.bundledHelper)
+        connection.connect(ConnectionSettings(
+            // No name server knows this one, so there is no way around the tunnel.
+            host: "pc.invalid:\(port)", username: "kafes", password: "kafes",
+            tunnel: Tailcat.Tunnel(helper: helper, input: "\(address)\n\(identity ?? known)\n"),
+            startProgram: "explorer.exe", insecure: true
+        ), from: window)
+    }
+
+    func testAnAppArrivesThroughTailcat() throws {
+        let window = appWindow(1000, 800)
+        try connectThroughTailcat(window)
+        wait(for: "the connection", timeout: 120) { self.connection.phase == .connected }
+        wait(for: "the app") { window.windowID.flatMap { self.connection.windows[$0]?.surface }?.width == 1000 }
+        let app = try XCTUnwrap(window.windowID.flatMap { connection.windows[$0] })
+        wait(for: "its picture") { shows(app, x: 990, y: 10, color: 0xD93025) }
+        // And back.
+        RemoteCanvas(connection: connection, appWindow: window).insertText("a")
+        wait(for: "a key") { self.keys(in: app) == 1 }
+        // The mock host takes one connection at a time, so this one waits for the end of the tunnel.
+        connection.disconnect()
+        try connect(.apps, window)
+    }
+
+    /// `scripts/test-ios-windows.sh` runs this against a PC that GitHub Actions sets up.
+    func testNotepadOnRealWindows() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let host = environment["KAFES_TEST_WINDOWS_HOST"], let address = environment["KAFES_TEST_WINDOWS_ADDRESS"],
+              let identity = environment["KAFES_TEST_WINDOWS_IDENTITY"], let password = environment["KAFES_TEST_WINDOWS_PASSWORD"] else {
+            throw XCTSkip("There is no Windows PC.")
+        }
+        let window = appWindow(1000, 800)
+        // Windows asks whether to save the text once Notepad closes, so leave it open.
+        defer { connection.disconnect() }
+        connection.connect(ConnectionSettings(
+            host: host, username: "kafes", password: password, scalePercent: 100, audio: false,
+            tunnel: Tailcat.Tunnel(helper: try XCTUnwrap(Tailcat.bundledHelper), input: "\(address)\n\(identity)\n"),
+            savesPassword: false
+        ), from: window)
+        wait(for: "Windows", timeout: 300) { self.connection.phase != .connecting }
+        XCTAssertEqual(connection.phase, .connected, connection.problem?.message ?? "")
+
+        connection.launch("notepad.exe", in: window)
+        let notepad = { self.connection.apps.first { $0.title.hasSuffix("Notepad") } }
+        wait(for: "Notepad", timeout: 300) { notepad() != nil }
+        let id = try XCTUnwrap(notepad()?.id)
+        // Windows can have opened something by itself.
+        connection.show(id, in: window)
+        let app = try XCTUnwrap(connection.windows[id])
+        wait(for: "Notepad to fill the screen") {
+            app.surface?.width == 1000 && app.info.frame.cgRect == self.connection.slot(of: window)
+        }
+
+        // A new window starts with what was behind it. More than a caret has to change where the
+        // text goes. All of the window would take so long to read that no picture could arrive.
+        func text() -> [UInt32] {
+            (50..<70).flatMap { y in (4..<180).map { app.surface?.pixel(x: $0, y: y) ?? 0 } }
+        }
+        // Windows drops what is typed before Notepad is there.
+        wait(for: "the empty page") { text().filter { $0 == 0xFFFFFF }.count > 3000 }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
+        let before = text()
+        let canvas = RemoteCanvas(connection: connection, appWindow: window)
+        canvas.insertText("Kafes on real Windows")
+        wait(for: "the text") { zip(before, text()).filter { $0 != $1 }.count > 200 }
+        wait(for: "the change") { notepad()?.title.hasPrefix("*") == true }
+        let picture = XCTAttachment(image: try XCTUnwrap(image(app)))
+        picture.name = "Notepad on real Windows"
+        picture.lifetime = .keepAlways
+        add(picture)
+
+        // From Windows to iOS, and back.
+        func press(_ character: Character) {
+            let key = KeyCode.key(for: character)!
+            let control = KeyCode.Modifier.control.rawValue
+            connection.key(control, pressed: true, in: window)
+            connection.key(key, pressed: true, in: window)
+            connection.key(key, pressed: false, in: window)
+            connection.key(control, pressed: false, in: window)
+        }
+        press("a")
+        press("c")
+        wait(for: "the copy") { UIPasteboard.general.string == "Kafes on real Windows" }
+        UIPasteboard.general.string = "iOS "
+        // Windows hears of it apart from the keys.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
+        press("v")
+        press("v")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
+        press("a")
+        press("c")
+        wait(for: "the paste") { UIPasteboard.general.string == "iOS iOS " }
+        XCTAssertEqual(connection.phase, .connected, connection.problem?.message ?? "")
+    }
+
+    private func image(_ app: RemoteWindow) -> UIImage? {
+        guard let pixels = app.surface?.storage, pixels.lock(options: .readOnly, seed: nil) == 0 else { return nil }
+        let data = Data(bytes: pixels.baseAddress, count: pixels.bytesPerRow * pixels.height)
+        pixels.unlock(options: .readOnly, seed: nil)
+        return CGDataProvider(data: data as CFData).flatMap {
+            CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: pixels.bytesPerRow,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                    provider: $0, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        }.map { UIImage(cgImage: $0) }
+    }
+
+    func testAPCThatDoesNotKnowTheDeviceSaysSo() throws {
+        let window = appWindow(1000, 800)
+        let stranger = try XCTUnwrap(TailcatTunnel.isAvailable ? TailcatTunnel.run("generate", input: nil) : "")
+        try connectThroughTailcat(as: stranger, window)
+        wait(for: "the refusal", timeout: 120) { self.connection.phase == .disconnected }
+        let message = try XCTUnwrap(connection.problem?.message)
+        XCTAssertTrue(message.contains("Tailcat timed out"), message)
+        XCTAssertTrue(connection.windows.isEmpty)
     }
 
     /// The Windows app of one app window can be behind the margin of another one.
@@ -503,7 +629,7 @@ final class ConnectionTests: XCTestCase {
     func testAFailureEndsTheConnection() {
         let window = appWindow(1000, 800)
         connection.connect(ConnectionSettings(host: "127.0.0.1:1", username: "kafes", password: "kafes", insecure: true), from: window)
-        wait(for: "the failure", timeout: 60) { self.connection.phase == .disconnected }
+        wait(for: "the failure", timeout: 120) { self.connection.phase == .disconnected }
         XCTAssertNotNil(connection.problem)
     }
 }

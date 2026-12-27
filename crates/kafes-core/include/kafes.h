@@ -470,6 +470,15 @@ void kafes_clipboard_offer(KafesSession *session, bool text, bool image);
  */
 void kafes_set_print_handler(void (*print)(const char *path));
 
+/*
+ * Only on iOS, where no helper can be started. `connect` serves a Tailcat connection to `port`
+ * the way the helper of the Mac app does, on a thread of its own, and gives up after `seconds`:
+ * it reads the two lines of tailcat_input from `descriptor`, writes a zero byte once connected or
+ * a one if the PC did not answer in time, and then passes on everything in both directions. It
+ * owns the descriptor, and closes it in the end. Give the root folder as the tailcat_helper.
+ */
+void kafes_set_tunnel_handler(void (*connect)(int descriptor, uint16_t port, uint32_t seconds));
+
 /* Sends log lines at `level` ("error", "warn", "info", "debug", "trace") to stderr. Call once. */
 void kafes_init_logging(const char *level);
 
