@@ -292,6 +292,30 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(edited.visible.map(\.name), ["File Explorer", "Notepad", "Teams"])
     }
 
+    func testDockVisibilityChangesPreserveEditorOrderAndCaseInsensitiveRemovals() {
+        let bundle = Bundle.main.bundleURL
+        var old = StartMenuShortcuts(saved: ["writer.exe": bundle, "reader.exe": bundle])
+        old.remove("calc.exe")
+        old.add("manual.exe")
+        var edited = old
+        edited.move(fromOffsets: [1], toOffset: 0)
+        edited.remove("writer.exe")
+        edited.add("local.exe")
+
+        var dock = StartMenuShortcuts(saved: ["WRITER.EXE": bundle, "reader.exe": bundle], preferences: old.preferences)
+        dock.remove("manual.exe")
+        dock.remove("reader.exe")
+        dock.add("teams", title: "Teams")
+        dock.add("calc.exe", title: "Restored")
+
+        edited.applyChanges(from: old, to: dock)
+        XCTAssertEqual(edited.visible.map(\.program), [
+            "notepad.exe", "explorer.exe", "mspaint.exe", "local.exe", "teams", "calc.exe",
+        ])
+        XCTAssertEqual(edited.visible.last?.title, "Restored")
+        XCTAssertEqual(edited.entries.filter(\.hidden).map(\.program), ["reader.exe", "writer.exe"])
+    }
+
     func testSavingTheEditorKeepsANewLauncherRemovedInTheDockMeanwhile() {
         let saved = ["writer.exe": Bundle.main.bundleURL, "editor.exe": Bundle.main.bundleURL]
         let old = StartMenuShortcuts(saved: [:])
