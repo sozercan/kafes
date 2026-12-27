@@ -64,7 +64,7 @@ struct WindowsSessions: Equatable {
     /// tell whose the ones of other people are, except to administrators. The error is
     /// WPN_E_PLATFORM_UNAVAILABLE, and a new session may need a moment to get over it.
     private static func script(_ action: String, writingTo file: String) -> String {
-        #"""
+        PowerShell.command(#"""
         $ErrorActionPreference = 'Stop';
         try {
           $session = (Get-Process -Id $PID).SessionId;
@@ -87,6 +87,6 @@ struct WindowsSessions: Equatable {
           $answer = ($answer + $others) -join ' '
         } catch { $answer = $_.Exception.Message };
         [IO.File]::WriteAllBytes('\\tsclient\Kafes\\#(file)', [Text.Encoding]::UTF8.GetBytes($answer))
-        """#.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+        """#)
     }
 }

@@ -27,13 +27,7 @@ final class Notifications {
     private func identifier(_ id: UInt32) -> String { "\(connection)-\(id)" }
 
     func show(_ notification: WindowsNotification) {
-        let titles = [notification.title, notification.appName].filter { !$0.isEmpty }
-        let content = UNMutableNotificationContent()
-        content.title = titles.first ?? "Windows"
-        if titles.count == 2, titles[0] != titles[1] { content.subtitle = titles[1] }
-        content.body = notification.body
-        content.sound = .default
-        content.threadIdentifier = notification.appID
+        let content = notification.content
         content.userInfo = ["pc": pc, "app": notification.appID]
         let id = notification.id
         wanted.insert(id)

@@ -1,12 +1,6 @@
 import CKafes
 import CoreGraphics
 
-extension KafesRect {
-    func offset(dx: Int32, dy: Int32) -> KafesRect {
-        KafesRect(x: x &+ dx, y: y &+ dy, width: width, height: height)
-    }
-}
-
 /// Keeps the desktop Windows has apart from the one that fits the Mac's displays. Windows
 /// may answer a request late, or keep the size it has and answer nothing.
 struct DesktopRequest {

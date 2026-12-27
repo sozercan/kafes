@@ -1,6 +1,12 @@
 import CKafes
 import CoreGraphics
 
+/// A pixel of the Windows desktop.
+struct DesktopPoint: Equatable {
+    var x: UInt16
+    var y: UInt16
+}
+
 /// A size in pixels that RDP accepts for a desktop.
 struct PixelSize: Equatable {
     static let limits: ClosedRange<CGFloat> = 200...8192
@@ -24,8 +30,6 @@ extension KafesRect {
         self.init(x: Int32(rect.minX.rounded(.down)), y: Int32(rect.minY.rounded(.down)),
                   width: UInt32(rect.width.rounded(.up)), height: UInt32(rect.height.rounded(.up)))
     }
-
-    var cgRect: CGRect { CGRect(x: Int(x), y: Int(y), width: Int(width), height: Int(height)) }
 }
 
 /// Where the app windows have their Windows apps on the remote desktop.

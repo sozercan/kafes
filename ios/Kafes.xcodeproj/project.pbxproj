@@ -12,6 +12,9 @@
 		2DD59B4EA1CC5814E52B6E10 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6936A56B171316498AB71BB6 /* Keychain.swift */; };
 		CE3395B288A4C5EB87A7F43A /* OpenedFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF9CE72BF961341207B72CD1 /* OpenedFiles.swift */; };
 		37543146C57D01C836CF5229 /* RemoteWindowInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 678E05B456ED67FB3979D53E /* RemoteWindowInfo.swift */; };
+		029BDA1022744E3AA9D05145 /* Shortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B80F138217465EB3428D01 /* Shortcuts.swift */; };
+		0169BB35163644FD89313255 /* ConnectionSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4843E51EC94D4BC5B790E51E /* ConnectionSettings.swift */; };
+		3368CF4189294B929B1DDAD7 /* RemoteSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00E2C80305894B0A86ADE865 /* RemoteSession.swift */; };
 		3C46447C2A033EE4BAA8D9D4 /* SavedPC.swift in Sources */ = {isa = PBXBuildFile; fileRef = A222DD506905786F6A990AA8 /* SavedPC.swift */; };
 		851AD1FFAA7AC0D53394D793 /* ScrollDelta.swift in Sources */ = {isa = PBXBuildFile; fileRef = A23D62D8F45BF80114FD2375 /* ScrollDelta.swift */; };
 		B5498C51BDECE2E85F2014F9 /* ScrollMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1237D02A12300E4AACAFED8B /* ScrollMotion.swift */; };
@@ -71,6 +74,9 @@
 		6936A56B171316498AB71BB6 /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Keychain.swift; path = ../app/Sources/Kafes/Keychain.swift; sourceTree = SOURCE_ROOT; };
 		CF9CE72BF961341207B72CD1 /* OpenedFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OpenedFiles.swift; path = ../app/Sources/Kafes/OpenedFiles.swift; sourceTree = SOURCE_ROOT; };
 		678E05B456ED67FB3979D53E /* RemoteWindowInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RemoteWindowInfo.swift; path = ../app/Sources/Kafes/RemoteWindowInfo.swift; sourceTree = SOURCE_ROOT; };
+		F2B80F138217465EB3428D01 /* Shortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Shortcuts.swift; path = ../app/Sources/Kafes/Shortcuts.swift; sourceTree = SOURCE_ROOT; };
+		4843E51EC94D4BC5B790E51E /* ConnectionSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ConnectionSettings.swift; path = ../app/Sources/Kafes/ConnectionSettings.swift; sourceTree = SOURCE_ROOT; };
+		00E2C80305894B0A86ADE865 /* RemoteSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RemoteSession.swift; path = ../app/Sources/Kafes/RemoteSession.swift; sourceTree = SOURCE_ROOT; };
 		A222DD506905786F6A990AA8 /* SavedPC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SavedPC.swift; path = ../app/Sources/Kafes/SavedPC.swift; sourceTree = SOURCE_ROOT; };
 		A23D62D8F45BF80114FD2375 /* ScrollDelta.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScrollDelta.swift; path = ../app/Sources/Kafes/ScrollDelta.swift; sourceTree = SOURCE_ROOT; };
 		1237D02A12300E4AACAFED8B /* ScrollMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ScrollMotion.swift; path = ../app/Sources/Kafes/ScrollMotion.swift; sourceTree = SOURCE_ROOT; };
@@ -149,6 +155,9 @@
 				6936A56B171316498AB71BB6 /* Keychain.swift */,
 				CF9CE72BF961341207B72CD1 /* OpenedFiles.swift */,
 				678E05B456ED67FB3979D53E /* RemoteWindowInfo.swift */,
+				F2B80F138217465EB3428D01 /* Shortcuts.swift */,
+				4843E51EC94D4BC5B790E51E /* ConnectionSettings.swift */,
+				00E2C80305894B0A86ADE865 /* RemoteSession.swift */,
 				A222DD506905786F6A990AA8 /* SavedPC.swift */,
 				A23D62D8F45BF80114FD2375 /* ScrollDelta.swift */,
 				1237D02A12300E4AACAFED8B /* ScrollMotion.swift */,
@@ -361,6 +370,9 @@
 				2DD59B4EA1CC5814E52B6E10 /* Keychain.swift in Sources */,
 				CE3395B288A4C5EB87A7F43A /* OpenedFiles.swift in Sources */,
 				37543146C57D01C836CF5229 /* RemoteWindowInfo.swift in Sources */,
+				029BDA1022744E3AA9D05145 /* Shortcuts.swift in Sources */,
+				0169BB35163644FD89313255 /* ConnectionSettings.swift in Sources */,
+				3368CF4189294B929B1DDAD7 /* RemoteSession.swift in Sources */,
 				3C46447C2A033EE4BAA8D9D4 /* SavedPC.swift in Sources */,
 				851AD1FFAA7AC0D53394D793 /* ScrollDelta.swift in Sources */,
 				B5498C51BDECE2E85F2014F9 /* ScrollMotion.swift in Sources */,

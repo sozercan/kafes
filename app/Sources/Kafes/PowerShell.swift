@@ -42,6 +42,35 @@ final class PowerShell {
         return folder.appendingPathComponent(prefix + UUID().uuidString + suffix)
     }
 
+    /// PowerShell gets a single command line. Only Kafes supplies the script and filename.
+    static func command(_ lines: String) -> String {
+        lines.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+    }
+
+    /// Read a request and replace it with "OK" or the error in one round trip to the shared drive.
+    static func exchange(file: String, _ body: String) -> String {
+        command(#"""
+        $ErrorActionPreference = 'Stop';
+        $file = [IO.File]::Open('\\tsclient\Kafes\\#(file)', 'Open', 'ReadWrite');
+        try {
+          \#(body)
+          $answer = 'OK'
+        } catch { $answer = $_.Exception.Message };
+        $answer = [Text.Encoding]::UTF8.GetBytes($answer);
+        $file.SetLength(0); $file.Write($answer, 0, $answer.Length); $file.Close()
+        """#)
+    }
+
+    func send(_ request: Data, file: URL, script: String, timeout: TimeInterval,
+              completion: @escaping (Result<Void, Error>) -> Void) -> Bool {
+        run(script, file: file, request: request, limit: 1 << 12, timeout: timeout) { result in
+            completion(result.flatMap { answer in
+                let text = String(decoding: answer, as: UTF8.self)
+                return text == "OK" ? .success(()) : .failure(SessionError(message: text))
+            })
+        }
+    }
+
     /// Runs `script` and gives what it wrote to `file`, which goes away then. A `request` waits
     /// there for the script to replace it. Returns whether Kafes could ask for it.
     func run(
@@ -109,7 +138,7 @@ final class PowerShell {
     }
 
     /// PowerShell opens a console window for a moment before it hides it.
-    func isConsole(appID: String) -> Bool { !running.isEmpty && Self.isConsole(appID: appID) }
+    func isConsole(appID: String) -> Bool { isRunning && Self.isConsole(appID: appID) }
 
     static func isConsole(appID: String) -> Bool {
         let id = appID.lowercased()

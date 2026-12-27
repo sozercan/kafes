@@ -6,9 +6,22 @@ import XCTest
 @testable import Kafes
 
 final class ScrollMotionTests: XCTestCase {
+    func testFrameWaitsForAFreeBufferWithoutDiscardingPaints() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 2, height: 2))
+        var buffers: [WindowSurface.Buffer] = []
+        guard case let .ready(front) = surface.frame(in: &buffers, replacing: nil, limit: 1) else { return XCTFail() }
+        let dirty = CGRect(x: 0, y: 0, width: 1, height: 1)
+        buffers[0].invalidate(dirty)
+        guard case .busy = surface.frame(in: &buffers, replacing: front, limit: 1) else { return XCTFail() }
+        XCTAssertEqual(buffers[0].dirty, [dirty])
+        guard case let .ready(next) = surface.frame(in: &buffers, replacing: front, limit: 2) else { return XCTFail() }
+        XCTAssertFalse(next === front)
+        XCTAssertTrue(buffers[1].dirty.isEmpty)
+    }
+
     func testScatteredUpdatesStaySmallUntilTheDisplayBufferIsReused() throws {
         let surface = try XCTUnwrap(WindowSurface(width: 640, height: 360))
-        var buffer = SurfaceView.Buffer(storage: try XCTUnwrap(surface.makeDisplayBuffer()), dirty: [])
+        var buffer = WindowSurface.Buffer(storage: try XCTUnwrap(surface.makeDisplayBuffer()), dirty: [])
         var changes: [CGRect] = []
         // A spare buffer can collect changes from two consecutive presentations.
         for row in 0..<6 {

@@ -1,46 +1,6 @@
 import CKafes
 import CoreGraphics
 
-/// Windows left a move or resize to the Mac: the user pressed the mouse button on a
-/// window's title bar or edge. See `move_size` in `kafes.h`.
-enum MoveSizeRequest: Codable, Equatable {
-    case move(grabX: Int32, grabY: Int32)
-    case resize(horizontal: Edge, vertical: Edge, width: ClosedRange<Int64>, height: ClosedRange<Int64>)
-
-    enum Edge: Codable {
-        case fixed, start, end
-
-        func resize(_ start: inout Int64, _ end: inout Int64, by delta: Int64, within size: ClosedRange<Int64>) {
-            switch self {
-            case .fixed: break
-            case .start: start = min(max(start + delta, end - size.upperBound), end - size.lowerBound)
-            case .end: end = max(min(end + delta, start + size.upperBound), start + size.lowerBound)
-            }
-        }
-    }
-
-    private static let edges: [Int: (Edge, Edge)] = [
-        KAFES_MOVE_SIZE_LEFT: (.start, .fixed), KAFES_MOVE_SIZE_RIGHT: (.end, .fixed),
-        KAFES_MOVE_SIZE_TOP: (.fixed, .start), KAFES_MOVE_SIZE_BOTTOM: (.fixed, .end),
-        KAFES_MOVE_SIZE_TOP_LEFT: (.start, .start), KAFES_MOVE_SIZE_TOP_RIGHT: (.end, .start),
-        KAFES_MOVE_SIZE_BOTTOM_LEFT: (.start, .end), KAFES_MOVE_SIZE_BOTTOM_RIGHT: (.end, .end),
-    ]
-
-    init?(kind: UInt32, minWidth: UInt32, minHeight: UInt32, maxWidth: UInt32, maxHeight: UInt32,
-          grabX: Int32, grabY: Int32) {
-        if Int(kind) == KAFES_MOVE_SIZE_MOVE {
-            self = .move(grabX: grabX, grabY: grabY)
-            return
-        }
-        guard let (x, y) = Self.edges[Int(kind)] else { return nil }
-        func limits(_ minimum: UInt32, _ maximum: UInt32) -> ClosedRange<Int64> {
-            let low = max(Int64(minimum), 1)
-            return low...max(Int64(maximum), low)
-        }
-        self = .resize(horizontal: x, vertical: y, width: limits(minWidth, maxWidth), height: limits(minHeight, maxHeight))
-    }
-}
-
 /// A move or resize in progress: the Mac window follows the pointer, and the server
 /// learns the window's new frame when the button comes up.
 struct LocalMoveSize {

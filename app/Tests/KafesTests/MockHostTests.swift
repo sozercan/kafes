@@ -6,10 +6,11 @@ import XCTest
 
 /// The app's session and window code against the mock host: a real connection, real
 /// pixels and real Mac windows, without a Windows PC. The windows show briefly.
+@MainActor
 final class MockHostTests: XCTestCase {
     private var host: Process?
 
-    override func tearDown() {
+    override func tearDown() async throws {
         host?.terminate()
         host = nil
     }
@@ -260,7 +261,7 @@ final class MockHostTests: XCTestCase {
         }
         defer { session.close() }
         wait(for: "the connection") { connected }
-        session.launch(program: "tray.exe")
+        session.launch(.executable("tray.exe"))
         wait(for: "the icon and its balloon") { icon != nil && balloon != nil }
         let shown = try XCTUnwrap(icon)
         XCTAssertEqual(shown.version, 4)
@@ -308,7 +309,7 @@ final class MockHostTests: XCTestCase {
         wait(for: "sign-in") { connected || failure != nil }
         XCTAssertTrue(connected, failure ?? "")
         XCTAssertTrue(windows.remoteWindows.isEmpty)
-        XCTAssertTrue(session.launch(program: "notepad.exe"))
+        XCTAssertTrue(session.launch(.executable("notepad.exe")))
 
         // The launched program's window appears where the server put it, with its pixels.
         wait(for: "the first window") { failure != nil || windows.remoteWindows.first?.isVisible == true }

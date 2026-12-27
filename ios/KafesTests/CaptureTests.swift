@@ -6,13 +6,13 @@ final class CaptureTests: XCTestCase {
         let suite = "CaptureTests"
         UserDefaults().removePersistentDomain(forName: suite)
         let defaults = UserDefaults(suiteName: suite)!
-        var choices = CaptureChoices(host: "Office", defaults: defaults)
+        var choices = DeviceSharing(host: "Office", defaults: defaults)
         XCTAssertFalse(choices.microphone || choices.camera)
         choices.microphone = true
         choices.save(host: "Office", defaults: defaults)
-        XCTAssertTrue(CaptureChoices(host: "office", defaults: defaults).microphone)
-        XCTAssertFalse(CaptureChoices(host: "office", defaults: defaults).camera)
-        XCTAssertFalse(CaptureChoices(host: "office2", defaults: defaults).microphone)
+        XCTAssertTrue(DeviceSharing(host: "office", defaults: defaults).microphone)
+        XCTAssertFalse(DeviceSharing(host: "office", defaults: defaults).camera)
+        XCTAssertFalse(DeviceSharing(host: "office2", defaults: defaults).microphone)
     }
 
     func testTailcatPairing() throws {
@@ -49,14 +49,14 @@ final class CaptureTests: XCTestCase {
         let suite = "CaptureTests"
         UserDefaults().removePersistentDomain(forName: suite)
         let defaults = UserDefaults(suiteName: suite)!
-        var choices = CaptureChoices(host: "pc", defaults: defaults)
+        var choices = DeviceSharing(host: "pc", defaults: defaults)
         choices.camera = true
         choices.save(host: "pc", defaults: defaults)
-        XCTAssertFalse(CaptureChoices(host: "pc", tailcat: true, defaults: defaults).camera)
+        XCTAssertFalse(DeviceSharing(host: "pc", tailcat: true, defaults: defaults).camera)
     }
 
     func testNothingIsAskedForWithoutSharing() async {
-        let refused = await CaptureChoices(host: "").request()
+        let refused = await DeviceSharing().request()
         XCTAssertNil(refused)
     }
 }

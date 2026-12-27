@@ -38,6 +38,7 @@ enum TrayEvent: Equatable {
 }
 
 /// Shows the tray icons of Windows apps in the menu bar, and their balloons as notifications.
+@MainActor
 final class TrayIcons: NSObject {
     /// Sends a KAFES_NOTIFY_* message to the owner of an icon.
     typealias Notify = (TrayIcon.ID, Int) -> Void
@@ -92,11 +93,13 @@ final class TrayIcons: NSObject {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] notification in
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            if let app, !Self.isKafes(app) { self?.closeMenu() }
+            MainActor.assumeIsolated {
+                if let app, !Self.isKafes(app) { self?.closeMenu() }
+            }
         }
         // The menu may be in the process of a Dock app while Kafes is in front.
         keyMonitor = MenuKeys.monitor(while: { [weak self] in
-            if case .open = self?.menu { return true } else { return false }
+            if case .open = self?.menu { true } else { false }
         }, send: send)
     }
 
@@ -341,13 +344,7 @@ private final class SystemNotifications: Notifications, UNUserNotificationCenter
     }
 
     override func show(_ notification: WindowsNotification) {
-        let titles = [notification.title, notification.appName].filter { !$0.isEmpty }
-        let content = UNMutableNotificationContent()
-        content.title = titles.first ?? "Windows"
-        if titles.count == 2, titles[0] != titles[1] { content.subtitle = titles[1] }
-        content.body = notification.body
-        content.sound = .default
-        content.threadIdentifier = notification.appID
+        let content = notification.content
         content.userInfo = [Self.connection: connection, Self.app: notification.appID]
         let identifier = identifier(windowsID: notification.id)
         // From here on, macOS knows it, and so can `remove`.

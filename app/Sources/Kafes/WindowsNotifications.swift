@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 /// A notification of a Windows app, as Windows keeps it in its notification center.
 struct WindowsNotification: Equatable {
@@ -8,6 +9,17 @@ struct WindowsNotification: Equatable {
     var appID = ""
     var title = ""
     var body = ""
+
+    var content: UNMutableNotificationContent {
+        let titles = [title, appName].filter { !$0.isEmpty }
+        let content = UNMutableNotificationContent()
+        content.title = titles.first ?? "Windows"
+        if titles.count == 2, titles[0] != titles[1] { content.subtitle = titles[1] }
+        content.body = body
+        content.sound = .default
+        content.threadIdentifier = appID
+        return content
+    }
 }
 
 enum WindowsNotificationEvent: Equatable {
@@ -22,7 +34,6 @@ enum WindowsNotificationEvent: Equatable {
 /// PC. Only for those who turned this on.
 final class WindowsNotifications {
     static let timeout: TimeInterval = 60
-    private static let accepted = "OK"
     /// The launch takes 8000 characters with the script. Windows keeps 20 for each app.
     static let mostShown = 400
 
@@ -31,11 +42,11 @@ final class WindowsNotifications {
     private let powerShell: PowerShell
     private let notifications: Notifications?
     private let onFailure: (String) -> Void
-    /// The file of the start for this connection. One from an earlier connection may still answer.
-    private var started: URL?
+    /// A late result belongs only to the launch that used its file.
+    private enum Helper: Equatable { case idle, started(URL), failed }
+    private var status = Helper.idle
     /// Those on the Mac that are still on the PC, as far as Kafes knows.
     private var shown: Set<UInt32> = []
-    private var hasFailed = false
     private var hasReported = false
 
     init(
@@ -58,29 +69,24 @@ final class WindowsNotifications {
     /// Starts the helper once per connection. Call this only while a Windows app is open: Windows
     /// signs a session out soon after its last program ends, and PowerShell must not be that one.
     func start() {
-        guard started == nil, !hasFailed, let folder else { return }
+        guard status == .idle, let folder else { return }
         guard let helper = helper() else { return failed("This copy of Kafes does not include the helper.") }
         // The helper cannot say whether the oldest of too many are gone, so they do not stay.
         for id in shown.sorted().dropLast(Self.mostShown) { handle(.removed(id)) }
         let file = PowerShell.file("helper-", ".exe", in: folder)
-        let asked = powerShell.run(Self.script(file: file.lastPathComponent, shown: shown), file: file, request: helper,
-                                    limit: 1 << 12, timeout: Self.timeout) { [weak self] result in
-            guard let self, self.started == file else { return }
-            switch result {
-            case let .success(answer):
-                let text = String(decoding: answer, as: UTF8.self)
-                if text != Self.accepted { self.failed(text) }
-            case let .failure(error): self.failed(error.localizedDescription)
-            }
+        let script = Self.script(file: file.lastPathComponent, shown: shown)
+        let asked = powerShell.send(helper, file: file, script: script, timeout: Self.timeout) { [weak self] result in
+            guard let self, self.status == .started(file) else { return }
+            if case let .failure(error) = result { self.failed(error.localizedDescription) }
         }
         // Do not stage another copy for every window. A reconnect can try again.
-        started = file
+        status = .started(file)
         if !asked { report("Could not send the helper to the PC.") }
     }
 
     /// Once is enough: what stops the helper, such as a policy of the PC, stops the next one too.
     private func failed(_ reason: String) {
-        hasFailed = true
+        status = .failed
         report(reason)
     }
 
@@ -107,10 +113,12 @@ final class WindowsNotifications {
 
     /// The helper ends with the connection. What it showed stays, as most of it is still unread.
     /// The next helper says which of those are gone.
-    func connectionLost() { started = nil }
+    func connectionLost() {
+        if case .started = status { status = .idle }
+    }
 
     func close() {
-        started = nil
+        connectionLost()
         notifications?.onOpen = nil
     }
 
@@ -119,10 +127,7 @@ final class WindowsNotifications {
     static func script(file: String, shown: Set<UInt32> = []) -> String {
         let ids = shown.sorted().map(String.init).joined(separator: " ")
         let arguments = ids.isEmpty ? "" : " -ArgumentList '\(ids)'"
-        return #"""
-        $ErrorActionPreference = 'Stop';
-        $file = [IO.File]::Open('\\tsclient\Kafes\\#(file)', 'Open', 'ReadWrite');
-        try {
+        return PowerShell.exchange(file: file, #"""
           $bytes = New-Object byte[] $file.Length;
           $read = 0;
           while ($read -lt $bytes.Length) {
@@ -139,10 +144,6 @@ final class WindowsNotifications {
           [IO.File]::WriteAllBytes($program, $bytes);
           $helper = Start-Process $program\#(arguments) -PassThru;
           if ($helper.WaitForExit(2000)) { throw ('The helper ended with code ' + $helper.ExitCode + '.') };
-          $answer = '\#(accepted)'
-        } catch { $answer = $_.Exception.Message };
-        $answer = [Text.Encoding]::UTF8.GetBytes($answer);
-        $file.SetLength(0); $file.Write($answer, 0, $answer.Length); $file.Close()
-        """#.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+        """#)
     }
 }

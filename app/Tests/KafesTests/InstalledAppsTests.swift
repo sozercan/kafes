@@ -38,6 +38,15 @@ final class InstalledAppsTests: XCTestCase {
         }
     }
 
+    func testOnlyPackagedAppsLaunchByID() {
+        let executable = #"C:\Tools\go_now!.exe"#
+        XCTAssertEqual(WindowsLaunch(executable, arguments: "file"), .executable(executable, arguments: "file"))
+        XCTAssertEqual(WindowsLaunch("go_now!.exe"), .executable("go_now!.exe"))
+        XCTAssertEqual(WindowsLaunch(#"shell:AppsFolder\Contoso_1!Main"#), .appID("Contoso_1!Main"))
+        XCTAssertEqual(WindowsLaunch(#"shell:AppsFolder\A, "B""#),
+                       .executable("explorer.exe", arguments: #""shell:AppsFolder\A, B""#))
+    }
+
     func testListTakesOnlyWhatAMenuCanShow() throws {
         let json = #"""
         [{"Name":"Word","AppID":"Word"},{"Name":"Édition 10","AppID":"e10"},{"Name":"Édition 9","AppID":"e9"},

@@ -13,7 +13,7 @@ final class DeliveryBudget {
     }
 
     @discardableResult
-    func deliver(_ bytes: Int, _ body: @escaping () -> Void) -> Bool {
+    func deliver(_ bytes: Int, _ body: @escaping @MainActor () -> Void) -> Bool {
         guard reserve(bytes) else { return false }
         DispatchQueue.main.async { [self] in
             defer { release(bytes) }

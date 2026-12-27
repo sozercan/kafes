@@ -85,6 +85,7 @@ pub struct KafesWindow {
 }
 
 #[repr(C)]
+#[derive(Default)]
 pub struct KafesCursor {
     kind: u32,
     width: u16,
@@ -127,6 +128,8 @@ pub struct KafesNotification {
     body: *const c_char,
 }
 
+type TileCallback<T> = unsafe extern "C" fn(*mut c_void, u32, u32, u32, Rect, *const T, usize);
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct KafesCallbacks {
@@ -134,7 +137,7 @@ pub struct KafesCallbacks {
     state: Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>,
     window_upserted: Option<unsafe extern "C" fn(*mut c_void, *const KafesWindow)>,
     window_deleted: Option<unsafe extern "C" fn(*mut c_void, u32)>,
-    window_pixels: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, Rect, *const u8, usize)>,
+    window_pixels: Option<TileCallback<u8>>,
     window_icon: Option<unsafe extern "C" fn(*mut c_void, u32, bool, u32, u32, *const u8, usize)>,
     active_window: Option<unsafe extern "C" fn(*mut c_void, u32)>,
     z_order: Option<unsafe extern "C" fn(*mut c_void, *const u32, usize)>,
@@ -146,8 +149,7 @@ pub struct KafesCallbacks {
     move_size: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32, i32, i32)>,
     window_pixels_owned:
         Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, Rect, *mut u8, usize)>,
-    window_scroll:
-        Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, Rect, *const u16, usize)>,
+    window_scroll: Option<TileCallback<u16>>,
     desktop_reset: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
     notify_icon: Option<unsafe extern "C" fn(*mut c_void, *const KafesNotifyIcon)>,
     notify_icon_deleted: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
@@ -229,7 +231,55 @@ fn c_text(text: &str) -> CString {
     CString::new(text.replace('\0', "")).unwrap_or_default()
 }
 
+impl KafesCallbacks {
+    /// Borrow either BGRA bytes or row indices for one call. The length counts elements.
+    fn tile<T>(
+        &self,
+        callback: Option<TileCallback<T>>,
+        id: u32,
+        (width, height): (u32, u32),
+        region: Rect,
+        data: &[T],
+    ) {
+        if let Some(callback) = callback {
+            // SAFETY: the slice outlives the call and the callback takes the same element type.
+            unsafe {
+                callback(
+                    self.context,
+                    id,
+                    width,
+                    height,
+                    region,
+                    data.as_ptr(),
+                    data.len(),
+                )
+            }
+        }
+    }
+}
+
+// Only callbacks with identical, by-value arguments on both sides of the ABI.
+// Ownership, string conversions and validation stay explicit.
+macro_rules! forward {
+    ($name:ident($($arg:ident: $ty:ty),*)) => {
+        fn $name(&mut self, $($arg: $ty),*) {
+            if let Some(callback) = self.$name {
+                // SAFETY: the app keeps the context alive until the session stops.
+                unsafe { callback(self.context, $($arg),*) }
+            }
+        }
+    };
+}
+
 impl Sink for KafesCallbacks {
+    forward!(window_deleted(id: u32));
+    forward!(desktop_reset(width: u32, height: u32));
+    forward!(notify_icon_deleted(window_id: u32, id: u32));
+    forward!(display_required(required: bool));
+    forward!(touch_available(available: bool));
+    forward!(notification_removed(id: u32));
+    forward!(notifications_denied());
+
     fn clipboard_waker(&self) -> Option<Box<dyn Fn() + Send>> {
         let callback = self.clipboard_ready?;
         let callbacks = *self;
@@ -268,37 +318,8 @@ impl Sink for KafesCallbacks {
         unsafe { callback(self.context, &raw const info) }
     }
 
-    fn window_deleted(&mut self, id: u32) {
-        let Some(callback) = self.window_deleted else {
-            return;
-        };
-        // SAFETY: plain values only.
-        unsafe { callback(self.context, id) }
-    }
-
-    fn desktop_reset(&mut self, width: u32, height: u32) {
-        if let Some(callback) = self.desktop_reset {
-            // SAFETY: plain values only.
-            unsafe { callback(self.context, width, height) }
-        }
-    }
-
     fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]) {
-        let Some(callback) = self.window_pixels else {
-            return;
-        };
-        // SAFETY: the slice is valid for the call.
-        unsafe {
-            callback(
-                self.context,
-                id,
-                content.0,
-                content.1,
-                region,
-                bgra.as_ptr(),
-                bgra.len(),
-            )
-        }
+        self.tile(self.window_pixels, id, content, region, bgra);
     }
 
     fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
@@ -316,37 +337,24 @@ impl Sink for KafesCallbacks {
     }
 
     fn window_scroll(&mut self, id: u32, content: (u32, u32), region: Rect, rows: &[u16]) {
-        if let Some(callback) = self.window_scroll {
-            // SAFETY: the immutable row list lives for the duration of the call.
+        self.tile(self.window_scroll, id, content, region, rows);
+    }
+
+    fn window_icon(&mut self, id: u32, big: bool, icon: &Icon) {
+        if let Some(callback) = self.window_icon {
+            let (width, height, rgba) = (icon.width, icon.height, &icon.rgba);
+            // SAFETY: the slice is valid for the call.
             unsafe {
                 callback(
                     self.context,
                     id,
-                    content.0,
-                    content.1,
-                    region,
-                    rows.as_ptr(),
-                    rows.len(),
+                    big,
+                    width,
+                    height,
+                    rgba.as_ptr(),
+                    rgba.len(),
                 )
             }
-        }
-    }
-
-    fn window_icon(&mut self, id: u32, big: bool, icon: &Icon) {
-        let Some(callback) = self.window_icon else {
-            return;
-        };
-        // SAFETY: the slice is valid for the call.
-        unsafe {
-            callback(
-                self.context,
-                id,
-                big,
-                icon.width,
-                icon.height,
-                icon.rgba.as_ptr(),
-                icon.rgba.len(),
-            )
         }
     }
 
@@ -375,13 +383,8 @@ impl Sink for KafesCallbacks {
         let Some(callback) = self.cursor else { return };
         let info = match cursor {
             Cursor::Default | Cursor::Hidden => KafesCursor {
-                kind: if cursor == Cursor::Default { 0 } else { 1 },
-                width: 0,
-                height: 0,
-                hotspot_x: 0,
-                hotspot_y: 0,
-                rgba: core::ptr::null(),
-                rgba_len: 0,
+                kind: u32::from(cursor == Cursor::Hidden),
+                ..KafesCursor::default()
             },
             Cursor::Bitmap {
                 width,
@@ -424,13 +427,6 @@ impl Sink for KafesCallbacks {
         unsafe { callback(self.context, &raw const info) }
     }
 
-    fn notify_icon_deleted(&mut self, window_id: u32, id: u32) {
-        if let Some(callback) = self.notify_icon_deleted {
-            // SAFETY: plain values only.
-            unsafe { callback(self.context, window_id, id) }
-        }
-    }
-
     fn balloon(&mut self, balloon: &Balloon) {
         let Some(callback) = self.balloon else {
             return;
@@ -446,20 +442,6 @@ impl Sink for KafesCallbacks {
         };
         // SAFETY: `info` and the strings it points to outlive the call.
         unsafe { callback(self.context, &raw const info) }
-    }
-
-    fn display_required(&mut self, required: bool) {
-        if let Some(callback) = self.display_required {
-            // SAFETY: plain values only.
-            unsafe { callback(self.context, required) }
-        }
-    }
-
-    fn touch_available(&mut self, available: bool) {
-        if let Some(callback) = self.touch_available {
-            // SAFETY: plain values only.
-            unsafe { callback(self.context, available) }
-        }
     }
 
     fn notification(&mut self, notification: &Notification) {
@@ -483,20 +465,6 @@ impl Sink for KafesCallbacks {
         };
         // SAFETY: `info` and the strings it points to outlive the call.
         unsafe { callback(self.context, &raw const info) }
-    }
-
-    fn notification_removed(&mut self, id: u32) {
-        if let Some(callback) = self.notification_removed {
-            // SAFETY: plain values only.
-            unsafe { callback(self.context, id) }
-        }
-    }
-
-    fn notifications_denied(&mut self) {
-        if let Some(callback) = self.notifications_denied {
-            // SAFETY: the context outlives the session.
-            unsafe { callback(self.context) }
-        }
     }
 
     fn application_id(&mut self, window_id: u32, application_id: &str) {
@@ -545,21 +513,11 @@ impl Sink for KafesCallbacks {
         let Some(callback) = self.move_size else {
             return;
         };
-        let (min, max) = (move_size.min_size, move_size.max_size);
+        let kind = u32::from(move_size.kind as u16);
+        let ((min_w, min_h), (max_w, max_h)) = (move_size.min_size, move_size.max_size);
+        let (x, y) = move_size.grab;
         // SAFETY: plain values only.
-        unsafe {
-            callback(
-                self.context,
-                id,
-                u32::from(move_size.kind as u16),
-                min.0,
-                min.1,
-                max.0,
-                max.1,
-                move_size.grab.0,
-                move_size.grab.1,
-            );
-        }
+        unsafe { callback(self.context, id, kind, min_w, min_h, max_w, max_h, x, y) }
     }
 
     fn move_size_ended(&mut self, id: u32) {

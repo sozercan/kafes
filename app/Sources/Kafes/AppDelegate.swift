@@ -2,10 +2,11 @@ import AppKit
 import Carbon.HIToolbox
 import CKafes
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let connectWindow = ConnectWindowController()
     private let startMenu = StartMenu()
-    private final class Connection {
+    @MainActor private final class Connection {
         let session: RemoteSession
         let windows: WindowManager
         let router: DockRouter?
@@ -33,9 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.settings = settings
             self.workArea = workArea
             desktop = DesktopRequest(geometry)
-            preferences = StartMenuShortcuts.load(for: settings)
+            preferences = StartMenuShortcuts.load(for: settings.persistentPC)
             installed = InstalledApps(for: settings)
-            powerShell = PowerShell { [weak session] in session?.launch(program: $0, arguments: $1) ?? false }
+            powerShell = PowerShell { [weak session] in session?.launch(.executable($0, arguments: $1)) ?? false }
             windows = WindowManager(
                 control: session, geometry: geometry,
                 textShortcuts: settings.commandAsControl && Preference.macTextShortcuts.isOn(),
@@ -43,16 +44,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             )
             // Only one object can take the clicks.
             let mac = Notifications.system()
-            tray = settings.fullDesktop || !Preference.trayIcons.isOn() ? nil : TrayIcons(
+            tray = settings.mode == .desktop || !Preference.trayIcons.isOn() ? nil : TrayIcons(
                 notifications: mac,
                 desktopPoint: { [unowned windows] in windows.geometry.desktopPoint(for: $0) },
                 send: { [weak windows] in windows?.send($0) }, notify: { [weak session] in session?.notify($0, $1) }
             )
-            notifications = settings.fullDesktop || !settings.notifications ? nil : WindowsNotifications(
+            notifications = settings.mode == .desktop || !settings.notifications ? nil : WindowsNotifications(
                 folder: settings.openedFiles, powerShell: powerShell, notifications: mac,
                 onOpen: openApp, onFailure: { AppDelegate.reportNotificationFailure($0) }
             )
-            if settings.fullDesktop {
+            if settings.mode == .desktop {
                 windows.onDesktopResize = { [weak session] in session?.resizeDesktop($0) ?? false }
                 router = nil
             } else if Preference.dockIconPerApp.isOn() {
@@ -66,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
 
         var shortcuts: StartMenuShortcuts {
-            StartMenuShortcuts(saved: ProgramLaunchers.savedPrograms(for: settings), preferences: preferences)
+            StartMenuShortcuts(saved: ProgramLaunchers.savedPrograms(for: settings.persistentPC), preferences: preferences)
         }
 
         func save(_ shortcuts: StartMenuShortcuts) {
@@ -139,11 +140,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             switch event {
             case let .activeWindow(id): activeWindow = id
             case .interrupted(true): activeWindow = nil
+            case let .desktopReset(width, height) where settings.mode == .apps:
+                desktop.size = KafesRect(x: 0, y: 0, width: width, height: height)
+                followDesktop()
             default: break
             }
             if let router { router.handle(event) } else { windows.handle(event) }
             tray?.handle(event)
-            if !settings.fullDesktop { running.handle(event, requestApplicationID: session.requestApplicationID) }
+            if settings.mode == .apps { running.handle(event, requestApplicationID: session.requestApplicationID) }
         }
 
         /// Asks for a desktop that fits the displays. The windows keep to the one they have
@@ -156,13 +160,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             followDesktop()
         }
 
-        func desktopResized(width: UInt32, height: UInt32) {
-            desktop.size = KafesRect(x: 0, y: 0, width: width, height: height)
-            followDesktop()
-        }
-
-        func reconnecting(resizeFallback: Bool) {
-            if resizeFallback { desktop.reconnectingToResize() }
+        func reconnecting(_ reason: SessionEvent.Reconnect) {
+            if settings.mode == .desktop { return windows.sessionReconnecting(reason) }
+            if reason == .resize { desktop.reconnectingToResize() }
             deliver(.interrupted(true))
         }
 
@@ -219,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
     private var apps: Connection? {
-        guard case let .connected(live) = phase, !live.settings.fullDesktop else { return nil }
+        guard case let .connected(live) = phase, live.settings.mode == .apps else { return nil }
         return live
     }
     var windows: WindowManager? { connection?.windows }
@@ -286,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func application(_ application: NSApplication, open urls: [URL]) {
         let batch = ProgramLaunchers.batch(for: urls, session: settings, pending: connectWindow.pendingLauncher)
-        if settings?.fullDesktop == true, !batch.matching.isEmpty {
+        if settings?.mode == .desktop, !batch.matching.isEmpty {
             let files = batch.matching.contains { !$0.files.isEmpty }
             alert(files ? "Opening Mac files requires Windows Apps." : "Program launchers require Windows Apps.",
                   "Choose Switch to Windows Apps in the Kafes menu bar, then open the \(files ? "file" : "launcher") again.")
@@ -356,9 +356,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     // A closed job can finish after disconnect. Never retain a session for its alert.
-    @MainActor private static var showingPrintFailure = false
+    private static var showingPrintFailure = false
 
-    @MainActor static func reportPrintFailure() {
+    static func reportPrintFailure() {
         guard !showingPrintFailure else { return }
         showingPrintFailure = true
         defer { showingPrintFailure = false }
@@ -382,7 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var hasLaunched = false
 
     /// macOS can run an action of an app it just started before that has finished launching.
-    @MainActor static func launched() async throws -> AppDelegate {
+    static func launched() async throws -> AppDelegate {
         for _ in 0..<100 {
             if let app = NSApp.delegate as? AppDelegate, app.hasLaunched { return app }
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -391,7 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     /// Goes on in the connection window if Kafes needs a password or a sign-in.
-    @MainActor func connect(to pc: SavedPC, launching program: String?) throws {
+    func connect(to pc: SavedPC, launching program: String?) throws {
         let target = program.map {
             ProgramLaunchers.Target(host: pc.host, username: pc.username, domain: pc.domain, program: $0)
         }
@@ -413,12 +413,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func connect(_ settings: ConnectionSettings, afterSignOut: Bool = false, switchingIn window: WorkspaceWindow? = nil) {
         endSession(keeping: window)
         if let window {
-            window.title = settings.fullDesktop ? "Windows Desktop — \(settings.host)" : "Kafes"
-            window.showProgress(settings.fullDesktop ? "Switching to Windows Desktop…" : "Switching to Windows Apps…")
+            window.title = settings.mode == .desktop ? "Windows Desktop — \(settings.host)" : "Kafes"
+            window.showProgress(settings.mode == .desktop ? "Switching to Windows Desktop…" : "Switching to Windows Apps…")
             window.makeKeyAndOrderFront(nil)
         }
         sawWindow = false
-        retryLaunchers = afterSignOut || settings.insecure || settings.fullDesktop ? nil : []
+        retryLaunchers = afterSignOut || settings.insecure || settings.mode == .desktop ? nil : []
         var settings = settings
         // The mock host makes a new certificate each time it starts.
         if !settings.insecure, settings.entraSetup == nil {
@@ -493,12 +493,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return sessionStopped(status: "No display is available.")
         }
         let display = DesktopGeometry(screenFrame: screen.frame, scale: screen.backingScaleFactor)
-        let geometry = settings.fullDesktop
+        let geometry = settings.mode == .desktop
             ? switchingWindow?.desktopGeometry ?? display : Self.displayGeometry() ?? display
-        let windowedArea = geometry.desktopRect(for: settings.fullDesktop ? geometry.screenFrame : screen.visibleFrame)
+        let windowedArea = geometry.desktopRect(for: settings.mode == .desktop ? geometry.screenFrame : screen.visibleFrame)
         var settings = settings
         settings.openedFiles = nil
-        if Preference.macFiles.isOn(), !settings.insecure, !settings.fullDesktop {
+        if Preference.macFiles.isOn(), !settings.insecure, settings.mode == .apps {
             do { settings.openedFiles = try files.folder(for: settings.filesKey) }
             catch { NSLog("Kafes: could not share opened files: %@", error.localizedDescription) }
         }
@@ -596,7 +596,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             catch { return sessionStopped(status: error.localizedDescription) }
             guard case .connected(let current) = phase, current === live else { return }
             connectWindow.remember(settings)
-        } else if !settings.fullDesktop {
+        } else if settings.mode == .apps {
             live.deliver(.interrupted(false))
         }
         // The displays may have changed while nothing could follow them. This waits until
@@ -607,7 +607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let signingIn = firstConnection && (connectWindow.window?.isKeyWindow == true || switching != nil)
         connectWindow.show(status: "")
         connectWindow.close()
-        if settings.fullDesktop {
+        if settings.mode == .desktop {
             guard firstConnection else { return }
             let workspace = switching ?? live.windows.takeWorkspace()
             workspace.title = "Windows Desktop — \(settings.host)"
@@ -625,7 +625,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let settings = connection.settings
         switch event {
         case .connected: connected(connection)
-        case let .reconnecting(detail, resizeFallback):
+        case let .reconnecting(detail, reason):
             // Every attempt reports this. Launches made in between are still to come.
             if case .connected = phase {
                 connection.powerShell.connectionLost()
@@ -635,11 +635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             phase = .reconnecting(connection)
             files.connectionLost()
-            if settings.fullDesktop {
-                connection.windows.sessionReconnecting(resizeFallback: resizeFallback)
-            } else {
-                connection.reconnecting(resizeFallback: resizeFallback)
-            }
+            connection.reconnecting(reason)
             NSLog("Kafes: connection to %@ interrupted, reconnecting (%@)", settings.host, detail)
         case let .ended(detail):
             let reason = Self.readable(detail)
@@ -652,33 +648,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if !settings.insecure { trustStore.remember(trust, host: settings.host) }
         case let .certificateRefused(sha256):
             certificateRefused(sha256, for: settings)
-        case let .launchResult(program, failure):
-            if connection.powerShell.completed(program, failure: failure) { return }
-            do { try connection.launchers?.completed(program, ok: failure == nil, settings: settings) }
-            catch { NSLog("Kafes: could not save a launcher: %@", error.localizedDescription) }
-            // It also makes a launcher for what is running, which adds the program to the Start menu.
-            connection.updateDockMenus()
-            if let failure {
-                let name = connection.installed.apps.first { $0.id == program }?.name ?? program
-                alert("Windows could not start “\(name)”.", failure)
-            }
+        case let .launchResult(program, failure): launchResult(program, failure: failure, in: connection)
         case let .display(event):
             if case let .windowUpserted(info) = event, info.visible != nil {
                 retryLaunchers = nil
                 sawWindow = true
-                if !settings.fullDesktop {
+                if settings.mode == .apps {
                     connection.installed.refresh(with: connection.powerShell)
                     connection.notifications?.start()
                     lookForSessions(in: connection)
                 }
             }
-            if case let .desktopReset(width, height) = event, !settings.fullDesktop {
-                connection.desktopResized(width: width, height: height)
-            }
             connection.deliver(event)
         case let .tray(event): connection.tray?.handle(event)
         case let .notification(event): connection.notifications?.handle(event)
         case let .displayRequired(required): connection.requireDisplay(required)
+        }
+    }
+
+    private func launchResult(_ program: String, failure: String?, in connection: Connection) {
+        if connection.powerShell.completed(program, failure: failure) { return }
+        do { try connection.launchers?.completed(program, ok: failure == nil, settings: connection.settings) }
+        catch { NSLog("Kafes: could not save a launcher: %@", error.localizedDescription) }
+        // It also makes a launcher for what is running, which adds the program to the Start menu.
+        connection.updateDockMenus()
+        if let failure {
+            let name = connection.installed.apps.first { $0.id == program }?.name ?? program
+            alert("Windows could not start “\(name)”.", failure)
         }
     }
 
@@ -791,7 +787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // A plain session can end without the user ever choosing an app.
         guard let batch = retryLaunchers,
               isConnecting || pairing || !batch.isEmpty || connectWindow.pendingLauncher != nil else {
-            guard sawWindow || settings.fullDesktop else {
+            guard sawWindow || settings.mode == .desktop else {
                 return sessionStopped(status: """
                 Windows signed you out. If you are still signed in at the PC, sign out there and connect again.
                 """)
@@ -833,8 +829,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .reconnecting(live): return .reconnecting(live.settings.host)
         case let .connected(live):
             let settings = live.settings
-            return settings.fullDesktop ? .desktop(settings.host) : .apps(
-                settings.host, programs: ProgramLaunchers.savedPrograms(for: settings), preferences: live.preferences,
+            return settings.mode == .desktop ? .desktop(settings.host) : .apps(
+                settings.host, programs: ProgramLaunchers.savedPrograms(for: settings.persistentPC), preferences: live.preferences,
                 installed: live.installed.apps
             )
         }
@@ -842,15 +838,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func perform(_ command: StartMenu.Command) {
         switch command {
-        case .connect:
+        case let .connect(pc):
             guard case .disconnected = phase else { return }
             Self.activateKafes()
             connectWindow.showWindow(nil)
-        case let .connectTo(pc):
-            guard case .disconnected = phase else { return }
-            Self.activateKafes()
-            connectWindow.showWindow(nil)
-            connectWindow.connect(to: pc)
+            if let pc { connectWindow.connect(to: pc) }
         case let .launch(program, arguments):
             if let apps { launch(program, arguments: arguments, in: apps) }
         case .runProgram:
@@ -859,16 +851,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard case let .connected(live) = phase else { return }
             Self.activateKafes()
             var settings = live.settings
-            settings.fullDesktop.toggle()
+            settings.mode.toggle()
             connect(settings, switchingIn: live.windows.takeWorkspace())
         case .customize:
             guard let apps else { return }
             Self.activateKafes()
-            let settings = apps.settings
-            let account = Keychain.account(host: settings.host, username: settings.username, domain: settings.domain)
             let shortcuts = apps.shortcuts
             guard var updated = StartMenuEditor.edit(
-                shortcuts, account: account, open: apps.openApps, installed: apps.installed
+                shortcuts, account: apps.settings.pc.account, open: apps.openApps, installed: apps.installed
             ) else { return }
             updated.applyChanges(from: shortcuts, to: apps.shortcuts)
             apps.save(updated)
@@ -969,7 +959,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return false
         case #selector(toggleDesktop(_:)):
             guard case let .connected(live) = phase else { return false }
-            menuItem.title = live.settings.fullDesktop ? "Switch to Windows Apps" : "Switch to Windows Desktop"
+            menuItem.title = live.settings.mode == .desktop ? "Switch to Windows Apps" : "Switch to Windows Desktop"
             return true
         case #selector(disconnect(_:)):
             return settings != nil
@@ -995,7 +985,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc private func showConnection(_ sender: Any?) {
-        perform(.connect)
+        perform(.connect(nil))
     }
 
     @objc private func toggleDesktop(_ sender: Any?) {
@@ -1040,22 +1030,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func start(_ target: ProgramLaunchers.Target, arguments: String, in live: Connection) -> Bool {
-        if let id = InstalledApp.id(ofProgram: target.program) {
-            // Only packaged apps start by ID in RemoteApp.
-            // For others, such as "{1AC14E77-…}\charmap.exe", Windows gives up after 10 seconds and
-            // holds up every launch until then. File Explorer can start those. Neither way makes a
-            // launcher for the Dock and Spotlight: those start programs by name or path.
-            if InstalledApp.isPackaged(id) { return live.session.launch(program: target.program) }
-            // Its command line needs quotes around commas and spaces. No ID can end them early.
-            let quoted = "\"" + target.program.replacingOccurrences(of: "\"", with: "") + "\""
-            let explorer = ProgramLaunchers.Target(host: target.host, username: target.username, domain: target.domain,
-                                                   program: "explorer.exe", arguments: quoted)
-            return start(explorer, arguments: explorer.arguments, in: live)
-        }
-        guard live.session.launch(program: target.program, arguments: arguments) else { return false }
-        live.powerShell.userLaunched(target.program)
-        // The files a launcher opens do not make it another program.
-        live.launchers?.requested(target.program, arguments: target.isForAnyPC ? arguments : target.arguments)
+        let launch = WindowsLaunch(target.program, arguments: arguments)
+        guard live.session.launch(launch) else { return false }
+        guard case let .executable(path, arguments) = launch else { return true }
+        live.powerShell.userLaunched(path)
+        // Opening a file in a named app still makes a launcher for the app.
+        // Explorer opening a document or shell ID must not become a launcher.
+        let saveProgram = path == target.program && target.pc != nil
+        live.launchers?.requested(path, arguments: saveProgram ? target.arguments : arguments)
         return true
     }
 

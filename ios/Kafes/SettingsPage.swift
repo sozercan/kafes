@@ -16,7 +16,7 @@ struct Choices: Equatable {
     var audio = true
     var notifications = false
     var removesEcho = true
-    var capture = CaptureChoices(host: "")
+    var capture = DeviceSharing()
     var clipboard = ClipboardMode.text
     var extras = Extras()
 
@@ -26,34 +26,15 @@ struct Choices: Equatable {
             audio: defaults.object(forKey: "audio") as? Bool ?? true,
             notifications: defaults.bool(forKey: "windowsNotifications"),
             removesEcho: defaults.object(forKey: "removesEcho") as? Bool ?? true,
-            capture: CaptureChoices(host: host, tailcat: tailcat, defaults: defaults),
-            clipboard: (defaults.object(forKey: clipboardKey(host)) as? Int).flatMap(ClipboardMode.init) ?? .text,
+            capture: DeviceSharing(host: host, tailcat: tailcat, defaults: defaults),
+            clipboard: ClipboardMode.saved(for: host, defaults: defaults),
             extras: extras
         )
     }
 
     static func forget(host: String, defaults: UserDefaults = .standard) {
-        for tailcat in [false, true] { CaptureChoices(microphone: false, camera: false).save(host: host, tailcat: tailcat, defaults: defaults) }
-        defaults.removeObject(forKey: clipboardKey(host))
-    }
-
-    static func clipboardKey(_ host: String) -> String { "clipboardMode." + host.lowercased() }
-}
-
-extension ConnectionSettings {
-    var choices: Choices {
-        get {
-            Choices(scalePercent: scalePercent, audio: audio, notifications: notifications, removesEcho: removesEcho,
-                    capture: CaptureChoices(microphone: microphone, camera: camera), clipboard: clipboard,
-                    extras: .init(folder: folder, printer: printer, screen: screen))
-        }
-        set {
-            (scalePercent, audio, removesEcho, clipboard) = (newValue.scalePercent, newValue.audio, newValue.removesEcho, newValue.clipboard)
-            (microphone, camera) = (newValue.capture.microphone, newValue.capture.camera)
-            (folder, printer, screen) = (newValue.extras.folder, newValue.extras.printer, newValue.extras.screen)
-            // The desktop shows its own.
-            notifications = newValue.notifications && mode == .apps
-        }
+        for tailcat in [false, true] { DeviceSharing().save(host: host, tailcat: tailcat, defaults: defaults) }
+        defaults.removeObject(forKey: ClipboardMode.key(host))
     }
 }
 
@@ -72,7 +53,7 @@ struct SettingsPage<Header: View>: View {
     @AppStorage("audio") private var audio = true
     @AppStorage("windowsNotifications") private var notifications = false
     @AppStorage("removesEcho") private var removesEcho = true
-    @State private var capture: CaptureChoices
+    @State private var capture: DeviceSharing
     @State private var clipboard: ClipboardMode
     @State private var choosesFolder = false
     /// `replacements` when the user began to choose a folder, which is only for the PC of that time.
@@ -99,9 +80,9 @@ struct SettingsPage<Header: View>: View {
     /// Windows takes these only when Kafes connects.
     private var needsConnection: Bool {
         guard let settings = connection.settings, connection.phase == .connected else { return false }
-        var next = settings
-        next.choices = choices
-        return next.choices != settings.choices
+        var next = choices
+        if settings.mode == .desktop { next.notifications = settings.choices.notifications }
+        return next != settings.choices
     }
 
     var body: some View {
@@ -163,7 +144,7 @@ struct SettingsPage<Header: View>: View {
             (capture, clipboard) = (saved.capture, saved.clipboard)
         }
         .onChange(of: clipboard) { _, clipboard in
-            UserDefaults.standard.set(clipboard.rawValue, forKey: Choices.clipboardKey(host))
+            clipboard.save(for: host, defaults: .standard)
         }
         .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
             switch result {

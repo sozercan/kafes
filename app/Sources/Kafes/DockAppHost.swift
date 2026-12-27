@@ -1,8 +1,8 @@
-import CKafes
 import AppKit
 
 /// The Kafes side of one Dock app: launches it, holds its commands until it connects, and
 /// passes its input on to the session.
+@MainActor
 final class DockAppHost: DockAppLink {
     let bundle: DockAppBundle
     /// Called when the app could not start or went away while still wanted.
@@ -190,6 +190,7 @@ final class DockAppHost: DockAppLink {
 }
 
 /// Listens for Dock apps and hands each connection to the host of the app that sent it.
+@MainActor
 final class DockHub {
     private let listener: DockListener
     private var hosts: [String: DockAppHost] = [:]

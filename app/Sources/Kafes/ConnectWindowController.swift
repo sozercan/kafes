@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import Security
 import SwiftUI
 
 /// Sign in to a Windows PC, optionally on behalf of Dock or Spotlight launchers.
@@ -133,7 +132,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private var addressHost: String?
     private var choseEntra = false
     private var launchers: [ProgramLaunchers.Target] = []
-    var pendingLauncher: ProgramLaunchers.Target? { launchers.first { !$0.isForAnyPC } }
+    var pendingLauncher: ProgramLaunchers.Target? { launchers.first { $0.pc != nil } }
 
     init(
         defaults: UserDefaults = .standard, keychain: Keychain.Operations = .init(),
@@ -386,7 +385,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     private func updateSavedPCs() {
         savedPCs.pcs = SavedPC.all(in: defaults)
-        let current = SavedPC(host: host, username: username, domain: domain)
+        let current = enteredPC
         savedPCs.selection = savedPCs.pcs.first { $0 == current }
         sidebar.isHidden = savedPCs.pcs.isEmpty
         sidebarWidth.constant = savedPCs.pcs.isEmpty ? 0 : SavedPCList.width
@@ -397,7 +396,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         guard connectButton.isEnabled else { return }
         fillAccount(pc ?? SavedPC(host: "", username: "", domain: ""))
         if let launcher = pendingLauncher, launcher.host != host || launcher.username != username || launcher.domain != domain {
-            launchers.removeAll { !$0.isForAnyPC }
+            launchers.removeAll { $0.pc != nil }
         }
         show(status: "")
         if pc == nil { window?.makeFirstResponder(hostField) }
@@ -431,7 +430,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         // It has no domain, so it can belong to another saved account.
         let isShared = SavedPC.all(in: defaults).contains {
             $0 != pc && Self.entraAccount(host: $0.host, username: $0.username) == entraAccount
-                && defaults.bool(forKey: "entraLogin." + $0.account.lowercased())
+                && defaults.bool(forKey: "entraLogin." + $0.accountKey)
         }
         let mayHaveSignIn = !isShared && (defaults.bool(forKey: entraKey)
             || ["entraForget.", "entraProfile."].contains { defaults.object(forKey: $0 + entraAccount) != nil })
@@ -440,7 +439,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         }
         defaults.removeObject(forKey: entraKey)
         defaults.removeObject(forKey: Self.savePasswordKey(account))
-        let current = pc == SavedPC(host: host, username: username, domain: domain)
+        let current = pc == enteredPC
         pc.remove(from: defaults)
         Keychain.reconcileSavedAccounts(
             defaults: defaults, forgetting: account, rename: keychain.rename, remove: keychain.remove
@@ -458,7 +457,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         guard !settings.insecure else { return }
         // A direct connection says nothing about the pairing.
         if settings.tunnel != nil { defaults.removeObject(forKey: Self.unpairedKey(settings.host)) }
-        SavedPC(host: settings.host, username: settings.username, domain: settings.domain).save(in: defaults)
+        settings.pc.save(in: defaults)
         updateSavedPCs()
         sizeToFit()
     }
@@ -467,6 +466,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private var username: String { usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var domain: String { domainField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var address: String { addressField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var enteredPC: SavedPC { SavedPC(host: host, username: username, domain: domain) }
     private var routeKey: String { "tailcat." + host.lowercased() }
     private var setupKey: String { "entraSetup." + host.lowercased() }
     /// Set for a PC with a new saved address and no connection since. It may still have to allow this Mac.
@@ -474,10 +474,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     private var usingTailcat: Bool { route.selectedSegment == 1 }
     private var usingEntra: Bool { usingTailcat && entraBox.state == .on }
-    private var savedEntra: Bool {
-        let account = Keychain.account(host: host, username: username, domain: domain)
-        return defaults.bool(forKey: "entraLogin." + account.lowercased())
-    }
+    private var savedEntra: Bool { defaults.bool(forKey: "entraLogin." + enteredPC.accountKey) }
 
     private static func entraAccount(host: String, username: String) -> String {
         Keychain.account(host: host, username: username, domain: "").lowercased()
@@ -586,7 +583,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         }
         try tailcat.rememberPairing(tunnel, host: settings.host)
         if tunnel.pendingPairing != nil {
-            saveCaptureChoices(for: settings)
+            settings.sharing.save(host: settings.host, tailcat: settings.tunnel != nil, defaults: defaults)
             loadDeviceSharing()
         }
         try profiles.save(for: settings, defaults: defaults)
@@ -708,27 +705,12 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         loadDeviceSharing()
     }
 
-    private func captureKeys(for host: String, tailcat: Bool) -> (microphone: String, camera: String, screen: String) {
-        // Keep the existing Direct preferences separate from the saved Tailcat peer.
-        let prefix = tailcat ? "tailcatCapture." : ""
-        let pc = host.lowercased()
-        return (prefix + "microphone." + pc, prefix + "camera." + pc, prefix + "screen." + pc)
-    }
-
-    private func saveCaptureChoices(for settings: ConnectionSettings) {
-        let keys = captureKeys(for: settings.host, tailcat: settings.tunnel != nil)
-        defaults.set(settings.sharing.microphone, forKey: keys.microphone)
-        defaults.set(settings.sharing.camera, forKey: keys.camera)
-        defaults.set(settings.sharing.screen, forKey: keys.screen)
-    }
-
     private func loadDeviceSharing() {
-        let keys = captureKeys(for: host, tailcat: usingTailcat)
         // A newly entered address may lead to a different PC with the same name.
-        let saved = address.isEmpty
-        microphoneSwitch.state = saved && defaults.bool(forKey: keys.microphone) ? .on : .off
-        cameraSwitch.state = saved && defaults.bool(forKey: keys.camera) ? .on : .off
-        screenSwitch.state = saved && defaults.bool(forKey: keys.screen) ? .on : .off
+        let saved = address.isEmpty ? DeviceSharing(host: host, tailcat: usingTailcat, defaults: defaults) : DeviceSharing()
+        microphoneSwitch.state = saved.microphone ? .on : .off
+        cameraSwitch.state = saved.camera ? .on : .off
+        screenSwitch.state = saved.screen ? .on : .off
         resetTemporarySharing()
     }
 
@@ -758,7 +740,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     /// Each account keeps its own choice. Another one starts with the last choice made.
     private func loadSavePasswordChoice() {
-        let account = Keychain.account(host: host, username: username, domain: domain)
+        let account = enteredPC.account
         // The user may have changed it since.
         guard account != savePasswordAccount else { return }
         savePasswordAccount = account
@@ -793,9 +775,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     /// Windows is signing in. Only the first request may populate the form.
     func prepareLaunchers(_ targets: [ProgramLaunchers.Target], connecting: Bool = false) {
         guard !targets.isEmpty else { return }
-        if pendingLauncher == nil, !connecting, let target = targets.first(where: { !$0.isForAnyPC }) {
-            fillAccount(SavedPC(host: target.host, username: target.username, domain: target.domain))
-        }
+        if pendingLauncher == nil, !connecting, let pc = targets.lazy.compactMap(\.pc).first { fillAccount(pc) }
         launchers.append(contentsOf: targets)
         guard !connecting else { return }
         show(status: "")
@@ -825,7 +805,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     /// Keep the selection across failed connections and consume it only once.
     func takeLaunchers(for session: ConnectionSettings) -> [ProgramLaunchers.Target] {
         defer { launchers = [] }
-        return launchers.filter { $0.matches(session) }
+        return launchers.filter { $0.matches(session.persistentPC) }
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -861,7 +841,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             updateRoute()
         }
         if connectButton.isEnabled, pendingLauncher != nil {
-            launchers.removeAll { !$0.isForAnyPC }
+            launchers.removeAll { $0.pc != nil }
             show(status: "")
         }
         updateSavedPCs()
@@ -883,7 +863,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         let entra = usingEntra
         let keepsUser = code.user.isEmpty || entra && !username.isEmpty
         fillAccount(SavedPC(host: code.pc, username: keepsUser ? username : code.user, domain: entra ? "" : code.domain))
-        launchers.removeAll { !$0.isForAnyPC && !$0.matches(host: host, username: username, domain: domain) }
+        launchers.removeAll { !$0.matches(enteredPC) }
         route.selectedSegment = 1
         if entra {
             entraBox.state = .on
@@ -988,7 +968,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             saveAccount(for: settings)
         }
         settings.clipboard.save(for: settings.host, defaults: defaults)
-        if settings.tunnel?.pendingPairing == nil { saveCaptureChoices(for: settings) }
+        if settings.tunnel?.pendingPairing == nil {
+            settings.sharing.save(host: settings.host, tailcat: settings.tunnel != nil, defaults: defaults)
+        }
         onConnect?(settings)
     }
 
@@ -1019,7 +1001,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     }
 
     private func preparePassword(for settings: inout ConnectionSettings) {
-        let account = Keychain.account(host: settings.host, username: settings.username, domain: settings.domain)
+        let account = settings.pc.account
         let saving = savePasswordBox.state == .on
         Keychain.reconcileSavedAccounts(
             defaults: defaults, forgetting: saving ? nil : account, rename: keychain.rename, remove: keychain.remove

@@ -3,6 +3,7 @@ import AppKit
 /// Runs this process as a Dock app: one Windows app's windows, with its own Dock icon,
 /// menus and place in the app switcher. The windows come from the Kafes process that holds
 /// the session, and input goes back to it.
+@MainActor
 final class DockAppDelegate: NSObject, NSApplicationDelegate {
     private var channel: DockChannel<DockCommand>?
     private var windows: WindowManager?
@@ -121,7 +122,7 @@ final class DockAppDelegate: NSObject, NSApplicationDelegate {
 
     private func openKafes(quitAfterOpening: Bool) {
         let workspace = NSWorkspace.shared
-        let finish = { (_: NSRunningApplication?, error: Error?) in
+        let finish: @Sendable (NSRunningApplication?, Error?) -> Void = { _, error in
             DispatchQueue.main.async {
                 if let error { NSApp.presentError(error) }
                 if quitAfterOpening { NSApp.terminate(nil) }

@@ -25,21 +25,17 @@ struct ProgramLaunchers {
             Target(host: "", username: "", domain: "", program: "explorer.exe", files: files)
         }
 
-        var isForAnyPC: Bool { host.isEmpty }
+        /// Keep the flat launcher records readable. A file opened directly has no assigned PC.
+        var pc: SavedPC? { host.isEmpty ? nil : SavedPC(host: host, username: username, domain: domain) }
 
         var builtInAppID: String? {
             programsByAppID.first { $0.value == program.lowercased() }?.key
         }
 
-        func matches(_ session: ConnectionSettings) -> Bool {
-            isForAnyPC || !session.insecure
-                && matches(host: session.host, username: session.username, domain: session.domain)
-        }
-
-        func matches(host: String, username: String, domain: String) -> Bool {
-            self.host.lowercased() == host.lowercased()
-                && self.username.lowercased() == username.lowercased()
-                && self.domain.lowercased() == domain.lowercased()
+        func matches(_ pc: SavedPC?) -> Bool {
+            // Compare the fields separately. “domain\user” can also be entered as a user name.
+            host.isEmpty || host.lowercased() == pc?.host.lowercased()
+                && username.lowercased() == pc?.username.lowercased() && domain.lowercased() == pc?.domain.lowercased()
         }
     }
 
@@ -117,10 +113,10 @@ struct ProgramLaunchers {
 
     /// The Start menu reads the same local records as Spotlight. A bundle supplies
     /// its icon only, never the program to execute.
-    static func savedPrograms(for session: ConnectionSettings, defaults: UserDefaults = .standard) -> [String: URL] {
-        guard !session.insecure else { return [:] }
+    static func savedPrograms(for pc: SavedPC?, defaults: UserDefaults = .standard) -> [String: URL] {
+        guard let pc else { return [:] }
         var programs: [String: URL] = [:]
-        for (url, target) in saved(defaults) where target.matches(session) {
+        for (url, target) in saved(defaults) where target.matches(pc) {
             programs[target.program] = url
         }
         return programs
@@ -171,13 +167,11 @@ struct ProgramLaunchers {
             if launchers == 1 { targets[0].files = files } else { targets.append(.defaultProgram(for: files)) }
             files = []
         }
-        guard let first = pending ?? targets.first(where: { !$0.isForAnyPC }) ?? targets.first else { return ([], [], files) }
+        let pc = if let session { session.persistentPC } else { (pending ?? targets.first { $0.pc != nil })?.pc }
         var matching: [Target] = []
         var other: [Target] = []
         for target in targets {
-            let matches = session.map { target.matches($0) }
-                ?? (target.isForAnyPC || target.matches(host: first.host, username: first.username, domain: first.domain))
-            if matches { matching.append(target) } else { other.append(target) }
+            if target.matches(pc) { matching.append(target) } else { other.append(target) }
         }
         return (matching, other, files)
     }

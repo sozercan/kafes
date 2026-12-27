@@ -7,18 +7,26 @@ struct SavedPC: Hashable {
     let username: String
     let domain: String
 
-    init(host: String, username: String, domain: String) {
-        (self.host, self.username, self.domain) = (host, username, domain)
-    }
-
     var account: String { Keychain.account(host: host, username: username, domain: domain) }
 
+    var accountKey: String { account.lowercased() }
+
+    func preferenceKey(_ name: String) -> String {
+        #if os(macOS)
+        // Punctuation in a user name or host:port must not alias another account.
+        let fields = [host, domain, username].map { Data($0.lowercased().utf8).base64EncodedString() }
+        return name + "." + fields.joined(separator: ".")
+        #else
+        return name + "." + accountKey
+        #endif
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.account.lowercased() == rhs.account.lowercased()
+        lhs.accountKey == rhs.accountKey
     }
 
     func hash(into hasher: inout Hasher) {
-        hasher.combine(account.lowercased())
+        hasher.combine(accountKey)
     }
 
     private static let key = "savedPCs"

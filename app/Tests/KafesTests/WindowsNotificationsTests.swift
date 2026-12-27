@@ -95,6 +95,18 @@ final class WindowsNotificationsTests: XCTestCase {
         XCTAssertEqual(failures.count, 1)
     }
 
+    func testNotificationTitlesOmitBlankAndRepeatedAppNames() {
+        XCTAssertEqual(WindowsNotification(id: 1).content.title, "Windows")
+        let app = WindowsNotification(id: 2, appName: "Mail", appID: "mail", title: "Mail", body: "Hello").content
+        XCTAssertEqual(app.title, "Mail")
+        XCTAssertEqual(app.subtitle, "")
+        XCTAssertEqual(app.threadIdentifier, "mail")
+        XCTAssertEqual(app.body, "Hello")
+        let message = WindowsNotification(id: 3, appName: "Mail", title: "Inbox").content
+        XCTAssertEqual(message.title, "Inbox")
+        XCTAssertEqual(message.subtitle, "Mail")
+    }
+
     func testNotificationsComeGoAndOpenTheirApp() {
         let mail = WindowsNotification(id: 7, appName: "Mail", appID: "Mail!App", title: "Ada", body: "Lunch?")
         notifications.handle(.posted(mail))

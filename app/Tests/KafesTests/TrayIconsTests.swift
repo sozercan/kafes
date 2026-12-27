@@ -4,6 +4,7 @@ import XCTest
 
 @testable import Kafes
 
+@MainActor
 final class TrayIconsTests: XCTestCase {
     private final class FakeNotifications: Notifications {
         var shown: [TrayBalloon] = []
@@ -33,7 +34,7 @@ final class TrayIconsTests: XCTestCase {
     private lazy var notified = id
     private var tray: TrayIcons!
 
-    override func setUp() {
+    override func setUp() async throws {
         _ = NSApplication.shared
         let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 500), scale: 2)
         tray = TrayIcons(
@@ -43,7 +44,7 @@ final class TrayIconsTests: XCTestCase {
         )
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         tray.close()
         tray = nil
     }

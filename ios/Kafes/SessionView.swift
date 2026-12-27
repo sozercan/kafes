@@ -108,7 +108,7 @@ struct SessionView: View {
             showsKeyboard: showsKeyboard, isDesktop: isDesktop,
             apps: connection.apps.map { .init(id: $0.id, title: $0.title, isShown: $0.id == appWindow.windowID) },
             showsApp: appWindow.windowID != nil,
-            canShareScreen: connection.settings?.screen == true && (connection.phase == .connected || connection.phase == .interrupted),
+            canShareScreen: connection.settings?.choices.extras.screen == true && (connection.phase == .connected || connection.phase == .interrupted),
             // There are two columns. More windows, which iOS can open, have to share the first.
             canOpenWindow: supportsMultipleWindows && !isDesktop && connection.appWindows.count < Columns.count,
             diameter: diameter

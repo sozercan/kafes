@@ -175,7 +175,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         case .standard:
             pointer.contents = Self.arrow.cgImage
             // Follow the size that Windows draws things in.
-            let scale = CGFloat(connection.settings?.scalePercent ?? 200) / 100
+            let scale = CGFloat(connection.settings?.choices.scalePercent ?? 200) / 100
             pointerSize = CGSize(width: Self.arrow.size.width * scale, height: Self.arrow.size.height * scale)
             hotspot = .zero
         case let .bitmap(width, height, x, y, rgba):
@@ -254,17 +254,17 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     /// Each Windows program decides what a finger does, as on a tablet: it scrolls a page, and draws
     /// in Paint.
-    private func send(_ touches: Set<UITouch>, _ phase: Int, _ event: UIEvent?) {
+    private func send(_ touches: Set<UITouch>, _ phase: Connection.Finger.Phase, _ event: UIEvent?) {
         let fingers = touches.filter { $0.type == .direct }
         guard !fingers.isEmpty else { return }
-        if phase == KAFES_TOUCH_STARTED {
+        if phase == .started {
             guard connection.takesTouch else { return }
             becomeFirstResponder()
             isPointerShown = false
         }
         let changes = fingers.flatMap { finger in
             // Everything between two pictures, for a smooth line.
-            (phase == KAFES_TOUCH_MOVED ? event?.coalescedTouches(for: finger) ?? [finger] : [finger]).map {
+            (phase == .moved ? event?.coalescedTouches(for: finger) ?? [finger] : [finger]).map {
                 Connection.Finger(id: UInt64(UInt(bitPattern: ObjectIdentifier(finger))), phase: phase,
                                   position: viewport.desktop($0.preciseLocation(in: self)), time: $0.timestamp)
             }
@@ -331,7 +331,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         return isTwoFinger(first) && isTwoFinger(second)
     }
 
-    private func click(_ button: MouseButton, at position: CGPoint) {
+    private func click(_ button: RemoteInput.Button, at position: CGPoint) {
         becomeFirstResponder()
         withModifiers([]) {
             connection.mouseMove(to: position, in: appWindow)
@@ -349,7 +349,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     }
 
     /// For the trackpad below the fold.
-    func tapPointer(_ button: MouseButton) {
+    func tapPointer(_ button: RemoteInput.Button) {
         guard showPointer() else { return }
         if button == .left { tap(at: position) } else { click(button, at: position) }
     }
@@ -525,13 +525,13 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         connection.wheel(vertical: false, units: scrollX.units(-offset.x, precise: true), in: appWindow)
     }
 
-    private var pressing: (touch: UITouch, button: MouseButton)?
+    private var pressing: (touch: UITouch, button: RemoteInput.Button)?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        send(touches, Int(KAFES_TOUCH_STARTED), event)
+        send(touches, .started, event)
         guard pressing == nil, let touch = touches.first(where: { $0.type != .direct }) else { return }
-        var button = MouseButton.left
+        var button = RemoteInput.Button.left
         if touch.type == .indirectPointer, let mask = event?.buttonMask {
             if mask.contains(.secondary) { button = .right } else if mask.contains(.button(3)) { button = .middle }
         }
@@ -546,7 +546,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        send(touches, Int(KAFES_TOUCH_MOVED), event)
+        send(touches, .moved, event)
         guard let pressing, touches.contains(pressing.touch) else { return }
         for touch in event?.coalescedTouches(for: pressing.touch) ?? [pressing.touch] {
             position = viewport.desktop(touch.preciseLocation(in: self))
@@ -557,13 +557,13 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        send(touches, Int(KAFES_TOUCH_ENDED), event)
+        send(touches, .ended, event)
         endPress(touches)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        send(touches, Int(KAFES_TOUCH_CANCELED), event)
+        send(touches, .canceled, event)
         endPress(touches)
     }
 

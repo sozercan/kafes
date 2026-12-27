@@ -47,6 +47,7 @@ private final class FakeLink: DockAppLink {
     }
 }
 
+@MainActor
 final class DockRouterTests: XCTestCase {
     private let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 600), scale: 1)
     private var control: RecordingControl!
@@ -63,7 +64,7 @@ final class DockRouterTests: XCTestCase {
     private var toggles = 0
     private var delays: (settle: TimeInterval, move: TimeInterval, moveSizeEnd: TimeInterval, resize: TimeInterval)!
 
-    override func setUp() {
+    override func setUp() async throws {
         _ = NSApplication.shared
         // The same order of events at a fraction of the wall-clock time. Waits below scale with these.
         delays = (WindowManager.settleDelay, WindowManager.moveTimeout,
@@ -90,7 +91,7 @@ final class DockRouterTests: XCTestCase {
         router.endGrace = 0.05
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         router.closeAll()
         managers.forEach { $0.closeAll() }
         managers = []
@@ -1094,7 +1095,7 @@ final class DockRouterTests: XCTestCase {
 
         // A resize fallback already requested that size. Do not immediately
         // retry when the server chooses a smaller bitmap.
-        local.sessionReconnecting(resizeFallback: true)
+        local.sessionReconnecting(.resize)
         local.handle(.desktopReset(width: 1600, height: 1000))
         local.handle(frame)
         waitPastResizeDelay()
@@ -1371,7 +1372,7 @@ final class DockRouterTests: XCTestCase {
                                     using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
         func resetSpringLoading() {}
 
-        init(_ files: [URL]) {
+        @MainActor init(_ files: [URL]) {
             super.init()
             draggingPasteboard.clearContents()
             draggingPasteboard.writeObjects(files as [NSURL])
@@ -2184,10 +2185,12 @@ final class DockRouterTests: XCTestCase {
         // Simulate AppKit making the owner key during the dialog's initial layout,
         // even when the test process is in the background.
         let layout = expectation(forNotification: NSWindow.didResizeNotification, object: nil) { [local] notification in
-            guard let dialog = notification.object as? RemoteWindow, dialog.info.id == 3,
-                  let local, let owner = local.remoteWindows.first(where: { $0.info.id == 1 }) else { return false }
-            local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: owner))
-            return true
+            MainActor.assumeIsolated {
+                guard let dialog = notification.object as? RemoteWindow, dialog.info.id == 3,
+                      let local, let owner = local.remoteWindows.first(where: { $0.info.id == 1 }) else { return false }
+                local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: owner))
+                return true
+            }
         }
         router.handle(.applicationID(window: 1, id: "paint"))
         wait(for: [layout], timeout: 0)
@@ -2555,7 +2558,7 @@ final class DeliveryTests: XCTestCase {
         wait(for: [completed], timeout: 1)
     }
 
-    func testDockStartupAllowsOneLargeUpdateAlongsideSetupMessages() {
+    @MainActor func testDockStartupAllowsOneLargeUpdateAlongsideSetupMessages() {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let control = RecordingControl()
         let host = DockAppHost(bundle: bundle, geometry: DesktopGeometry(screenFrame: .zero, scale: 1), control: control)
@@ -2572,7 +2575,7 @@ final class DeliveryTests: XCTestCase {
         XCTAssertTrue(failed)
     }
 
-    func testQueuedYieldCancelsDeferredActivation() throws {
+    @MainActor func testQueuedYieldCancelsDeferredActivation() throws {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let geometry = DesktopGeometry(screenFrame: .zero, scale: 1)
         let host = DockAppHost(bundle: bundle, geometry: geometry, control: RecordingControl())
@@ -2599,7 +2602,7 @@ final class DeliveryTests: XCTestCase {
         XCTAssertEqual(focus, [handoff])
     }
 
-    func testSlowDockLaunchMergesOnlySupersededPaints() throws {
+    @MainActor func testSlowDockLaunchMergesOnlySupersededPaints() throws {
         let bundle = DockAppBundle(url: URL(fileURLWithPath: "/"), bundleID: "test", name: "test")
         let geometry = DesktopGeometry(screenFrame: .zero, scale: 1)
         let control = RecordingControl()

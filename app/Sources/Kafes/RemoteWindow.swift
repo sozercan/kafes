@@ -39,21 +39,17 @@ final class RemoteWindow: NSWindow {
     /// A window in a Space of its own. Windows knows nothing of it: there, the window just has
     /// the size of the display. `placed` keeps the place it returns to.
     struct FullScreen {
-        enum Phase { case entering, active, leaving }
+        enum Phase { case entering, exitAfterEntry, active, leaving }
         var phase = Phase.entering
-        /// Whether it was maximized and becomes so again.
-        let wasMaximized: Bool
-        /// Whether Windows has restored it, so that it can be moved. From then on, maximizing
-        /// it in Windows ends full screen.
-        var isRestored: Bool
-        /// Where it was while still maximized.
-        var maximized: KafesRect?
-        /// Where Windows restored it to.
-        var restored: KafesRect?
-        /// Its invisible borders. A maximized window has others than it has here.
+        /// A maximized window must be restored before Windows will let it move.
+        /// Keep its original frame until Windows sends the restored one.
+        enum Placement {
+            case normal
+            case maximized(KafesRect)
+            case restored(KafesRect)
+        }
+        var placement: Placement
         var borders: LocalMoveSize.Insets
-        /// Something happened that full screen cannot show, before it could end.
-        var mustLeave = false
     }
     var fullScreen: FullScreen? {
         // What the window does not cover is not the desktop behind it.
@@ -79,9 +75,12 @@ final class RemoteWindow: NSWindow {
     /// How it goes on if full screen ends now. Without `restored`, Windows still knows where the
     /// window belongs. One maximized in the meantime left full screen for that and stays so.
     var returnFromFullScreen: AfterFullScreen? {
-        guard let fullScreen else { return nil }
-        if fullScreen.wasMaximized { return .maximized(restored: fullScreen.restored) }
-        return info.isMaximized ? .maximized(restored: placed?.frame) : .normal
+        switch fullScreen?.placement {
+        case nil: return nil
+        case .maximized: return .maximized(restored: nil)
+        case let .restored(frame): return .maximized(restored: frame)
+        case .normal: return info.isMaximized ? .maximized(restored: placed?.frame) : .normal
+        }
     }
     /// Where a window that is or was in full screen belongs, on the desktop of `geometry`.
     /// Kafes keeps it too: the process with the window ends while an app only has hidden ones.
@@ -203,33 +202,7 @@ final class SurfaceView: NSView {
         }
     }
 
-    // Keep the writable bitmap separate from the layers the compositor may
-    // still be reading. Each spare only needs changes since its last use.
-    struct Buffer {
-        let storage: IOSurface
-        var dirty: [CGRect]
-
-        mutating func invalidate(_ rect: CGRect) {
-            // Merge strips and dense paints, but don't copy an entire window
-            // just because the caret and the status bar changed together.
-            for index in dirty.indices {
-                let old = dirty[index]
-                let joined = old.union(rect)
-                if joined.width * joined.height <= old.width * old.height + rect.width * rect.height {
-                    dirty[index] = joined
-                    return
-                }
-            }
-            // Two presentations of a grid of small updates can touch a spare
-            // before reuse. Bound the search without copying the entire grid.
-            if dirty.count < 32 {
-                dirty.append(rect)
-            } else {
-                dirty = [dirty.reduce(rect) { $0.union($1) }]
-            }
-        }
-    }
-    private var buffers: [Buffer] = []
+    private var buffers: [WindowSurface.Buffer] = []
     private var motion = ScrollMotion()
     private var stopRefreshing: (() -> Void)?
     // Intermediate buffers stay dirty until restored to the server image.
@@ -308,18 +281,14 @@ final class SurfaceView: NSView {
 
     /// Marks `region` of the surface, in its pixels from the top-left corner, as changed.
     func surfaceChanged(in region: KafesRect) {
-        motion.painted(invalidate(region))
+        invalidate(region)
+        motion.painted(region.cgRect)
     }
 
-    @discardableResult
-    private func invalidate(_ region: KafesRect) -> CGRect {
+    private func invalidate(_ region: KafesRect) {
         receivedUpdate = true
-        let changed = CGRect(x: Int(region.x), y: Int(region.y), width: Int(region.width), height: Int(region.height))
-        for index in buffers.indices {
-            buffers[index].invalidate(changed)
-        }
+        for index in buffers.indices { buffers[index].invalidate(region.cgRect) }
         needsDisplay = true
-        return changed
     }
 
     override func updateLayer() {
@@ -348,21 +317,10 @@ final class SurfaceView: NSView {
         }
         if step == nil && isCurrent(current) { return }
         if step?.advance == 0 && !receivedUpdate { return }
-        var available = buffers.firstIndex { $0.storage !== current && !$0.storage.isInUse }
-        // During a scroll, Core Animation can still be reading both the
-        // current and previous images. Allow one temporary spare.
-        if available == nil, buffers.count < (moving ? 3 : 2), let storage = surface.makeDisplayBuffer() {
-            available = buffers.count
-            buffers.append(Buffer(storage: storage, dirty: [CGRect(x: 0, y: 0, width: surface.width, height: surface.height)]))
-        }
-        if let index = available, surface.copy(to: buffers[index].storage, dirty: buffers[index].dirty,
-                                               scroll: step, previous: current) {
-            buffers[index].dirty.removeAll(keepingCapacity: true)
-            // An intermediate presentation is never a valid base for the
-            // next server delta. Also repaint it when the motion ends.
-            if let step { buffers[index].dirty.append(step.viewport) }
-            layer.contents = buffers[index].storage
-        } else {
+        // During a scroll, the compositor can still be reading both buffers.
+        switch surface.frame(in: &buffers, replacing: current, limit: moving ? 3 : 2, scroll: step) {
+        case let .ready(image): layer.contents = image
+        case .busy, .unavailable:
             motion.finish()
             layer.contents = surface.makeImage()
         }
@@ -484,7 +442,7 @@ final class RemoteContentView: NSView {
 
     /// Stores new pixels for `region` of content that is `contentWidth` by `contentHeight`.
     func paint(contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data) {
-        if surface?.width != contentWidth || surface?.height != contentHeight {
+        if surface?.matches(contentWidth, contentHeight) != true {
             install(WindowSurface(width: contentWidth, height: contentHeight))
         }
         if surface?.write(region: region, bgra: bgra) == true {

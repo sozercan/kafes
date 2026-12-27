@@ -24,6 +24,8 @@ final class WindowSurface {
     let storage: IOSurface?
     var allocationSize: Int { storage?.allocationSize ?? context.bytesPerRow * height }
 
+    func matches(_ width: Int, _ height: Int) -> Bool { self.width == width && self.height == height }
+
     init?(width: Int, height: Int) {
         guard width > 0, height > 0, width <= 16384, height <= 16384 else {
             return nil
@@ -62,6 +64,56 @@ final class WindowSurface {
     func makeDisplayBuffer() -> IOSurface? {
         guard storage != nil else { return nil }
         return Self.allocate(width: width, height: height)
+    }
+
+    // Keep the writable bitmap separate from the layers the compositor may
+    // still be reading. Each spare only needs changes since its last use.
+    struct Buffer {
+        let storage: IOSurface
+        var dirty: [CGRect]
+
+        mutating func invalidate(_ rect: CGRect) {
+            // Merge strips and dense paints, but don't copy an entire window
+            // just because the caret and the status bar changed together.
+            for index in dirty.indices {
+                let old = dirty[index]
+                let joined = old.union(rect)
+                if joined.width * joined.height <= old.width * old.height + rect.width * rect.height {
+                    dirty[index] = joined
+                    return
+                }
+            }
+            // Two presentations of a grid of small updates can touch a spare
+            // before reuse. Bound the search without copying the entire grid.
+            if dirty.count < 32 {
+                dirty.append(rect)
+            } else {
+                dirty = [dirty.reduce(rect) { $0.union($1) }]
+            }
+        }
+    }
+
+    enum Frame {
+        case ready(IOSurface)
+        case busy
+        case unavailable
+    }
+
+    /// Never write to the front buffer or one the compositor still reads.
+    func frame(in buffers: inout [Buffer], replacing current: IOSurface?, limit: Int,
+               scroll: ScrollMotion.Step? = nil) -> Frame {
+        let index = buffers.firstIndex { $0.storage !== current && !$0.storage.isInUse } ?? buffers.count
+        if index == buffers.count {
+            guard index < limit else { return .busy }
+            guard let storage = makeDisplayBuffer() else { return .unavailable }
+            buffers.append(Buffer(storage: storage, dirty: [CGRect(x: 0, y: 0, width: width, height: height)]))
+        }
+        let image = buffers[index].storage
+        guard copy(to: image, dirty: buffers[index].dirty, scroll: scroll, previous: current) else { return .unavailable }
+        buffers[index].dirty.removeAll(keepingCapacity: true)
+        // Intermediate scroll frames must return to the server bitmap before reuse.
+        if let scroll { buffers[index].dirty.append(scroll.viewport) }
+        return .ready(image)
     }
 
     /// Copy only the rows and columns changed since this buffer was last displayed.

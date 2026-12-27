@@ -985,7 +985,7 @@ mod tests {
             server_trust: ServerTrust::FirstUse,
         };
         let trust = crate::trust::TrustGuard::new(ServerTrust::FirstUse);
-        let config = crate::session::build_config(&settings, &trust, None).unwrap();
+        let (config, _) = crate::session::build_config(&settings, &trust, None).unwrap();
         assert!(config.channels().audio_capture);
         assert!(config.channels().rdpdr.printers);
         assert!(config.connector().enable_tls);
@@ -995,7 +995,7 @@ mod tests {
         settings.mode = Mode::Desktop;
         // How long to wait for the PC is no part of the sign-in.
         settings.tailcat.as_mut().unwrap().pairing = true;
-        let desktop = crate::session::build_config(&settings, &trust, None).unwrap();
+        let (desktop, _) = crate::session::build_config(&settings, &trust, None).unwrap();
         assert!(!desktop.connector().remote_application_mode);
         assert!(desktop.connector().enable_tls);
         assert!(!desktop.connector().enable_credssp);

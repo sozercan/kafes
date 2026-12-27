@@ -54,10 +54,10 @@ final class ShortcutActionsTests: XCTestCase {
             XCTAssertThrowsError(try session.checkShortcut(to: other, opensApp: false))
             XCTAssertThrowsError(try session.checkShortcut(to: other, opensApp: true))
         }
-        session.fullDesktop = true
+        session.mode = .desktop
         XCTAssertNoThrow(try session.checkShortcut(to: pc, opensApp: false))
         XCTAssertThrowsError(try session.checkShortcut(to: pc, opensApp: true))
-        session.fullDesktop = false
+        session.mode = .apps
         session.insecure = true
         XCTAssertThrowsError(try session.checkShortcut(to: pc, opensApp: true), "The mock host is no saved PC")
     }

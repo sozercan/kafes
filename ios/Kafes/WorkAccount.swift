@@ -155,11 +155,11 @@ final class WorkAccount: NSObject {
         defaults.string(forKey: setupKey(host))
     }
 
-    private static func loginKey(_ pc: SavedPC) -> String { "entraLogin." + pc.account.lowercased() }
-    private static func staysKey(_ pc: SavedPC) -> String { "rememberEntra." + pc.account.lowercased() }
+    private static func loginKey(_ pc: SavedPC) -> String { "entraLogin." + pc.accountKey }
+    private static func staysKey(_ pc: SavedPC) -> String { "rememberEntra." + pc.accountKey }
     private static func setupKey(_ host: String) -> String { "entraSetup." + host.lowercased() }
     private static func profileKeys(_ pc: SavedPC) -> [String] {
-        ["entraProfiles.", "entraProfile."].map { $0 + pc.account.lowercased() }
+        ["entraProfiles.", "entraProfile."].map { $0 + pc.accountKey }
     }
 
     /// Who signed in must be who did before, for the same PC and user name.
@@ -200,9 +200,7 @@ final class WorkAccount: NSObject {
         defaults.set(setup, forKey: setupKey(settings.host))
         try tailcat.rememberPairing(tunnel, host: settings.host)
         if tunnel.pendingPairing != nil {
-            var capture = CaptureChoices(host: "")
-            (capture.microphone, capture.camera) = (settings.microphone, settings.camera)
-            capture.save(host: settings.host, tailcat: true, defaults: defaults)
+            settings.choices.capture.save(host: settings.host, tailcat: true, defaults: defaults)
         }
     }
 

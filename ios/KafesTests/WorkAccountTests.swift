@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class WorkAccountTests: XCTestCase {
-    private static let tenant = UUID().uuidString
+    private nonisolated static let tenant = UUID().uuidString
 
     private func emptyDefaults() -> UserDefaults {
         let suite = "WorkAccountTests"
@@ -38,7 +38,7 @@ final class WorkAccountTests: XCTestCase {
     func testAPCKeepsItsAccountEvenIfThePairingIsNotSaved() throws {
         let defaults = emptyDefaults()
         var settings = try settings()
-        settings.microphone = true
+        settings.choices.capture.microphone = true
         settings.tunnel?.pendingPairing = "tcnew"
         settings.entraProfiles = try WorkAccount.verified("me", for: settings, defaults: defaults)
 
@@ -47,12 +47,12 @@ final class WorkAccountTests: XCTestCase {
         XCTAssertTrue(WorkAccount.isUsed(for: settings.pc, defaults: defaults), "a password is not used instead")
         XCTAssertEqual(WorkAccount.setup(host: settings.host, defaults: defaults), settings.entraSetup)
         XCTAssertThrowsError(try WorkAccount.verified("someone else", for: settings, defaults: defaults))
-        XCTAssertFalse(CaptureChoices(host: settings.host, tailcat: true, defaults: defaults).microphone, "the old pairing is still there")
+        XCTAssertFalse(DeviceSharing(host: settings.host, tailcat: true, defaults: defaults).microphone, "the old pairing is still there")
 
         var secrets: [String: String] = [:]
         try WorkAccount.save(settings, defaults: defaults, tailcat: Tailcat(save: { secrets[$0] = $1 }))
         XCTAssertEqual(secrets, ["Server desk-42": "tcnew"])
-        XCTAssertTrue(CaptureChoices(host: settings.host, tailcat: true, defaults: defaults).microphone)
+        XCTAssertTrue(DeviceSharing(host: settings.host, tailcat: true, defaults: defaults).microphone)
     }
 
     func testRemovingAPCForgetsItsAccount() throws {
@@ -97,7 +97,7 @@ final class WorkAccountTests: XCTestCase {
 
     func testAWorkAccountNeedsASignIn() throws {
         let settings = try settings()
-        XCTAssertThrowsError(try CoreSession(
+        XCTAssertThrowsError(try RemoteSession(
             settings: settings, trust: .firstUse, desktop: PixelSize(width: 800, height: 600), workArea: KafesRect()
         ) { _ in })
     }
