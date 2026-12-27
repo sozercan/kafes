@@ -24,8 +24,10 @@ struct ShortcutApp: AppEntity {
     }
 
     static func all(in defaults: UserDefaults = .standard) -> [ShortcutApp] {
-        SavedPC.all(in: defaults).flatMap { pc in
-            StartMenuShortcuts(for: pc, defaults: defaults).entries.map { ShortcutApp(pc: pc, entry: $0) }
+        let pcs = SavedPC.all(in: defaults)
+        return ProgramLaunchers.savedPrograms(for: pcs, defaults: defaults).flatMap { pc, programs in
+            let shortcuts = StartMenuShortcuts(for: pc, defaults: defaults, saved: programs)
+            return shortcuts.entries.map { ShortcutApp(pc: pc, entry: $0) }
         }
     }
 

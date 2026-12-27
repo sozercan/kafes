@@ -66,8 +66,8 @@ struct StartMenuShortcuts {
     }
 
     /// What the Start menu has while this PC is connected.
-    init(for pc: SavedPC, defaults: UserDefaults = .standard) {
-        self.init(saved: ProgramLaunchers.savedPrograms(for: pc, defaults: defaults),
+    init(for pc: SavedPC, defaults: UserDefaults = .standard, saved: [String: URL]? = nil) {
+        self.init(saved: saved ?? ProgramLaunchers.savedPrograms(for: pc, defaults: defaults),
                   preferences: Self.load(for: pc, defaults: defaults))
     }
 
