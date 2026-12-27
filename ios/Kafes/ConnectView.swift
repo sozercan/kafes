@@ -13,6 +13,11 @@ struct ConnectView: View {
     @AppStorage("scalePercent") private var scalePercent = ConnectView.defaultScale
     @AppStorage("startProgram") private var startProgram = ""
     @AppStorage("recentPrograms") private var recents = ""
+    @AppStorage("removesEcho") private var removesEcho = true
+    @State private var capture = CaptureChoices(host: "")
+    @State private var capturedHost = ""
+    /// While iOS asks for the microphone or the camera.
+    @State private var isPreparing = false
     @State private var password = ""
     @FocusState private var focus: Field?
 
@@ -21,7 +26,7 @@ struct ConnectView: View {
     /// Text on an iPhone is read from closer than on an iPad, but its pixels are also smaller.
     static let defaultScale = UIDevice.current.userInterfaceIdiom == .pad ? 200 : 250
 
-    private var canConnect: Bool { !host.trimmed.isEmpty && !username.trimmed.isEmpty && !password.isEmpty }
+    private var canConnect: Bool { !isPreparing && !host.trimmed.isEmpty && !username.trimmed.isEmpty && !password.isEmpty }
 
     var body: some View {
         NavigationStack {
@@ -92,6 +97,15 @@ struct ConnectView: View {
                     }
                     Toggle("Play sound", isOn: $audio)
                 }
+                Section {
+                    Toggle("Microphone", isOn: $capture.microphone)
+                    if capture.microphone { Toggle("Remove echo", isOn: $removesEcho) }
+                    Toggle("Camera", isOn: $capture.camera)
+                } header: {
+                    Text("Share with this PC")
+                } footer: {
+                    Text("For calls. Any app on the PC can use them while you are connected.")
+                }
             }
             .navigationTitle("Kafes")
             .toolbar {
@@ -105,6 +119,11 @@ struct ConnectView: View {
         // Another window of this app can remove the PC.
         .onChange(of: connection.savedPCs) { before, now in
             if before.contains(entered), !now.contains(entered) { password = "" }
+        }
+        // Nor may what was shared with one PC go to another.
+        .onChange(of: host.trimmed, initial: true) { _, host in
+            capture = CaptureChoices(host: host)
+            capturedHost = host
         }
     }
 
@@ -137,11 +156,28 @@ struct ConnectView: View {
     private func connect() {
         guard canConnect else { return }
         UserDefaults.standard.set(savesPassword, forKey: "savesPassword")
-        connection.connect(ConnectionSettings(
+        // Of this PC, even if the form did not follow a change of its name yet.
+        let capture = capturedHost == host.trimmed ? capture : CaptureChoices(host: host.trimmed)
+        let settings = ConnectionSettings(
             host: host.trimmed, username: username.trimmed, password: password, domain: domain.trimmed,
-            mode: mode, scalePercent: scalePercent, audio: audio, savesPassword: savesPassword,
-            startProgram: startProgram
-        ), from: appWindow)
+            mode: mode, scalePercent: scalePercent, audio: audio, microphone: capture.microphone, camera: capture.camera,
+            removesEcho: removesEcho, savesPassword: savesPassword, startProgram: startProgram
+        )
+        isPreparing = true
+        Task {
+            defer { isPreparing = false }
+            if let refused = await capture.request() {
+                connection.problem = .init(
+                    title: "Kafes cannot use the \(refused)",
+                    message: "Allow it in Settings → Apps → Kafes, or do not share it with this PC."
+                )
+                return
+            }
+            // Another window of this app can have connected meanwhile.
+            guard connection.phase == .disconnected else { return }
+            capture.save(host: settings.host)
+            connection.connect(settings, from: appWindow)
+        }
     }
 }
 

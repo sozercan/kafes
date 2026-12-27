@@ -4,13 +4,15 @@ fn main() {
     for file in ["src/camera.h", "src/camera.m", "src/screen.m"] {
         println!("cargo:rerun-if-changed={file}");
     }
+    let mut camera = cc::Build::new();
+    camera.file("src/camera.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
-        cc::Build::new()
-            .files(["src/camera.m", "src/screen.m"])
-            .flag("-fobjc-arc")
-            .flag("-fblocks")
-            .compile("kafes_camera");
+        camera.file("src/screen.m");
     }
+    camera
+        .flag("-fobjc-arc")
+        .flag("-fblocks")
+        .compile("kafes_camera");
     println!("cargo:rustc-link-lib=objc");
     for name in [
         "VideoToolbox",
@@ -18,12 +20,15 @@ fn main() {
         "CoreMedia",
         "CoreText",
         "QuartzCore",
-        "ScreenCaptureKit",
         "CoreVideo",
         "CoreFoundation",
         "AVFoundation",
         "Foundation",
     ] {
         println!("cargo:rustc-link-lib=framework={name}");
+    }
+    // Only for the Mac: iOS has it from version 27 on, and shares the screen in another way.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
     }
 }

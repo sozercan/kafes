@@ -232,6 +232,30 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(connection.phase, .connected)
     }
 
+    func testPicturesPauseWhileNobodyLooks() throws {
+        let window = appWindow(1000, 800)
+        // iOS asks for the microphone in front of the app, for example.
+        connection.enteredBackground()
+        try connect(.apps, window)
+        connection.launch("explorer.exe", in: window)
+        wait(for: "the app") { window.windowID != nil }
+        let app = try XCTUnwrap(window.windowID.flatMap { connection.windows[$0] })
+        let isShown = { self.shows(app, x: 990, y: 10, color: 0xD93025) }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+        XCTAssertFalse(isShown())
+        connection.becameActive()
+        wait(for: "the picture") { isShown() }
+
+        connection.enteredBackground()
+        connection.text("a", in: window)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+        XCTAssertEqual(keys(in: app), 0)
+        connection.becameActive()
+        wait(for: "what changed meanwhile") { self.keys(in: app) == 1 }
+        XCTAssertTrue(connection.windows[app.info.id] === app, "it is the same connection")
+        XCTAssertEqual(connection.phase, .connected)
+    }
+
     func testKeysReachWindows() throws {
         let window = appWindow(1000, 800)
         try connect(.apps, window)
@@ -314,6 +338,29 @@ final class ConnectionTests: XCTestCase {
         RemoteCanvas(connection: connection, appWindow: right).insertText("a")
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
         XCTAssertTrue((keys(in: leftApp), keys(in: rightApp)) == before)
+    }
+
+    func testADraggedWindowMovesOnceItIsLetGo() throws {
+        let (left, _, _, dragged) = try openTwo()
+        let slot = connection.slot(of: left)
+        let start = CGPoint(x: slot.minX + 300, y: slot.minY + 300)
+        let end = CGPoint(x: start.x + 40, y: start.y + 30)
+        let moved = dragged.info.frame.offset(dx: 40, dy: 30)
+        let request = CoreEvent.moveSize(id: dragged.info.id, kind: Int(KAFES_MOVE_SIZE_MOVE))
+        connection.mouseMove(to: start, in: left)
+        connection.mouseButton(.left, pressed: true, at: start, in: left)
+        connection.handle(request)
+        // Another button does not let go of it.
+        connection.mouseButton(.middle, pressed: true, at: start, in: left)
+        connection.mouseButton(.middle, pressed: false, at: start, in: left)
+        connection.mouseMove(to: end, in: left)
+        connection.mouseButton(.left, pressed: false, at: end, in: left)
+        wait(for: "the window to move") { dragged.info.frame == moved }
+        // This one came too late, and the next click is not for that window.
+        connection.handle(request)
+        click(start.x, start.y, in: left)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1))
+        XCTAssertEqual(dragged.info.frame, moved)
     }
 
     func testAWindowThatComesBackCannotShowAnAppTwice() throws {

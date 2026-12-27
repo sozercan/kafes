@@ -8,6 +8,14 @@
     <string>public.app-category.utilities</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Kafes connects to Windows PCs on your network to show their apps.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Kafes lets Windows apps on the PC you choose use this device’s microphone.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Kafes lets Windows apps on the PC you choose use this device’s camera.</string>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>
