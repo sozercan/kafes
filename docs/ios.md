@@ -30,6 +30,9 @@ Tailcat from then on. For a Tailcat server of your own, choose **Through Tailcat
 
 ## Apps and windows
 
+Kafes remembers each PC that you connected to. Tap it on the start screen to connect again, or touch
+and hold it to remove it.
+
 Choose **Windows apps** or **Windows desktop** before you connect, or switch later from the
 Kafes button. Switching reconnects.
 
@@ -42,6 +45,9 @@ To see two side by side:
 
 - **iPad:** choose **New Window** from the Kafes button.
 - **iPhone Duo:** open it in landscape and put Kafes in Split View twice.
+
+The list of apps shows what is open on top, as it looks now. Its search field finds an app, and also
+runs a program by its name or path.
 
 The round Kafes button also has the keyboard, the open Windows apps and **Disconnect**. Drag
 it out of the way.
