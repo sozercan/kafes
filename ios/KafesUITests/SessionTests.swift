@@ -52,7 +52,7 @@ final class SessionTests: XCTestCase {
         app.launchEnvironment = [:]
         app.launch()
         XCTAssertTrue(app.textFields["Name or address"].waitForExistence(timeout: 20))
-        XCTAssertFalse(app.buttons["Connect"].isEnabled)
+        XCTAssertFalse(app.buttons["Connect"].exists, "nothing to connect to yet")
         keepScreenshot("form")
     }
 
@@ -65,10 +65,12 @@ final class SessionTests: XCTestCase {
             field.tap()
             field.typeText(text)
         }
-        XCTAssertTrue(app.buttons["Connect"].isEnabled)
+        XCTAssertTrue(app.buttons["Connect"].waitForExistence(timeout: 5))
+        // It can have scrolled out of view.
+        if !host.isHittable { app.swipeDown() }
         host.tap()
         host.typeText("2")
-        XCTAssertFalse(app.buttons["Connect"].isEnabled)
+        XCTAssertTrue(app.buttons["Connect"].waitForNonExistence(timeout: 5))
     }
 
     func testDesktop() throws {

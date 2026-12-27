@@ -12,6 +12,8 @@ extension Color {
     static let indigoGlass = Color(hex: 0x2535B9)
     static let aqua = Color(hex: 0x3DE9E8)
     static let mintGlass = Color(hex: 0x68FFDF)
+    /// Keeps white signs readable on glass, also above a white Windows app.
+    static let nightGlass = Color(hex: 0x0B1440)
 }
 
 /// The light behind everything, which gives the glass above it something to bend.
@@ -74,17 +76,22 @@ struct PaneMark: View {
 
 extension View {
     /// Liquid Glass, or a material before iOS 26. For what floats above the content, not for the content.
-    @ViewBuilder func glass(in shape: some Shape, isInteractive: Bool = false) -> some View {
+    @ViewBuilder func glass(in shape: some Shape, tint: Color? = nil, isInteractive: Bool = false) -> some View {
         if #available(iOS 26, *) {
-            glassEffect(.regular.interactive(isInteractive), in: shape)
+            glassEffect(.regular.tint(tint).interactive(isInteractive), in: shape)
         } else {
-            background(.ultraThinMaterial, in: shape).overlay(shape.stroke(.white.opacity(0.25), lineWidth: 0.5))
+            background(tint ?? .clear, in: shape).background(.ultraThinMaterial, in: shape).overlay(shape.stroke(.white.opacity(0.25), lineWidth: 0.5))
         }
     }
 
     /// For the one thing to do next.
     @ViewBuilder func prominentGlassButton() -> some View {
         if #available(iOS 26, *) { buttonStyle(.glassProminent) } else { buttonStyle(.borderedProminent) }
+    }
+
+    /// Controls at an edge of a list, which fades out below them.
+    @ViewBuilder func floating<Bar: View>(at edge: VerticalEdge, @ViewBuilder _ bar: () -> Bar) -> some View {
+        if #available(iOS 26, *) { safeAreaBar(edge: edge, content: bar) } else { safeAreaInset(edge: edge, content: bar) }
     }
 
     @ViewBuilder func glassButton() -> some View {

@@ -3,6 +3,7 @@ import SwiftUI
 struct ConnectView: View {
     let appWindow: AppWindow
     @EnvironmentObject private var connection: Connection
+    @Environment(\.colorScheme) private var scheme
 
     /// Saved only to connect: a pasted pairing code is here for a moment, and it is a secret.
     @State private var host = UserDefaults.standard.string(forKey: "lastHost") ?? ""
@@ -111,9 +112,11 @@ struct ConnectView: View {
                     .accessibilityAddTraits(.isHeader)
                 }
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 0, trailing: 4))
+                // Clear of the corners of the row, which would cut into the sign.
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 12, trailing: 16))
                 if !connection.waitingFiles.isEmpty {
                     Label("Connect to open \(connection.waitingFiles.map(\.lastPathComponent).formatted()).", systemImage: "doc")
+                        .listRowBackground(pane)
                 }
                 if !connection.savedPCs.isEmpty {
                     Section {
@@ -175,6 +178,7 @@ struct ConnectView: View {
                 }
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
+                .listRowBackground(pane)
                 Section {
                     Picker("Show", selection: $mode) {
                         Text("Windows apps").tag(ConnectionSettings.Mode.apps)
@@ -191,6 +195,7 @@ struct ConnectView: View {
                     }
                     Toggle("Play sound", isOn: $audio)
                 }
+                .listRowBackground(pane)
                 Section {
                     Picker("Clipboard", selection: $clipboard) {
                         ForEach(ClipboardMode.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -213,9 +218,9 @@ struct ConnectView: View {
                 } footer: {
                     Text("The microphone and camera are for calls. Any app on the PC can use what you share while you are connected. For notifications, Kafes runs a small helper on the PC.")
                 }
+                .listRowBackground(pane)
             }
             .scrollContentBackground(.hidden)
-            .background(Backdrop())
             .toolbar(.hidden, for: .navigationBar)
             .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
                 switch result {
@@ -226,7 +231,11 @@ struct ConnectView: View {
                     connection.problem = .init(title: "Could not choose the folder", message: error.localizedDescription)
                 }
             }
-            .safeAreaInset(edge: .bottom) { actions }
+            .floating(at: .bottom) { actions }
+            // Lines of a form that fills an iPad are too long to follow.
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+            .background(Backdrop())
             .alert(
                 "Replace the pairing for “\(replacement?.identity.pc ?? "")”?",
                 isPresented: Binding(get: { replacement != nil }, set: { _ in }), presenting: replacement
@@ -293,7 +302,10 @@ struct ConnectView: View {
         }
     }
 
-    /// What to do next, always in reach of the thumb.
+    /// Lets the light through, in both appearances.
+    private var pane: Color { scheme == .dark ? .white.opacity(0.08) : .white.opacity(0.75) }
+
+    /// What to do next, in reach of the thumb, once there is something to connect to.
     private var actions: some View {
         VStack(spacing: 12) {
             if let signIn {
@@ -305,21 +317,25 @@ struct ConnectView: View {
                 if let signIn {
                     Button(action: signIn.cancel) { Text("Cancel").frame(minHeight: 32).padding(.horizontal, 8) }.glassButton()
                 }
-                Button(action: connect) {
-                    HStack(spacing: 10) {
-                        if preparing != nil { PaneMark(size: 18, isWorking: true) }
-                        Text(preparing == nil ? "Connect" : "Connecting…").font(.headline)
+                if canConnect || preparing != nil {
+                    Button(action: connect) {
+                        HStack(spacing: 10) {
+                            if preparing != nil { PaneMark(size: 18, isWorking: true) }
+                            Text(preparing == nil ? "Connect" : "Connecting…").font(.headline)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 32)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .prominentGlassButton()
+                    .disabled(!canConnect)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-                .prominentGlassButton()
-                .disabled(!canConnect)
             }
             .controlSize(.large)
         }
         .frame(maxWidth: 480)
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
+        .animation(.snappy, value: canConnect)
     }
 
     private func loadSharing() {

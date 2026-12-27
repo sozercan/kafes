@@ -15,6 +15,8 @@ struct SessionView: View {
     /// Where the button is, as a part of its area, so that it stays visible as that changes.
     @State private var button = UnitPoint(x: 1, y: 0.5)
     @State private var buttonOffset = CGSize.zero
+    /// What the on-screen keyboard and its bar cover at the bottom.
+    @State private var covered: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -49,9 +51,16 @@ struct SessionView: View {
             }
             .frame(width: layout.canvas.width, height: layout.canvas.height)
             .offset(x: layout.canvas.minX, y: layout.canvas.minY)
-            menuButton
+            // The card has all there is to do until then.
+            if connection.phase != .connecting { menuButton }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+            guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            // One that floats leaves room, as it is not as wide as the screen.
+            let isDocked = frame.width >= size.width - 1
+            withAnimation(.snappy) { covered = isDocked ? max(0, UIScreen.main.bounds.height - frame.minY) : 0 }
+        }
         .sheet(isPresented: $sharesScreen) { ScreenShare() }
         // A broadcast goes on while the connection comes back, and this can stop it.
         .onChange(of: connection.phase) { _, phase in if phase != .connected, phase != .interrupted { sharesScreen = false } }
@@ -71,7 +80,8 @@ struct SessionView: View {
         let left = max(margin, layout.canvas.minX / 2)
         let right = max(margin, (size.width - layout.canvas.maxX) / 2)
         return CGRect(x: left, y: layout.canvas.minY + margin + 16,
-                      width: size.width - left - right, height: layout.canvas.height - 2 * (margin + 16))
+                      width: size.width - left - right,
+                      height: max(0, min(layout.canvas.height, size.height - covered - layout.canvas.minY) - 2 * (margin + 16)))
     }
 
     private var menuButton: some View {
@@ -106,11 +116,9 @@ struct SessionView: View {
             }
         } label: {
             PaneMark(size: 20)
-                // Windows apps of any color show behind it.
-                .shadow(color: .black.opacity(0.35), radius: 2)
                 .frame(width: diameter, height: diameter)
                 .contentShape(Circle())
-                .glass(in: Circle(), isInteractive: true)
+                .glass(in: Circle(), tint: .nightGlass.opacity(0.55), isInteractive: true)
         }
         .accessibilityLabel("Kafes menu")
         .accessibilityIdentifier("menu")
@@ -144,7 +152,7 @@ private struct ProgressPanel: View {
                 PaneMark(size: 56, isWorking: true)
                 VStack(spacing: 6) {
                     Text(title).font(.title3.weight(.semibold)).fontWidth(.expanded).lineLimit(1).minimumScaleFactor(0.6)
-                    Text(text).foregroundStyle(.secondary)
+                    Text(text).foregroundStyle(.white.opacity(0.75))
                 }
                 if let note { Text(note).font(.footnote).multilineTextAlignment(.center) }
                 Button(role: .cancel, action: cancel) { Text("Cancel").padding(.horizontal, 12) }.glassButton()

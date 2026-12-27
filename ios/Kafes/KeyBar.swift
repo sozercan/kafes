@@ -61,7 +61,14 @@ final class KeyBar: UIInputView {
         // The camera of a closed iPhone Duo is above the keyboard, not beside it.
         scroller.contentInsetAdjustmentBehavior = .never
         let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-        if #available(iOS 26, *) { glass.effect = UIGlassEffect(style: .regular) }
+        let tint = UIColor(Color.nightGlass)
+        if #available(iOS 26, *) {
+            let effect = UIGlassEffect(style: .regular)
+            effect.tintColor = tint.withAlphaComponent(0.55)
+            glass.effect = effect
+        } else {
+            glass.contentView.backgroundColor = tint.withAlphaComponent(0.35)
+        }
         glass.layer.cornerRadius = 24
         glass.layer.cornerCurve = .continuous
         glass.clipsToBounds = true

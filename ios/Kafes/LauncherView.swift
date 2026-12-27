@@ -47,7 +47,7 @@ struct LauncherView: View {
                 }
                 if text.isEmpty, !connection.apps.isEmpty {
                     section("Open now") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 260), spacing: 16)], alignment: .leading, spacing: 20) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130, maximum: 260), spacing: 16)], alignment: .leading, spacing: 20) {
                             ForEach(connection.apps, id: \.id) { app in
                                 WindowPane(title: app.title, window: connection.windows[app.id]) { connection.show(app.id, in: appWindow) }
                             }
@@ -56,7 +56,7 @@ struct LauncherView: View {
                 }
                 if !favorites.isEmpty {
                     section(text.isEmpty ? "Apps" : "Found") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12)], spacing: 22) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 72, maximum: 88), spacing: 12, alignment: .topLeading)], alignment: .leading, spacing: 22) {
                             ForEach(favorites) { program in
                                 AppIcon(program: program, image: icon(of: program, installed)) { open(program.id) }
                             }
@@ -77,6 +77,7 @@ struct LauncherView: View {
                     .glassButton()
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24)
             .padding(.vertical, 20)
             .padding(.trailing, trailing)
@@ -85,15 +86,15 @@ struct LauncherView: View {
             .animation(.snappy, value: appWindow.isLaunching)
         }
         .scrollDismissesKeyboard(.immediately)
-        .safeAreaInset(edge: .top) { bar(installed) }
+        .floating(at: .top) { bar(installed) }
     }
 
     /// Finds an app, or runs what Windows knows by a name or path.
     private func bar(_ installed: [InstalledApp]) -> some View {
         HStack(spacing: 12) {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search, or run a program", text: $search)
+                Image(systemName: "magnifyingglass").foregroundStyle(.white.opacity(0.75))
+                TextField("Search or run", text: $search, prompt: Text("Search or run").foregroundStyle(.white.opacity(0.7)))
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .submitLabel(.go)
@@ -245,7 +246,7 @@ private struct AppIcon: View {
                                             lineWidth: 1))
                 Text(program.title).font(.caption).lineLimit(1).minimumScaleFactor(0.85)
             }
-            .frame(maxWidth: .infinity)
+            .frame(width: 72)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressedPane())
