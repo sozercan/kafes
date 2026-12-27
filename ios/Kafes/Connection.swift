@@ -638,6 +638,8 @@ final class Connection: ObservableObject {
         let open = apps.first { windows[$0.id]?.appID.map { Program.isSame(program, as: $0) } == true }
         guard let open, phase == .connected, !isDesktop else { return launch(program, in: window) }
         show(open.id, in: window)
+        // The one for each connection may still wait, and would open over this.
+        settings?.startProgram = ""
         remember(program)
         return true
     }
