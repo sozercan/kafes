@@ -36,6 +36,8 @@ extension KafesRect {
 /// another. A third app window shares the first column.
 struct Columns: Equatable {
     static let count = 2
+    /// Windows keeps several pictures of the whole desktop, so there is a limit to spare room.
+    static let largestRoom: CGFloat = 3000
     /// The width of a column and the height of the desktop.
     private(set) var side: CGFloat
 
@@ -52,8 +54,7 @@ struct Columns: Equatable {
         let narrowest = 6.6 * CGFloat(scalePercent)
         let (width, height) = (CGFloat(screen.width), CGFloat(screen.height))
         guard width < height, width < narrowest else { return screen }
-        // Windows keeps several pictures of the whole desktop.
-        return PixelSize(width: width, height: max(height, min(3000, height * narrowest / width)))
+        return PixelSize(width: width, height: max(height, min(largestRoom, height * narrowest / width)))
     }
 
     /// The place for the Windows app that the app window at `index` shows in `size` pixels.

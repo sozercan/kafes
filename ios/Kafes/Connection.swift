@@ -84,6 +84,8 @@ final class AppWindow: ObservableObject, Identifiable {
     fileprivate var restoring: UInt32?
     /// The size of the picture area in pixels.
     fileprivate(set) var size = PixelSize(width: 0, height: 0)
+    /// The size with the margins. The start screen has others than the picture of Windows.
+    var whole = PixelSize(width: 0, height: 0)
 }
 
 /// The connection to a PC, shared by all windows of this app.
@@ -259,10 +261,9 @@ final class Connection: ObservableObject {
     private func start() {
         guard var settings, let window = isDesktop ? desktopWindow : focused ?? appWindows.first else { return }
         columns = Columns(side: 0)
-        for size in appWindows.map(\.size) {
-            _ = columns.fit(size)
-            if !isDesktop { _ = columns.fit(Columns.room(on: size, scalePercent: settings.scalePercent)) }
-        }
+        for window in appWindows { fitColumns(for: window, settings) }
+        let side = defaults.double(forKey: "desktopSide")
+        _ = columns.fit(PixelSize(width: side, height: side))
         let screen = UIScreen.main.nativeBounds.size
         _ = columns.fit(PixelSize(width: screen.width, height: screen.height))
         desktop = isDesktop ? window.size : columns.desktop
@@ -289,6 +290,12 @@ final class Connection: ObservableObject {
         } catch {
             finish(Problem(title: "Could not connect to \(settings.host)", message: error.localizedDescription))
         }
+    }
+
+    private func fitColumns(for window: AppWindow, _ settings: ConnectionSettings) {
+        for size in [window.size, window.whole, Columns.room(on: window.size, scalePercent: settings.scalePercent)] { _ = columns.fit(size) }
+        // A larger desktop can take a new connection, so the next one starts with it.
+        defaults.set(Double(min(columns.side, Columns.largestRoom)), forKey: "desktopSide")
     }
 
     /// What Kafes runs on the PC by itself, once a Windows app is open.
@@ -592,7 +599,7 @@ final class Connection: ObservableObject {
             guard let window = desktopWindow else { return }
             wanted = window.size
         } else {
-            for window in appWindows { _ = columns.fit(window.size) }
+            for window in appWindows { fitColumns(for: window, settings) }
             wanted = columns.desktop
             arrange()
         }
