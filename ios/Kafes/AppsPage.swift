@@ -41,63 +41,29 @@ struct AppsPage<Title: View, Controls: View>: View {
         }
     }
 
+    /// What the search finds, each once.
+    private var found: [Program] {
+        var seen = Set<String>()
+        return (known + installed.map(program)).filter { $0.title.localizedStandardContains(text) && seen.insert($0.key).inserted }
+    }
+
+    private func program(_ app: InstalledApp) -> Program {
+        Program(id: app.program, title: app.name, symbol: Program.named(app.program).symbol)
+    }
+
     var body: some View {
-        let all = text.isEmpty ? installed : installed.filter { $0.name.localizedStandardContains(text) }
-        let favorites = text.isEmpty ? known : known.filter { $0.title.localizedStandardContains(text) }
         ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                // An iPhone on its side has room for little else above the keyboard.
-                if text.isEmpty { title }
-                if text.isEmpty, !windows.isEmpty {
-                    section("Open") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: paneWidth, maximum: 260), spacing: 16)], alignment: .leading, spacing: 20) {
-                            ForEach(windows, id: \.id) { app in
-                                WindowPane(title: app.title, window: connection.windows[app.id]) { show(app) }
-                            }
-                        }
-                    }
-                }
-                if !favorites.isEmpty {
-                    section(windows.isEmpty && text.isEmpty ? nil : "Apps") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 68, maximum: 92), spacing: 12, alignment: .topLeading)], alignment: .leading, spacing: 22) {
-                            ForEach(favorites) { program in
-                                AppTile(title: program.title, symbol: program.symbol, icon: icon(of: program.id), isBusy: program.id == opening) { start(program.id) }
-                                    .contextMenu { homeScreenButton(program) }
-                            }
-                        }
-                    }
-                }
-                if text.isEmpty, let openDesktop {
-                    Button(action: openDesktop) {
-                        Label("Windows Desktop", systemImage: "desktopcomputer")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 18)
-                            .frame(minHeight: 52)
-                            .background(Color.tile, in: Capsule())
-                    }
-                    .buttonStyle(PressedTile())
-                }
-                if !all.isEmpty {
-                    section("All Apps") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], alignment: .leading, spacing: 2) {
-                            ForEach(all, id: \.id) { app in
-                                row(app).contextMenu { homeScreenButton(Program(id: app.program, title: app.name, symbol: "app.fill")) }
-                            }
-                        }
-                    }
-                }
-                if !text.isEmpty {
-                    // Also with something found: the name of a program can be a part of the name of an app.
-                    Button("Run “\(text)”", systemImage: "arrow.forward.circle") { start(text) }.glassButton()
-                }
+            Group {
+                if text.isEmpty { apps } else { results }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20)
-            .padding(.vertical, 20)
             .padding(.trailing, trailing)
             .frame(maxWidth: 820)
             .frame(maxWidth: .infinity)
         }
+        // An iPhone on its side has room for little above the keyboard.
+        .toolbar(text.isEmpty ? .automatic : .hidden, for: .navigationBar)
         .scrollDismissesKeyboard(.immediately)
         .floatingBelow {
             controls(AnyView(searchField))
@@ -108,6 +74,65 @@ struct AppsPage<Title: View, Controls: View>: View {
         }
         .background(Color.page.ignoresSafeArea())
         .sheet(item: $forHomeScreen) { HomeScreenGuide(app: $0) }
+    }
+
+    private var apps: some View {
+        VStack(alignment: .leading, spacing: 30) {
+            title
+            if !windows.isEmpty {
+                section("Open") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: paneWidth, maximum: 260), spacing: 16)], alignment: .leading, spacing: 20) {
+                        ForEach(windows, id: \.id) { app in
+                            WindowPane(title: app.title, window: connection.windows[app.id]) { show(app) }
+                        }
+                    }
+                }
+            }
+            section(windows.isEmpty ? nil : "Apps") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64, maximum: 92), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 22) {
+                    ForEach(known) { program in
+                        AppTile(title: program.title, symbol: program.symbol, icon: icon(of: program.id), isBusy: program.id == opening) { start(program.id) }
+                            .contextMenu { homeScreenButton(program) }
+                    }
+                }
+            }
+            if let openDesktop {
+                Button(action: openDesktop) {
+                    Label("Windows Desktop", systemImage: "desktopcomputer")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 52)
+                        .background(Color.tile, in: Capsule())
+                }
+                .buttonStyle(PressedTile())
+            }
+            if !installed.isEmpty {
+                section("All Apps") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], alignment: .leading, spacing: 2) {
+                        ForEach(installed, id: \.id) { row(program($0)) }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 20)
+    }
+
+    private var results: some View {
+        LazyVStack(alignment: .leading, spacing: 2) {
+            ForEach(found) { row($0) }
+            // Also with something found: the name of a program can be a part of the name of an app.
+            Button { start(text) } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "arrow.forward.circle").font(.title3).foregroundStyle(.secondary).frame(width: 28, height: 28)
+                    Text("Run “\(text)”").lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 8)
     }
 
     /// Finds an app, or runs what Windows knows by a name or path.
@@ -121,8 +146,7 @@ struct AppsPage<Title: View, Controls: View>: View {
                 // The first of those that are found, or the text itself, such as a path.
                 .onSubmit {
                     guard !text.isEmpty else { return }
-                    start(known.first { $0.title.localizedStandardContains(text) }?.id
-                        ?? installed.first { $0.name.localizedStandardContains(text) }?.program ?? text)
+                    start(found.first?.id ?? text)
                 }
             if !search.isEmpty {
                 Button("Clear", systemImage: "xmark.circle.fill") { search = "" }
@@ -141,18 +165,18 @@ struct AppsPage<Title: View, Controls: View>: View {
         }
     }
 
-    private func row(_ app: InstalledApp) -> some View {
-        Button { start(app.program) } label: {
+    private func row(_ program: Program) -> some View {
+        Button { start(program.id) } label: {
             HStack(spacing: 14) {
                 Group {
-                    if let icon = app.icon.flatMap(UIImage.init(data:)) {
+                    if let icon = icon(of: program.id) {
                         Image(uiImage: icon).resizable().scaledToFit()
                     } else {
-                        Image(systemName: "app").foregroundStyle(.secondary)
+                        Image(systemName: program.symbol).foregroundStyle(.secondary)
                     }
                 }
                 .frame(width: 28, height: 28)
-                Text(app.name).lineLimit(1)
+                Text(program.title).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .frame(minHeight: 44)
@@ -160,6 +184,7 @@ struct AppsPage<Title: View, Controls: View>: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
+        .contextMenu { homeScreenButton(program) }
     }
 
     @ViewBuilder private func homeScreenButton(_ program: Program) -> some View {
@@ -265,9 +290,9 @@ private struct AppTile: View {
                 .frame(width: 64, height: 64)
                 .background(Color.tile, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 // The icon says whose it is.
-                Text(title.hasPrefix("Microsoft ") ? String(title.dropFirst(10)) : title).font(.caption).lineLimit(1).minimumScaleFactor(0.85)
+                Text(title.hasPrefix("Microsoft ") ? String(title.dropFirst(10)) : title).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
             }
-            .frame(width: 68)
+            .frame(width: 64)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressedTile())

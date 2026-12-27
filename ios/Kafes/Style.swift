@@ -16,10 +16,6 @@ extension View {
         if #available(iOS 26, *) { buttonStyle(.glass) } else { buttonStyle(.bordered) }
     }
 
-    @ViewBuilder func prominentGlassButton() -> some View {
-        if #available(iOS 26, *) { buttonStyle(.glassProminent) } else { buttonStyle(.borderedProminent) }
-    }
-
     /// Controls below a list, which fades out before it gets to them. Glass would show what is left of it.
     func floatingBelow<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
         mask(BottomFade()).safeAreaInset(edge: .bottom, content: bar)

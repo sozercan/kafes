@@ -67,7 +67,7 @@ final class SessionTests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["Connect"].isEnabled)
         // It can have scrolled out of view.
-        if !host.isHittable { app.swipeDown() }
+        if host.frame.minY < 60 { app.swipeDown() }
         host.tap()
         host.typeText("2")
         XCTAssertFalse(app.buttons["Connect"].isEnabled)

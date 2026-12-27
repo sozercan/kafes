@@ -55,7 +55,7 @@ struct ShortcutApp: AppEntity {
             let account = ConnectionSettings(host: pc.host, username: pc.username, password: "", domain: pc.domain)
             let listed = InstalledApps(for: account, defaults: defaults).apps
             let installed = listed.map {
-                Program(id: $0.program, title: $0.name, symbol: "app.fill")
+                Program(id: $0.program, title: $0.name, symbol: "macwindow")
             }
             var seen = Set<String>()
             // The PC has better names than those made from what the user typed.

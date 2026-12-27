@@ -171,7 +171,7 @@ private struct ProgressPanel: View {
             if isOverPicture {
                 Button("Cancel", role: .cancel, action: cancel)
             } else {
-                Button("Cancel", role: .cancel, action: cancel).glassButton()
+                Button("Cancel", role: .cancel, action: cancel).buttonStyle(.bordered)
             }
         }
         .frame(maxWidth: 320)

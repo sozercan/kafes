@@ -20,11 +20,13 @@ struct Program: Identifiable {
         let (name, isAppID) = target(of: id)
         if let known = builtIn.first(where: { target(of: $0.id).name.caseInsensitiveCompare(name) == .orderedSame }) { return known }
         // The ID of a packaged app is Publisher.Name_hash!Entry, and that of Word Microsoft.Office.WINWORD.EXE.15.
-        let title = isAppID
+        let known = ["WINWORD": "Word", "EXCEL": "Excel", "POWERPNT": "PowerPoint", "OUTLOOK": "Outlook", "MSEdge": "Edge"]
+        var title = isAppID
             ? name.split(separator: "_").first?.split(separator: ".").last { Int($0) == nil && $0.uppercased() != "EXE" }.map(String.init) ?? name
             : name.split(whereSeparator: { "\\/".contains($0) }).last.map(String.init) ?? name
+        title = known[title] ?? title
         return Program(id: id, title: title.lowercased().hasSuffix(".exe") ? String(title.dropLast(4)) : title,
-                       symbol: "app.fill")
+                       symbol: "macwindow")
     }
 
     /// What Windows starts, and whether that is an app user model ID instead of a file.

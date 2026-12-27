@@ -102,6 +102,8 @@ struct ConnectView: View {
     @State private var showsForm = false
     @State private var formTitle = ""
     @State private var asksForPassword = false
+    /// Whether to ask before the PC goes away.
+    @State private var removes = false
 
     private enum Field { case host, username, password, domain }
 
@@ -117,7 +119,7 @@ struct ConnectView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let home { page(of: home) } else { form.navigationTitle("Kafes") }
+                if let home { page(of: home) } else { form.navigationTitle("Connect to a PC") }
             }
             .navigationDestination(isPresented: $showsForm) {
                 form.navigationTitle(formTitle).navigationBarTitleDisplayMode(.inline)
@@ -253,12 +255,18 @@ struct ConnectView: View {
                 Button("Options for \(pc.host)", systemImage: "slider.horizontal.3") { showOptions(of: pc) }
                 Button("Add PC", systemImage: "plus", action: addPC)
                 Section {
-                    Button("Remove \(pc.host)", systemImage: "trash", role: .destructive) {
-                        connection.forget(pc)
-                        if pc == entered { password = "" }
-                    }
+                    Button("Remove \(pc.host)…", systemImage: "trash", role: .destructive) { removes = true }
                 }
             }
+            .disabled(preparing != nil)
+        }
+        .confirmationDialog("Remove \(pc.host)?", isPresented: $removes, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) {
+                connection.forget(pc)
+                if pc == entered { password = "" }
+            }
+        } message: {
+            Text("Kafes forgets how to sign in to it. Nothing changes on the PC.")
         }
     }
 
@@ -382,7 +390,7 @@ struct ConnectView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 if preparing != nil { ProgressView() } else {
-                    Button("Connect", systemImage: "checkmark", action: connect).disabled(!canConnect)
+                    Button("Connect", systemImage: "arrow.right", action: connect).disabled(!canConnect)
                 }
             }
         }

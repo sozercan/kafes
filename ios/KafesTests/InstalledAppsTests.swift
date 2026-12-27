@@ -27,7 +27,7 @@ final class InstalledAppsTests: XCTestCase {
     }
 
     func testAnAppThatThePCDidNotListHasAName() {
-        XCTAssertEqual(Program.named(#"shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15"#).title, "WINWORD")
+        XCTAssertEqual(Program.named(#"shell:AppsFolder\Microsoft.Office.WINWORD.EXE.15"#).title, "Word")
         XCTAssertEqual(Program.named("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App").title, "WindowsTerminal")
     }
 

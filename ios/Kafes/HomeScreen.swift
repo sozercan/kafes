@@ -51,6 +51,11 @@ struct RecentApp: Codable, Equatable {
 
 /// Hears of that menu, which SwiftUI does not tell of.
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        RecentApp.updateMenu()
+        return true
+    }
+
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         // One that starts Kafes comes only here.
@@ -123,14 +128,14 @@ struct HomeScreenGuide: View {
                             .disabled(isSaved)
                         if let problem { Text(problem).font(.footnote).foregroundStyle(.secondary) }
                     }
-                    step(2, "Open Shortcuts. If it asks for a description, tap Edit. Search for Kafes, add Open Windows App, and choose \(app.program.title) on \(app.pc.host).") {
+                    step(2, "Open Shortcuts. If there is no search field, tap Edit. Search for Kafes and add Open Windows App. Tap the pale word App in it, and choose \(app.program.title) on \(app.pc.host).") {
                         Button("Open Shortcuts", systemImage: "arrow.up.forward.app") {
                             if let url = URL(string: "shortcuts://create-shortcut") { openURL(url) }
                         }
                     }
-                    step(3, "Tap the name at the top and choose Add to Home Screen. Tap the icon there to use the picture from Photos.") {}
+                    step(3, "Tap the name at the top and choose Add to Home Screen. Change the name to \(app.program.title). Tap Image, then Choose Photo, and pick the picture. Tap the checkmark.") {}
                 } footer: {
-                    Text("iOS lets only you add icons to the Home Screen.")
+                    Text("iOS lets only you add icons to the Home Screen. The icon connects by itself if you saved the password or stay signed in.")
                 }
             }
             .navigationTitle("Add to Home Screen")
