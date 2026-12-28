@@ -192,7 +192,8 @@ final class OpenedFiles {
     private static func path(of entry: Entry) -> String { #"\\tsclient\Kafes\\#(entry.id)\\#(entry.name)"# }
 
     private func url(of entry: Entry) -> URL {
-        root.appendingPathComponent(entry.folder).appendingPathComponent(entry.id).appendingPathComponent(entry.name)
+        // Avoid probing the filesystem for directories on every check.
+        root.appendingPathComponent("\(entry.folder)/\(entry.id)/\(entry.name)", isDirectory: false)
     }
 
     /// Replaces what a Windows file name cannot hold. The result never contains a quote, so it
