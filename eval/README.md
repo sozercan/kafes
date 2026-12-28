@@ -37,8 +37,9 @@ Both model profiles get [the base system prompt](system.md) and
 [project prompt](project.md), [Claude instructions](../CLAUDE.md),
 [agent instructions](../AGENTS.md), [skill](../.agents/skills/kafes/SKILL.md)
 and the new [app test command](../scripts/test-app.sh). Edit one layer at a time.
-The runner loads those files explicitly in a fresh directory with CLI tools,
-customizations and MCP disabled. It sends only the task text, IDs and prompt
+The runner loads those files explicitly in a fresh directory with CLI
+customizations disabled. Both profiles deny all tools, including those from
+built-in MCP servers. The runner sends only the task text, IDs and prompt
 layers. Keep those files free of private data.
 
 Edit [cases.json](cases.json) to change a task, historical input, diagnostic

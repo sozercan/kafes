@@ -31,6 +31,9 @@ def predict(cases, profile, model):
                 "--tools",
                 "",
                 "--strict-mcp-config",
+                # Strict config can still load built-in MCP servers.
+                "--disallowedTools",
+                "*",
                 "--no-session-persistence",
                 "--model",
                 model,
