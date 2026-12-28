@@ -20,34 +20,49 @@ struct ShortcutApp: AppEntity {
                               image: program.icon.map { DisplayRepresentation.Image(data: $0) } ?? .init(systemName: program.symbol))
     }
 
+    private static func recent(in defaults: UserDefaults) -> [Program] {
+        Program.recent(defaults.string(forKey: "recentPrograms") ?? "")
+    }
+
     /// The programs that every PC has or that were opened here, and what the PC listed.
+    private static func apps(for pc: SavedPC, recent: [Program], defaults: UserDefaults) -> [ShortcutApp] {
+        let listed = InstalledApps.saved(for: pc, defaults: defaults)
+        let installed = listed.map {
+            ShortcutApp(pc: pc, program: Program(id: $0.program, title: $0.name, symbol: "macwindow", icon: $0.icon))
+        }
+        // The PC can have another ID for one of these.
+        let known = { (program: Program) in
+            ShortcutApp(pc: pc, program: program.withIcon(from: listed))
+        }
+        var seen = Set<String>()
+        // The PC has better names than those made from what the user typed.
+        return (Program.builtIn.map(known) + installed + recent.map(known)).filter { seen.insert($0.program.key).inserted }
+    }
+
     static func all(in defaults: UserDefaults = .standard) -> [ShortcutApp] {
-        let recent = Program.recent(defaults.string(forKey: "recentPrograms") ?? "")
-        return SavedPC.all(in: defaults).flatMap { pc in
-            let listed = InstalledApps.saved(for: pc, defaults: defaults)
-            let installed = listed.map {
-                ShortcutApp(pc: pc, program: Program(id: $0.program, title: $0.name, symbol: "macwindow", icon: $0.icon))
+        let recent = recent(in: defaults)
+        return SavedPC.all(in: defaults).flatMap { apps(for: $0, recent: recent, defaults: defaults) }
+    }
+
+    static func resolve(_ identifiers: [String], in defaults: UserDefaults) -> [ShortcutApp] {
+        let pcs = Dictionary(SavedPC.all(in: defaults).map { ($0.accountKey, $0) }, uniquingKeysWith: { first, _ in first })
+        let recent = recent(in: defaults)
+        var catalogs: [String: [ShortcutApp]] = [:]
+        return identifiers.compactMap { identifier in
+            let parts = identifier.split(separator: "\n", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let pc = pcs[parts[0]] else { return nil }
+            let account = parts[0]
+            if catalogs[account] == nil {
+                catalogs[account] = apps(for: pc, recent: recent, defaults: defaults)
             }
-            // The PC can have another ID for one of these.
-            let known = { (program: Program) in
-                ShortcutApp(pc: pc, program: program.withIcon(from: listed))
-            }
-            var seen = Set<String>()
-            // The PC has better names than those made from what the user typed.
-            return (Program.builtIn.map(known) + installed + recent.map(known)).filter { seen.insert($0.program.key).inserted }
+            // A shortcut keeps working when its program is no longer a recent one.
+            return catalogs[account]?.first { $0.id == identifier } ?? ShortcutApp(pc: pc, program: .named(parts[1]))
         }
     }
 
     struct AppQuery: EntityStringQuery {
-        // A shortcut keeps working when its program is no longer a recent one.
         func entities(for identifiers: [String]) async -> [ShortcutApp] {
-            let all = ShortcutApp.all()
-            return identifiers.compactMap { identifier in
-                if let app = all.first(where: { $0.id == identifier }) { return app }
-                let parts = identifier.split(separator: "\n", maxSplits: 1).map(String.init)
-                guard parts.count == 2, let pc = ShortcutPC.all().first(where: { $0.id == parts[0] })?.pc else { return nil }
-                return ShortcutApp(pc: pc, program: .named(parts[1]))
-            }
+            ShortcutApp.resolve(identifiers, in: .standard)
         }
 
         func entities(matching string: String) async -> [ShortcutApp] {

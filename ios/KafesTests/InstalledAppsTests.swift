@@ -26,6 +26,55 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertEqual(offered.filter { $0.program.title.contains("Teams") }.map(\.program.title), ["Teams"])
     }
 
+    func testShortcutsLoadOnlyRequestedAccountsOncePerQuery() throws {
+        final class CountingDefaults: UserDefaults {
+            var reads: [String] = []
+            override func data(forKey key: String) -> Data? {
+                reads.append(key)
+                return super.data(forKey: key)
+            }
+        }
+        let suite = "InstalledAppsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(CountingDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let local = SavedPC(host: "Office", username: "me", domain: "")
+        let work = SavedPC(host: "Office", username: "me", domain: "CORP")
+        let other = SavedPC(host: "Home", username: "me", domain: "")
+        for pc in [local, work, other] { pc.save(in: defaults) }
+        let path = #"C:\Tools\Editor.exe"#
+        for pc in [local, work] {
+            let apps = [InstalledApp(name: pc.account, id: path), InstalledApp(name: "Duplicate", id: path.lowercased())]
+            defaults.set(try PropertyListEncoder().encode(apps), forKey: pc.preferenceKey("installedApps"))
+        }
+        let editor = "\n" + path.lowercased()
+        let ids = [work.accountKey + editor, local.accountKey + editor, work.accountKey + editor]
+        let resolved = ShortcutApp.resolve(ids, in: defaults)
+        XCTAssertEqual(resolved.map(\.id), ids)
+        XCTAssertEqual(resolved.map(\.program.title), [work.account, local.account, work.account])
+        XCTAssertEqual(resolved.map(\.command), [path, path, path])
+        XCTAssertEqual(defaults.reads.sorted(), [local, work].map { $0.preferenceKey("installedApps") }.sorted())
+
+        defaults.reads = []
+        let invalid = ["", "missing", other.accountKey + "\n", "\neditor.exe", "gone@office" + editor]
+        XCTAssertTrue(ShortcutApp.resolve(invalid, in: defaults).isEmpty)
+        XCTAssertTrue(defaults.reads.isEmpty)
+    }
+
+    func testShortcutsKeepTheFirstSavedAccountAndFallBackOnlyForMissingIDs() throws {
+        let defaults = emptyDefaults()
+        defaults.set([["host": "Office", "username": "Me"], ["host": "office", "username": "me"]], forKey: "savedPCs")
+        let pc = SavedPC(host: "Office", username: "Me", domain: "")
+        let calculator = InstalledApp(name: "Other name", id: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", icon: Data([1]))
+        defaults.set(try PropertyListEncoder().encode([calculator]), forKey: pc.preferenceKey("installedApps"))
+        defaults.set("Tool.exe", forKey: "recentPrograms")
+        let ids = ["calc.exe", "tool.exe", "TOOL.exe", "Old.exe"].map { pc.accountKey + "\n" + $0 }
+        let resolved = ShortcutApp.resolve(ids, in: defaults)
+        XCTAssertEqual(resolved.map(\.pc.account), Array(repeating: pc.account, count: ids.count))
+        XCTAssertEqual(resolved.map(\.command), ["calc.exe", "Tool.exe", "TOOL.exe", "Old.exe"])
+        XCTAssertEqual(resolved.map(\.program.title), ["Calculator", "Tool", "TOOL", "Old"])
+        XCTAssertEqual(resolved.first?.program.icon, calculator.icon)
+    }
+
     func testEachPCGetsWhatTheUserChoseForIt() {
         let defaults = emptyDefaults()
         XCTAssertEqual(Choices.saved(host: "Office", tailcat: false, defaults: defaults), Choices(), "a new one gets no microphone")
