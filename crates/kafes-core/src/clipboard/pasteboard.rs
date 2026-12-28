@@ -102,6 +102,8 @@ fn decode_text(data: &[u8]) -> Option<String> {
         }
         text.push(ch);
     }
+    // Swift copies the result while this buffer is still live. Release spare capacity first.
+    text.shrink_to_fit();
     Some(text)
 }
 
