@@ -118,9 +118,12 @@ def shell(name, value, d):
 
 
 def build(name, value, d):
+    shutil.copy(ROOT / "rust-toolchain.toml", d)
     # Override even a user-wide build.target-dir. Keep this crate disposable.
     target = ["--target-dir", str(d / "target")]
     (d / "Cargo.toml").write_text("""
+[workspace]
+members = ["mockhost"]
 [package]
 name = "kafes-core"
 version = "0.1.0"
@@ -129,6 +132,14 @@ edition = "2021"
 path = "core.rs"
 crate-type = ["staticlib", "rlib"]
 """)
+    (d / "mockhost/src").mkdir(parents=True)
+    (d / "mockhost/Cargo.toml").write_text("""
+[package]
+name = "kafes-mockhost"
+version = "0.1.0"
+edition = "2021"
+""")
+    (d / "mockhost/src/main.rs").write_text("fn main() {}")
     (d / "core.rs").write_text("""
 #[no_mangle] pub extern "C" fn core_test() -> i32 { 42 }
 #[test] fn repaints_window() {}
@@ -182,10 +193,16 @@ import XCTest
 @_silgen_name("core_test") func coreTest() -> Int32
 final class ProbeTests: XCTestCase {
     func testLinked() { XCTAssertEqual(coreTest(), 42) }
+    func testApp() throws {
+        testLinked()
+        let host = try XCTUnwrap(ProcessInfo.processInfo.environment["KAFES_MOCKHOST"])
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: host))
+    }
     func testExcluded() { XCTFail() }
 }
 """)
-    args = ["--filter", "ProbeTests.testLinked"]
+    method = "testApp" if value == "app" else "testLinked"
+    args = ["--filter", f"ProbeTests.{method}"]
     if value == "app":
         (d / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/test-app.sh", d / "scripts")
@@ -220,7 +237,7 @@ final class ProbeTests: XCTestCase {
         text = text.replace("library not found for -lkafes_core", missing)
         if missing in text:
             return False, text
-    if not ok or "testLinked" not in text or "Executed 1 test" not in text:
+    if not ok or method not in text or "Executed 1 test" not in text:
         raise subprocess.SubprocessError(f"Swift test failed: {text[-1000:]}")
     return True, text
 
@@ -341,6 +358,8 @@ def exercise(name, value, d):
                 "CARGO_BUILD_BUILD_DIR",
                 "SWIFTPM_BUILD_DIR",
                 "KAFES_CORE_LIB_DIR",
+                "KAFES_MOCKHOST",
+                "RUSTUP_TOOLCHAIN",
             ):
                 os.environ.pop(key, None)
             return build(name, value, d)

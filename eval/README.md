@@ -1,9 +1,10 @@
 # Kafes agent eval
 
 This suite tests one tool decision at a time. Run it from the repository root
-on macOS with Python 3.10+, zsh, Git, Cargo, Xcode and the shared autoreview
-helper installed under `~/.agents/skills/autoreview`. The review fixtures use
-its real `--dry-run` preflight and need a configured review engine.
+on macOS with Python 3.10+, zsh, Git, the pinned Rust toolchain via rustup,
+Xcode and the shared autoreview helper installed under
+`~/.agents/skills/autoreview`. The review fixtures use its real `--dry-run`
+preflight and need a configured review engine.
 
 ```sh
 python3 eval/run.py history
@@ -45,8 +46,9 @@ Use synthetic paths, names and revisions. Never paste a transcript or execute
 model-supplied shell commands.
 
 The first eleven cases run local programs in temporary directories. The Swift
-fixture links a tiny Rust library, calls it from XCTest and includes a failing
-test that the filter must exclude. The Rust fixture also detects missing tests
+fixture links a tiny Rust library, calls it from XCTest and checks that the app
+script supplies an executable stand-in for the mock host. A failing test must
+be excluded by the filter. The Rust fixture also detects missing tests
 and overbroad filters. The other eight simulate host responses. No PR is
 created, replied to or merged, no desktop session is opened and no cleanup
 command runs. The score measures these decisions under supplied context.

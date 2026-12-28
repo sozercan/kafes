@@ -15,7 +15,11 @@ final class MockHostTests: XCTestCase {
         host = nil
     }
 
-    private func startMockHost(graphics: Bool) throws -> String {
+    private func mockHostBinary() throws -> URL {
+        // The test script builds for an explicit target, possibly outside this checkout.
+        if let path = ProcessInfo.processInfo.environment["KAFES_MOCKHOST"] {
+            return URL(fileURLWithPath: path)
+        }
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -28,6 +32,11 @@ final class MockHostTests: XCTestCase {
             }
             throw XCTSkip(message)
         }
+        return binary
+    }
+
+    private func startMockHost(graphics: Bool) throws -> String {
+        let binary = try mockHostBinary()
         let port = Int.random(in: 40000..<60000)
         let process = Process()
         process.executableURL = binary
