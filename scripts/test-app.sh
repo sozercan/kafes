@@ -15,12 +15,25 @@ if (( $# == 1 )); then
         --version) exec swift test "$1" ;;
     esac
 fi
+parallel=false
+show_coverage_path=false
+possible_subcommand=false
+forwarded=false
 for arg in "$@"; do
+    # SwiftPM passes the argument after -Xswiftc, -Xcc, etc. to another tool.
+    if $forwarded; then
+        forwarded=false
+        continue
+    fi
     flag=${arg%%=*}
     case "$flag" in
-        --parallel)
-            # SwiftPM hides per-worker XCTest summaries unless verbose.
-            set -- --verbose "$@"
+        -X*)
+            if [[ $arg != *=* ]]; then forwarded=true; fi
+            ;;
+        list|last) possible_subcommand=true ;;
+        --parallel) parallel=true ;;
+        --show-codecov-path|--show-code-coverage-path|--show-coverage-path)
+            show_coverage_path=true
             ;;
         --package-path)
             echo "Cannot override --package-path because this script tests the Kafes app." >&2
@@ -37,6 +50,11 @@ for arg in "$@"; do
     esac
 done
 cd "$(dirname "$0")/.."
+# SwiftPM can dispatch "list" and build tests even with a coverage flag.
+# If a token could be a subcommand or an option value, keep the native checks.
+if $show_coverage_path && ! $possible_subcommand; then
+    exec swift test --package-path app "$@"
+fi
 # Cargo releases its lock before SwiftPM links the core or XCTest starts the host.
 target_dir=target
 if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
@@ -59,8 +77,18 @@ KAFES_CORE_LIB_DIR=$(cd "$target_dir/$host/debug" && pwd)
 export KAFES_CORE_LIB_DIR
 export KAFES_MOCKHOST="$KAFES_CORE_LIB_DIR/kafes-mockhost"
 
-# XCTest inherits the launch architecture and includes skipped cases in its count.
-arch "-${swift_host%%-*}" swift test --package-path app "$@" 2>&1 | awk '
+# XCTest inherits the launch architecture.
+swift_test=(arch "-${swift_host%%-*}" swift test --package-path app)
+if $show_coverage_path; then
+    # Neither a lookup nor discovery executes test cases.
+    exec "${swift_test[@]}" "$@"
+fi
+if $parallel; then
+    # SwiftPM hides per-worker XCTest summaries unless verbose.
+    set -- --verbose "$@"
+fi
+# XCTest includes skipped cases in its count.
+"${swift_test[@]}" "$@" 2>&1 | awk '
     { print; fflush() }
     $1 == "Executed" && $2 ~ /^[1-9][0-9]*$/ && $3 ~ /^tests?,$/ && ($7 != "skipped" || $2 > $5) { ran = 1 }
     END { if (!ran) exit 3 }

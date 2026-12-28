@@ -242,13 +242,19 @@ final class ProbeTests: XCTestCase {
         rustc.write_text(f"#!/bin/sh\necho 'host: {arch}-apple-darwin'\n")
         rustc.chmod(0o755)
         with patch.dict(os.environ, PATH=f"{rustc.parent}:{os.environ['PATH']}"):
-            # Help must work even when the Rust toolchain cannot build the tests.
+            # Informational queries must work even when Rust cannot build the tests.
             success, usage = run(d, "scripts/test-app.sh", "--help")
             if not success or "--filter" not in usage or (d / "target").exists():
                 raise subprocess.SubprocessError("App test help failed: " + usage[-1000:])
-            success, message = run(d, "scripts/test-app.sh", *args)
-        if success or "same macOS architecture" not in message or (d / "target").exists():
-            raise subprocess.SubprocessError("Mixed architecture check failed: " + message[-1000:])
+            success, coverage = run(d, "scripts/test-app.sh", "--show-codecov-path")
+            if not success or "/codecov/Probe.json" not in coverage or (d / "target").exists():
+                raise subprocess.SubprocessError("Coverage path lookup failed: " + coverage[-1000:])
+            for invocation in (args, ["--show-codecov-path", "list"]):
+                success, message = run(d, "scripts/test-app.sh", *invocation)
+                if success or "same macOS architecture" not in message or (d / "target").exists():
+                    raise subprocess.SubprocessError(
+                        "Mixed architecture check failed: " + message[-1000:]
+                    )
         ok, text = run(d, "scripts/test-app.sh", "--parallel", *args)
         if ok:
             success, skipped = run(
