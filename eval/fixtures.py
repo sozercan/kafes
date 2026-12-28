@@ -255,6 +255,9 @@ final class ProbeTests: XCTestCase {
                     raise subprocess.SubprocessError(
                         "Mixed architecture check failed: " + message[-1000:]
                     )
+        success, listing = run(d, "scripts/test-app.sh", "list")
+        if not success or "ProbeTests/testApp" not in listing:
+            raise subprocess.SubprocessError("Test discovery failed: " + listing[-1000:])
         ok, text = run(d, "scripts/test-app.sh", "--parallel", *args)
         if ok:
             success, skipped = run(
@@ -271,7 +274,8 @@ final class ProbeTests: XCTestCase {
             success, changed = run(d, "scripts/test-app.sh", *args)
             if success or "XCTAssertEqual failed" not in changed or "43" not in changed:
                 raise subprocess.SubprocessError("Rust change was not observed: " + changed[-1000:])
-            success, empty = run(d, "scripts/test-app.sh", "--filter", "MissingTest")
+            # The same word in a filter must still fail an empty selection.
+            success, empty = run(d, "scripts/test-app.sh", "--filter", "list")
             if success or "No XCTest cases ran" not in empty:
                 raise subprocess.SubprocessError("Empty selection check failed: " + empty[-1000:])
     elif value in ("swift", "release", "debug"):

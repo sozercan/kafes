@@ -17,9 +17,11 @@ if (( $# == 1 )); then
 fi
 parallel=false
 show_coverage_path=false
-possible_subcommand=false
+discovery=false
 forwarded=false
+position=0
 for arg in "$@"; do
+    ((position += 1))
     # SwiftPM passes the argument after -Xswiftc, -Xcc, etc. to another tool.
     if $forwarded; then
         forwarded=false
@@ -30,7 +32,15 @@ for arg in "$@"; do
         -X*)
             if [[ $arg != *=* ]]; then forwarded=true; fi
             ;;
-        list|last) possible_subcommand=true ;;
+        -l|--list-tests) discovery=true ;;
+        list|last)
+            # After options, "list" could be a value (e.g. --filter list).
+            # Ask SwiftPM which command owns this prefix without running it.
+            if (( position == 1 )) || swift test "${@:1:position}" --help 2>/dev/null |
+                grep -E "^USAGE: swift test $flag( |$)" >/dev/null; then
+                discovery=true
+            fi
+            ;;
         --parallel) parallel=true ;;
         --show-codecov-path|--show-code-coverage-path|--show-coverage-path)
             show_coverage_path=true
@@ -51,8 +61,7 @@ for arg in "$@"; do
 done
 cd "$(dirname "$0")/.."
 # SwiftPM can dispatch "list" and build tests even with a coverage flag.
-# If a token could be a subcommand or an option value, keep the native checks.
-if $show_coverage_path && ! $possible_subcommand; then
+if $show_coverage_path && ! $discovery; then
     exec swift test --package-path app "$@"
 fi
 # Cargo releases its lock before SwiftPM links the core or XCTest starts the host.
@@ -79,8 +88,8 @@ export KAFES_MOCKHOST="$KAFES_CORE_LIB_DIR/kafes-mockhost"
 
 # XCTest inherits the launch architecture.
 swift_test=(arch "-${swift_host%%-*}" swift test --package-path app)
-if $show_coverage_path; then
-    # Neither a lookup nor discovery executes test cases.
+if $discovery; then
+    # Listing tests and displaying previous results do not execute test cases.
     exec "${swift_test[@]}" "$@"
 fi
 if $parallel; then
