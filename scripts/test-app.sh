@@ -4,20 +4,21 @@ set -euo pipefail
 # Let rustup select the checkout's rust-toolchain.toml.
 unset CDPATH RUSTUP_TOOLCHAIN
 for arg in "$@"; do
-    case "$arg" in
+    flag=${arg%%=*}
+    case "$flag" in
         --parallel)
             # SwiftPM hides per-worker XCTest summaries unless verbose.
             set -- --verbose "$@"
             ;;
-        --package-path|--package-path=*)
+        --package-path)
             echo "Cannot override --package-path because this script tests the Kafes app." >&2
             exit 2
             ;;
-        --triple|--triple=*|--arch|--arch=*)
-            echo "Remove ${arg%%=*}. App tests use the host architecture for both Rust and Swift." >&2
+        --triple|--arch|--destination|--swift-sdk|--experimental-swift-sdk)
+            echo "Remove $flag. App tests use the native macOS target for both Rust and Swift." >&2
             exit 2
             ;;
-        --skip-build|--skip-build=*)
+        --skip-build)
             echo "Cannot use --skip-build because the test bundle must link the current core." >&2
             exit 2
             ;;
@@ -31,14 +32,23 @@ if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
     target_dir="$CARGO_TARGET_DIR/kafes-test-$checkout"
 fi
 host=$(rustc -vV | sed -n 's/^host: //p')
+# Under Rosetta the shell and the two compilers can report different architectures.
+swift_host=$(swift -print-target-info | plutil -extract target.unversionedTriple raw -o - -)
+case "$host/$swift_host" in
+    aarch64-apple-darwin/arm64-apple-macosx|x86_64-apple-darwin/x86_64-apple-macosx) ;;
+    *)
+        echo "Rust target $host and Swift target $swift_host must use the same macOS architecture." >&2
+        exit 2
+        ;;
+esac
 CARGO_BUILD_BUILD_DIR="$target_dir" cargo build --locked -p kafes-core -p kafes-mockhost \
     --target "$host" --target-dir "$target_dir"
 KAFES_CORE_LIB_DIR=$(cd "$target_dir/$host/debug" && pwd)
 export KAFES_CORE_LIB_DIR
 export KAFES_MOCKHOST="$KAFES_CORE_LIB_DIR/kafes-mockhost"
 
-# XCTest includes skipped cases in the executed count.
-swift test --package-path app "$@" 2>&1 | awk '
+# XCTest inherits the launch architecture and includes skipped cases in its count.
+arch "-${swift_host%%-*}" swift test --package-path app "$@" 2>&1 | awk '
     { print; fflush() }
     $1 == "Executed" && $2 ~ /^[1-9][0-9]*$/ && $3 ~ /^tests?,$/ && ($7 != "skipped" || $2 > $5) { ran = 1 }
     END { if (!ran) exit 3 }

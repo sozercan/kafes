@@ -223,6 +223,9 @@ final class ProbeTests: XCTestCase {
             ("--package-path", "other"),
             ("--triple", "x86_64-apple-macosx13.0"),
             ("--arch", "x86_64"),
+            ("--destination", "other.json"),
+            ("--swift-sdk", "other"),
+            ("--experimental-swift-sdk", "other"),
         ):
             for override in ((flag, argument), (f"{flag}={argument}",)):
                 success, message = run(d, "scripts/test-app.sh", *override)
@@ -230,6 +233,18 @@ final class ProbeTests: XCTestCase {
                     raise subprocess.SubprocessError(
                         f"{flag} override check failed: {message[-1000:]}"
                     )
+        # Simulate a translated Rust toolchain without requiring Rosetta in the eval.
+        ok, info = run(d, "swift", "-print-target-info")
+        if not ok:
+            raise subprocess.SubprocessError("Swift target check failed: " + info[-1000:])
+        arch = "x86_64" if "arm64-apple-macosx" in info else "aarch64"
+        rustc = d / "scripts/rustc"
+        rustc.write_text(f"#!/bin/sh\necho 'host: {arch}-apple-darwin'\n")
+        rustc.chmod(0o755)
+        with patch.dict(os.environ, PATH=f"{rustc.parent}:{os.environ['PATH']}"):
+            success, message = run(d, "scripts/test-app.sh", *args)
+        if success or "same macOS architecture" not in message or (d / "target").exists():
+            raise subprocess.SubprocessError("Mixed architecture check failed: " + message[-1000:])
         ok, text = run(d, "scripts/test-app.sh", "--parallel", *args)
         if ok:
             success, skipped = run(
