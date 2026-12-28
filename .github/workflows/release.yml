@@ -24,6 +24,20 @@ env:
   GO_VERSION: '1.27.4'
 
 jobs:
+  # Next to the build, and without the certificate that it signs with.
+  rust:
+    name: Rust tests
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Rust tests
+        run: cargo test --workspace --locked
+
   build:
     # Xcode 27 is needed for the icons in the Start menu on macOS 27.
     runs-on: xcode-27
@@ -102,9 +116,6 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
-      - name: Rust tests
-        run: cargo test --workspace --locked
-
       - name: Build the app
         env:
           KAFES_TAILCAT: '1'
@@ -113,7 +124,9 @@ jobs:
           scripts/check-bundle.sh safari
 
       - name: Launch the packaged app and verify the Notepad Dock window
-        run: swift scripts/test-packaged-app.swift
+        run: |
+          cargo build --release --locked -p kafes-mockhost
+          swift scripts/test-packaged-app.swift
 
       - name: App tests
         run: swift test --package-path app
@@ -163,7 +176,7 @@ jobs:
 
   # Published releases are immutable here, so to replace one, tag a new version.
   publish:
-    needs: build
+    needs: [build, rust]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
