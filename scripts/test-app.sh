@@ -9,6 +9,10 @@ for arg in "$@"; do
             # SwiftPM hides per-worker XCTest summaries unless verbose.
             set -- --verbose "$@"
             ;;
+        --package-path|--package-path=*)
+            echo "Cannot override --package-path because this script tests the Kafes app." >&2
+            exit 2
+            ;;
         --skip-build|--skip-build=*)
             echo "Cannot use --skip-build because the test bundle must link the current core." >&2
             exit 2

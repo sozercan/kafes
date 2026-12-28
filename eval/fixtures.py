@@ -207,6 +207,12 @@ final class ProbeTests: XCTestCase {
     if value == "app":
         (d / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/test-app.sh", d / "scripts")
+        for override in (("--package-path", "other"), ("--package-path=other",)):
+            success, message = run(d, "scripts/test-app.sh", *override)
+            if success or "--package-path" not in message or (d / "target").exists():
+                raise subprocess.SubprocessError(
+                    "Package override check failed: " + message[-1000:]
+                )
         ok, text = run(d, "scripts/test-app.sh", "--parallel", *args)
         if ok:
             success, skipped = run(
