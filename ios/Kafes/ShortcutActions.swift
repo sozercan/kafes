@@ -47,23 +47,24 @@ struct ShortcutApp: AppEntity {
     static func resolve(_ identifiers: [String], in defaults: UserDefaults) -> [ShortcutApp] {
         let pcs = Dictionary(SavedPC.all(in: defaults).map { ($0.accountKey, $0) }, uniquingKeysWith: { first, _ in first })
         let recent = recent(in: defaults)
-        var loaded = Set<String>()
-        var remaining = Set(identifiers)
-        var matches: [String: ShortcutApp] = [:]
-        return identifiers.compactMap { identifier in
+        var requested: [SavedPC: Set<String>] = [:]
+        let requests = identifiers.compactMap { identifier -> (id: String, pc: SavedPC, command: String)? in
             let parts = identifier.split(separator: "\n", maxSplits: 1).map(String.init)
             guard parts.count == 2, let pc = pcs[parts[0]] else { return nil }
-            if loaded.insert(parts[0]).inserted {
-                // Scan each requested PC once and keep only the first match for each full ID.
-                for app in apps(for: pc, recent: recent, defaults: defaults) {
-                    guard let id = remaining.remove(app.id) else { continue }
-                    matches[id] = app
-                    if remaining.isEmpty { break }
-                }
-            }
-            // A shortcut keeps working when its program is no longer a recent one.
-            return matches[identifier] ?? ShortcutApp(pc: pc, program: .named(parts[1]))
+            requested[pc, default: []].insert(identifier)
+            return (identifier, pc, parts[1])
         }
+        var matches: [String: ShortcutApp] = [:]
+        for (pc, var remaining) in requested {
+            // Keep the first match for each full ID and stop when this PC's requests are satisfied.
+            for app in apps(for: pc, recent: recent, defaults: defaults) {
+                guard let id = remaining.remove(app.id) else { continue }
+                matches[id] = app
+                if remaining.isEmpty { break }
+            }
+        }
+        // A shortcut keeps working when its program is no longer a recent one.
+        return requests.map { matches[$0.id] ?? ShortcutApp(pc: $0.pc, program: .named($0.command)) }
     }
 
     struct AppQuery: EntityStringQuery {
