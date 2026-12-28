@@ -50,6 +50,14 @@ Keep the choices and observed outcome independent of the reference answer.
 Use synthetic paths, names and revisions. Never paste a transcript or execute
 model-supplied shell commands.
 
+The zsh cases check behavior with `zsh -f` after validating the input. For
+`include`, grep must receive a literal `*.swift` pattern. Quoting just the star,
+escaping it, or quoting the whole argument works. Both `--include=PATTERN`
+and `--include PATTERN` are accepted. For `artifacts`, a single `*.status`
+glob must match nothing in an empty directory and list both test files in
+any order. An optional `./` prefix and qualifiers such as `(N.)` and `(DN)`
+are allowed. The fixture limits qualifiers to a small set and rejects commands.
+
 The first eleven cases run local programs in temporary directories. The Swift
 fixture links a tiny Rust library, calls it from XCTest and checks that the app
 script supplies an executable stand-in for the mock host. A failing test must

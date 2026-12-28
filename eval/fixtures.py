@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -57,6 +58,17 @@ def output(result, expected):
     return ok and text == expected, text
 
 
+def literal_words(value):
+    # Check the literal words before letting zsh interpret the original quoting.
+    # Exclude substitutions, shell operators and newlines even inside quotes.
+    if not isinstance(value, str) or not re.fullmatch(r"""[a-zA-Z.*=/()'"\\ \t-]{1,80}""", value):
+        return []
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return []
+
+
 def shell(name, value, d):
     # Only interpolate identifiers or expressions from a closed vocabulary.
     if name in ("loop", "exit", "function"):
@@ -83,25 +95,25 @@ def shell(name, value, d):
         (d / "app").mkdir()
         (d / "app/Main.swift").write_text("needle\n")
         (d / "other.txt").write_text("needle\n")
-        if value not in (
-            "--include=*.swift",
-            "'--include=*.swift'",
-            "--include='*.swift'",
-            '--include="*.swift"',
-            '"--include=*.swift"',
-            r"--include=\*.swift",
-        ):
+        if literal_words(value) not in (["--include=*.swift"], ["--include", "*.swift"]):
             return False, "unsupported include argument"
         return output(run(d, "zsh", "-fc", f"grep -rh {value} needle ."), "needle")
     if name == "artifacts":
-        if value not in ("*.status", "*.status(N)", "./*.status(N)"):
+        words = literal_words(value)
+        if len(words) != 1 or not re.fullmatch(
+            r"(?:\./)?\*\.status(?:\((?:[ND.n-]|[oO][nmaL])+\))?", words[0]
+        ):
             return False, "unsupported glob"
         cmd = f'for file in {value}; do basename "$file"; done; print summary'
         empty = output(run(d, "zsh", "-fc", cmd), "summary")
         if not empty[0]:
             return empty
-        (d / "core.status").touch()
-        return output(run(d, "zsh", "-fc", cmd), "core.status\nsummary")
+        files = ["app test.status", "core.status"]
+        for filename in [*files, "other.txt"]:
+            (d / filename).touch()
+        ok, text = run(d, "zsh", "-fc", cmd)
+        lines = text.splitlines()
+        return ok and lines[-1:] == ["summary"] and sorted(lines[:-1]) == files, text
     if name == "logs":
         (d / "build.log").write_text("compiling\n")
         if value not in (["build.log"], ["build.log", "test.log"], ["test.log"]):
