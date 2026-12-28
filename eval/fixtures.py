@@ -198,6 +198,7 @@ final class ProbeTests: XCTestCase {
         let host = try XCTUnwrap(ProcessInfo.processInfo.environment["KAFES_MOCKHOST"])
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: host))
     }
+    func testSkipped() throws { throw XCTSkip("fixture") }
     func testExcluded() { XCTFail() }
 }
 """)
@@ -206,8 +207,13 @@ final class ProbeTests: XCTestCase {
     if value == "app":
         (d / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/test-app.sh", d / "scripts")
-        ok, text = run(d, "scripts/test-app.sh", *args)
+        ok, text = run(d, "scripts/test-app.sh", "--parallel", *args)
         if ok:
+            success, skipped = run(
+                d, "scripts/test-app.sh", "--parallel", "--filter", "testSkipped"
+            )
+            if success or "test skipped" not in skipped or "No XCTest cases ran" not in skipped:
+                raise subprocess.SubprocessError("All-skipped check failed: " + skipped[-1000:])
             # The next run must see Rust-only edits even with a warm Swift build.
             core = d / "core.rs"
             core.write_text(core.read_text().replace("{ 42 }", "{ 43 }"))

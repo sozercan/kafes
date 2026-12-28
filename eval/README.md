@@ -22,11 +22,13 @@ python3 eval/run.py project --model haiku
   score. Pin the same model and compare several runs. Use
   `--only exit loop artifacts` on any mode for a fast subset.
 
-A timeout, a process launch error or an unexpected Rust or Swift build failure
-marks the case as `ERROR`. The runner continues with the remaining cases,
-counts fixture errors separately and exits nonzero. Resolve these errors before
-comparing scores. The build fixtures ignore inherited Cargo and SwiftPM output
-directories so test products and intermediate files stay in the temporary checkout.
+When an input fails, the runner checks the reference input in a fresh directory
+unless it just tested that input. A failed reference check, timeout, launch
+error or unexpected build failure marks the case as `ERROR`. The runner excludes
+these cases from the score, continues with the remaining cases and exits nonzero.
+Resolve errors before comparing scores. The build fixtures ignore inherited
+Cargo and SwiftPM output directories so test products and intermediate files
+stay in the temporary checkout.
 
 ## Change an experiment
 

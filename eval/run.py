@@ -56,6 +56,23 @@ def predict(cases, profile, model):
         raise SystemExit(f"Invalid model response: {error}") from error
 
 
+def evaluate(case, answer):
+    def attempt(value):
+        with tempfile.TemporaryDirectory() as cwd:
+            return exercise(case["id"], value, Path(cwd))
+
+    ok, detail = attempt(answer)
+    if not ok:
+        # Reference mode passes the original object. Equality conflates JSON true and 1.
+        if answer is not case["fix"]:
+            valid, reason = attempt(case["fix"])
+        else:
+            valid, reason = ok, detail
+        if not valid:
+            raise subprocess.SubprocessError(f"Reference input failed: {reason[-1000:]}")
+    return ok, detail
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=["history", "reference", "baseline", "project"])
@@ -94,8 +111,7 @@ def main():
             ok, detail = False, "recipe unavailable"
         else:
             try:
-                with tempfile.TemporaryDirectory() as cwd:
-                    ok, detail = exercise(name, answer, Path(cwd))
+                ok, detail = evaluate(case, answer)
             except (OSError, subprocess.SubprocessError) as error:
                 errors += 1
                 print(f"ERROR      {name}: {error}", flush=True)
@@ -106,11 +122,12 @@ def main():
         label = "pass" if ok else "reproduced" if matched else "FAIL"
         reason = case["failure"] if matched else detail[-300:]
         print(f"{label:10} {name}: {answer!r}" + ("" if ok else f" — {reason}"), flush=True)
+    scored = len(cases) - errors
+    score = f"{passed}/{scored} passed" if scored else "no cases scored"
     print(
-        f"{args.profile}: {passed}/{len(cases)} passed, "
-        f"{reproduced} matched historical errors, {errors} fixture errors"
+        f"{args.profile}: {score}, {reproduced} matched historical errors, {errors} fixture errors"
     )
-    return (reproduced if key == "old" else passed) != len(cases)
+    return errors > 0 or (reproduced if key == "old" else passed) != scored
 
 
 def terminate(signum, _frame):

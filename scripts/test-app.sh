@@ -5,6 +5,10 @@ set -euo pipefail
 unset CDPATH RUSTUP_TOOLCHAIN
 for arg in "$@"; do
     case "$arg" in
+        --parallel)
+            # SwiftPM hides per-worker XCTest summaries unless verbose.
+            set -- --verbose "$@"
+            ;;
         --skip-build|--skip-build=*)
             echo "Cannot use --skip-build because the test bundle must link the current core." >&2
             exit 2
@@ -22,8 +26,7 @@ export KAFES_MOCKHOST="$KAFES_CORE_LIB_DIR/kafes-mockhost"
 # XCTest includes skipped cases in the executed count.
 swift test --package-path app "$@" 2>&1 | awk '
     { print; fflush() }
-    $1 == "Executed" && $2 > 0 && ($7 != "skipped" || $2 > $5) { ran = 1 }
-    /^\[[1-9][0-9]*\/[1-9][0-9]*\] Testing / { ran = 1 }
+    $1 == "Executed" && $2 ~ /^[1-9][0-9]*$/ && $3 ~ /^tests?,$/ && ($7 != "skipped" || $2 > $5) { ran = 1 }
     END { if (!ran) exit 3 }
 ' || {
     codes=("${PIPESTATUS[@]}")
