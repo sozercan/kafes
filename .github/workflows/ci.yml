@@ -2,10 +2,11 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore: &docs [README.md, 'docs/**']
+    # The iOS workflow tests the iOS app.
+    paths-ignore: &elsewhere [README.md, 'docs/**', 'ios/**', .github/workflows/ios.yml, 'scripts/*ios*']
   push:
     branches: [main]
-    paths-ignore: *docs
+    paths-ignore: *elsewhere
 
 permissions:
   contents: read
