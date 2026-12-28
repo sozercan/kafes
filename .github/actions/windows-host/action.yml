@@ -18,12 +18,22 @@ inputs:
 runs:
   using: composite
   steps:
+    # Both CI and iOS use the same Windows server. Cache only the executable,
+    # never the identity, connection details or logs from a test run.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: server
+      with:
+        path: ${{ runner.temp }}/tailcat.exe
+        key: tailcat-windows-${{ runner.arch }}-${{ inputs.go-version }}-${{ hashFiles('.github/actions/windows-host/action.yml') }}
+
     - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      if: steps.server.outputs.cache-hit != 'true'
       with:
         go-version: ${{ inputs.go-version }}
         cache: false
 
     - name: Build the Tailcat server
+      if: steps.server.outputs.cache-hit != 'true'
       shell: pwsh
       env:
         TAILCAT_VERSION: v0.8.0
@@ -34,6 +44,12 @@ runs:
         Push-Location $module.Dir
         go build -mod=readonly -tags (Get-Content build-tags.txt -Raw).Trim() -o "$env:RUNNER_TEMP\tailcat.exe" ./cmd/tailcat
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.ref == 'refs/heads/main' && steps.server.outputs.cache-primary-key && steps.server.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/tailcat.exe
+        key: ${{ steps.server.outputs.cache-primary-key }}
 
     - name: Enable RemoteApp for a test user, reachable only on this machine
       shell: powershell
