@@ -15,7 +15,7 @@ use ironrdp_server::{
 };
 use tokio::sync::{Notify, mpsc};
 
-use super::{Desk, MockWindow, SharedDesk, TITLE_BAR_HEIGHT};
+use super::{Desk, MockWindow, SharedDesk};
 
 #[derive(Clone)]
 pub(super) struct Factory(pub Arc<Notify>);
@@ -245,16 +245,7 @@ impl Surface {
             && paint.keys == previous.keys + 1
             && self.next_row == height
         {
-            let left = (12 + 16 * (previous.keys % window.columns())) as u16;
-            let top = TITLE_BAR_HEIGHT as u32 + 12 + 16 * (previous.keys / window.columns());
-            if top < u32::from(height) {
-                let top = top as u16;
-                let region = ExclusiveRectangle {
-                    left,
-                    top,
-                    right: (left + 12).min(width),
-                    bottom: (top + 12).min(height),
-                };
+            if let Some(region) = window.key_square(previous.keys) {
                 self.send_color(gfx, window, active, region)?;
             }
             self.painted = Some(paint);

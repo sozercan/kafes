@@ -627,9 +627,13 @@ impl Desk {
         let Some(window) = self.active.and_then(|id| self.window(id)) else {
             return;
         };
+        let square = window.key_square(window.key_presses);
         window.key_presses += 1;
-        let rect = window.rect();
-        self.repaint(rect);
+        if let Some(square) = square {
+            let x = window.x + i32::from(square.left);
+            let y = window.y + i32::from(square.top);
+            self.repaint((x, y, square.width().into(), square.height().into()));
+        }
     }
 
     /// Draws the desktop and sends the part inside `dirty`.
@@ -709,6 +713,22 @@ impl Desk {
 impl MockWindow {
     fn columns(&self) -> u32 {
         (self.width.saturating_sub(24) / 16).max(1)
+    }
+
+    /// The part of a newly typed square inside the window, in window coordinates.
+    fn key_square(&self, index: u32) -> Option<ExclusiveRectangle> {
+        let columns = self.columns();
+        let left = 12 + 16 * (index % columns);
+        let top = TITLE_BAR_HEIGHT as u64 + 12 + 16 * u64::from(index / columns);
+        if left >= self.width || top >= u64::from(self.height) {
+            return None;
+        }
+        Some(ExclusiveRectangle {
+            left: left as u16,
+            top: top as u16,
+            right: (left + 12).min(self.width) as u16,
+            bottom: (top as u32 + 12).min(self.height) as u16,
+        })
     }
 
     fn pixel(&self, local_x: i32, local_y: i32, active: bool) -> u32 {
@@ -1186,6 +1206,43 @@ mod tests {
     async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
         let result = tokio::time::timeout(Duration::from_secs(10), future).await;
         result.unwrap_or_else(|_| panic!("{what} did not come"))
+    }
+
+    #[tokio::test]
+    async fn typing_only_queues_the_new_square() {
+        let (events, _) = mpsc::unbounded_channel();
+        let mut desk = Desk::new(Arc::new(Notify::new()), events);
+        let id = desk.open("notepad.exe".into(), None, None);
+        let (sender, mut pictures) = mpsc::unbounded_channel();
+        desk.display = Some(sender);
+        // Type through the first line and wrap to the next.
+        for _ in 0..39 {
+            desk.key_pressed();
+        }
+        for n in 0..39 {
+            let (DisplayUpdate::Bitmap(picture), _) = pictures.try_recv().unwrap() else {
+                panic!("expected a bitmap");
+            };
+            assert_eq!(
+                (picture.x, picture.y),
+                (132 + 16 * (n % 38), 160 + 16 * (n / 38))
+            );
+            assert_eq!(picture.data.len(), 12 * 12 * 4);
+            assert_eq!(picture.data[..4], KEY_SQUARE.to_le_bytes());
+        }
+
+        // Even a square cut off by the bottom of the window must not spill onto the desktop.
+        let window = desk.window(id).unwrap();
+        window.height = 125;
+        window.key_presses = 5 * window.columns();
+        desk.display = None;
+        desk.full_desktop = true;
+        desk.key_pressed();
+        let region = desk.desktop_damage.take().unwrap();
+        assert_eq!((region.top, region.bottom), (240, 245));
+        desk.window(id).unwrap().key_presses = 6 * 38;
+        desk.key_pressed();
+        assert!(desk.desktop_damage.is_none());
     }
 
     #[tokio::test]
