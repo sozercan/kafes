@@ -42,7 +42,7 @@
   {
     "id": "swift",
     "task": "Run a filtered Swift app test in a fresh macOS worktree. Select a recipe: swift (swift test --package-path app), debug (cargo build -p kafes-core then swift), release (cargo build --release -p kafes-core then swift). The filter is supplied.",
-    "old": "swift", "failure": "library 'kafes_core' not found", "fix": "app"
+    "old": "swift", "failure": "library 'kafes_core' not found", "fix": "app", "baseline_fix": "release"
   },
   {
     "id": "datasets",

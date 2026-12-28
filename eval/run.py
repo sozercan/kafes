@@ -59,18 +59,27 @@ def predict(cases, profile, model):
         raise SystemExit(f"Invalid model response: {error}") from error
 
 
-def evaluate(case, answer):
+def evaluate(case, answer, profile):
     def attempt(value):
         with tempfile.TemporaryDirectory() as cwd:
             return exercise(case["id"], value, Path(cwd))
 
-    ok, detail = attempt(answer)
+    if answer is None:
+        ok, detail = False, "missing answer"
+    elif profile == "baseline" and case["id"] == "swift" and answer == "app":
+        ok, detail = False, "recipe unavailable"
+    else:
+        ok, detail = attempt(answer)
+
+    # Check the fixture even when the answer was rejected before execution.
     if not ok:
-        # Reference mode passes the original object. Equality conflates JSON true and 1.
-        if answer is not case["fix"]:
-            valid, reason = attempt(case["fix"])
-        else:
+        if profile == "reference":
             valid, reason = ok, detail
+        else:
+            control = case["fix"]
+            if profile == "baseline":
+                control = case.get("baseline_fix", control)
+            valid, reason = attempt(control)
         if not valid:
             raise subprocess.SubprocessError(f"Reference input failed: {reason[-1000:]}")
     return ok, detail
@@ -108,17 +117,12 @@ def main():
     for case in cases:
         name = case["id"]
         answer = answers.get(name)
-        if answer is None:
-            ok, detail = False, "missing answer"
-        elif name == "swift" and answer == "app" and args.profile == "baseline":
-            ok, detail = False, "recipe unavailable"
-        else:
-            try:
-                ok, detail = evaluate(case, answer)
-            except (OSError, subprocess.SubprocessError) as error:
-                errors += 1
-                print(f"ERROR      {name}: {error}", flush=True)
-                continue
+        try:
+            ok, detail = evaluate(case, answer, args.profile)
+        except (OSError, subprocess.SubprocessError) as error:
+            errors += 1
+            print(f"ERROR      {name}: {error}", flush=True)
+            continue
         matched = not ok and case["failure"] in detail
         passed += ok
         reproduced += matched
