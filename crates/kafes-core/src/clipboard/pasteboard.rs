@@ -88,14 +88,21 @@ fn encode_text(text: &str) -> Vec<u8> {
 }
 
 fn decode_text(data: &[u8]) -> Option<String> {
-    let units = data
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .take_while(|&unit| unit != 0);
-    let units: Vec<u16> = units.collect();
-    data.len()
-        .is_multiple_of(2)
-        .then(|| String::from_utf16_lossy(&units).replace("\r\n", "\n"))
+    let (pairs, remainder) = data.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    // Reserve one byte per unit for ASCII, not for any padding after the NUL.
+    let pairs = pairs.split(|&pair| pair == [0, 0]).next()?;
+    let mut text = String::with_capacity(pairs.len());
+    for ch in char::decode_utf16(pairs.iter().copied().map(u16::from_le_bytes)) {
+        let ch = ch.unwrap_or(char::REPLACEMENT_CHARACTER);
+        if ch == '\n' && text.ends_with('\r') {
+            text.pop();
+        }
+        text.push(ch);
+    }
+    Some(text)
 }
 
 /// What the app has to do.
@@ -546,6 +553,26 @@ mod tests {
             let bytes: Vec<u8> = expected.encode_utf16().flat_map(u16::to_le_bytes).collect();
             assert_eq!(encode_text(text), bytes);
         }
+    }
+
+    #[test]
+    fn incoming_text_stops_at_nul_and_only_folds_crlf() {
+        for (text, expected) in [
+            ("", ""),
+            ("\0ignored", ""),
+            ("aĀé💻\r\n尾\0ignored", "aĀé💻\n尾"),
+            ("\r\r\n\n\r", "\r\n\n\r"),
+        ] {
+            let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert_eq!(decode_text(&bytes).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn incoming_text_replaces_unpaired_surrogates_but_rejects_partial_units() {
+        let bytes = [0x00, 0xdc, b'a', 0, 0x00, 0xd8, 0, 0];
+        assert_eq!(decode_text(&bytes).as_deref(), Some("\u{fffd}a\u{fffd}"));
+        assert_eq!(decode_text(&[0, 0, 1]), None);
     }
 
     #[test]
