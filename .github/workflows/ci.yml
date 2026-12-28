@@ -93,6 +93,17 @@ jobs:
           cargo test --workspace --locked
           cargo test --locked -p ironrdp-egfx --lib
 
+      - name: Test the app wrapper with an external mock host
+        run: |
+          # Keep the fallback binaries from the Rust tests out of this checkout.
+          mkdir "$RUNNER_TEMP/app-source"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/app-source"
+          cd "$RUNNER_TEMP/app-source"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/app-target" scripts/test-app.sh \
+            --filter MockHostTests.testMissingTailcatHelperStopsBeforeDirectSignIn
+          test ! -x target/debug/kafes-mockhost
+          test ! -x target/release/kafes-mockhost
+
       - name: Build Kafes Helper for the PC
         run: scripts/build-setup.sh
 

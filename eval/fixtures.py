@@ -388,5 +388,13 @@ def exercise(name, value, d):
                 os.environ.pop(key, None)
             return build(name, value, d)
     if name in ("datasets", "evidence"):
-        return review(name, value, d)
+        # Keep Git setup and the preflight independent of the caller's repo and templates.
+        with patch.dict(os.environ):
+            for key in list(os.environ):
+                if key.startswith("GIT_"):
+                    del os.environ[key]
+            os.environ.update(
+                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TEMPLATE_DIR=""
+            )
+            return review(name, value, d)
     return host(name, value)

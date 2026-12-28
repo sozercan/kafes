@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 import signal
 import subprocess
 import tempfile
@@ -103,16 +102,6 @@ def main():
     answers = {c["id"]: c[key] for c in cases} if key else predict(cases, args.profile, args.model)
     if not isinstance(answers, dict):
         parser.error("expected an object of tool inputs")
-    # Inherited Git overrides could silently select a real checkout.
-    for variable in (
-        "GIT_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    ):
-        os.environ.pop(variable, None)
     passed = reproduced = errors = 0
     for case in cases:
         name = case["id"]
