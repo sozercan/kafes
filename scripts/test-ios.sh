@@ -11,8 +11,12 @@ graphics=$((port + 1))
 keeping=$((port + 2))
 result="build/ios/$device.xcresult"
 
+# Build everything before the simulator starts, which leaves little of a small Mac to compilers.
 # Optimized, or it takes half a minute to send the desktop of an iPad.
 cargo build --release --locked -p kafes-mockhost
+if command -v go > /dev/null; then scripts/build-tailcat-server.sh; fi
+xcodebuild build-for-testing -project ios/Kafes.xcodeproj -scheme Kafes \
+    -destination "platform=iOS Simulator,name=$device" -derivedDataPath build/ios/derived
 host=$(cargo metadata --locked --no-deps --format-version 1 | plutil -extract target_directory raw -)/release/kafes-mockhost
 "$host" "$port" &
 plain=$!
@@ -35,7 +39,6 @@ xcrun simctl bootstatus "$device" -b || echo "warning: Could not start $device a
 
 # A Tailcat server in front of the first mock host, which lets in only this key.
 if command -v go > /dev/null; then
-    scripts/build-tailcat-server.sh
     server="$root/build/tailcat/server"
     "$server" genkey --client --key="$keys/client.private.json" > /dev/null
     key() { plutil -extract "$1" raw "$keys/client.private.json"; }
@@ -63,5 +66,5 @@ else
     echo "warning: Testing without Tailcat, which needs Go."
 fi
 # The mock hosts take one session at a time.
-xcodebuild test -project ios/Kafes.xcodeproj -scheme Kafes -destination "platform=iOS Simulator,name=$device" \
+xcodebuild test-without-building -project ios/Kafes.xcodeproj -scheme Kafes -destination "platform=iOS Simulator,name=$device" \
     -derivedDataPath build/ios/derived -resultBundlePath "$result" -parallel-testing-enabled NO
