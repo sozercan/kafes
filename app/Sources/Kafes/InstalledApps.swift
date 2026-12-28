@@ -175,9 +175,22 @@ final class InstalledApps: ObservableObject {
     final class Snapshot: Equatable {
         let apps: [InstalledApp]
         @MainActor private(set) lazy var icons = InstalledApp.icons(of: apps)
+        @MainActor private lazy var namesByProgram = Dictionary(
+            apps.lazy.map { ($0.program.lowercased(), $0.name) }, uniquingKeysWith: { first, _ in first }
+        )
 
         init(_ apps: [InstalledApp]) { self.apps = apps }
         static func == (lhs: Snapshot, rhs: Snapshot) -> Bool { lhs.apps == rhs.apps }
+
+        @MainActor func choice(appID: String, name: String) -> StartMenuShortcuts.Choice? {
+            let program = InstalledApp.program(forAppID: appID)
+            let installedName = namesByProgram[program.lowercased()]
+            // An app can make up an ID for its windows that Windows does not know how to start.
+            // A packaged app cannot, and may be newer than the list.
+            if installedName == nil, let id = InstalledApp.id(ofProgram: program), !InstalledApp.isPackaged(id),
+               !apps.isEmpty { return nil }
+            return .init(program: program, name: installedName ?? name)
+        }
     }
 
     @Published private(set) var apps: [InstalledApp] { didSet { snapshot = Snapshot(apps) } }
