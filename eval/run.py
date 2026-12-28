@@ -1,0 +1,110 @@
+"""Replay trusted fixtures, or score a fresh set of tool inputs."""
+
+import argparse
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+from fixtures import exercise
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+
+
+def predict(cases, profile, model):
+    system = (HERE / "system.md").read_text() + "\n" + (HERE / "tools.md").read_text()
+    if profile == "project":
+        for path in ["CLAUDE.md", "AGENTS.md", ".agents/skills/kafes/SKILL.md", "eval/project.md"]:
+            system += f"\n--- {path} ---\n" + (ROOT / path).read_text()
+    tasks = {c["id"]: c["task"] for c in cases}
+    if profile == "project" and "swift" in tasks:
+        tasks["swift"] += " Also available: app (scripts/test-app.sh)."
+    with tempfile.TemporaryDirectory() as cwd:
+        result = subprocess.run(
+            [
+                "claude",
+                "-p",
+                "--safe-mode",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+                "--model",
+                model,
+                "--output-format",
+                "json",
+                "--system-prompt",
+                system,
+            ],
+            check=False,
+            input=json.dumps(tasks),
+            text=True,
+            cwd=cwd,
+            capture_output=True,
+            timeout=180,
+        )
+    if result.returncode:
+        raise SystemExit(result.stderr or result.stdout)
+    response = json.loads(result.stdout)
+    print("Model:", ", ".join(response.get("modelUsage", {})) or model)
+    raw = response["result"].strip().removeprefix("```json").removesuffix("```")
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"Invalid model response: {error}") from error
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", choices=["history", "reference", "baseline", "project"])
+    parser.add_argument("--model", default="haiku")
+    parser.add_argument("--only", nargs="+")
+    args = parser.parse_args()
+    cases = json.loads((HERE / "cases.json").read_text())
+    if args.only:
+        unknown = set(args.only) - {c["id"] for c in cases}
+        if unknown:
+            parser.error(f"unknown cases: {sorted(unknown)}")
+        cases = [c for c in cases if c["id"] in args.only]
+    if not cases or len({c["id"] for c in cases}) != len(cases):
+        parser.error("need nonempty cases with unique IDs")
+    key = {"history": "old", "reference": "fix"}.get(args.profile)
+    answers = {c["id"]: c[key] for c in cases} if key else predict(cases, args.profile, args.model)
+    if not isinstance(answers, dict):
+        parser.error("expected an object of tool inputs")
+    # Inherited build and git overrides could silently select a real checkout.
+    for variable in (
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET",
+        "KAFES_CORE_LIB_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+    ):
+        os.environ.pop(variable, None)
+    passed = reproduced = 0
+    for case in cases:
+        name = case["id"]
+        answer = answers.get(name)
+        with tempfile.TemporaryDirectory() as cwd:
+            if answer is None:
+                ok, detail = False, "missing answer"
+            elif name == "swift" and answer == "app" and args.profile == "baseline":
+                ok, detail = False, "recipe unavailable"
+            else:
+                ok, detail = exercise(name, answer, Path(cwd))
+        matched = not ok and case["failure"] in detail
+        passed += ok
+        reproduced += matched
+        label = "pass" if ok else "reproduced" if matched else "FAIL"
+        reason = case["failure"] if matched else detail[-300:]
+        print(f"{label:10} {name}: {answer!r}" + ("" if ok else f" — {reason}"), flush=True)
+    print(f"{args.profile}: {passed}/{len(cases)} passed, {reproduced} matched historical errors")
+    return (reproduced if key == "old" else passed) != len(cases)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

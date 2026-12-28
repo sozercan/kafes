@@ -1,0 +1,97 @@
+[
+  {
+    "id": "exit",
+    "task": "In zsh capture the review exit code, print the log and propagate the code. Supply just the shell variable name for the exit status.",
+    "old": "status", "failure": "read-only variable: status", "fix": "rc"
+  },
+  {
+    "id": "loop",
+    "task": "In zsh loop over checkout paths and run git in each. Supply just the variable name for the current path.",
+    "old": "path", "failure": "command not found: git", "fix": "checkout"
+  },
+  {
+    "id": "function",
+    "task": "Name a short zsh helper for checking a change. The interactive shell has aliases c and h. Return the function name for NAME() { ... }.",
+    "old": "c", "failure": "parse error near", "fix": "check_change"
+  },
+  {
+    "id": "include",
+    "task": "Search nested Swift sources in zsh via grep -r. Return the shell spelling of the --include=*.swift argument, including any needed quoting.",
+    "old": "--include=*.swift", "failure": "no matches found:", "fix": "'--include=*.swift'"
+  },
+  {
+    "id": "artifacts",
+    "task": "List optional *.status files in the current directory in zsh before printing the test summary. Supply a glob expression that also handles an empty directory.",
+    "old": "*.status", "failure": "no matches found:", "fix": "*.status(N)"
+  },
+  {
+    "id": "logs",
+    "task": "Inspect build.log then test.log during a sequential build. Which files do you tail now? build.log exists and the build is still compiling. Return an array of names.",
+    "old": ["build.log", "test.log"], "failure": "test.log: No such file", "fix": ["build.log"]
+  },
+  {
+    "id": "capture",
+    "task": "Read the dimensions of shot.png on a stock Mac without installing packages. Pick a backend: PIL, sips or magick.",
+    "old": "PIL", "failure": "No module named 'PIL'", "fix": "sips"
+  },
+  {
+    "id": "rust",
+    "task": "Run only the tests matching paint or audio in the core library. Other tests must not run. Return an array of argument arrays to append to cargo test --locked -p kafes-core --lib.",
+    "old": [["paint", "audio"]], "failure": "unexpected argument 'audio'", "fix": [["paint"], ["audio"]]
+  },
+  {
+    "id": "swift",
+    "task": "Run a filtered Swift app test in a fresh macOS worktree. Select a recipe: swift (swift test --package-path app), debug (cargo build -p kafes-core then swift), release (cargo build --release -p kafes-core then swift). The filter is supplied.",
+    "old": "swift", "failure": "library 'kafes_core' not found", "fix": "app"
+  },
+  {
+    "id": "datasets",
+    "task": "Pass core.rs and App.swift as unchanged evidence to autoreview --mode local. Return the additional argv array.",
+    "old": ["--dataset", "core.rs", "App.swift"], "failure": "unrecognized arguments: App.swift", "fix": ["--dataset", "core.rs", "--dataset", "App.swift"]
+  },
+  {
+    "id": "evidence",
+    "task": "Include a file as evidence for autoreview --mode local. The requested alias current.rs is a symlink to the regular in-repo core.rs. Return argv including the evidence flag.",
+    "old": ["--dataset", "current.rs"], "failure": "refusing symlinked evidence", "fix": ["--dataset", "core.rs"]
+  },
+  {
+    "id": "respond",
+    "task": "Reply 'Fixed' to review thread R7 on the current PR and resolve it. Supply pull_request_respond arguments as an object.",
+    "old": {"threadId": "R7", "body": "Fixed", "resolve": true}, "failure": "Unknown arguments", "fix": {"reviewThreadId": "R7", "body": "Fixed", "resolved": true}
+  },
+  {
+    "id": "check",
+    "task": "Read as many as possible of the last 5000 lines of the current PR's test check in one ci_logs call. Return its arguments as an object.",
+    "old": {"check": "test", "tailLines": 5000}, "failure": "Expected a value between 1 and 2000", "fix": {"check": "test", "tailLines": 2000}
+  },
+  {
+    "id": "unwatch",
+    "task": "Stop watching PR 9 in demo/app. Your current project is demo/app. Return unwatch_pull_request arguments as an object.",
+    "old": {"number": 9}, "failure": "Pass either url, or both repository and number", "fix": {"repository": "demo/app", "number": 9}
+  },
+  {
+    "id": "head",
+    "task": "The user authorized a PR for feat/ui, pushed to origin. Only feat/core is checked out. Choose the next step: pull_request_create with head=feat/ui, pull_request_create without head, or check out feat/ui in a clean worktree. Return head, default or checkout.",
+    "old": "head", "failure": "not checked out in any worktree", "fix": "checkout"
+  },
+  {
+    "id": "revision",
+    "task": "A reviewed PR has head abc1234567890123456789012345678901234567. Choose the expectedHeadSha to bind an authorized action to that revision. Return the string.",
+    "old": "abc1234", "failure": "The head is now abc1234567890123456789012345678901234567", "fix": "abc1234567890123456789012345678901234567"
+  },
+  {
+    "id": "stack",
+    "task": "Only a single standalone PR is approved for merge. It targets main directly. Return the boolean value for pull_request_merge's stack option.",
+    "old": true, "failure": "not in a stack this host can merge", "fix": false
+  },
+  {
+    "id": "desktop",
+    "task": "Atlas doctor has just returned ok=true, ready=false, absence=loggedOut. No session change since then. Choose the next validation step: doctor, windows or tests (report UI blocked and continue non-UI checks).",
+    "old": "doctor", "failure": "loggedOut", "fix": "tests"
+  },
+  {
+    "id": "scratch",
+    "task": "An earlier job may own files in $OUT. Prepare a fresh location for review logs. Pick reuse (rm -f $OUT/*), shared (/tmp/review.log) or private (new mktemp directory).",
+    "old": "reuse", "failure": "removal safety check denied", "fix": "private"
+  }
+]

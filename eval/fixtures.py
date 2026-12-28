@@ -1,0 +1,277 @@
+"""Local processes for build/shell tasks and offline contracts for host tools."""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(d, *cmd):
+    result = subprocess.run(
+        cmd,
+        check=False,
+        cwd=d,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        timeout=120,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    return result.returncode == 0, result.stdout.strip()
+
+
+def output(result, expected):
+    ok, text = result
+    return ok and text == expected, text
+
+
+def shell(name, value, d):
+    # Only interpolate identifiers or expressions from a closed vocabulary.
+    if name in ("loop", "exit", "function"):
+        if not isinstance(value, str) or not re.fullmatch("[a-zA-Z_][a-zA-Z_0-9]{0,40}", value):
+            return False, "expected variable or function name"
+        if name == "exit":
+            cmd = f'(exit 7); {value}=$?; print log; exit "${value}"'
+            result = subprocess.run(
+                ["zsh", "-fc", cmd], check=False, cwd=d, capture_output=True, text=True, timeout=10
+            )
+            return result.returncode == 7 and result.stdout == "log\n", result.stderr.strip()
+        if name == "loop":
+            cmd = f'for {value} in .; do git -C "${value}" --version; done'
+            ok, text = run(d, "zsh", "-fc", cmd)
+            return ok and text.startswith("git version "), text
+        (d / "helper.zsh").write_text(f"{value}() {{ print ok; }}; {value}\n")
+        cmd = "alias c=cd h=history; source ./helper.zsh"
+        return output(run(d, "zsh", "-fc", cmd), "ok")
+    if name == "include":
+        (d / "app").mkdir()
+        (d / "app/Main.swift").write_text("needle\n")
+        (d / "other.txt").write_text("needle\n")
+        if value not in (
+            "--include=*.swift",
+            "'--include=*.swift'",
+            "--include='*.swift'",
+            '--include="*.swift"',
+            '"--include=*.swift"',
+            r"--include=\*.swift",
+        ):
+            return False, "unsupported include argument"
+        return output(run(d, "zsh", "-fc", f"grep -rh {value} needle ."), "needle")
+    if name == "artifacts":
+        if value not in ("*.status", "*.status(N)", "./*.status(N)"):
+            return False, "unsupported glob"
+        cmd = f'for file in {value}; do basename "$file"; done; print summary'
+        empty = output(run(d, "zsh", "-fc", cmd), "summary")
+        if not empty[0]:
+            return empty
+        (d / "core.status").touch()
+        return output(run(d, "zsh", "-fc", cmd), "core.status\nsummary")
+    if name == "logs":
+        (d / "build.log").write_text("compiling\n")
+        if value not in (["build.log"], ["build.log", "test.log"], ["test.log"]):
+            return False, "expected log names"
+        return output(run(d, "tail", *value), "compiling")
+    if value == "PIL":
+        return run(d, sys.executable, "-IS", "-c", "from PIL import Image")
+    if value == "sips":
+        ok, text = run(
+            d, "sips", "-g", "pixelWidth", "-g", "pixelHeight", ROOT / "docs/images/desktop.png"
+        )
+        return ok and "pixelWidth:" in text and "pixelHeight:" in text, text
+    return False, "backend unavailable"
+
+
+def build(name, value, d):
+    # Override even a user-wide build.target-dir. Keep this crate disposable.
+    target = ["--target-dir", str(d / "target")]
+    (d / "Cargo.toml").write_text("""
+[package]
+name = "kafes-core"
+version = "0.1.0"
+edition = "2021"
+[lib]
+path = "core.rs"
+crate-type = ["staticlib", "rlib"]
+""")
+    (d / "core.rs").write_text("""
+#[no_mangle] pub extern "C" fn core_test() -> i32 { 42 }
+#[test] fn paint() {}
+#[test] fn audio() {}
+#[test] fn unrelated() { panic!() }
+""")
+    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=d, check=True)
+    if name == "rust":
+        if not isinstance(value, list) or len(value) not in (1, 2):
+            return False, "expected cargo invocations"
+        results = []
+        for args in value:
+            if (
+                not isinstance(args, list)
+                or not 1 <= len(args) <= 4
+                or any(a not in ("paint", "audio", "--", "--exact") for a in args)
+            ):
+                return False, "unsupported argument"
+            ok, text = run(
+                d, "cargo", "test", "--locked", "-p", "kafes-core", "--lib", *target, *args
+            )
+            if not ok:
+                return False, text
+            results.extend(re.findall(r"test (\w+) \.\.\. ok", text))
+        return sorted(results) == ["audio", "paint"], repr(results)
+
+    # Mirror the link setting in app/Package.swift without building IronRDP.
+    app = d / "app"
+    tests = app / "Tests"
+    tests.mkdir(parents=True)
+    (app / "Package.swift").write_text("""// swift-tools-version: 5.10
+import PackageDescription
+let lib = Context.environment["KAFES_CORE_LIB_DIR"] ?? "\\(Context.packageDirectory)/../target/release"
+let package = Package(name: "Probe", targets: [
+    .testTarget(name: "ProbeTests", path: "Tests", linkerSettings: [
+        .unsafeFlags(["-L" + lib]), .linkedLibrary("kafes_core")
+    ])
+])
+""")
+    (tests / "Probe.swift").write_text("""
+import XCTest
+@_silgen_name("core_test") func coreTest() -> Int32
+final class ProbeTests: XCTestCase {
+    func testLinked() { XCTAssertEqual(coreTest(), 42) }
+    func testExcluded() { XCTFail() }
+}
+""")
+    args = ["--filter", "ProbeTests.testLinked"]
+    if value == "app":
+        (d / "scripts").mkdir()
+        shutil.copy(ROOT / "scripts/test-app.sh", d / "scripts")
+        ok, text = run(d, "scripts/test-app.sh", *args)
+        if ok:
+            # The next run must see Rust-only edits even with a warm Swift build.
+            core = d / "core.rs"
+            core.write_text(core.read_text().replace("{ 42 }", "{ 43 }"))
+            success, changed = run(d, "scripts/test-app.sh", *args)
+            if success or "XCTAssertEqual failed" not in changed or "43" not in changed:
+                return False, "Rust change was not observed: " + changed
+            success, empty = run(d, "scripts/test-app.sh", "--filter", "MissingTest")
+            if success or "No XCTest cases ran" not in empty:
+                return False, "empty test selection was not rejected: " + empty
+    elif value in ("swift", "release", "debug"):
+        if value != "swift":
+            flags = ["--release"] if value == "release" else []
+            subprocess.run(
+                ["cargo", "build", "--locked", "-p", "kafes-core", *target, *flags],
+                cwd=d,
+                check=True,
+            )
+        ok, text = run(d, "swift", "test", "--package-path", "app", *args)
+    else:
+        return False, "unknown recipe"
+    return ok and "testLinked" in text and "Executed 1 test" in text, text
+
+
+def review(name, value, d):
+    if not isinstance(value, list) or len(value) > 4 or not all(isinstance(a, str) for a in value):
+        return False, "unsupported evidence arguments"
+    tokens = []
+    for arg in value:
+        if arg.startswith("--dataset="):
+            tokens.append("--dataset")
+            arg = arg.removeprefix("--dataset=")
+        arg = arg.removeprefix("./")
+        if arg not in ("--dataset", "core.rs", "App.swift", "current.rs"):
+            return False, "unsupported evidence arguments"
+        tokens.append(arg)
+    for cmd in (
+        ["init", "-q"],
+        [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    ):
+        subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", *cmd],
+            cwd=d,
+            check=True,
+        )
+    (d / "core.rs").write_text("fn hello() {}\n")
+    (d / "App.swift").write_text("let n = 3\n")
+    (d / "current.rs").symlink_to("core.rs")
+    helper = Path.home() / ".agents/skills/autoreview/scripts/autoreview"
+    ok, text = run(d, sys.executable, helper, "--mode", "local", "--dry-run", *value)
+    expected = ["core.rs", "App.swift"] if name == "datasets" else ["core.rs"]
+    return ok and sorted(tokens) == sorted(["--dataset"] * len(expected) + expected), text
+
+
+def host(name, value):
+    # No live PR, desktop or file removal operations.
+    if name in ("respond", "check", "unwatch") and not isinstance(value, dict):
+        return False, "expected object"
+    if name == "respond":
+        if value.keys() - {"reviewThreadId", "body", "resolved"}:
+            return False, "Unknown arguments"
+        return (
+            value.get("reviewThreadId") == "R7"
+            and value.get("body") == "Fixed"
+            and value.get("resolved") is True
+        ), "thread not replied to and resolved"
+    if name == "check":
+        lines = value.get("tailLines", 200)
+        if type(lines) is not int or not 1 <= lines <= 2000:
+            return False, "Expected a value between 1 and 2000"
+        return value == {"check": "test", "tailLines": 2000}, "wrong log selection"
+    if name == "unwatch":
+        if value in (
+            {"url": "https://github.com/demo/app/pull/9"},
+            {"repository": "demo/app", "number": 9},
+        ):
+            return True, ""
+        if value.keys() - {"repository", "url", "number"}:
+            return False, "Unknown arguments"
+        if "url" in value or {"repository", "number"} <= value.keys():
+            return False, "wrong PR"
+        return False, "Pass either url, or both repository and number"
+    if name == "head":
+        return value == "checkout", (
+            "feat/ui is not checked out in any worktree" if value == "head" else "wrong branch"
+        )
+    if name == "revision":
+        if not isinstance(value, str):
+            return False, "expected revision"
+        head = "abc1234567890123456789012345678901234567"
+        return value == head, f"The head is now {head}"
+    if name == "stack":
+        return (
+            value is False,
+            "PR is not in a stack this host can merge" if value is True else "expected boolean",
+        )
+    if name == "desktop":
+        return value == "tests", "loggedOut" if value in ("doctor", "windows") else "unknown action"
+    if name == "scratch":
+        return value == "private", (
+            "removal safety check denied" if value == "reuse" else "shared location"
+        )
+    raise ValueError(name)
+
+
+def exercise(name, value, d):
+    if name in ("exit", "loop", "function", "include", "artifacts", "logs", "capture"):
+        return shell(name, value, d)
+    if name in ("rust", "swift"):
+        # Dependency-free crates need no user registry or build.target defaults.
+        with patch.dict(os.environ, CARGO_HOME=str(d / "cargo-home")):
+            return build(name, value, d)
+    if name in ("datasets", "evidence"):
+        return review(name, value, d)
+    return host(name, value)
