@@ -47,16 +47,22 @@ struct ShortcutApp: AppEntity {
     static func resolve(_ identifiers: [String], in defaults: UserDefaults) -> [ShortcutApp] {
         let pcs = Dictionary(SavedPC.all(in: defaults).map { ($0.accountKey, $0) }, uniquingKeysWith: { first, _ in first })
         let recent = recent(in: defaults)
-        var catalogs: [String: [ShortcutApp]] = [:]
+        var loaded = Set<String>()
+        var remaining = Set(identifiers)
+        var matches: [String: ShortcutApp] = [:]
         return identifiers.compactMap { identifier in
             let parts = identifier.split(separator: "\n", maxSplits: 1).map(String.init)
             guard parts.count == 2, let pc = pcs[parts[0]] else { return nil }
-            let account = parts[0]
-            if catalogs[account] == nil {
-                catalogs[account] = apps(for: pc, recent: recent, defaults: defaults)
+            if loaded.insert(parts[0]).inserted {
+                // Scan each requested PC once and keep only the first match for each full ID.
+                for app in apps(for: pc, recent: recent, defaults: defaults) {
+                    guard let id = remaining.remove(app.id) else { continue }
+                    matches[id] = app
+                    if remaining.isEmpty { break }
+                }
             }
             // A shortcut keeps working when its program is no longer a recent one.
-            return catalogs[account]?.first { $0.id == identifier } ?? ShortcutApp(pc: pc, program: .named(parts[1]))
+            return matches[identifier] ?? ShortcutApp(pc: pc, program: .named(parts[1]))
         }
     }
 

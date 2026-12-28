@@ -60,6 +60,23 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertTrue(defaults.reads.isEmpty)
     }
 
+    func testShortcutsMatchFullIDsRatherThanProgramKeys() throws {
+        let defaults = emptyDefaults()
+        let pc = SavedPC(host: "Office", username: "me", domain: "")
+        pc.save(in: defaults)
+        let app = InstalledApp(name: "Listed editor", id: "Example.Editor_123!App", icon: Data([1]))
+        defaults.set(try PropertyListEncoder().encode([app]), forKey: pc.preferenceKey("installedApps"))
+
+        // A bare package ID and its AppsFolder command share a program key, but not a shortcut ID.
+        let bare = app.id.lowercased()
+        let listed = pc.accountKey + "\n" + app.program.lowercased()
+        let ids = [listed, pc.accountKey + "\n" + bare, listed]
+        let resolved = ShortcutApp.resolve(ids, in: defaults)
+        XCTAssertEqual(resolved.map(\.id), ids)
+        XCTAssertEqual(resolved.map(\.command), [app.program, bare, app.program])
+        XCTAssertEqual(resolved.map(\.program.icon), [app.icon, nil, app.icon])
+    }
+
     func testShortcutsKeepTheFirstSavedAccountAndFallBackOnlyForMissingIDs() throws {
         let defaults = emptyDefaults()
         defaults.set([["host": "Office", "username": "Me"], ["host": "office", "username": "me"]], forKey: "savedPCs")
