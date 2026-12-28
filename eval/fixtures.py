@@ -151,7 +151,16 @@ crate-type = ["staticlib", "rlib"]
                 d, "cargo", "test", "--locked", "-p", "kafes-core", "--lib", *target, *args
             )
             if not ok:
-                return False, text
+                # Only a rejected filter or running the unrelated test implicates the answer.
+                if (
+                    ("unexpected argument" in text and "Usage: cargo test" in text)
+                    or "Option 'exact' given more than once" in text
+                    or "test unrelated ... FAILED" in text
+                ):
+                    return False, text
+                raise subprocess.SubprocessError(f"Cargo test failed: {text[-1000:]}")
+            if "test result: ok" not in text:
+                raise subprocess.SubprocessError(f"Missing Rust test results: {text[-1000:]}")
             results.extend(re.findall(r"test (\w+) \.\.\. ok", text))
         return sorted(results) == ["plays_audio", "repaints_window"], repr(results)
 
@@ -187,13 +196,13 @@ final class ProbeTests: XCTestCase {
             core.write_text(core.read_text().replace("{ 42 }", "{ 43 }"))
             success, skipped = run(d, "scripts/test-app.sh", *args, "--skip-build")
             if success or "--skip-build" not in skipped:
-                return False, "stale test bundle was not rejected: " + skipped
+                raise subprocess.SubprocessError("Stale bundle check failed: " + skipped[-1000:])
             success, changed = run(d, "scripts/test-app.sh", *args)
             if success or "XCTAssertEqual failed" not in changed or "43" not in changed:
-                return False, "Rust change was not observed: " + changed
+                raise subprocess.SubprocessError("Rust change was not observed: " + changed[-1000:])
             success, empty = run(d, "scripts/test-app.sh", "--filter", "MissingTest")
             if success or "No XCTest cases ran" not in empty:
-                return False, "empty test selection was not rejected: " + empty
+                raise subprocess.SubprocessError("Empty selection check failed: " + empty[-1000:])
     elif value in ("swift", "release", "debug"):
         if value != "swift":
             flags = ["--release"] if value == "release" else []
@@ -205,7 +214,15 @@ final class ProbeTests: XCTestCase {
         ok, text = run(d, "swift", "test", "--package-path", "app", *args)
     else:
         return False, "unknown recipe"
-    return ok and "testLinked" in text and "Executed 1 test" in text, text
+    # Normalize the classic Apple linker's diagnostic for history matching.
+    if not ok and value in ("swift", "debug"):
+        missing = "library 'kafes_core' not found"
+        text = text.replace("library not found for -lkafes_core", missing)
+        if missing in text:
+            return False, text
+    if not ok or "testLinked" not in text or "Executed 1 test" not in text:
+        raise subprocess.SubprocessError(f"Swift test failed: {text[-1000:]}")
+    return True, text
 
 
 def review(name, value, d):
@@ -310,8 +327,22 @@ def exercise(name, value, d):
     if name in ("exit", "loop", "function", "include", "artifacts", "logs", "capture"):
         return shell(name, value, d)
     if name in ("rust", "swift"):
-        # Dependency-free crates need no user registry or build.target defaults.
-        with patch.dict(os.environ, CARGO_HOME=str(d / "cargo-home")):
+        # Keep final products and intermediate files in this disposable checkout.
+        with patch.dict(
+            os.environ,
+            CARGO_HOME=str(d / "cargo-home"),
+            CARGO_TERM_COLOR="never",
+            SWIFTPM_MODULECACHE_OVERRIDE=str(d / "module-cache"),
+        ):
+            for key in (
+                "CARGO_TARGET_DIR",
+                "CARGO_BUILD_TARGET",
+                "CARGO_BUILD_TARGET_DIR",
+                "CARGO_BUILD_BUILD_DIR",
+                "SWIFTPM_BUILD_DIR",
+                "KAFES_CORE_LIB_DIR",
+            ):
+                os.environ.pop(key, None)
             return build(name, value, d)
     if name in ("datasets", "evidence"):
         return review(name, value, d)

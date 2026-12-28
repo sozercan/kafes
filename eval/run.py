@@ -74,11 +74,8 @@ def main():
     answers = {c["id"]: c[key] for c in cases} if key else predict(cases, args.profile, args.model)
     if not isinstance(answers, dict):
         parser.error("expected an object of tool inputs")
-    # Inherited build and git overrides could silently select a real checkout.
+    # Inherited Git overrides could silently select a real checkout.
     for variable in (
-        "CARGO_TARGET_DIR",
-        "CARGO_BUILD_TARGET",
-        "KAFES_CORE_LIB_DIR",
         "GIT_DIR",
         "GIT_INDEX_FILE",
         "GIT_WORK_TREE",
