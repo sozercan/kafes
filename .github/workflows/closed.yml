@@ -4,7 +4,9 @@ name: Closed
 # Macs that other pull requests wait for. A job that joins the concurrency group of a run takes
 # its place, which cancels it. The merge itself is tested on main.
 on:
-  pull_request:
+  # Unlike pull_request, this also runs when there is a merge conflict. It takes this file from main.
+  # Never check out or run anything from the pull request here.
+  pull_request_target:
     types: [closed]
 
 permissions: {}
