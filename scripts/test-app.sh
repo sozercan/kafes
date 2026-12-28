@@ -20,9 +20,15 @@ for arg in "$@"; do
     esac
 done
 cd "$(dirname "$0")/.."
-target_dir=${CARGO_TARGET_DIR:-target}
+# Cargo releases its lock before SwiftPM links the core or XCTest starts the host.
+target_dir=target
+if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
+    checkout=$(pwd -P | shasum -a 256 | cut -d ' ' -f 1)
+    target_dir="$CARGO_TARGET_DIR/kafes-test-$checkout"
+fi
 host=$(rustc -vV | sed -n 's/^host: //p')
-cargo build --locked -p kafes-core -p kafes-mockhost --target "$host" --target-dir "$target_dir"
+CARGO_BUILD_BUILD_DIR="$target_dir" cargo build --locked -p kafes-core -p kafes-mockhost \
+    --target "$host" --target-dir "$target_dir"
 KAFES_CORE_LIB_DIR=$(cd "$target_dir/$host/debug" && pwd)
 export KAFES_CORE_LIB_DIR
 export KAFES_MOCKHOST="$KAFES_CORE_LIB_DIR/kafes-mockhost"
