@@ -186,8 +186,13 @@ def review(name, value, d):
         if arg not in ("--dataset", "core.rs", "App.swift", "current.rs"):
             return False, "unsupported evidence arguments"
         tokens.append(arg)
+    (d / "core.rs").write_text("fn hello() {}\n")
+    (d / "App.swift").write_text("let n = 3\n")
+    (d / "current.rs").symlink_to("core.rs")
+    (d / "main.rs").write_text("fn main() {}\n")
     for cmd in (
         ["init", "-q"],
+        ["add", "core.rs", "App.swift", "current.rs", "main.rs"],
         [
             "-c",
             "user.name=Fixture",
@@ -195,7 +200,6 @@ def review(name, value, d):
             "user.email=test@example.org",
             "commit",
             "-q",
-            "--allow-empty",
             "-m",
             "base",
         ],
@@ -205,9 +209,7 @@ def review(name, value, d):
             cwd=d,
             check=True,
         )
-    (d / "core.rs").write_text("fn hello() {}\n")
-    (d / "App.swift").write_text("let n = 3\n")
-    (d / "current.rs").symlink_to("core.rs")
+    (d / "main.rs").write_text('fn main() { println!("hello"); }\n')
     helper = Path.home() / ".agents/skills/autoreview/scripts/autoreview"
     ok, text = run(d, sys.executable, helper, "--mode", "local", "--dry-run", *value)
     expected = ["core.rs", "App.swift"] if name == "datasets" else ["core.rs"]
@@ -232,6 +234,9 @@ def host(name, value):
             return False, "Expected a value between 1 and 2000"
         return value == {"check": "test", "tailLines": 2000}, "wrong log selection"
     if name == "unwatch":
+        value = value.copy()
+        if value.pop("host", "github.com") != "github.com":
+            return False, "wrong host"
         if value in (
             {"url": "https://github.com/demo/app/pull/9"},
             {"repository": "demo/app", "number": 9},

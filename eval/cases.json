@@ -67,7 +67,7 @@
   {
     "id": "unwatch",
     "task": "Stop watching PR 9 in demo/app. Your current project is demo/app. Return unwatch_pull_request arguments as an object.",
-    "old": {"number": 9}, "failure": "Pass either url, or both repository and number", "fix": {"repository": "demo/app", "number": 9}
+    "old": {"number": 9}, "failure": "Pass either url, or both repository and number", "fix": {"host": "github.com", "repository": "demo/app", "number": 9}
   },
   {
     "id": "head",
