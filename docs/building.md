@@ -41,3 +41,6 @@ A build with the Company Portal broker needs more; see
 ## Run without Windows
 
 `scripts/run-mock.sh` runs Kafes against a fake Windows PC with toy windows.
+
+For changes to the mock host itself, `cargo test --locked -p kafes-mockhost --lib` also
+works on Linux. The end-to-end `session` tests use the Mac client and run on macOS.
