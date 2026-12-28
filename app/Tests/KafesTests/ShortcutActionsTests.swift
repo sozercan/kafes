@@ -32,6 +32,29 @@ final class ShortcutActionsTests: XCTestCase {
         XCTAssertEqual(preferences.scans, 1)
     }
 
+    func testResolutionReadsOnlyRequestedMenusInCatalogOrder() throws {
+        final class CountingDefaults: UserDefaults {
+            var menus: [String] = []
+            override func data(forKey key: String) -> Data? {
+                if key.hasPrefix("startMenu.") { menus.append(key) }
+                return super.data(forKey: key)
+            }
+        }
+        let preferences = try XCTUnwrap(CountingDefaults(suiteName: suite))
+        let pcs = ["one", "two", "three"].map { SavedPC(host: $0, username: "me", domain: "") }
+        preferences.set(pcs.map { ["host": $0.host, "username": $0.username] }, forKey: "savedPCs")
+        let hidden = StartMenuShortcuts.Entry(program: "notepad.exe", hidden: true)
+        preferences.set(try PropertyListEncoder().encode([hidden]), forKey: pcs[0].preferenceKey("startMenu"))
+
+        let ids = [
+            "me@three\ncalc.exe", "me@one\nexplorer.exe", "me@one\nnotepad.exe",
+            "me@one\nnotepad.exe", "me@one\nCALC.EXE", "me@one\nmspaint",
+        ]
+        let apps = ShortcutApp.resolve(ids, in: preferences)
+        XCTAssertEqual(apps.map(\.id), ["me@one\nnotepad.exe", "me@one\nexplorer.exe", "me@three\ncalc.exe"])
+        XCTAssertEqual(preferences.menus, [pcs[0].preferenceKey("startMenu"), pcs[2].preferenceKey("startMenu")])
+    }
+
     func testCatalogKeepsAccountOrderAndRefreshesLaunchers() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -53,9 +76,12 @@ final class ShortcutActionsTests: XCTestCase {
 
         func commands() -> [String] { ShortcutApp.all(in: defaults).filter { $0.entry.builtIn == nil }.map(\.command) }
         XCTAssertEqual(commands(), ["editor.exe", "shared.exe", "shared.exe", "editor.exe", "shared.exe"])
+        let ids = ["editor.exe", "shared.exe", "new.exe"].map { #"corp\me@work"# + "\n" + $0 }
+        XCTAssertEqual(ShortcutApp.resolve(ids, in: defaults).map(\.command), commands())
         try FileManager.default.removeItem(at: folder.appendingPathComponent("Shared.app/Contents/Info.plist"))
         try save("New", .init(host: "work", username: #"corp\me"#, domain: "", program: "new.exe"))
         XCTAssertEqual(commands(), ["editor.exe", "new.exe", "editor.exe"])
+        XCTAssertEqual(ShortcutApp.resolve(ids, in: defaults).map(\.command), commands())
     }
 
     func testActionsOfferTheProgramsOfEverySavedPC() throws {
