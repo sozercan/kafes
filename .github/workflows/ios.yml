@@ -24,7 +24,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main saves the caches for all others once it is done.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GO_VERSION: '1.27.4'
@@ -60,19 +61,36 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Rust builds C code again for another Xcode.
+          key: ${{ matrix.xcode }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # For Tailcat.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: scripts/build-tailcat*.sh
+          # The files below are a fraction of the size of what Go would cache to build them.
+          cache: false
+      - id: image
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tailcat
+        with:
+          path: |
+            build/tailcat
+            build/tailcat-iphoneos
+            build/tailcat-iphonesimulator
+          key: tailcat-ios-${{ runner.arch }}-${{ matrix.xcode }}-${{ steps.image.outputs.version }}-${{ env.GO_VERSION }}-${{ hashFiles('scripts/build-tailcat*.sh', 'tailcat/**') }}
 
       # The windows-host job serves Remote Desktop only to this key. Share it first, so that
       # Windows is ready by the time the tests below finish.
       - name: Make a Tailcat key for real Windows
         if: matrix.windows
+        env:
+          PREBUILT: ${{ steps.tailcat.outputs.cache-hit }}
         run: |
-          scripts/build-tailcat.sh
+          [ "$PREBUILT" = true ] || scripts/build-tailcat.sh
           mkdir -p "$RUNNER_TEMP/mac"
           build/tailcat/KafesTailcat generate > "$RUNNER_TEMP/identity.json"
           plutil -extract public_key raw "$RUNNER_TEMP/identity.json" > "$RUNNER_TEMP/mac/key"
