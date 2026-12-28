@@ -219,12 +219,17 @@ final class ProbeTests: XCTestCase {
     if value == "app":
         (d / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/test-app.sh", d / "scripts")
-        for override in (("--package-path", "other"), ("--package-path=other",)):
-            success, message = run(d, "scripts/test-app.sh", *override)
-            if success or "--package-path" not in message or (d / "target").exists():
-                raise subprocess.SubprocessError(
-                    "Package override check failed: " + message[-1000:]
-                )
+        for flag, argument in (
+            ("--package-path", "other"),
+            ("--triple", "x86_64-apple-macosx13.0"),
+            ("--arch", "x86_64"),
+        ):
+            for override in ((flag, argument), (f"{flag}={argument}",)):
+                success, message = run(d, "scripts/test-app.sh", *override)
+                if success or flag not in message or (d / "target").exists():
+                    raise subprocess.SubprocessError(
+                        f"{flag} override check failed: {message[-1000:]}"
+                    )
         ok, text = run(d, "scripts/test-app.sh", "--parallel", *args)
         if ok:
             success, skipped = run(

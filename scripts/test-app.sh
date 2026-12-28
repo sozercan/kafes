@@ -13,6 +13,10 @@ for arg in "$@"; do
             echo "Cannot override --package-path because this script tests the Kafes app." >&2
             exit 2
             ;;
+        --triple|--triple=*|--arch|--arch=*)
+            echo "Remove ${arg%%=*}. App tests use the host architecture for both Rust and Swift." >&2
+            exit 2
+            ;;
         --skip-build|--skip-build=*)
             echo "Cannot use --skip-build because the test bundle must link the current core." >&2
             exit 2
