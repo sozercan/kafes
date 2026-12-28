@@ -108,6 +108,31 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(selected.count, 2)
     }
 
+    func testSavedPCTitlesDisambiguateAccountsPerHostInInputOrder() {
+        _ = NSApplication.shared
+        let start = StartMenu()
+        let duplicate = SavedPC(host: "Work", username: "Admin", domain: "East")
+        let pcs = [
+            SavedPC(host: "BÜRO", username: "Zoë", domain: "Team"),
+            duplicate,
+            SavedPC(host: "Home", username: "Zoë", domain: "Team"),
+            SavedPC(host: "büro", username: "ZOE\u{308}", domain: ""),
+            SavedPC(host: "work", username: "Zoë", domain: "West"),
+            duplicate,
+        ]
+        let dock = start.makeDockMenu(.disconnected(pcs))
+        XCTAssertEqual(dock.items.map(\.title), [
+            #"Connect to BÜRO as Team\Zoë"#,
+            #"Connect to Work as East\Admin"#,
+            "Connect to Home",
+            "Connect to büro as ZOE\u{308}",
+            "Connect to work as Zoë",
+            #"Connect to Work as East\Admin"#,
+        ])
+        XCTAssertEqual(dock.items.compactMap { $0.representedObject as? StartMenu.Command },
+                       pcs.map { .connect($0) })
+    }
+
     func testDesktopOffersOnlySessionCommandsAndSwitchingBack() throws {
         _ = NSApplication.shared
         let start = StartMenu()
