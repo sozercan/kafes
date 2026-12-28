@@ -21,6 +21,10 @@ python3 eval/run.py project --model haiku
   score. Pin the same model and compare several runs. Use
   `--only exit loop artifacts` on any mode for a fast subset.
 
+A fixture timeout or process launch error marks the case as `ERROR`. The
+runner continues with the remaining cases, counts fixture errors separately
+in the summary and exits nonzero. Resolve these errors before comparing scores.
+
 ## Change an experiment
 
 Both model profiles get [the base system prompt](system.md) and

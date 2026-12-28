@@ -2,6 +2,14 @@
 # Link the app tests against a native core from this checkout, without packaging.
 set -euo pipefail
 unset CDPATH
+for arg in "$@"; do
+    case "$arg" in
+        --skip-build|--skip-build=*)
+            echo "Cannot use --skip-build because the test bundle must link the current core." >&2
+            exit 2
+            ;;
+    esac
+done
 cd "$(dirname "$0")/.."
 target_dir=${CARGO_TARGET_DIR:-target}
 host=$(rustc -vV | sed -n 's/^host: //p')

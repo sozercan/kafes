@@ -87,24 +87,32 @@ def main():
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     ):
         os.environ.pop(variable, None)
-    passed = reproduced = 0
+    passed = reproduced = errors = 0
     for case in cases:
         name = case["id"]
         answer = answers.get(name)
-        with tempfile.TemporaryDirectory() as cwd:
-            if answer is None:
-                ok, detail = False, "missing answer"
-            elif name == "swift" and answer == "app" and args.profile == "baseline":
-                ok, detail = False, "recipe unavailable"
-            else:
-                ok, detail = exercise(name, answer, Path(cwd))
+        if answer is None:
+            ok, detail = False, "missing answer"
+        elif name == "swift" and answer == "app" and args.profile == "baseline":
+            ok, detail = False, "recipe unavailable"
+        else:
+            try:
+                with tempfile.TemporaryDirectory() as cwd:
+                    ok, detail = exercise(name, answer, Path(cwd))
+            except (OSError, subprocess.SubprocessError) as error:
+                errors += 1
+                print(f"ERROR      {name}: {error}", flush=True)
+                continue
         matched = not ok and case["failure"] in detail
         passed += ok
         reproduced += matched
         label = "pass" if ok else "reproduced" if matched else "FAIL"
         reason = case["failure"] if matched else detail[-300:]
         print(f"{label:10} {name}: {answer!r}" + ("" if ok else f" — {reason}"), flush=True)
-    print(f"{args.profile}: {passed}/{len(cases)} passed, {reproduced} matched historical errors")
+    print(
+        f"{args.profile}: {passed}/{len(cases)} passed, "
+        f"{reproduced} matched historical errors, {errors} fixture errors"
+    )
     return (reproduced if key == "old" else passed) != len(cases)
 
 

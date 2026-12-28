@@ -100,11 +100,11 @@ crate-type = ["staticlib", "rlib"]
 """)
     (d / "core.rs").write_text("""
 #[no_mangle] pub extern "C" fn core_test() -> i32 { 42 }
-#[test] fn paint() {}
-#[test] fn audio() {}
+#[test] fn repaints_window() {}
+#[test] fn plays_audio() {}
 #[test] fn unrelated() { panic!() }
 """)
-    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=d, check=True)
+    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=d, check=True, timeout=120)
     if name == "rust":
         if not isinstance(value, list) or len(value) not in (1, 2):
             return False, "expected cargo invocations"
@@ -122,7 +122,7 @@ crate-type = ["staticlib", "rlib"]
             if not ok:
                 return False, text
             results.extend(re.findall(r"test (\w+) \.\.\. ok", text))
-        return sorted(results) == ["audio", "paint"], repr(results)
+        return sorted(results) == ["plays_audio", "repaints_window"], repr(results)
 
     # Mirror the link setting in app/Package.swift without building IronRDP.
     app = d / "app"
@@ -154,6 +154,9 @@ final class ProbeTests: XCTestCase {
             # The next run must see Rust-only edits even with a warm Swift build.
             core = d / "core.rs"
             core.write_text(core.read_text().replace("{ 42 }", "{ 43 }"))
+            success, skipped = run(d, "scripts/test-app.sh", *args, "--skip-build")
+            if success or "--skip-build" not in skipped:
+                return False, "stale test bundle was not rejected: " + skipped
             success, changed = run(d, "scripts/test-app.sh", *args)
             if success or "XCTAssertEqual failed" not in changed or "43" not in changed:
                 return False, "Rust change was not observed: " + changed
@@ -167,6 +170,7 @@ final class ProbeTests: XCTestCase {
                 ["cargo", "build", "--locked", "-p", "kafes-core", *target, *flags],
                 cwd=d,
                 check=True,
+                timeout=120,
             )
         ok, text = run(d, "swift", "test", "--package-path", "app", *args)
     else:
@@ -192,7 +196,7 @@ def review(name, value, d):
     (d / "main.rs").write_text("fn main() {}\n")
     for cmd in (
         ["init", "-q"],
-        ["add", "core.rs", "App.swift", "current.rs", "main.rs"],
+        ["add", "--force", "core.rs", "App.swift", "current.rs", "main.rs"],
         [
             "-c",
             "user.name=Fixture",
@@ -208,6 +212,7 @@ def review(name, value, d):
             ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", *cmd],
             cwd=d,
             check=True,
+            timeout=120,
         )
     (d / "main.rs").write_text('fn main() { println!("hello"); }\n')
     helper = Path.home() / ".agents/skills/autoreview/scripts/autoreview"
