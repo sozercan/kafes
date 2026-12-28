@@ -44,7 +44,9 @@ struct ShortcutApp: AppEntity {
         return SavedPC.all(in: defaults).flatMap { apps(for: $0, recent: recent, defaults: defaults) }
     }
 
-    static func resolve(_ identifiers: [String], in defaults: UserDefaults) -> [ShortcutApp] {
+    static func resolve(
+        _ identifiers: [String], in defaults: UserDefaults, idOf: (ShortcutApp) -> String = { $0.id }
+    ) -> [ShortcutApp] {
         let pcs = Dictionary(SavedPC.all(in: defaults).map { ($0.accountKey, $0) }, uniquingKeysWith: { first, _ in first })
         let recent = recent(in: defaults)
         var requested: [SavedPC: Set<String>] = [:]
@@ -58,7 +60,7 @@ struct ShortcutApp: AppEntity {
         for (pc, var remaining) in requested {
             // Keep the first match for each full ID and stop when this PC's requests are satisfied.
             for app in apps(for: pc, recent: recent, defaults: defaults) {
-                guard let id = remaining.remove(app.id) else { continue }
+                guard let id = remaining.remove(idOf(app)) else { continue }
                 matches[id] = app
                 if remaining.isEmpty { break }
             }

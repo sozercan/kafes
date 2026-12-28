@@ -60,6 +60,26 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertTrue(defaults.reads.isEmpty)
     }
 
+    func testShortcutsStopMatchingEachPCAsSoonAsItsIDsAreFound() {
+        let defaults = emptyDefaults()
+        let office = SavedPC(host: "Office", username: "me", domain: "")
+        let home = SavedPC(host: "Home", username: "me", domain: "")
+        for pc in [office, home] { pc.save(in: defaults) }
+
+        // Both catalogs start with the built-ins and have entries after the requested ones.
+        let first = ShortcutApp(pc: office, program: Program.builtIn[0]).id
+        let second = ShortcutApp(pc: office, program: Program.builtIn[1]).id
+        let other = ShortcutApp(pc: home, program: Program.builtIn[0]).id
+        var checked: [SavedPC: [String]] = [:]
+        let resolved = ShortcutApp.resolve([second, "malformed", other, first, second], in: defaults) { app in
+            let id = app.id
+            checked[app.pc, default: []].append(id)
+            return id
+        }
+        XCTAssertEqual(checked, [office: [first, second], home: [other]])
+        XCTAssertEqual(resolved.map(\.id), [second, other, first, second])
+    }
+
     func testShortcutsMatchFullIDsRatherThanProgramKeys() throws {
         let defaults = emptyDefaults()
         let pc = SavedPC(host: "Office", username: "me", domain: "")
