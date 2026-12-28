@@ -196,9 +196,18 @@ jobs:
 
       # Last, so a Tailcat relay outage cannot skip the tests above.
       - name: Wait for the Windows host
-        run: scripts/await-artifact.sh "kafes-windows-host-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/host" windows-host
+        id: host
+        run: |
+          status=0
+          scripts/await-artifact.sh "kafes-windows-host-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/host" windows-host || status=$?
+          case $status in
+            0) echo "ready=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "::warning title=Not tested with real Windows::This Mac came too late for the Windows PC. Run all jobs again to test it before the merge, or leave it to main." ;;
+            *) exit "$status" ;;
+          esac
 
       - name: Start Notepad on real Windows through Tailcat
+        if: steps.host.outputs.ready == 'true'
         run: |
           host="$RUNNER_TEMP/host"
           echo "::add-mask::$(cat "$host/password")"
@@ -230,6 +239,8 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           job: test
+          # Main always tests with real Windows, however long a Mac takes.
+          patience: ${{ github.event_name == 'pull_request' && '10' || '' }}
 
       - name: Tailcat and Remote Desktop logs
         if: failure()

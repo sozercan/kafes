@@ -14,6 +14,11 @@ inputs:
   minutes:
     description: How long that job can take after it uploaded the key.
     default: '45'
+  patience:
+    description: >-
+      How many minutes that job can stay in the queue before this one passes without serving it.
+      Without a number, as long as it takes.
+    default: ''
 
 runs:
   using: composite
@@ -56,13 +61,25 @@ runs:
         $listening = Test-NetConnection localhost -Port 3389
         if (-not $listening.TcpTestSucceeded) { throw 'Remote Desktop is not listening' }
 
+    # GitHub can take hours to find a Mac. Until then, each waiting PC counts toward the jobs that
+    # GitHub runs at once for the account.
     - name: Wait for the Mac's Tailcat key
+      id: mac
       shell: bash
       env:
         JOB: ${{ inputs.job }}
-      run: scripts/await-artifact.sh "kafes-mac-key-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/mac" "$JOB"
+        PATIENCE: ${{ inputs.patience }}
+      run: |
+        status=0
+        scripts/await-artifact.sh "kafes-mac-key-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/mac" "$JOB" "$PATIENCE" || status=$?
+        case $status in
+          0) echo "ready=true" >> "$GITHUB_OUTPUT" ;;
+          3) echo "::notice title=No Mac yet::This PC makes room for other jobs, so $JOB will not test with real Windows." ;;
+          *) exit "$status" ;;
+        esac
 
     - name: Serve Remote Desktop through Tailcat
+      if: steps.mac.outputs.ready == 'true'
       shell: pwsh
       run: |
         $key = (Get-Content "$env:RUNNER_TEMP\mac\key" -Raw).Trim()
@@ -86,6 +103,7 @@ runs:
     # Only the Mac key allowed above can use the address, and this machine
     # goes away with the job.
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: steps.mac.outputs.ready == 'true'
       with:
         name: kafes-windows-host-${{ github.run_attempt }}
         path: ${{ runner.temp }}/host
@@ -93,6 +111,7 @@ runs:
 
     # Fail with that job, so that re-running failed jobs restarts both.
     - name: Wait for the tests to finish
+      if: steps.mac.outputs.ready == 'true'
       shell: bash
       env:
         JOB: ${{ inputs.job }}
