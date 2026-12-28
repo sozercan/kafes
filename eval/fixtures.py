@@ -242,6 +242,10 @@ final class ProbeTests: XCTestCase {
         rustc.write_text(f"#!/bin/sh\necho 'host: {arch}-apple-darwin'\n")
         rustc.chmod(0o755)
         with patch.dict(os.environ, PATH=f"{rustc.parent}:{os.environ['PATH']}"):
+            # Help must work even when the Rust toolchain cannot build the tests.
+            success, usage = run(d, "scripts/test-app.sh", "--help")
+            if not success or "--filter" not in usage or (d / "target").exists():
+                raise subprocess.SubprocessError("App test help failed: " + usage[-1000:])
             success, message = run(d, "scripts/test-app.sh", *args)
         if success or "same macOS architecture" not in message or (d / "target").exists():
             raise subprocess.SubprocessError("Mixed architecture check failed: " + message[-1000:])

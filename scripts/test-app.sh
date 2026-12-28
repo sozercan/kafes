@@ -3,6 +3,18 @@
 set -euo pipefail
 # Let rustup select the checkout's rust-toolchain.toml.
 unset CDPATH RUSTUP_TOOLCHAIN
+# A help flag inside a test command can be a compiler argument, e.g. -Xswiftc -help.
+if (( $# == 1 )); then
+    case "$1" in
+        -h|-help|--help|--help-hidden)
+            echo 'scripts/test-app.sh [--filter TestClass] [swift test options]'
+            echo 'Builds the native Rust core and mock host, then runs the Kafes app tests.'
+            echo
+            exec swift test "$1"
+            ;;
+        --version) exec swift test "$1" ;;
+    esac
+fi
 for arg in "$@"; do
     flag=${arg%%=*}
     case "$flag" in
