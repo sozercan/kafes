@@ -79,6 +79,9 @@ jobs:
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Start a cache that also contains the wrapper's target-specific dependencies.
+          key: app-wrapper
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -95,11 +98,13 @@ jobs:
 
       - name: Test the app wrapper with an external mock host
         run: |
-          # Keep the fallback binaries from the Rust tests out of this checkout.
-          mkdir "$RUNNER_TEMP/app-source"
-          git archive HEAD | tar -x -C "$RUNNER_TEMP/app-source"
-          cd "$RUNNER_TEMP/app-source"
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/app-target"
+          # The wrapper hashes the source path. Keep it stable and outside the cached target.
+          mkdir -p build/app-source
+          git archive HEAD | tar -x -C build/app-source
+          cd build/app-source
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/app-wrapper"
+          mkdir -p "$CARGO_TARGET_DIR"
+          test -z "$(find "$CARGO_TARGET_DIR" -name kafes-mockhost)"
           scripts/test-app.sh --filter MockHostTests.testMissingTailcatHelperStopsBeforeDirectSignIn
           test ! -e target
           test -x "$(find "$CARGO_TARGET_DIR" -type f -name kafes-mockhost)"
