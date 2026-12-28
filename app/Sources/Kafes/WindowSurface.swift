@@ -70,9 +70,16 @@ final class WindowSurface {
     // still be reading. Each spare only needs changes since its last use.
     struct Buffer {
         let storage: IOSurface
-        var dirty: [CGRect]
+        fileprivate(set) var dirty: [CGRect]
+        fileprivate(set) var gridPixels: CGFloat = 0
+        private static let columns = 4
+        private static let rows = 32
 
         mutating func invalidate(_ rect: CGRect) {
+            if gridPixels > 0 {
+                invalidateGrid(rect)
+                return
+            }
             // Merge strips and dense paints, but don't copy an entire window
             // just because the caret and the status bar changed together.
             for index in dirty.indices {
@@ -87,12 +94,41 @@ final class WindowSurface {
                     return
                 }
             }
-            // Keep up to two frames of 64 scattered tiles per spare. Beyond
-            // that, bound both the search and the number of copies.
-            if dirty.count < 128 {
+            if dirty.count < Self.columns * Self.rows {
                 dirty.append(rect)
             } else {
-                dirty = [dirty.reduce(rect) { $0.union($1) }]
+                invalidateGrid(rect)
+            }
+        }
+
+        // On overflow, keep one bounding box per cell. Wide, shallow cells
+        // favor contiguous row copies. A paint belongs to its top-left cell
+        // but its entire extent must be copied, even across cell boundaries.
+        private mutating func invalidateGrid(_ rect: CGRect) {
+            let width = storage.width, height = storage.height
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            func add(_ paint: CGRect) {
+                let region = paint.intersection(bounds)
+                guard !region.isEmpty else { return }
+                let x = Int(region.minX) * Self.columns / width
+                let y = Int(region.minY) * Self.rows / height
+                let index = y * Self.columns + x
+                let old = dirty[index]
+                let joined = old.union(region)
+                gridPixels += joined.width * joined.height - old.width * old.height
+                dirty[index] = joined
+            }
+            if gridPixels == 0 {
+                let paints = dirty
+                dirty = Array(repeating: .null, count: paints.count)
+                for paint in paints { add(paint) }
+            }
+            add(rect)
+            // Count overlaps too. At roughly a third of the surface, many
+            // short row copies can already cost more than a full copy.
+            if gridPixels * 3 >= CGFloat(width * height) {
+                dirty = [bounds]
+                gridPixels = 0
             }
         }
     }
@@ -115,6 +151,7 @@ final class WindowSurface {
         let image = buffers[index].storage
         guard copy(to: image, dirty: buffers[index].dirty, scroll: scroll, previous: current) else { return .unavailable }
         buffers[index].dirty.removeAll(keepingCapacity: true)
+        buffers[index].gridPixels = 0
         // Intermediate scroll frames must return to the server bitmap before reuse.
         if let scroll { buffers[index].dirty.append(scroll.viewport) }
         return .ready(image)

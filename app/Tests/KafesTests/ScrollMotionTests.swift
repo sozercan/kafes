@@ -48,10 +48,14 @@ final class ScrollMotionTests: XCTestCase {
         guard case let .ready(next) = surface.frame(in: &buffers, replacing: second, limit: 2) else { return XCTFail() }
         XCTAssertTrue(next === first)
         XCTAssertTrue(buffers[0].dirty.isEmpty)
-        XCTAssertEqual(next.lock(options: .readOnly, seed: nil), 0)
-        defer { _ = next.unlock(options: .readOnly, seed: nil) }
+        assertPixels(next, match: surface)
+    }
+
+    private func assertPixels(_ image: IOSurface, match surface: WindowSurface) {
+        guard image.lock(options: .readOnly, seed: nil) == 0 else { return XCTFail() }
+        defer { _ = image.unlock(options: .readOnly, seed: nil) }
         for y in 0..<surface.height {
-            let row = Data(bytes: next.baseAddress + y * next.bytesPerRow, count: surface.width * 4)
+            let row = Data(bytes: image.baseAddress + y * image.bytesPerRow, count: surface.width * 4)
             XCTAssertEqual(row, surface.bgra(rows: y..<(y + 1)), "Row \(y)")
         }
     }
@@ -69,6 +73,46 @@ final class ScrollMotionTests: XCTestCase {
         }
         for x in stride(from: 0, to: 512, by: 2) {
             XCTAssertTrue(buffer.dirty.contains { $0.contains(CGRect(x: x, y: 31, width: 1, height: 1)) })
+        }
+    }
+
+    func testSparseOverflowSurvivesScrollAndResetsOnReuse() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 513, height: 257))
+        var buffers: [WindowSurface.Buffer] = []
+        guard case let .ready(first) = surface.frame(in: &buffers, replacing: nil, limit: 2),
+              case let .ready(second) = surface.frame(in: &buffers, replacing: first, limit: 2) else { return XCTFail() }
+
+        // Interleave distant paints, including tiles that straddle cell edges.
+        for i in 0..<192 {
+            let j = i * 37 % 192
+            let rect = KafesRect(x: Int32(j % 16 * 32), y: Int32(j / 16 * 22), width: 5, height: 5)
+            XCTAssertTrue(surface.write(region: rect, bgra: Data(repeating: UInt8(i + 1), count: 5 * 5 * 4)))
+            for index in buffers.indices { buffers[index].invalidate(rect.cgRect) }
+        }
+        let dirty = buffers[0].dirty
+        XCTAssertLessThanOrEqual(dirty.count, 128)
+        XCTAssertLessThan(dirty.reduce(0) { $0 + $1.width * $1.height }, CGFloat(surface.width * surface.height) / 3)
+
+        let step = ScrollMotion.Step(viewport: viewport, advance: 1, remaining: 2)
+        guard case let .ready(intermediate) = surface.frame(in: &buffers, replacing: second, limit: 2, scroll: step)
+        else { return XCTFail() }
+        XCTAssertTrue(intermediate === first)
+        XCTAssertEqual(buffers[0].dirty, [viewport])
+        let corner = KafesRect(x: 512, y: 256, width: 1, height: 1)
+        XCTAssertTrue(surface.write(region: corner, bgra: Data(repeating: 255, count: 4)))
+        for index in buffers.indices { buffers[index].invalidate(corner.cgRect) }
+        XCTAssertEqual(buffers[0].dirty, [viewport, corner.cgRect])
+
+        // Both the spare and the intermediate image must return to the exact bitmap.
+        var current = intermediate
+        for index in [1, 0] {
+            guard case let .ready(next) = surface.frame(in: &buffers, replacing: current, limit: 2) else {
+                return XCTFail()
+            }
+            XCTAssertTrue(next === buffers[index].storage)
+            XCTAssertTrue(buffers[index].dirty.isEmpty)
+            assertPixels(next, match: surface)
+            current = next
         }
     }
 
