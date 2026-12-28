@@ -29,6 +29,26 @@ to build with direct connections only.
 [Kafes Helper](tailcat.md#set-up-the-pc) for the PC, on the Mac. It contains the Tailcat server
 that Tailscale publishes for Windows, which the script downloads once and checks.
 
+## Test the PC tools without building the apps
+
+For the notification protocol, hosts file and tunnel settings, use **Test PC tools (unit)**
+in T3 or run this on Linux or macOS:
+
+```sh
+cargo test --locked -j 2 -p kafes-helper -p kafes-setup
+```
+
+This runs the portable tests, not the Windows installer or a Remote Desktop session.
+For Windows-only code, also check the target that the PC runs:
+
+```sh
+cargo clippy --locked -j 2 -p kafes-helper -p kafes-setup --target x86_64-pc-windows-gnullvm -- -D warnings
+```
+
+The two-job limit is for shared machines. Each Cargo invocation has its own limit, so
+run these in sequence and reuse the same checkout between edits. Run benchmarks apart
+from builds so they don't compete for the same CPUs.
+
 ## Signing
 
 With the default ad hoc signature, macOS may
