@@ -99,10 +99,10 @@ jobs:
           mkdir "$RUNNER_TEMP/app-source"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/app-source"
           cd "$RUNNER_TEMP/app-source"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/app-target" scripts/test-app.sh \
-            --filter MockHostTests.testMissingTailcatHelperStopsBeforeDirectSignIn
-          test ! -x target/debug/kafes-mockhost
-          test ! -x target/release/kafes-mockhost
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/app-target"
+          scripts/test-app.sh --filter MockHostTests.testMissingTailcatHelperStopsBeforeDirectSignIn
+          test ! -e target
+          test -x "$(find "$CARGO_TARGET_DIR" -type f -name kafes-mockhost)"
 
       - name: Build Kafes Helper for the PC
         run: scripts/build-setup.sh
