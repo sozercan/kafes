@@ -32,8 +32,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-      # Compare the tested merge with its first parent. Only skip for known client and
-      # mock changes. A missing parent, a new path or a change to a manifest runs setup.
+      # Compare the tested merge with its first parent. Skip setup only for known client,
+      # mock and documentation paths. Missing history or an unrecognized path runs setup.
       - id: changes
         if: github.event_name == 'pull_request'
         run: |
