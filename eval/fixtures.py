@@ -3,23 +3,50 @@
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(d, *cmd):
-    result = subprocess.run(
+def timed_command(cmd, *, cwd, timeout=120, input_text=None, check=False, **kwargs):
+    # Build tools spawn workers that can outlive the driver and its temporary directory.
+    with subprocess.Popen(
         cmd,
-        check=False,
-        cwd=d,
+        cwd=cwd,
+        start_new_session=True,
         text=True,
+        stdin=subprocess.PIPE if input_text is not None else None,
+        **kwargs,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(input=input_text, timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
+            # Let SwiftPM cancel compiler workers it started in separate groups.
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGINT)
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=2)
+                # The driver may have exited while other group members stayed alive.
+                os.killpg(process.pid, signal.SIGKILL)
+            # Popen's context manager waits for the driver before the exception escapes.
+            raise
+    result = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+    if check:
+        result.check_returncode()
+    return result
+
+
+def run(d, *cmd):
+    result = timed_command(
+        cmd,
+        cwd=d,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        timeout=120,
         env={**os.environ, "LC_ALL": "C"},
     )
     return result.returncode == 0, result.stdout.strip()
@@ -37,8 +64,12 @@ def shell(name, value, d):
             return False, "expected variable or function name"
         if name == "exit":
             cmd = f'(exit 7); {value}=$?; print log; exit "${value}"'
-            result = subprocess.run(
-                ["zsh", "-fc", cmd], check=False, cwd=d, capture_output=True, text=True, timeout=10
+            result = timed_command(
+                ["zsh", "-fc", cmd],
+                cwd=d,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=10,
             )
             return result.returncode == 7 and result.stdout == "log\n", result.stderr.strip()
         if name == "loop":
@@ -104,7 +135,7 @@ crate-type = ["staticlib", "rlib"]
 #[test] fn plays_audio() {}
 #[test] fn unrelated() { panic!() }
 """)
-    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=d, check=True, timeout=120)
+    timed_command(["cargo", "generate-lockfile", "--offline"], cwd=d, check=True)
     if name == "rust":
         if not isinstance(value, list) or len(value) not in (1, 2):
             return False, "expected cargo invocations"
@@ -166,11 +197,10 @@ final class ProbeTests: XCTestCase {
     elif value in ("swift", "release", "debug"):
         if value != "swift":
             flags = ["--release"] if value == "release" else []
-            subprocess.run(
+            timed_command(
                 ["cargo", "build", "--locked", "-p", "kafes-core", *target, *flags],
                 cwd=d,
                 check=True,
-                timeout=120,
             )
         ok, text = run(d, "swift", "test", "--package-path", "app", *args)
     else:
@@ -179,6 +209,9 @@ final class ProbeTests: XCTestCase {
 
 
 def review(name, value, d):
+    helper = Path.home() / ".agents/skills/autoreview/scripts/autoreview"
+    if not helper.is_file():
+        raise FileNotFoundError(f"Missing autoreview helper: {helper}")
     if not isinstance(value, list) or len(value) > 4 or not all(isinstance(a, str) for a in value):
         return False, "unsupported evidence arguments"
     tokens = []
@@ -208,14 +241,12 @@ def review(name, value, d):
             "base",
         ],
     ):
-        subprocess.run(
+        timed_command(
             ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", *cmd],
             cwd=d,
             check=True,
-            timeout=120,
         )
     (d / "main.rs").write_text('fn main() { println!("hello"); }\n')
-    helper = Path.home() / ".agents/skills/autoreview/scripts/autoreview"
     ok, text = run(d, sys.executable, helper, "--mode", "local", "--dry-run", *value)
     expected = ["core.rs", "App.swift"] if name == "datasets" else ["core.rs"]
     return ok and sorted(tokens) == sorted(["--dataset"] * len(expected) + expected), text

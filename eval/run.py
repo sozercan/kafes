@@ -3,11 +3,12 @@
 import argparse
 import json
 import os
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
 
-from fixtures import exercise
+from fixtures import exercise, timed_command
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -22,7 +23,7 @@ def predict(cases, profile, model):
     if profile == "project" and "swift" in tasks:
         tasks["swift"] += " Also available: app (scripts/test-app.sh)."
     with tempfile.TemporaryDirectory() as cwd:
-        result = subprocess.run(
+        result = timed_command(
             [
                 "claude",
                 "-p",
@@ -38,11 +39,10 @@ def predict(cases, profile, model):
                 "--system-prompt",
                 system,
             ],
-            check=False,
-            input=json.dumps(tasks),
-            text=True,
+            input_text=json.dumps(tasks),
             cwd=cwd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             timeout=180,
         )
     if result.returncode:
@@ -116,5 +116,12 @@ def main():
     return (reproduced if key == "old" else passed) != len(cases)
 
 
+def terminate(signum, _frame):
+    # Unwind timed_command so a cancelled run also stops its child process group.
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGHUP, terminate)
     raise SystemExit(main())
