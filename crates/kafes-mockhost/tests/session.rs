@@ -886,6 +886,7 @@ fn real_windows_starts_notepad_through_tailcat() {
     config.sharing.notifications = true;
 
     let (sender, events) = channel();
+    let start = Instant::now();
     let session = Session::start(config, ChannelSink(sender)).unwrap();
     let mut screen = Screen {
         graphics: true,
@@ -910,11 +911,13 @@ fn real_windows_starts_notepad_through_tailcat() {
                 })
         },
     );
+    let active = start.elapsed();
     let id = notepad(&screen).unwrap();
     // A new window starts with the cached desktop behind it. Only a change larger
     // than a blinking caret shows that Notepad's own graphics arrive.
     let before = &screen.canvases[&id];
     let (size, before) = (before.size, before.pixels.clone());
+    let typing = Instant::now();
     session.text("Kafes on real Windows");
     wait_for(
         &events,
@@ -932,6 +935,10 @@ fn real_windows_starts_notepad_through_tailcat() {
                         >= 200
             })
         },
+    );
+    eprintln!(
+        "Real Windows: session start to active Notepad canvas {active:?}, text to observed repaint {:?}",
+        typing.elapsed()
     );
 
     // Mac files reach a named program and the Windows default for their type, and back.

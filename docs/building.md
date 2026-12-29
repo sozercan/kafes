@@ -100,3 +100,12 @@ samples in milliseconds from one resize or wheel request to the local surface wr
 request shifts a gradient and sends all pixels, not a scroll command. Resizes alternate between
 the listed width and 64 pixels narrower. Each case discards two warmups and checks edge and
 interior pixels. The test does not measure display presentation or dropped frames.
+
+### Real Windows timing in CI
+
+In the Mac `test` job, the existing Notepad integration test prints `Real Windows:` with two
+elapsed times: starting the session through Tailcat until Notepad is active with a canvas,
+and sending text until the test observes at least 200 changed pixels. These include the test
+receiver's work. The first canvas can contain the desktop background, and the next repaint
+can include other changes. Neither timing measures display latency or proves a keystroke
+caused the repaint. Use them to investigate slow runs, not as pass/fail thresholds.
