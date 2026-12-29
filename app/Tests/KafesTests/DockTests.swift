@@ -1552,19 +1552,24 @@ final class DockRouterTests: XCTestCase {
         XCTAssertEqual(pixel(first, 0, 0), 11)
         XCTAssertEqual(pixel(second, 0, 0), 22)
         XCTAssertEqual(pixel(second, 200, 100), 33)
-        paint(103, 55, 44)
-        display.updateLayer()
-        let third = try XCTUnwrap(display.layer?.contents as? IOSurface)
-        XCTAssertEqual(pixel(third, 0, 0), 22)
-        XCTAssertEqual(pixel(third, 200, 100), 33)
-        XCTAssertEqual(pixel(third, 103, 55), 44)
-        XCTAssertEqual(pixel(second, 103, 55), 0)
-        // Both buffers are busy. The snapshot must include the newest change.
+        // A resize can deliver another paint while the compositor still reads both buffers.
         first.incrementUseCount()
         second.incrementUseCount()
         defer { first.decrementUseCount(); second.decrementUseCount() }
+        paint(103, 55, 44)
+        display.updateLayer()
+        let third = try XCTUnwrap(display.layer?.contents as? IOSurface)
+        XCTAssertFalse(third === first || third === second)
+        XCTAssertEqual(pixel(third, 0, 0), 22)
+        XCTAssertEqual(pixel(third, 200, 100), 33)
+        XCTAssertEqual(pixel(third, 103, 55), 44)
+        XCTAssertEqual(pixel(first, 0, 0), 11)
+        XCTAssertEqual(pixel(second, 103, 55), 0)
+        // With two busy buffers and the third on screen, fall back instead of allocating a fourth.
         paint(0, 0, 55)
         display.updateLayer()
+        XCTAssertEqual(pixel(third, 0, 0), 22)
+        guard !(display.layer?.contents is IOSurface) else { return XCTFail("Expected a snapshot") }
         let snapshot = try XCTUnwrap(display.layer?.contents as! CGImage?)
         let bytes = try XCTUnwrap(snapshot.dataProvider?.data) as Data
         XCTAssertEqual(bytes.first, 55)

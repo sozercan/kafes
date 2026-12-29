@@ -291,14 +291,17 @@ final class SurfaceView: NSView {
         defer {
             if !motion.isMoving, buffers.count > 2 {
                 let front = layer.contents as? IOSurface
-                buffers.remove(at: buffers[0].storage === front ? 1 : 0)
+                // Dropping a busy buffer would let the next paint allocate a fourth.
+                if let spare = buffers.firstIndex(where: { $0.storage !== front && !$0.storage.isInUse }) {
+                    buffers.remove(at: spare)
+                }
             }
             refreshWhileMoving()
         }
         if step == nil && isCurrent(current) { return }
         if step?.advance == 0 && !receivedUpdate { return }
-        // During a scroll, the compositor can still be reading both buffers.
-        switch surface.frame(in: &buffers, replacing: current, limit: moving ? 3 : 2, scroll: step) {
+        // During resize or scrolling the compositor can still be reading both buffers.
+        switch surface.frame(in: &buffers, replacing: current, limit: 3, scroll: step) {
         case let .ready(image): layer.contents = image
         case .busy, .unavailable:
             motion.finish()

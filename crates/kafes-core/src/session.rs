@@ -1351,9 +1351,9 @@ fn strip_length(updates: &[WindowUpdate]) -> usize {
 
 /// IronRDP supplies straight RGBA. Core Graphics expects premultiplied BGRA.
 fn premultiply_bgra(rgba: &mut [u8]) {
-    // Most window content is opaque. Check alpha in cache-sized blocks so
-    // translucent edges don't force a multiply on every pixel in a window.
-    for block in rgba.as_chunks_mut::<4>().0.chunks_mut(4096) {
+    // Check short runs of pixels: a block wider than a row can hit a
+    // translucent window border every time, even with an opaque interior.
+    for block in rgba.as_chunks_mut::<4>().0.chunks_mut(64) {
         if block[0][3] == 255
             && block
                 .iter()
@@ -2406,9 +2406,9 @@ mod tests {
 
     #[test]
     fn opaque_and_translucent_blocks_match_per_pixel_conversion() {
-        let mut rgba = [10, 20, 30, 255].repeat(4096 * 3 + 1);
-        let mut expected = [30, 20, 10, 255].repeat(4096 * 3 + 1);
-        for index in [4096 * 2 - 1, 4096 * 2] {
+        let mut rgba = [10, 20, 30, 255].repeat(64 * 3 + 1);
+        let mut expected = [30, 20, 10, 255].repeat(64 * 3 + 1);
+        for index in [64 * 2 - 1, 64 * 2, 64 * 3] {
             rgba[index * 4 + 3] = 128;
             expected[index * 4..index * 4 + 4].copy_from_slice(&[15, 10, 5, 128]);
         }
