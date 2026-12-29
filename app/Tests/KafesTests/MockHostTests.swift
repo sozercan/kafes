@@ -95,6 +95,94 @@ final class MockHostTests: XCTestCase {
         }
     }
 
+    /// Manual, one request in flight. Set KAFES_BENCH_ALPHA to opaque, border or dense
+    /// and filter to this test in release. Times end at the local surface write, before
+    /// display. The mock sends a full gradient shifted by 64 rows on every wheel input.
+    func testGraphicsRedrawBenchmark() throws {
+        guard let alpha = ProcessInfo.processInfo.environment["KAFES_BENCH_ALPHA"] else {
+            throw XCTSkip("Manual graphics benchmark")
+        }
+        guard ["opaque", "border", "dense"].contains(alpha) else {
+            return XCTFail("Expected KAFES_BENCH_ALPHA=opaque, border or dense")
+        }
+        _ = NSApplication.shared
+        let address = try startMockHost(graphics: true)
+        let geometry = DesktopGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080), scale: 2)
+        var manager: WindowManager?
+        var connected = false
+        var failure: String?
+        var bytes = 0
+        var written = 0.0
+        let session = try RemoteSession(
+            settings: ConnectionSettings(
+                host: address, username: "kafes", password: "kafes", domain: "",
+                commandAsControl: true, insecure: true
+            ),
+            geometry: geometry,
+            workArea: KafesRect(x: 0, y: 0, width: 3840, height: 2160)
+        ) { event in
+            switch event {
+            case .connected: connected = true
+            case let .failed(detail), let .ended(detail): failure = detail
+            case let .display(update):
+                manager?.handle(update)
+                if case let .windowPixels(_, _, _, _, bgra) = update {
+                    written = CACurrentMediaTime()
+                    bytes += bgra.count
+                }
+                if case .windowScroll = update { XCTFail("Expected pixel updates") }
+            default: break
+            }
+        }
+        defer { session.close() }
+        let windows = WindowManager(control: session, geometry: geometry)
+        manager = windows
+        defer { windows.closeAll() }
+        wait(for: "sign-in") { connected || failure != nil }
+        XCTAssertTrue(connected, failure ?? "")
+        XCTAssertTrue(session.launch(.executable("redraw.exe")))
+        wait(for: "window") { windows.remoteWindows.first?.isVisible == true || failure != nil }
+        let window = try XCTUnwrap(windows.remoteWindows.first)
+
+        var phase = 0
+        func ready(_ width: Int, _ height: Int) -> Bool {
+            guard let surface = window.remoteView.surface, surface.matches(width, height) else { return false }
+            func matches(_ x: Int, _ y: Int, translucent: Bool) -> Bool {
+                let green = UInt8(truncatingIfNeeded: y + phase * 64)
+                let expected = translucent ? Data([16, green / 2 + green % 2, 96, 128]) : Data([32, green, 192, 255])
+                return surface.bgra(rows: y..<(y + 1), columns: x..<(x + 1)) == expected
+            }
+            return matches(width - 1, height - 1, translucent: alpha != "opaque")
+                && matches(0, height / 2, translucent: alpha != "opaque")
+                && matches(width / 2, height / 2, translucent: alpha == "dense")
+        }
+        wait(for: "initial alpha") { ready(640, 420) || failure != nil }
+        for (width, height) in [(1920, 1080), (2880, 1800), (3840, 2160)] {
+            for resize in [true, false] {
+                var samples = [Double]()
+                for index in 0..<(resize ? 6 : 22) {
+                    let w = resize && index.isMultiple(of: 2) ? width - 64 : width
+                    let frame = KafesRect(x: 0, y: 0, width: UInt32(w), height: UInt32(height))
+                    bytes = 0
+                    let start = CACurrentMediaTime()
+                    if resize {
+                        session.send(.move(id: window.info.id, frame: frame))
+                    } else {
+                        phase += 1
+                        session.send(.mouseWheel(vertical: true, units: -120))
+                    }
+                    func complete() -> Bool { bytes >= 4 * w * height && written > start && ready(w, height) }
+                    wait(for: "redraw \(w)x\(height) #\(index)") { failure != nil || complete() }
+                    guard failure == nil, complete() else {
+                        return XCTFail(failure ?? "Incomplete paint (\(bytes) bytes)")
+                    }
+                    if index >= 2 { samples.append((written - start) * 1000) }
+                }
+                print("BENCH \(alpha) \(width)x\(height) \(resize ? "resize" : "wheel") ms \(samples)")
+            }
+        }
+    }
+
     func testWindowLifecycleAgainstTheMockHost() throws {
         try exerciseWindow(graphics: false)
     }
