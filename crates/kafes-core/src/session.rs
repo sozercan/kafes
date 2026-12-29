@@ -2433,20 +2433,50 @@ mod tests {
     fn measure_surface_conversion() {
         use std::{hint::black_box, time::Instant};
 
-        for (width, height) in [(1600, 1000), (2880, 1800), (3840, 2160)] {
-            let mut rgba = [12_u8, 24, 36, 255].repeat(width * height);
-            let mut samples = Vec::new();
-            for _ in 0..31 {
-                let start = Instant::now();
-                premultiply_bgra(black_box(&mut rgba));
-                samples.push(start.elapsed());
+        for (width, height) in [(1600, 1000), (1920, 1080), (2880, 1800), (3840, 2160)] {
+            for (case, interior, edge) in [
+                ("opaque", 255, 255),
+                ("border", 255, 128),
+                ("translucent", 128, 128),
+            ] {
+                // Match the mock host's one-pixel border, with uniform windows as controls.
+                let mut input = vec![[12_u8, 25, 37, interior]; width * height];
+                for (y, row) in input.chunks_exact_mut(width).enumerate() {
+                    if y == 0 || y == height - 1 {
+                        row.fill([12, 25, 37, edge]);
+                    } else {
+                        row[0][3] = edge;
+                        row[width - 1][3] = edge;
+                    }
+                }
+
+                let mut output = input.clone();
+                let mut samples = Vec::with_capacity(100);
+                for i in 0..105 {
+                    // Conversion is in place. Don't swap channels or multiply alpha twice.
+                    output.copy_from_slice(&input);
+                    let start = Instant::now();
+                    premultiply_bgra(black_box(output.as_flattened_mut()));
+                    black_box(&output);
+                    let elapsed = start.elapsed();
+                    if i >= 5 {
+                        samples.push(elapsed);
+                    }
+                }
+                for (src, dst) in input.iter().zip(&output) {
+                    let expected = if src[3] == 255 {
+                        [37, 25, 12, 255]
+                    } else {
+                        [19, 13, 6, 128]
+                    };
+                    assert_eq!(*dst, expected);
+                }
+                samples.sort_unstable();
+                eprintln!(
+                    "{width}x{height} {case} RGBA to premultiplied BGRA: p50 {:?}, p95 {:?}, p99 {:?}",
+                    samples[49], samples[94], samples[98]
+                );
             }
-            samples.sort();
-            eprintln!(
-                "{width}x{height} RGBA to premultiplied BGRA, median {:?}",
-                samples[15]
-            );
-            assert_eq!(rgba[..4], [36, 24, 12, 255]);
         }
     }
 

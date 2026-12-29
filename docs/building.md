@@ -64,3 +64,48 @@ A build with the Company Portal broker needs more; see
 
 For changes to the mock host itself, `cargo test --locked -p kafes-mockhost --lib` also
 works on Linux. The end-to-end `session` tests use the Mac client and run on macOS.
+
+### Measure RemoteApp pixel conversion
+
+On a Mac, run the same release benchmark on each revision, with no other builds running:
+
+```sh
+cargo test --locked --release -p kafes-core --lib measure_surface_conversion -- --ignored --nocapture
+```
+
+This times only the in-place RGBA to premultiplied BGRA conversion, not a network round trip
+or display latency. It checks the output pixels and reports p50, p95 and p99 over 100 conversions
+after five warmups per case. Compare the mock host's translucent border with both opaque and
+fully translucent windows at the same resolution. Input restoration is outside the timer.
+
+### Measure RemoteApp redraw and resize on a Mac
+
+Run from the repository root with a logged-in desktop. The test opens a local mock window.
+Use a fresh Swift build directory for each revision so the test links the rebuilt Rust core.
+
+```sh
+(
+    set -e
+    cargo build --locked --release -p kafes-core -p kafes-mockhost
+    scratch=$(mktemp -d)
+    for alpha in opaque border dense; do
+        KAFES_BENCH_ALPHA=$alpha swift test --package-path app --scratch-path "$scratch" \
+            -c release --filter MockHostTests/testGraphicsRedrawBenchmark
+    done
+)
+```
+
+Without `KAFES_BENCH_ALPHA` the test skips. It enables per-window graphics and prints `BENCH`
+samples in milliseconds from one resize or wheel request to the local surface write. A wheel
+request shifts a gradient and sends all pixels, not a scroll command. Resizes alternate between
+the listed width and 64 pixels narrower. Each case discards two warmups and checks edge and
+interior pixels. The test does not measure display presentation or dropped frames.
+
+### Real Windows timing in CI
+
+In the Mac `test` job, the existing Notepad integration test prints `Real Windows:` with two
+elapsed times: starting the session through Tailcat until Notepad is active with a canvas,
+and sending text until the test observes at least 200 changed pixels. These include the test
+receiver's work. The first canvas can contain the desktop background, and the next repaint
+can include other changes. Neither timing measures display latency or proves a keystroke
+caused the repaint. Use them to investigate slow runs, not as pass/fail thresholds.

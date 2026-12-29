@@ -89,6 +89,15 @@ struct MockWindow {
 }
 
 impl MockWindow {
+    fn redraw_alpha(&self) -> Option<String> {
+        if self.title != "redraw.exe (Kafes mock host)" {
+            return None;
+        }
+        std::env::var("KAFES_BENCH_ALPHA")
+            .ok()
+            .filter(|mode| matches!(mode.as_str(), "opaque" | "border" | "dense"))
+    }
+
     fn is_popup(&self) -> bool {
         self.owner.is_some()
     }
@@ -790,6 +799,16 @@ impl RdpServerInputHandler for Input {
     fn mouse(&mut self, event: MouseEvent) {
         let mut desk = self.0.lock().expect("desk lock");
         match event {
+            MouseEvent::VerticalScroll { .. } if desk.display.is_none() && !desk.full_desktop => {
+                let active = desk.active;
+                if let Some(window) = active.and_then(|id| desk.window(id))
+                    && window.redraw_alpha().is_some()
+                {
+                    window.color = (window.color + 1) % BODY_COLORS.len();
+                    let rect = window.rect();
+                    desk.repaint(rect);
+                }
+            }
             MouseEvent::Move { x, y } => {
                 desk.pointer = (i32::from(x), i32::from(y));
                 desk.pointer_moved(i32::from(x), i32::from(y));
