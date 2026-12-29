@@ -5,3 +5,4 @@
 .DS_Store
 *.xcuserstate
 xcuserdata/
+/eval/__pycache__/
