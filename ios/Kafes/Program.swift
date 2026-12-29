@@ -9,12 +9,6 @@ struct Program: Identifiable {
     var icon: Data?
     var image: UIImage? { icon.flatMap(UIImage.init(data:)) }
 
-    func withIcon(from apps: [InstalledApp]) -> Program {
-        let program = Match(key)
-        let icon = apps.first { program.matches(Match(appID: $0.id)) }?.icon
-        return Program(id: id, title: title, symbol: symbol, icon: icon)
-    }
-
     /// Keep built-in names. A recent app with an ID may belong to another PC.
     func listed(in apps: [InstalledApp]) -> Program? {
         if Self.builtIn.contains(where: { $0.id == id }) { return self }
@@ -46,8 +40,13 @@ struct Program: Identifiable {
             let title = keys.firstIndex(of: program.key).map { apps[$0].name }
             return program.listed(as: title, isEmpty: apps.isEmpty)
         }
+        return (builtIn + listed).map(addingIcons(from: apps))
+    }
+
+    /// Normalize the installed IDs once per PC, preserving the first match even if it has no icon.
+    static func addingIcons(from apps: [InstalledApp]) -> (Program) -> Program {
         let matches = apps.map { Match(appID: $0.id) }
-        return (builtIn + listed).map { program in
+        return { program in
             let match = Match(program.key)
             var entry = program
             entry.icon = matches.firstIndex(where: match.matches).flatMap { apps[$0].icon }
@@ -102,7 +101,7 @@ struct Program: Identifiable {
         Match(key(of: program)).matches(Match(appID: appID))
     }
 
-    /// Normalize each side once when comparing the favorites with a whole Start menu.
+    /// Compare a program with a Start menu entry by ID or executable name.
     private struct Match {
         let id: String
         let isPathOrAlias: Bool

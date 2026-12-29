@@ -60,6 +60,28 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertTrue(defaults.reads.isEmpty)
     }
 
+    func testShortcutIconsUseTheFirstMatchOnEachPC() throws {
+        let defaults = emptyDefaults()
+        let home = SavedPC(host: "Home", username: "me", domain: "")
+        let work = SavedPC(host: "Work", username: "me", domain: "")
+        let apps = [
+            InstalledApp(name: "Notes", id: #"D:\Tools\Notepad.exe"#),
+            InstalledApp(name: "Windows Notepad", id: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", icon: Data([1])),
+            InstalledApp(name: "First editor", id: #"D:\Tools\Editor.exe"#, icon: Data([2])),
+            InstalledApp(name: "Second editor", id: #"C:\Tools\Editor.exe"#, icon: Data([3])),
+        ]
+        defaults.set("Editor.exe", forKey: "recentPrograms")
+        for pc in [home, work] {
+            pc.save(in: defaults)
+            let catalog = pc == home ? apps : Array(apps.reversed())
+            defaults.set(try PropertyListEncoder().encode(catalog), forKey: pc.preferenceKey("installedApps"))
+        }
+        let ids = [home, work].flatMap { [$0.accountKey + "\nnotepad.exe", $0.accountKey + "\neditor.exe"] }
+        let shortcuts = ShortcutApp.resolve(ids, in: defaults)
+        XCTAssertEqual(shortcuts.map(\.id), ids)
+        XCTAssertEqual(shortcuts.map(\.program.icon), [nil, Data([2]), Data([1]), Data([3])])
+    }
+
     func testShortcutsStopMatchingEachPCAsSoonAsItsIDsAreFound() {
         let defaults = emptyDefaults()
         let office = SavedPC(host: "Office", username: "me", domain: "")

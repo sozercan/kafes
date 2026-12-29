@@ -31,9 +31,8 @@ struct ShortcutApp: AppEntity {
             ShortcutApp(pc: pc, program: Program(id: $0.program, title: $0.name, symbol: "macwindow", icon: $0.icon))
         }
         // The PC can have another ID for one of these.
-        let known = { (program: Program) in
-            ShortcutApp(pc: pc, program: program.withIcon(from: listed))
-        }
+        let withIcon = Program.addingIcons(from: listed)
+        let known = { (program: Program) in ShortcutApp(pc: pc, program: withIcon(program)) }
         var seen = Set<String>()
         // The PC has better names than those made from what the user typed.
         return (Program.builtIn.map(known) + installed + recent.map(known)).filter { seen.insert($0.program.key).inserted }
