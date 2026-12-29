@@ -157,11 +157,14 @@ struct Tailcat {
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
+        // waitUntilExit() can take tens of milliseconds to notice a helper that already exited.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
         if case let .validate(input) = operation { try stdin.fileHandleForWriting.write(contentsOf: Data((input + "\n").utf8)) }
         try stdin.fileHandleForWriting.close()
         let output = stdout.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        exited.wait()
         if process.terminationStatus == 0 {
             return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines)
         }

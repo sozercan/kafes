@@ -1776,6 +1776,30 @@ final class ConnectWindowTests: XCTestCase {
         }
     }
 
+    func testTailcatHelperIsJudgedByItsExitStatus() throws {
+        let helper = FileManager.default.temporaryDirectory.appendingPathComponent("KafesTest-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: helper) }
+        let key = "nodekey:" + String(repeating: "a", count: 64)
+        let identity = #"{"public_key":"\#(key)"}"#
+        let print = "[ \"$1\" = generate ] && echo '\(identity)' || { read address; echo \(key); }"
+        func run(_ end: String) throws -> Tailcat.Tunnel {
+            try Data("#!/bin/sh\n\(print)\n\(end)\n".utf8).write(to: helper)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+            return try Tailcat(helper: helper, read: { _ in nil }, save: { _, _ in }).tunnel(host: "pc", address: "tcabc")
+        }
+        // The end of its output is not yet its exit, and only the exit tells whether that output counts.
+        for end in ["exit 0", "exec >&-; sleep 0.2; exit 0"] {
+            let tunnel = try run(end)
+            XCTAssertEqual(tunnel.serverKey, key, end)
+            XCTAssertEqual(tunnel.input, "tcabc\n\(identity)\n", end)
+        }
+        for end in ["exit 1", "exec >&-; sleep 0.2; exit 1", "kill -KILL $$"] {
+            XCTAssertThrowsError(try run(end), end) {
+                XCTAssertEqual($0.localizedDescription, "Enter the complete Tailcat address starting with tc.", end)
+            }
+        }
+    }
+
     private func isolatedDefaults() throws -> UserDefaults {
         let suite = "KafesTest-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
