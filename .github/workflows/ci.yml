@@ -26,14 +26,32 @@ jobs:
   audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      skip-setup: ${{ steps.changes.outputs.skip-setup }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # Compare the tested merge with its first parent. Skip setup only for known client,
+      # mock and documentation paths. Missing history or an unrecognized path runs setup.
+      - id: changes
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet --no-renames HEAD^1 HEAD -- . \
+            ':(exclude)app/**' ':(exclude)broker/**' ':(exclude)ios/**' \
+            ':(exclude)docs/**' ':(exclude)README.md' \
+            ':(exclude)crates/kafes-core/src/**' ':(exclude)crates/kafes-helper/src/**' \
+            ':(exclude)crates/kafes-mockhost/src/**' ':(exclude)crates/kafes-mockhost/tests/**'; then
+            echo 'skip-setup=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-audit
       - run: cargo audit
 
   setup:
+    needs: audit
+    if: ${{ !cancelled() && needs.audit.outputs.skip-setup != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
