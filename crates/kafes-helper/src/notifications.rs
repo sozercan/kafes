@@ -56,14 +56,14 @@ impl Notifications {
             .filter_map(|notification| Some((notification.Id().ok()?, notification)))
             .collect();
         let ids = current.iter().map(|(id, _)| *id).collect();
-        let last = self.known.replace(ids);
+        let last = self.known.take();
         let is_first = last.is_none();
         let known = last.unwrap_or_else(|| std::mem::take(&mut self.shown));
         let mut changes: Vec<Message> = known
-            .iter()
-            .filter(|id| current.iter().all(|(current, _)| current != *id))
+            .difference(&ids)
             .map(|id| Message::Removed(*id))
             .collect();
+        self.known = Some(ids);
         if is_first {
             return Some(changes);
         }
