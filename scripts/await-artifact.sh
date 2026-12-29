@@ -1,12 +1,12 @@
 #!/bin/sh
 # Download an artifact another job of this workflow run uploads while both run.
 # Fails as soon as that job has finished without uploading it.
-# Usage: scripts/await-artifact.sh <artifact> <directory> <job>
+# Usage: scripts/await-artifact.sh <artifact> <directory> <job> [polls]
 set -eu
 
 artifact=$1 dir=$2 job=$3
 # GitHub can take more than an hour to find a Mac for a job.
-for _ in $(seq 150); do
+for _ in $(seq "${4:-150}"); do
     if gh run download "$GITHUB_RUN_ID" -n "$artifact" -D "$dir" 2>/dev/null; then
         exit 0
     fi
