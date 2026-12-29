@@ -18,6 +18,14 @@ inputs:
 runs:
   using: composite
   steps:
+    # A rerun of failed jobs can reuse the previous readiness check. Always
+    # require the new key before provisioning a PC, even on those reruns.
+    - name: Wait for the Mac's Tailcat key
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+      run: scripts/await-artifact.sh "kafes-mac-key-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/mac" "$JOB"
+
     # Both CI and iOS use the same Windows server. Cache only the executable,
     # never the identity, connection details or logs from a test run.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -71,12 +79,6 @@ runs:
         Set-Content "$env:RUNNER_TEMP\host\name" $env:COMPUTERNAME -NoNewline
         $listening = Test-NetConnection localhost -Port 3389
         if (-not $listening.TcpTestSucceeded) { throw 'Remote Desktop is not listening' }
-
-    - name: Wait for the Mac's Tailcat key
-      shell: bash
-      env:
-        JOB: ${{ inputs.job }}
-      run: scripts/await-artifact.sh "kafes-mac-key-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/mac" "$JOB"
 
     - name: Serve Remote Desktop through Tailcat
       shell: pwsh

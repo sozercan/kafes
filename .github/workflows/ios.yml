@@ -12,6 +12,7 @@ on:
       - 'ios/**'
       - 'rust-toolchain.toml'
       - 'scripts/*ios*'
+      - 'scripts/await-artifact.sh'
       - 'scripts/build-tailcat*.sh'
       - 'windows/setup.ps1'
       - 'scripts/build-windows.sh'
@@ -124,10 +125,25 @@ jobs:
           path: build/ios/screenshots
           retention-days: 7
 
+  # Keep the Windows runner and its setup timeout out of the macOS queue.
+  mac-ready:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Wait for this attempt's Mac key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/await-artifact.sh "kafes-mac-key-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/mac" "iPad Pro 13-inch (M5)" 330
+
   # A real Windows PC for the iPad above, which only that job can reach.
   windows-host:
+    needs: mac-ready
     runs-on: windows-2025
-    # It waits for a Mac, and then for the tests there.
+    # A failed-jobs-only rerun can reuse the successful mac-ready job.
     timeout-minutes: 270
     permissions:
       contents: read
