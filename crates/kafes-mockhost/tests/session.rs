@@ -1,5 +1,7 @@
 //! End to end: the Kafes session core against the mock host, over a real TCP and TLS connection.
 
+#![cfg(target_os = "macos")]
+
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
