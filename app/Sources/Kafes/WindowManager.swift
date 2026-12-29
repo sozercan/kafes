@@ -372,7 +372,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
         let shown = ids.compactMap { windows[$0] }.filter { $0.isVisible && !$0.info.isTransient && $0.fullScreen == nil }
         // Ordering a window next to one in another Space would mix the two.
         for wanted in Dictionary(grouping: shown, by: { fullScreenOwner(of: $0)?.info.id }).values where wanted.count > 1 {
-            let current = NSApp.orderedWindows.compactMap { $0 as? RemoteWindow }.filter { wanted.contains($0) }
+            let wantedSet = Set(wanted)
+            let current = NSApp.orderedWindows.compactMap { $0 as? RemoteWindow }.filter { wantedSet.contains($0) }
             guard wanted != current else { continue }
             for (above, below) in zip(wanted, wanted.dropFirst()) {
                 below.order(.below, relativeTo: above.windowNumber)
