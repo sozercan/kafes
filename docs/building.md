@@ -77,3 +77,26 @@ This times only the in-place RGBA to premultiplied BGRA conversion, not a networ
 or display latency. It checks the output pixels and reports p50, p95 and p99 over 100 conversions
 after five warmups per case. Compare the mock host's translucent border with both opaque and
 fully translucent windows at the same resolution. Input restoration is outside the timer.
+
+### Measure RemoteApp redraw and resize on a Mac
+
+Run from the repository root with a logged-in desktop. The test opens a local mock window.
+Use a fresh Swift build directory for each revision so the test links the rebuilt Rust core.
+
+```sh
+(
+    set -e
+    cargo build --locked --release -p kafes-core -p kafes-mockhost
+    scratch=$(mktemp -d)
+    for alpha in opaque border dense; do
+        KAFES_BENCH_ALPHA=$alpha swift test --package-path app --scratch-path "$scratch" \
+            -c release --filter MockHostTests/testGraphicsRedrawBenchmark
+    done
+)
+```
+
+Without `KAFES_BENCH_ALPHA` the test skips. It enables per-window graphics and prints `BENCH`
+samples in milliseconds from one resize or wheel request to the local surface write. A wheel
+request shifts a gradient and sends all pixels, not a scroll command. Resizes alternate between
+the listed width and 64 pixels narrower. Each case discards two warmups and checks edge and
+interior pixels. The test does not measure display presentation or dropped frames.
