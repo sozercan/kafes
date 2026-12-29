@@ -235,7 +235,7 @@ pub struct NotifyIcon {
     pub version: u32,
     pub tooltip: String,
     /// `None` until the server sends an icon this can decode.
-    pub icon: Option<Icon>,
+    pub icon: Option<Arc<Icon>>,
     /// Its app can still show balloons, and hear about them.
     pub hidden: bool,
 }
@@ -269,7 +269,7 @@ pub enum Change {
     Icon {
         window_id: u32,
         big: bool,
-        icon: Icon,
+        icon: Arc<Icon>,
     },
     /// A notification area icon is new or changed.
     NotifyIcon(NotifyIcon),
@@ -331,7 +331,7 @@ pub struct WindowModel {
     cloaked: BTreeSet<u32>,
     /// By window and icon ID.
     notify_icons: BTreeMap<(u32, u32), NotifyIcon>,
-    icon_cache: BTreeMap<(u8, u16), Icon>,
+    icon_cache: BTreeMap<(u8, u16), Arc<Icon>>,
     icon_cache_bytes: usize,
 }
 
@@ -490,11 +490,11 @@ impl WindowModel {
         }
     }
 
-    /// Decodes an icon, or finds it among the ones the server had this client keep.
-    fn icon(&mut self, source: &IconSource) -> Option<Icon> {
+    /// Pending changes keep their pixels even if a later order replaces the cache entry.
+    fn icon(&mut self, source: &IconSource) -> Option<Arc<Icon>> {
         match source {
             IconSource::Icon(info) => {
-                let decoded = decode_icon(info)?;
+                let decoded = Arc::new(decode_icon(info)?);
                 if info.cache_entry != IconInfo::NO_CACHE_ENTRY
                     && info.cache_id != IconInfo::NO_CACHE_ID
                 {
@@ -509,7 +509,7 @@ impl WindowModel {
         }
     }
 
-    fn cache_icon(&mut self, key: (u8, u16), icon: Icon) {
+    fn cache_icon(&mut self, key: (u8, u16), icon: Arc<Icon>) {
         let replaced = self.icon_cache.get(&key).map_or(0, |icon| icon.rgba.len());
         let total = self.icon_cache_bytes - replaced + icon.rgba.len();
         if MAX_CACHED_ICON_BYTES < total {
@@ -728,21 +728,20 @@ mod tests {
         assert!(!model.get(42).unwrap().cloaked);
     }
 
-    #[test]
-    fn cached_icons_survive_desktop_orders_but_not_reconnects() {
-        let mut model = WindowModel::default();
-        let icon_order = |window_id, icon| {
-            WindowingOrder::Window(WindowOrder {
-                window_id,
-                is_new: false,
-                body: WindowOrderBody::Icon(WindowIcon {
-                    big: true,
-                    overlay: false,
-                    icon,
-                }),
-            })
-        };
-        let inline = IconSource::Icon(IconInfo {
+    fn icon_order(window_id: u32, icon: IconSource) -> WindowingOrder {
+        WindowingOrder::Window(WindowOrder {
+            window_id,
+            is_new: false,
+            body: WindowOrderBody::Icon(WindowIcon {
+                big: true,
+                overlay: false,
+                icon,
+            }),
+        })
+    }
+
+    fn inline_icon(red: u8) -> IconSource {
+        IconSource::Icon(IconInfo {
             cache_id: 1,
             cache_entry: 2,
             bpp: 32,
@@ -750,25 +749,58 @@ mod tests {
             height: 1,
             color_table: Vec::new(),
             bits_mask: vec![0; 4],
-            bits_color: vec![1, 2, 3, 255],
-        });
-        let cached = IconSource::Cached(CachedIconInfo {
+            bits_color: vec![1, 2, red, 255],
+        })
+    }
+
+    fn cached_icon() -> IconSource {
+        IconSource::Cached(CachedIconInfo {
             cache_id: 1,
             cache_entry: 2,
-        });
+        })
+    }
+
+    #[test]
+    fn cached_icons_share_pixels_until_the_entry_is_replaced() {
+        let mut model = WindowModel::default();
+        let changes = model.apply(vec![
+            icon_order(1, inline_icon(3)),
+            icon_order(2, cached_icon()),
+            icon_order(3, inline_icon(4)),
+            icon_order(4, cached_icon()),
+        ]);
+        let [
+            Change::Icon { icon: first, .. },
+            Change::Icon { icon: hit, .. },
+            Change::Icon { icon: next, .. },
+            Change::Icon { icon: new_hit, .. },
+        ] = changes.as_slice()
+        else {
+            panic!("expected four icon changes");
+        };
+        assert!(Arc::ptr_eq(first, hit));
+        assert!(Arc::ptr_eq(next, new_hit));
+        assert_eq!(hit.rgba, [3, 2, 1, 255]);
+        assert_eq!(new_hit.rgba, [4, 2, 1, 255]);
+        assert_eq!(model.icon_cache_bytes, 4);
+    }
+
+    #[test]
+    fn cached_icons_survive_desktop_orders_but_not_reconnects() {
+        let mut model = WindowModel::default();
         model.apply(vec![
             state_order(1, true, placed(0, 0, 10, 10)),
-            icon_order(1, inline),
+            icon_order(1, inline_icon(3)),
             WindowingOrder::Desktop(DesktopOrder::NonMonitored),
             state_order(2, true, placed(0, 0, 10, 10)),
         ]);
         assert!(matches!(
-            model.apply(vec![icon_order(2, cached.clone())]).as_slice(),
+            model.apply(vec![icon_order(2, cached_icon())]).as_slice(),
             [Change::Icon { window_id: 2, icon, .. }] if icon.rgba == [3, 2, 1, 255]
         ));
         model.clear();
         model.apply(vec![state_order(3, true, placed(0, 0, 10, 10))]);
-        assert!(model.apply(vec![icon_order(3, cached)]).is_empty());
+        assert!(model.apply(vec![icon_order(3, cached_icon())]).is_empty());
     }
 
     #[test]
@@ -791,19 +823,9 @@ mod tests {
             id: 1,
         };
         assert!(model.apply(order(false, Some(tooltip("lost")))).is_empty());
-        let image = IconInfo {
-            cache_id: 1,
-            cache_entry: 2,
-            bpp: 32,
-            width: 1,
-            height: 1,
-            color_table: Vec::new(),
-            bits_mask: vec![0; 4],
-            bits_color: vec![1, 2, 3, 255],
-        };
         let new = NotifyIconState {
             version: Some(4),
-            icon: Some(IconSource::Icon(image)),
+            icon: Some(inline_icon(3)),
             ..tooltip("Syncing")
         };
         let mut icon = NotifyIcon {
@@ -811,17 +833,19 @@ mod tests {
             id: 1,
             version: 4,
             tooltip: "Syncing".to_owned(),
-            icon: Some(Icon {
+            icon: Some(Arc::new(Icon {
                 width: 1,
                 height: 1,
                 rgba: vec![3, 2, 1, 255],
-            }),
+            })),
             hidden: false,
         };
         assert_eq!(
             model.apply(order(true, Some(new.clone()))),
             [Change::NotifyIcon(icon.clone())]
         );
+        // Decoding identical pixels again does not change the tray icon.
+        assert!(model.apply(order(false, Some(new.clone()))).is_empty());
         // An update leaves out what stays the same.
         icon.tooltip = "Done".to_owned();
         assert_eq!(
