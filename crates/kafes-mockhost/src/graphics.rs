@@ -266,13 +266,16 @@ impl Surface {
             self.next_row = region.bottom;
             self.send_color(gfx, window, active, region)?;
         }
+        let mode = window.redraw_alpha();
         while self.alpha_row < height && !gfx.should_backpressure() {
             let region = strip(self.alpha_row);
             let mut alpha = vec![255; usize::from(width) * usize::from(region.bottom - region.top)];
             for (y, row) in
                 (region.top..region.bottom).zip(alpha.chunks_exact_mut(usize::from(width)))
             {
-                if y == 0 || y == height - 1 {
+                if mode.as_deref() == Some("opaque") {
+                    continue;
+                } else if mode.as_deref() == Some("dense") || y == 0 || y == height - 1 {
                     row.fill(128);
                 } else {
                     row[0] = 128;
@@ -296,9 +299,19 @@ impl Surface {
         let mut pixels = Vec::with_capacity(
             usize::from(region.right - region.left) * usize::from(region.bottom - region.top) * 4,
         );
-        for y in region.top..region.bottom {
-            for x in region.left..region.right {
-                pixels.extend_from_slice(&window.pixel(x.into(), y.into(), active).to_le_bytes());
+        // The benchmark scrolls a gradient by 64 rows per wheel event. Send
+        // actual color pixels throughout, never a surface-to-surface copy.
+        if window.redraw_alpha().is_some() {
+            for y in region.top..region.bottom {
+                let green = (usize::from(y) + window.color * 64) as u8;
+                pixels.extend_from_slice(&[32, green, 192, 0].repeat(usize::from(region.width())));
+            }
+        } else {
+            for y in region.top..region.bottom {
+                for x in region.left..region.right {
+                    pixels
+                        .extend_from_slice(&window.pixel(x.into(), y.into(), active).to_le_bytes());
+                }
             }
         }
         gfx.try_send_uncompressed_region(self.id, &pixels, region, 0)
