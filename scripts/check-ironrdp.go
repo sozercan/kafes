@@ -130,7 +130,7 @@ func checkForkHistory(locked, base string) {
 	}
 	commits := []string{locked}
 	before := regexp.MustCompile(regexp.QuoteMeta(fork) + `[^"]*#([0-9a-f]{40})`).FindSubmatch(text)
-	if before != nil {
+	if before != nil && string(before[1]) != locked {
 		commits = append(commits, string(before[1]))
 	}
 	for _, commit := range commits {

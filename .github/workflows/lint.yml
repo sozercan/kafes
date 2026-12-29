@@ -19,14 +19,29 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Reuse the tools, not their results. Both checks still run against every checkout.
+      - id: go
+        run: echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools
+        with:
+          path: ${{ runner.temp }}/kafes-lint
+          key: lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-${{ hashFiles('scripts/**/*.go', 'scripts/go.*', '.github/workflows/lint.yml') }}
+      - name: Build lint tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          export GOBIN="$RUNNER_TEMP/kafes-lint"
+          go -C scripts build -o "$GOBIN/check" .
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Check the IronRDP fork, repeated facts and documentation links
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           git fetch --depth=1 origin "$BASE"
-          go -C scripts run . -base "$BASE"
+          cd scripts
+          "$RUNNER_TEMP/kafes-lint/check" -base "$BASE"
       - name: Check shell scripts
         run: shellcheck scripts/*.sh
       - name: Check GitHub Actions workflows
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+        run: '"$RUNNER_TEMP/kafes-lint/actionlint"'
