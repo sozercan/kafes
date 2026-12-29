@@ -64,3 +64,16 @@ A build with the Company Portal broker needs more; see
 
 For changes to the mock host itself, `cargo test --locked -p kafes-mockhost --lib` also
 works on Linux. The end-to-end `session` tests use the Mac client and run on macOS.
+
+### Measure RemoteApp pixel conversion
+
+On a Mac, run the same release benchmark on each revision, with no other builds running:
+
+```sh
+cargo test --locked --release -p kafes-core --lib measure_surface_conversion -- --ignored --nocapture
+```
+
+This times only the in-place RGBA to premultiplied BGRA conversion, not a network round trip
+or display latency. It checks the output pixels and reports p50, p95 and p99 over 100 conversions
+after five warmups per case. Compare the mock host's translucent border with both opaque and
+fully translucent windows at the same resolution. Input restoration is outside the timer.
