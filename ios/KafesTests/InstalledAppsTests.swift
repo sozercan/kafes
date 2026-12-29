@@ -60,6 +60,43 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertTrue(defaults.reads.isEmpty)
     }
 
+    func testShortcutsStopMatchingEachPCAsSoonAsItsIDsAreFound() {
+        let defaults = emptyDefaults()
+        let office = SavedPC(host: "Office", username: "me", domain: "")
+        let home = SavedPC(host: "Home", username: "me", domain: "")
+        for pc in [office, home] { pc.save(in: defaults) }
+
+        // Both catalogs start with the built-ins and have entries after the requested ones.
+        let first = ShortcutApp(pc: office, program: Program.builtIn[0]).id
+        let second = ShortcutApp(pc: office, program: Program.builtIn[1]).id
+        let other = ShortcutApp(pc: home, program: Program.builtIn[0]).id
+        var checked: [SavedPC: [String]] = [:]
+        let resolved = ShortcutApp.resolve([second, "malformed", other, first, second], in: defaults) { app in
+            let id = app.id
+            checked[app.pc, default: []].append(id)
+            return id
+        }
+        XCTAssertEqual(checked, [office: [first, second], home: [other]])
+        XCTAssertEqual(resolved.map(\.id), [second, other, first, second])
+    }
+
+    func testShortcutsMatchFullIDsRatherThanProgramKeys() throws {
+        let defaults = emptyDefaults()
+        let pc = SavedPC(host: "Office", username: "me", domain: "")
+        pc.save(in: defaults)
+        let app = InstalledApp(name: "Listed editor", id: "Example.Editor_123!App", icon: Data([1]))
+        defaults.set(try PropertyListEncoder().encode([app]), forKey: pc.preferenceKey("installedApps"))
+
+        // A bare package ID and its AppsFolder command share a program key, but not a shortcut ID.
+        let bare = app.id.lowercased()
+        let listed = pc.accountKey + "\n" + app.program.lowercased()
+        let ids = [listed, pc.accountKey + "\n" + bare, listed]
+        let resolved = ShortcutApp.resolve(ids, in: defaults)
+        XCTAssertEqual(resolved.map(\.id), ids)
+        XCTAssertEqual(resolved.map(\.command), [app.program, bare, app.program])
+        XCTAssertEqual(resolved.map(\.program.icon), [app.icon, nil, app.icon])
+    }
+
     func testShortcutsKeepTheFirstSavedAccountAndFallBackOnlyForMissingIDs() throws {
         let defaults = emptyDefaults()
         defaults.set([["host": "Office", "username": "Me"], ["host": "office", "username": "me"]], forKey: "savedPCs")
