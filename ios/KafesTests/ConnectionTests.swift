@@ -990,6 +990,29 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(connection.picture(for: second).windows.isEmpty)
     }
 
+    func testAPCKeepsWhatItGetsUntilItsLastUserIsRemoved() {
+        let defaults = UserDefaults(suiteName: "ConnectionTests")!
+        let (mine, other) = (SavedPC(host: "Office", username: "me", domain: ""), SavedPC(host: "OFFICE", username: "you", domain: ""))
+        for pc in [mine, other] { pc.save(in: defaults) }
+        let shared = DeviceSharing(microphone: true, camera: true)
+        shared.save(host: "Office", tailcat: true, defaults: defaults)
+        ClipboardMode.full.save(for: "Office", defaults: defaults)
+        connection.setExtras(.init(printer: true), host: "Office", tailcat: false)
+
+        connection.forget(mine)
+        XCTAssertNil(connection.problem)
+        XCTAssertEqual(connection.savedPCs, [other])
+        XCTAssertEqual(DeviceSharing(host: "office", tailcat: true, defaults: defaults), shared)
+        XCTAssertEqual(ClipboardMode.saved(for: "office", defaults: defaults), .full)
+        XCTAssertTrue(connection.extras(host: "office", tailcat: false).printer)
+
+        connection.forget(other)
+        XCTAssertEqual(connection.savedPCs, [])
+        XCTAssertEqual(DeviceSharing(host: "office", tailcat: true, defaults: defaults), DeviceSharing(), "another PC can get this name")
+        XCTAssertEqual(ClipboardMode.saved(for: "office", defaults: defaults), .text)
+        XCTAssertFalse(connection.extras(host: "office", tailcat: false).printer)
+    }
+
     func testAFailureEndsTheConnection() {
         let window = appWindow(1000, 800)
         connection.connect(ConnectionSettings(host: "127.0.0.1:1", username: "kafes", password: "kafes", insecure: true), from: window)
