@@ -2022,6 +2022,31 @@ mod tests {
         pump.await.unwrap();
     }
 
+    #[test]
+    fn a_refused_certificate_ends_the_reconnections() {
+        let (mut router, recorder) = router();
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(0, 0, 2, 2))]);
+        router.apply_changes(changes);
+        recorder.take();
+        let trust = TrustGuard::new(ServerTrust::Authority);
+        assert!(!trust.check(b"another certificate"));
+        assert_eq!(
+            router.reconnect(1, 5, Some(&trust)),
+            AutoReconnectDecision::Stop
+        );
+        // The session ends instead of being interrupted.
+        assert!(router.model.get(1).is_some() && router.stale.is_empty());
+
+        let trust = TrustGuard::new(ServerTrust::Authority);
+        assert_eq!(
+            router.reconnect(1, 5, Some(&trust)),
+            AutoReconnectDecision::Continue
+        );
+        assert!(router.model.get(1).is_none() && router.stale.contains(&1));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_resize_reconnection_keeps_windows_past_the_last_deadline() {
         let (mut router, recorder) = router();
