@@ -139,4 +139,19 @@ final class GeometryTests: XCTestCase {
         let book = SessionLayout(size: size, insets: insets, fold: CGRect(x: 435, y: 0, width: 20, height: 626))
         XCTAssertEqual(book, open)
     }
+
+    func testTheSafeAreaAndAFoldNearTheEdge() {
+        let size = CGSize(width: 890, height: 650)
+        let insets: (CGFloat, CGFloat, CGFloat) = (24, 59, 10)
+        let whole = CGRect(x: 59, y: 24, width: 821, height: 626)
+        XCTAssertEqual(SessionLayout(size: size, insets: insets, fold: nil).canvas, whole)
+        let laptop = SessionLayout(size: size, insets: insets, fold: CGRect(x: 0, y: 327, width: 890, height: 20))
+        XCTAssertEqual(laptop.canvas, CGRect(x: 59, y: 24, width: 821, height: 303))
+        XCTAssertEqual(laptop.trackpad, CGRect(x: 0, y: 347, width: 890, height: 303), "all of the lower half")
+        for y: CGFloat in [110, 540] {
+            let narrow = SessionLayout(size: size, insets: insets, fold: CGRect(x: 0, y: y, width: 890, height: 20))
+            XCTAssertEqual(narrow.canvas, whole, "too little room on one side")
+            XCTAssertNil(narrow.trackpad)
+        }
+    }
 }
