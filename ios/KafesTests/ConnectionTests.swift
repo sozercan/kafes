@@ -1013,6 +1013,22 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(connection.extras(host: "office", tailcat: false).printer)
     }
 
+    func testAPairingThatDidNotWorkYetStaysWithItsPCAndUser() {
+        let window = appWindow(1000, 800)
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/"), input: "", pendingPairing: "tcnew")
+        connection.connect(ConnectionSettings(host: "Desk-42", username: "Me", password: "", tunnel: tunnel, insecure: true), from: window)
+        connection.disconnect()
+        XCTAssertEqual(connection.unsavedPairing(for: "desk-42"), "tcnew")
+        XCTAssertEqual(connection.unsavedPairing(for: "desk-42", username: "me"), "tcnew")
+        XCTAssertNil(connection.unsavedPairing(for: "desk-42", username: "you"))
+        XCTAssertNil(connection.unsavedPairing(for: "desk-43"))
+
+        // The next connection has none.
+        connection.connect(ConnectionSettings(host: "127.0.0.1:1", username: "me", password: "", insecure: true), from: window)
+        connection.disconnect()
+        XCTAssertNil(connection.unsavedPairing(for: "desk-42"))
+    }
+
     func testAFailureEndsTheConnection() {
         let window = appWindow(1000, 800)
         connection.connect(ConnectionSettings(host: "127.0.0.1:1", username: "kafes", password: "kafes", insecure: true), from: window)
