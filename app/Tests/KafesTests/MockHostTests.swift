@@ -219,6 +219,9 @@ final class MockHostTests: XCTestCase {
         wait(for: "RemoteApp") { app.windows?.remoteWindows.first?.hasPixels == true }
         app.menuWillOpen(app.startMenu.menu)
         wait(for: "the latency in the Start menu") { app.startMenu.latency != nil }
+        for window in try XCTUnwrap(app.windows?.remoteWindows) { window.performClose(nil) }
+        wait(for: "the last window to close") { app.windows?.remoteWindows.isEmpty == true }
+        wait(for: "the latency to go with it") { app.startMenu.latency == nil }
         app.menuDidClose(app.startMenu.menu)
         app.perform(.toggleDesktop)
         wait(for: "interactive desktop") { app.windows?.workspace?.firstResponder is RemoteContentView }

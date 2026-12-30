@@ -133,8 +133,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
 
         func measureLatency() {
-            guard let window = running.answeredWindow, latency.ask(about: window) else { return }
-            session.requestApplicationID(window)
+            guard let window = running.answeredWindow else { return latency = LatencyMeter() }
+            if latency.ask(about: window) { session.requestApplicationID(window) }
         }
 
         func deliver(_ event: WindowEvent) {
@@ -811,7 +811,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         startMenu.latency = nil
         apps?.measureLatency()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.apps?.measureLatency() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.apps?.measureLatency()
+                // The last app may have closed since.
+                if self.apps?.latency.milliseconds == nil { self.startMenu.latency = nil }
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         latencyTimer?.invalidate()
