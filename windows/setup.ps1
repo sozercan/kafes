@@ -32,7 +32,9 @@ if ($Undo) {
 }
 
 $edition = (Get-CimInstance Win32_OperatingSystem).Caption
-if ($edition -match 'Home') {
+# Windows translates the caption, but not this. It starts with Core in every Home edition.
+$editionID = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').EditionID
+if ($editionID -like 'Core*') {
     throw "$edition cannot accept Remote Desktop connections. Kafes needs Windows Pro, Enterprise or Education."
 }
 
