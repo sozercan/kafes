@@ -81,7 +81,7 @@ struct StartMenuEditor: View {
         HStack(spacing: 12) {
             // A hint only: the whole row can be dragged.
             Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).accessibilityHidden(true)
-            Image(nsImage: shortcuts.image(for: entry, icons: installed.icons)).frame(width: 20)
+            Image(nsImage: shortcuts.image(for: entry, icons: installed.icons)).frame(width: 20).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.name)
                 if let path = entry.path { Text(path).font(.caption).foregroundStyle(.secondary) }
@@ -164,6 +164,7 @@ struct StartMenuPicker: View {
     private func row(_ choice: StartMenuShortcuts.Choice) -> some View {
         HStack(spacing: 10) {
             Image(nsImage: shortcuts.image(for: .init(program: choice.program), icons: icons)).frame(width: 20)
+                .accessibilityHidden(true)
             Text(choice.name).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
             if shortcuts.shows(choice.program) {

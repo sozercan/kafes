@@ -90,12 +90,20 @@ async fn discover_peer(
         protocol: SecurityProtocol::RDSAAD,
         correlation_info: None,
     });
-    stream.write_all(&encode_vec(&request)?).await?;
+    const CLOSED: &str =
+        "The connection closed before the PC answered. Check that Remote Desktop is turned on.";
+    stream
+        .write_all(&encode_vec(&request)?)
+        .await
+        .context(CLOSED)?;
     let mut packet = vec![0; TpktHeader::SIZE];
-    stream.read_exact(&mut packet).await?;
+    stream.read_exact(&mut packet).await.context(CLOSED)?;
     let header = TpktHeader::read(&mut ReadCursor::new(&packet))?;
     packet.resize(usize::from(header.packet_length), 0);
-    stream.read_exact(&mut packet[TpktHeader::SIZE..]).await?;
+    stream
+        .read_exact(&mut packet[TpktHeader::SIZE..])
+        .await
+        .context(CLOSED)?;
     ensure!(
         matches!(
             decode::<X224<ConnectionConfirm>>(&packet)?.0,
@@ -533,6 +541,16 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(server.read(&mut [0; 1]).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn discovery_says_so_if_the_connection_closes_without_an_answer() {
+        let (client, mut server) = tokio::io::duplex(1024);
+        let (result, ()) = tokio::join!(discover_peer(client, "desk-42"), async move {
+            server.read_exact(&mut [0; 19]).await.unwrap();
+        });
+        let message = result.err().unwrap().to_string();
+        assert!(message.contains("before the PC answered"), "{message}");
     }
 
     #[tokio::test]

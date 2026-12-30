@@ -222,7 +222,7 @@ struct LauncherView: View {
             installed: installed, windows: connection.apps, opening: appWindow.isLaunching ? opening : nil, trailing: trailing,
             pc: connection.settings.flatMap { $0.insecure ? nil : $0.pc },
             show: { connection.show($0.id, in: appWindow) },
-            open: { opening = $0; connection.launch($0, in: appWindow) }
+            open: { if connection.launch($0, in: appWindow) { opening = $0 } }
         ) {
             HStack(spacing: 14) {
                 Text(connection.settings?.host ?? "Kafes").font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.6)
@@ -281,6 +281,7 @@ private struct AppTile: View {
         }
         .buttonStyle(PressedTile())
         .accessibilityLabel(title)
+        .accessibilityValue(isBusy ? "Opening" : "")
     }
 }
 

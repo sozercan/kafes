@@ -990,6 +990,45 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(connection.picture(for: second).windows.isEmpty)
     }
 
+    func testAPCKeepsWhatItGetsUntilItsLastUserIsRemoved() {
+        let defaults = UserDefaults(suiteName: "ConnectionTests")!
+        let (mine, other) = (SavedPC(host: "Office", username: "me", domain: ""), SavedPC(host: "OFFICE", username: "you", domain: ""))
+        for pc in [mine, other] { pc.save(in: defaults) }
+        let shared = DeviceSharing(microphone: true, camera: true)
+        shared.save(host: "Office", tailcat: true, defaults: defaults)
+        ClipboardMode.full.save(for: "Office", defaults: defaults)
+        connection.setExtras(.init(printer: true), host: "Office", tailcat: false)
+
+        connection.forget(mine)
+        XCTAssertNil(connection.problem)
+        XCTAssertEqual(connection.savedPCs, [other])
+        XCTAssertEqual(DeviceSharing(host: "office", tailcat: true, defaults: defaults), shared)
+        XCTAssertEqual(ClipboardMode.saved(for: "office", defaults: defaults), .full)
+        XCTAssertTrue(connection.extras(host: "office", tailcat: false).printer)
+
+        connection.forget(other)
+        XCTAssertEqual(connection.savedPCs, [])
+        XCTAssertEqual(DeviceSharing(host: "office", tailcat: true, defaults: defaults), DeviceSharing(), "another PC can get this name")
+        XCTAssertEqual(ClipboardMode.saved(for: "office", defaults: defaults), .text)
+        XCTAssertFalse(connection.extras(host: "office", tailcat: false).printer)
+    }
+
+    func testAPairingThatDidNotWorkYetStaysWithItsPCAndUser() {
+        let window = appWindow(1000, 800)
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/"), input: "", pendingPairing: "tcnew")
+        connection.connect(ConnectionSettings(host: "Desk-42", username: "Me", password: "", tunnel: tunnel, insecure: true), from: window)
+        connection.disconnect()
+        XCTAssertEqual(connection.unsavedPairing(for: "desk-42"), "tcnew")
+        XCTAssertEqual(connection.unsavedPairing(for: "desk-42", username: "me"), "tcnew")
+        XCTAssertNil(connection.unsavedPairing(for: "desk-42", username: "you"))
+        XCTAssertNil(connection.unsavedPairing(for: "desk-43"))
+
+        // The next connection has none.
+        connection.connect(ConnectionSettings(host: "127.0.0.1:1", username: "me", password: "", insecure: true), from: window)
+        connection.disconnect()
+        XCTAssertNil(connection.unsavedPairing(for: "desk-42"))
+    }
+
     func testAFailureEndsTheConnection() {
         let window = appWindow(1000, 800)
         connection.connect(ConnectionSettings(host: "127.0.0.1:1", username: "kafes", password: "kafes", insecure: true), from: window)

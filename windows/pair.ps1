@@ -12,7 +12,7 @@ param([string]$AddressFile = $env:TAILCAT_ADDR_FILE)
 $ErrorActionPreference = 'Stop'
 $identity = & (Join-Path $PSScriptRoot 'entra.ps1')
 if ($AddressFile) {
-    $address = (Get-Content -LiteralPath $AddressFile -Raw).Trim()
+    $address = "$(Get-Content -LiteralPath $AddressFile -Raw)".Trim()
 } else {
     $secret = Read-Host 'Tailcat address (tc...)' -AsSecureString
     $address = [PSCredential]::new('Tailcat', $secret).GetNetworkCredential().Password.Trim()

@@ -1208,4 +1208,104 @@ mod tests {
         assert_eq!((decoded.width, decoded.height), (1, 2));
         assert_eq!(decoded.rgba, [0, 0, 255, 255, 255, 0, 0, 255]);
     }
+
+    fn icon_info(bpp: u8, (width, height): (u16, u16), color: &[u8], mask: &[u8]) -> IconInfo {
+        IconInfo {
+            cache_entry: IconInfo::NO_CACHE_ENTRY,
+            cache_id: IconInfo::NO_CACHE_ID,
+            bpp,
+            width,
+            height,
+            // Black, and one color that differs in each channel, as BGR0.
+            color_table: vec![0, 0, 0, 0, 30, 20, 10, 0],
+            bits_mask: mask.to_vec(),
+            bits_color: color.to_vec(),
+        }
+    }
+
+    #[test]
+    fn decodes_every_color_depth_and_uses_the_mask_without_alpha() {
+        let check = |bpp, width, color: &[u8], mask: &[u8], expected: &[u8]| {
+            let decoded = decode_icon(&icon_info(bpp, (width, 1), color, mask)).unwrap();
+            assert_eq!(decoded.rgba, expected, "{bpp} bits per pixel");
+        };
+        // The second pixel is transparent.
+        let expected = [10, 20, 30, 255, 0, 0, 0, 0, 10, 20, 30, 255];
+        check(4, 3, &[0x10, 0x10], &[0x40, 0], &expected);
+        // An index past the palette is black.
+        let expected = [10, 20, 30, 255, 0, 0, 0, 255];
+        check(8, 2, &[1, 9], &[0, 0], &expected);
+        let expected = [255, 0, 0, 255, 0, 0, 132, 255];
+        check(16, 2, &[0x00, 0x7C, 0x10, 0x00], &[0, 0], &expected);
+        check(24, 1, &[30, 20, 10, 0], &[0, 0], &[10, 20, 30, 255]);
+        // Without any alpha, the mask decides.
+        let expected = [10, 20, 30, 255, 1, 2, 3, 0];
+        check(32, 2, &[30, 20, 10, 0, 3, 2, 1, 0], &[0x40, 0], &expected);
+        // With alpha, it does not.
+        check(32, 1, &[30, 20, 10, 128], &[0x80, 0], &[10, 20, 30, 128]);
+    }
+
+    #[test]
+    fn decodes_monochrome_icon_rows_with_padding() {
+        // Rows of nine pixels take two bytes. The bottom one comes first.
+        let color = [0x00, 0x80, 0x80, 0x00];
+        let mask = [0x00, 0x80, 0x00, 0x00];
+        let decoded = decode_icon(&icon_info(1, (9, 2), &color, &mask)).unwrap();
+        let mut expected = [0_u8, 0, 0, 255].repeat(18);
+        expected[..4].copy_from_slice(&[10, 20, 30, 255]);
+        expected[17 * 4..].copy_from_slice(&[10, 20, 30, 0]);
+        assert_eq!(decoded.rgba, expected);
+    }
+
+    #[test]
+    fn refuses_icons_without_enough_pixels() {
+        for (bpp, size, color) in [
+            (32, (2, 1), 4),
+            (1, (9, 1), 1),
+            (24, (1, 2), 5),
+            (2, (1, 1), 4),
+            (32, (0, 1), 4),
+            (32, (1, 0), 4),
+        ] {
+            let icon = icon_info(bpp, size, &vec![0; color], &[]);
+            assert_eq!(decode_icon(&icon), None, "{bpp} bits per pixel, {size:?}");
+        }
+    }
+
+    #[test]
+    fn a_full_model_takes_no_new_windows_but_still_follows_the_ones_it_has() {
+        let mut model = WindowModel::default();
+        let extra = MAX_WINDOWS as u32;
+        let new = |id| state_order(id, true, placed(0, 0, 10, 10));
+        let changes = model.apply((0..=extra).map(new).collect());
+        assert_eq!(changes.len(), MAX_WINDOWS);
+        assert!(model.get(extra).is_none());
+        assert_eq!(model.resize_margins.entries().len(), MAX_WINDOWS);
+
+        let changes = model.apply(vec![state_order(0, false, placed(5, 5, 10, 10))]);
+        assert_eq!(changes, [Change::Upserted(0)]);
+
+        // One that closes makes room.
+        model.apply(vec![WindowingOrder::Window(WindowOrder {
+            window_id: 0,
+            is_new: false,
+            body: WindowOrderBody::Deleted,
+        })]);
+        assert_eq!(model.apply(vec![new(extra)]), [Change::Upserted(extra)]);
+    }
+
+    #[test]
+    fn a_full_model_takes_no_new_notify_icons() {
+        let mut model = WindowModel::default();
+        let orders = (0..=MAX_NOTIFY_ICONS as u32).map(|id| {
+            WindowingOrder::NotifyIcon(NotifyIconOrder {
+                window_id: 9,
+                notify_icon_id: id,
+                is_new: true,
+                state: Some(Box::default()),
+            })
+        });
+        assert_eq!(model.apply(orders.collect()).len(), MAX_NOTIFY_ICONS);
+        assert_eq!(model.clear().len(), MAX_NOTIFY_ICONS);
+    }
 }

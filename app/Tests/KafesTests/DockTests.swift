@@ -2382,6 +2382,27 @@ final class DockChannelTests: XCTestCase {
         app.close()
     }
 
+    func testLengthsADockAppCannotSendCloseTheChannel() throws {
+        // The lengths of the message and its payload. The high bit announces shared pixels.
+        for (message, payload): (UInt32, UInt32) in [(0, 1), ((1 << 20) + 1, 0), (2, 4), (2, 1 << 31 | 4)] {
+            var fds: [Int32] = [0, 0]
+            guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            let kafes = DockChannel<DockRequest>(fd: fds[0])
+            let app = fds[1]
+            defer {
+                kafes.close()
+                Darwin.close(app)
+            }
+            let closed = expectation(description: "lengths \(message) and \(payload) rejected")
+            kafes.onMessage = { _ in XCTFail("A bad frame was delivered") }
+            kafes.onClose = { closed.fulfill() }
+            kafes.start()
+            let lengths = [message.littleEndian, payload.littleEndian]
+            XCTAssertEqual(lengths.withUnsafeBytes { write(app, $0.baseAddress, $0.count) }, 8)
+            wait(for: [closed], timeout: 5)
+        }
+    }
+
     func testMessagesAndPayloadsCrossTheSocket() throws {
         let (kafes, app) = try dockChannels()
 

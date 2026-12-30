@@ -299,6 +299,7 @@ func dockSocket(_ path: String, _ open: (Int32, UnsafePointer<sockaddr>, socklen
     withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { return nil }
+    _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
     let result = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
             open(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))

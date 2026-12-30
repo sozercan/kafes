@@ -808,6 +808,23 @@ fn execute_pdu(launch: &Launch) -> ExecutePdu {
     }
 }
 
+/// Why Windows did not start a program, for the user ([MS-RDPERP] 2.2.2.3.2).
+///
+/// [MS-RDPERP]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdperp
+fn launch_failure(result: ExecuteResult) -> Option<&'static str> {
+    Some(match result {
+        ExecuteResult::Ok => return None,
+        ExecuteResult::HookNotLoaded => "Windows is not ready to start programs.",
+        ExecuteResult::DecodeFailed => "Windows did not understand the request.",
+        ExecuteResult::NotInAllowlist => {
+            "The PC does not allow this program to be started remotely."
+        }
+        ExecuteResult::FileNotFound => "Windows could not find the program.",
+        ExecuteResult::Fail => "Windows gave no reason.",
+        ExecuteResult::SessionLocked => "The Windows session is locked.",
+    })
+}
+
 /// Windows reports that it signs a RemoteApp session out after its last program closes as a
 /// disconnection "initiated by an administrative tool on the server running in the user's
 /// session". The same code also covers a disconnection run from inside the session, which
@@ -1484,15 +1501,20 @@ impl<S: Sink> Router<S> {
                 rgba: &pointer.bitmap_data,
             }),
             Event::RailExecuteResult(result) => {
-                let failure =
-                    (result.result != ExecuteResult::Ok).then(|| format!("{:?}", result.result));
-                self.sink.launch_result(&result.executable, failure);
+                let failure = launch_failure(result.result);
+                if failure.is_some() {
+                    warn!(result = ?result.result, code = result.raw_result, "Windows did not start a program");
+                }
+                self.sink
+                    .launch_result(&result.executable, failure.map(str::to_owned));
             }
             Event::RailExecuteFailed {
                 executable, reason, ..
             } => {
+                warn!(?reason, "Could not ask Windows to start a program");
+                let failure = "Kafes could not send the request to Windows.";
                 self.sink
-                    .launch_result(&executable, Some(format!("{reason:?}")));
+                    .launch_result(&executable, Some(failure.to_owned()));
             }
             Event::RailApplicationId {
                 window_id,
@@ -2020,6 +2042,47 @@ mod tests {
         assert_eq!(reconnection_wait(&tx, 5).await, reconnect_delay(5));
         drop(tx);
         pump.await.unwrap();
+    }
+
+    #[test]
+    fn a_refused_certificate_ends_the_reconnections() {
+        let (mut router, recorder) = router();
+        let changes = router
+            .model
+            .apply(vec![window_order(1, true, rect(0, 0, 2, 2))]);
+        router.apply_changes(changes);
+        recorder.take();
+        let trust = TrustGuard::new(ServerTrust::Authority);
+        assert!(!trust.check(b"another certificate"));
+        assert_eq!(
+            router.reconnect(1, 5, Some(&trust)),
+            AutoReconnectDecision::Stop
+        );
+        // The session ends instead of being interrupted.
+        assert!(router.model.get(1).is_some() && router.stale.is_empty());
+
+        let trust = TrustGuard::new(ServerTrust::Authority);
+        assert_eq!(
+            router.reconnect(1, 5, Some(&trust)),
+            AutoReconnectDecision::Continue
+        );
+        assert!(router.model.get(1).is_none() && router.stale.contains(&1));
+    }
+
+    #[test]
+    fn a_failed_launch_is_explained_in_words() {
+        assert_eq!(launch_failure(ExecuteResult::Ok), None);
+        for result in [
+            ExecuteResult::HookNotLoaded,
+            ExecuteResult::DecodeFailed,
+            ExecuteResult::NotInAllowlist,
+            ExecuteResult::FileNotFound,
+            ExecuteResult::Fail,
+            ExecuteResult::SessionLocked,
+        ] {
+            let failure = launch_failure(result).unwrap();
+            assert!(failure.contains(' ') && failure.ends_with('.'), "{failure}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

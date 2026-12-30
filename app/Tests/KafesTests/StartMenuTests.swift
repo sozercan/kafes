@@ -220,6 +220,7 @@ final class StartMenuTests: XCTestCase {
         XCTAssertLessThan(menu.indexOfItem(withTitle: "Paint"), menu.indexOfItem(withTitle: "All Apps…"))
         let hidden = StartMenuShortcuts.builtIns.map { StartMenuShortcuts.Entry(program: $0.program, hidden: true) }
         start.update(.apps(host, preferences: hidden))
+        XCTAssertEqual(start.makeDockMenu(.apps(host, preferences: hidden)).items.first?.title, "All Apps…")
         XCTAssertEqual(menu.items.compactMap { $0.action == nil ? nil : $0.title }, [
             "All Apps…", "Run Program…", "Customize Start Menu…",
             "Switch to Windows Desktop", "Disconnect", "Quit Kafes",
@@ -310,6 +311,16 @@ final class StartMenuTests: XCTestCase {
         }
         XCTAssertEqual(start.menu.items.filter { $0.title == "Notepad" }.count, 1)
         XCTAssertEqual(selected, (paths + [#"C:\Program Files\Writer.exe"#, "notepad.exe"]).map { .launch($0) })
+        // The Dock names them the same way.
+        let dock = start.makeDockMenu(.apps("WorkPC", programs: saved))
+        let titles = { (menu: NSMenu) in
+            menu.items.compactMap { item -> String? in
+                guard case .launch(_, "") = item.representedObject as? StartMenu.Command else { return nil }
+                return item.title
+            }
+        }
+        XCTAssertEqual(titles(dock), titles(start.menu))
+        for path in paths { XCTAssertNotNil(dock.item(withTitle: path), path) }
     }
 
     func testInstalledAppsOpenFromASubmenuUntilTheSessionEnds() throws {

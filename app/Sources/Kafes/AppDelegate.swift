@@ -632,7 +632,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .signedOut:
             signedOut(settings)
         case let .failed(detail):
-            sessionStopped(status: "Could not stay connected to \(settings.host): \(Self.readable(detail))")
+            let problem = isConnecting ? "Could not connect to" : "Could not stay connected to"
+            sessionStopped(status: "\(problem) \(settings.host): \(Self.readable(detail))")
         case let .serverTrusted(trust):
             if !settings.insecure { trustStore.remember(trust, host: settings.host) }
         case let .certificateRefused(sha256):
@@ -1152,7 +1153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .notSaved(name, copy, reason):
             shown = copy
             alert = NSAlert("Couldn’t save the changes from Windows to “\(name)”.",
-                            "\(reason) Kafes keeps the Windows version until the next change saves.")
+                            "\(reason)\n\nKafes keeps the Windows version until the next change saves.")
         case let .unfinished(name, copy):
             shown = copy
             alert = NSAlert("Windows did not finish saving “\(name)”.",

@@ -104,6 +104,8 @@ pub fn install() -> Result<()> {
         service.stop()?;
         // The next tunnel writes it again once it is open, which `pairing-code` waits for.
         let _ = fs::remove_file(&files.address);
+        // What stopped the old tunnel says nothing about the next one.
+        let _ = fs::remove_file(&files.problem);
     }
     let result = set_up(&files, &services);
     // After a failed update, the PC may only be in reach through this tunnel.

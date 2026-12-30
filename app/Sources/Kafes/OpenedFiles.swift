@@ -125,7 +125,8 @@ final class OpenedFiles {
         // changed since: a new copy then keeps the two versions apart. So it does for a copy
         // Windows is still writing, or never finished.
         if let index = entries.firstIndex(where: {
-            $0.folder == account && $0.location.resolvingSymlinksInPath().path == original.path && Version(original) == $0.originalVersion
+            // Finding where an original is now takes longest, so only do it for one that could be this file.
+            $0.folder == account && Version(original) == $0.originalVersion && $0.location.resolvingSymlinksInPath().path == original.path
                 && Version(url(of: $0)) != nil && !Self.isBeingWritten(url(of: $0))
         }) {
             entries[index].used = Date()
@@ -217,6 +218,8 @@ final class OpenedFiles {
             stem = "_" + stem
         }
         while stem.utf16.count + suffix.utf16.count > limit, !stem.isEmpty { stem.removeLast() }
+        // Without a suffix, the name can now end in one of these again.
+        while suffix.isEmpty, let last = stem.unicodeScalars.last, ends.contains(last) { stem.unicodeScalars.removeLast() }
         return stem.isEmpty && suffix.isEmpty ? "File" : stem + suffix
     }
 

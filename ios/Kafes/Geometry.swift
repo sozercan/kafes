@@ -26,9 +26,11 @@ struct PixelSize: Equatable {
 
 extension KafesRect {
     init(_ rect: CGRect) {
+        // The PC can report a frame at the limits, which a border would take beyond them.
+        func fit<Value: FixedWidthInteger>(_ value: CGFloat) -> Value { Value(min(max(value, CGFloat(Value.min)), CGFloat(Value.max))) }
         // Apart from each other, as a window that Windows only has to move would grow.
-        self.init(x: Int32(rect.minX.rounded(.down)), y: Int32(rect.minY.rounded(.down)),
-                  width: UInt32(rect.width.rounded(.up)), height: UInt32(rect.height.rounded(.up)))
+        self.init(x: fit(rect.minX.rounded(.down)), y: fit(rect.minY.rounded(.down)),
+                  width: fit(rect.width.rounded(.up)), height: fit(rect.height.rounded(.up)))
     }
 }
 

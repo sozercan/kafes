@@ -128,6 +128,17 @@ final class LocalMoveSizeTests: XCTestCase {
         )
     }
 
+    func testAMaximumBelowTheMinimumKeepsTheMinimum() throws {
+        let right = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_RIGHT, min: (1500, 0), max: (100, .max)))
+        for x: CGFloat in [400, 600] {
+            XCTAssertEqual(right.frames(pointer: CGPoint(x: x, y: 600), frame: window, visible: window).frame,
+                           KafesRect(x: 200, y: 300, width: 1500, height: 1000))
+        }
+        let left = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_LEFT, min: (1500, 0), max: (0, .max)))
+        XCTAssertEqual(left.frames(pointer: CGPoint(x: 400, y: 600), frame: window, visible: window).frame,
+                       KafesRect(x: 300, y: 300, width: 1500, height: 1000))
+    }
+
     func testAFrameSetOnTheMacKeepsTheInvisibleBorders() {
         // 14 px invisible borders on the left, right and bottom.
         let frame = KafesRect(x: 186, y: 300, width: 1628, height: 1014)
@@ -156,5 +167,30 @@ final class LocalMoveSizeTests: XCTestCase {
     func testOnlyPointerMovesAndResizesAreTracked() {
         XCTAssertNil(tracking(KAFES_MOVE_SIZE_ENDED))
         XCTAssertNil(tracking(10))
+    }
+}
+
+final class RemoteWindowInfoTests: XCTestCase {
+    func testOnlyMenusTooltipsAndTheLikeAreTransient() {
+        for (style, extendedStyle, owner, expected): (UInt32, UInt32, UInt32, Bool) in [
+            (0x10CF_0000, 0, 0, false), // An ordinary window.
+            (0x90C8_0000, 0, 1, false), // A dialog: an owned popup with a title bar.
+            (0x9000_0000, 0, 0, false), // A main window without a title bar.
+            (0x9000_0000, 0, 1, true), // A menu.
+            (0x9080_0000, 0, 1, true), // A menu with a border, which is half of WS_CAPTION.
+            (0x1000_0000, 0x80, 0, true), // A tooltip.
+            (0x10C0_0000, 0x80, 0, false), // A tool palette with a title bar.
+            (0x10C0_0000, 0x0800_0000, 0, true), // WS_EX_NOACTIVATE.
+        ] {
+            let info = RemoteWindowInfo(
+                id: 2, ownerID: owner, style: style, extendedStyle: extendedStyle, showState: RemoteWindowInfo.showMinimized,
+                title: "", frame: KafesRect(x: 0, y: 0, width: 1, height: 1), visible: nil
+            )
+            let name = String(format: "%08x %08x %u", style, extendedStyle, owner)
+            XCTAssertEqual(info.isTransient, expected, name)
+            // The Dock has no place for a minimized menu.
+            XCTAssertEqual(info.isMinimized, !expected, name)
+            XCTAssertEqual(info.keepsDockAppOpen, !expected, name)
+        }
     }
 }

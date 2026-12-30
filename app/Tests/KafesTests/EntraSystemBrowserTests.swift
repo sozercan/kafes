@@ -134,4 +134,50 @@ final class EntraSystemBrowserTests: XCTestCase {
             XCTAssertNil(EntraSystemBrowser.nativeCallback(invalid, state: "expected"), invalid)
         }
     }
+
+    /// The status line for `request`, sent as it is. URLSession chooses the host by itself.
+    private func status(of request: String, port: Int) throws -> String {
+        let client = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        let connection = FileHandle(fileDescriptor: client, closeOnDealloc: true)
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        XCTAssertEqual(setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)), 0)
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(port).bigEndian
+        address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(client, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        XCTAssertEqual(connected, 0)
+        try connection.write(contentsOf: Data(request.utf8))
+        let answer = try connection.readToEnd() ?? Data()
+        return String(decoding: answer, as: UTF8.self).components(separatedBy: "\r\n")[0]
+    }
+
+    func testOnlyALocalGetRequestCompletesSignIn() throws {
+        let browser = try EntraSystemBrowser { _, completion in completion(true) }
+        defer { browser.cancel() }
+        let port = try XCTUnwrap(browser.redirect.port)
+        let done = expectation(description: "The local request completes sign-in")
+        var outcome: Result<URL, Error>?
+        browser.open(try XCTUnwrap(URL(string: "https://login.microsoftonline.com/authorize?state=expected"))) {
+            outcome = $0
+            done.fulfill()
+        }
+        let target = "/?code=right&state=expected"
+        for (method, headers) in [
+            ("GET", "Host: attacker.example:\(port)\r\n"), ("GET", "Host: localhost:1\r\n"), ("GET", "Host: localhost\r\n"),
+            ("GET", ""), ("POST", "Host: localhost:\(port)\r\n"),
+        ] {
+            let request = "\(method) \(target) HTTP/1.1\r\n\(headers)\r\n"
+            XCTAssertEqual(try status(of: request, port: port), "HTTP/1.1 400 Bad Request", request)
+        }
+        let local = "GET \(target) HTTP/1.1\r\nhost: LOCALHOST:\(port)\r\n\r\n"
+        XCTAssertEqual(try status(of: local, port: port), "HTTP/1.1 200 OK")
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(try outcome?.get().query, "code=right&state=expected")
+    }
 }
