@@ -281,6 +281,7 @@ private struct AppTile: View {
         }
         .buttonStyle(PressedTile())
         .accessibilityLabel(title)
+        .accessibilityValue(isBusy ? "Opening" : "")
     }
 }
 
