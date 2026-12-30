@@ -393,8 +393,8 @@ private struct DeckKeys: UIViewRepresentable {
     }
 }
 
-/// The lower half of an iPhone Duo that is partly folded like a laptop.
-private struct TrackpadView: UIViewRepresentable {
+/// The thumb trackpad and the lower half of an iPhone Duo folded like a laptop.
+struct TrackpadView: UIViewRepresentable {
     let canvas: CanvasReference
     let swipe: (UISwipeGestureRecognizer.Direction) -> Void
 
@@ -409,10 +409,11 @@ private struct TrackpadView: UIViewRepresentable {
         private let pane = CALayer()
         var swipe: ((UISwipeGestureRecognizer.Direction) -> Void)?
 
-        init(canvas: CanvasReference) {
+        init(canvas: CanvasReference, pan: UIPanGestureRecognizer = UIPanGestureRecognizer()) {
             reference = canvas
             super.init(frame: .zero)
             backgroundColor = .black
+            isMultipleTouchEnabled = true
             pane.backgroundColor = UIColor(white: 1, alpha: 0.07).cgColor
             pane.borderColor = UIColor(white: 1, alpha: 0.16).cgColor
             pane.borderWidth = 1
@@ -423,11 +424,9 @@ private struct TrackpadView: UIViewRepresentable {
             accessibilityHint = "Slide one finger to move the pointer, tap to click, or use two fingers to scroll or right-click."
             accessibilityIdentifier = "trackpad"
             accessibilityTraits = .allowsDirectInteraction
-            let move = UIPanGestureRecognizer(target: self, action: #selector(moved(_:)))
-            move.maximumNumberOfTouches = 1
-            let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
-            scroll.minimumNumberOfTouches = 2
-            scroll.maximumNumberOfTouches = 2
+            // A second finger can join after the first has already started moving.
+            pan.addTarget(self, action: #selector(panned(_:)))
+            pan.maximumNumberOfTouches = 2
             addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
             for direction: UISwipeGestureRecognizer.Direction in [.left, .right, .up] {
                 let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
@@ -439,7 +438,7 @@ private struct TrackpadView: UIViewRepresentable {
             rightTap.numberOfTouchesRequired = 2
             let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
             hold.minimumPressDuration = 0.35
-            for gesture in [move, scroll, rightTap, hold, UITapGestureRecognizer(target: self, action: #selector(tapped))] {
+            for gesture in [pan, rightTap, hold, UITapGestureRecognizer(target: self, action: #selector(tapped))] {
                 addGestureRecognizer(gesture)
             }
         }
@@ -457,12 +456,7 @@ private struct TrackpadView: UIViewRepresentable {
             CATransaction.commit()
         }
 
-        @objc private func moved(_ gesture: UIPanGestureRecognizer) {
-            reference.canvas?.movePointer(by: gesture.translation(in: self))
-            gesture.setTranslation(.zero, in: self)
-        }
-
-        @objc private func scrolled(_ gesture: UIPanGestureRecognizer) { reference.canvas?.scrollPointer(gesture) }
+        @objc private func panned(_ gesture: UIPanGestureRecognizer) { reference.canvas?.panPointer(gesture) }
         @objc private func swiped(_ gesture: UISwipeGestureRecognizer) { swipe?(gesture.direction) }
         @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
             reference.canvas?.zoomPointer(gesture.scale)

@@ -16,7 +16,7 @@ cargo build --release --locked -p kafes-mockhost
 host=$(cargo metadata --locked --no-deps --format-version 1 | plutil -extract target_directory raw -)/release/kafes-mockhost
 "$host" "$port" &
 plain=$!
-KAFES_MOCK_GFX=1 "$host" "$graphics" &
+KAFES_MOCK_GFX=1 KAFES_BENCH_ALPHA=opaque "$host" "$graphics" &
 surfaces=$!
 KAFES_MOCK_KEEP=1 "$host" "$keeping" &
 keeper=$!

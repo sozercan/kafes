@@ -159,7 +159,10 @@ or pinch to zoom around the pointer. Swipe three fingers sideways to switch apps
 The launcher puts running apps above the fold and search and favorites below it.
 
 On the outer display, swipe the Kafes button sideways to switch apps, or choose **Thumb Trackpad**
-to point from the bottom of the display. **Readable Size** enlarges the picture locally without changing
+to point from the bottom of the display. On either trackpad, you can add a second finger while
+pointing and slide both fingers up, down or sideways to scroll under the pointer.
+
+**Readable Size** enlarges the picture locally without changing
 the Windows text size. Pan with two fingers and choose **Fit to Screen** to reset. For small targets,
 choose **Precision Magnifier**, move a finger to aim and lift to click. Choose **Direct Touch** to finish.
 
