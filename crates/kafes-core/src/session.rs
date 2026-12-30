@@ -379,6 +379,10 @@ pub trait Sink: Send + 'static {
     /// premultiplied BGRA8888 pixels, row-major. Full desktop sessions send the
     /// entire display as id 0, without any window orders.
     fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]);
+    /// A crop of the desktop may contain other windows. Never offer it as a private window capture.
+    fn desktop_crop(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]) {
+        self.window_pixels(id, content, region, bgra);
+    }
     /// A large standalone update. Asynchronous sinks can keep the allocation.
     fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
         self.window_pixels(id, content, region, &bgra);
@@ -1041,7 +1045,7 @@ impl DesktopFrame {
             ..area
         };
         let size = (window.frame.width, window.frame.height);
-        sink.window_pixels(window.id, size, region, pixels);
+        sink.desktop_crop(window.id, size, region, pixels);
     }
 }
 

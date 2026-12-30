@@ -8,6 +8,22 @@ final class InstalledAppsTests: XCTestCase {
         return UserDefaults(suiteName: suite)!
     }
 
+    func testPairShortcutsBelongToOneAccountAndCannotOutliveThePair() throws {
+        let defaults = emptyDefaults()
+        let pc = SavedPC(host: "PC", username: "me", domain: "")
+        let other = SavedPC(host: "PC", username: "other", domain: "")
+        pc.save(in: defaults)
+        other.save(in: defaults)
+        let pair = AppPair(id: UUID(), title: "Writing", first: "notepad.exe", second: "explorer.exe")
+        defaults.set(try JSONEncoder().encode([pair]), forKey: AppPair.key(pc))
+        let offered = try XCTUnwrap(ShortcutApp.all(in: defaults).first { $0.program.title == "Writing" })
+        XCTAssertEqual(offered.pc, pc)
+        XCTAssertEqual(ShortcutApp.resolve([offered.id], in: defaults).first?.command, pair.program.id)
+        XCTAssertTrue(ShortcutApp.resolve([other.accountKey + "\n" + pair.program.id], in: defaults).isEmpty)
+        AppPair.forget(pc, defaults: defaults)
+        XCTAssertTrue(ShortcutApp.resolve([offered.id], in: defaults).isEmpty)
+    }
+
     func testTheListOfAPCStaysForShortcuts() throws {
         let defaults = emptyDefaults()
         let pc = SavedPC(host: "Office", username: "me", domain: "")

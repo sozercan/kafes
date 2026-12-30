@@ -128,6 +128,62 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(trackpad.exists)
         XCTAssertGreaterThanOrEqual(trackpad.frame.minY, canvas.frame.maxY)
         trackpad.swipeLeft()
+        XCTAssertGreaterThanOrEqual(app.buttons["menu"].firstMatch.frame.minY, canvas.frame.maxY)
+        XCTAssertTrue(app.buttons["Show Keyboard"].firstMatch.exists)
         keepScreenshot("trackpad")
+    }
+
+    func testClosingKeepsTheLauncherBeingEdited() throws {
+        try launch(["KAFES_MOCK_FOLD": "book", "KAFES_MOCK_POSTURES": "1"])
+        guard app.frame.width >= 560 else { throw XCTSkip("Open the Duo to test both sides.") }
+        let fields = app.textFields.matching(identifier: "Search or run")
+        let right = fields.element(boundBy: 1)
+        XCTAssertTrue(right.waitForExistence(timeout: 30))
+        XCTAssertGreaterThan(right.frame.minX, fields.firstMatch.frame.maxX)
+        right.tap()
+        right.typeText("notes")
+        app.buttons["Change posture"].tap()
+        XCTAssertTrue(right.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(fields.firstMatch.value as? String, "notes")
+        fields.firstMatch.typeText("2")
+        XCTAssertEqual(fields.firstMatch.value as? String, "notes2")
+    }
+
+    func testChangingPostureKeepsTheFocusedAppAndKeyboard() throws {
+        try launch(["KAFES_MOCK_FOLD": "book", "KAFES_MOCK_POSTURES": "1"])
+        let menus = app.buttons.matching(identifier: "menu")
+        let explorer = app.buttons["File Explorer"].firstMatch
+        XCTAssertTrue(explorer.waitForExistence(timeout: 30))
+        guard app.frame.width >= 560 else { throw XCTSkip("Open the Duo to test both sides.") }
+        XCTAssertTrue(menus.element(boundBy: 1).waitForExistence(timeout: 10))
+        explorer.tap()
+        waitForCanvas("label BEGINSWITH %@", "explorer.exe")
+        app.buttons["Notepad"].firstMatch.tap()
+        let notes = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'canvas' AND label BEGINSWITH 'notepad.exe'")).firstMatch
+        XCTAssertTrue(notes.waitForExistence(timeout: 30))
+        XCTAssertGreaterThan(notes.frame.minX, canvas.frame.maxX)
+        keepScreenshot("book")
+        let change = app.buttons["Change posture"]
+        XCTAssertTrue(change.isHittable)
+        change.tap()
+        XCTAssertTrue(menus.element(boundBy: 1).waitForNonExistence(timeout: 10))
+        XCTAssertTrue(notes.exists)
+        XCTAssertLessThanOrEqual(notes.frame.width, 390)
+        choose("Readable Size")
+        choose("Fit to Screen")
+        choose("Thumb Trackpad")
+        let pad = app.descendants(matching: .any)["trackpad"].firstMatch
+        XCTAssertTrue(pad.waitForExistence(timeout: 10))
+        keepScreenshot("closed")
+        change.tap()
+        XCTAssertTrue(app.buttons["Show Keyboard"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertLessThanOrEqual(notes.frame.maxY, pad.frame.minY)
+        app.buttons["Show Keyboard"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Hide keyboard"].firstMatch.waitForExistence(timeout: 10))
+        change.tap()
+        XCTAssertTrue(menus.element(boundBy: 1).waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Hide keyboard"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(notes.exists)
+        keepScreenshot("unfolded")
     }
 }

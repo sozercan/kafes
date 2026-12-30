@@ -160,6 +160,7 @@ pub struct KafesCallbacks {
     notification_removed: Option<unsafe extern "C" fn(*mut c_void, u32)>,
     notifications_denied: Option<unsafe extern "C" fn(*mut c_void)>,
     touch_available: Option<unsafe extern "C" fn(*mut c_void, bool)>,
+    desktop_crop: Option<TileCallback<u8>>,
 }
 
 /// See `include/kafes.h`.
@@ -320,6 +321,16 @@ impl Sink for KafesCallbacks {
 
     fn window_pixels(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]) {
         self.tile(self.window_pixels, id, content, region, bgra);
+    }
+
+    fn desktop_crop(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]) {
+        self.tile(
+            self.desktop_crop.or(self.window_pixels),
+            id,
+            content,
+            region,
+            bgra,
+        );
     }
 
     fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {

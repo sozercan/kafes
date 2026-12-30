@@ -45,14 +45,17 @@ struct KafesApp: App {
 /// One window of the app: the connection form, or Windows once connected.
 struct RootView: View {
     @EnvironmentObject private var connection: Connection
-    @StateObject private var appWindow = AppWindow()
+    @State private var appWindow = AppWindow()
     @Environment(\.displayScale) private var scale
+    #if DEBUG
+    @State private var mockFold = ProcessInfo.processInfo.environment["KAFES_MOCK_FOLD"]
+    #endif
 
     var body: some View {
         GeometryReader { proxy in
             let insets = proxy.safeAreaInsets
-            let full = CGSize(width: proxy.size.width + insets.leading + insets.trailing,
-                              height: proxy.size.height + insets.top + insets.bottom)
+            let full = displaySize(CGSize(width: proxy.size.width + insets.leading + insets.trailing,
+                                          height: proxy.size.height + insets.top + insets.bottom))
             let layout = SessionLayout(
                 size: full, insets: (insets.top, insets.leading, insets.trailing),
                 fold: fold(proxy)?.offsetBy(dx: insets.leading, dy: insets.top)
@@ -62,16 +65,35 @@ struct RootView: View {
                 if connection.phase == .disconnected {
                     ConnectView(appWindow: appWindow)
                 } else {
-                    SessionView(appWindow: appWindow, layout: layout, size: full)
+                    WorkspaceView(appWindow: appWindow, layout: layout, size: full)
+                        .id(appWindow.id)
                         .ignoresSafeArea()
                 }
             }
             .onChange(of: PixelSize(width: full.width * scale, height: full.height * scale), initial: true) { _, whole in appWindow.whole = whole }
-            .onChange(of: pixels, initial: true) { _, pixels in connection.resize(appWindow, to: pixels) }
+            .onChange(of: pixels, initial: true) { _, pixels in
+                if connection.phase == .disconnected { connection.resize(appWindow, to: pixels) }
+            }
+            #if DEBUG
+            .overlay(alignment: .topLeading) {
+                if ProcessInfo.processInfo.environment["KAFES_MOCK_POSTURES"] == "1" {
+                    Button("Change posture") {
+                        switch mockFold {
+                        case "book": mockFold = "closed"
+                        case "closed": mockFold = "1"
+                        case "1": mockFold = nil
+                        default: mockFold = "book"
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.top, 72).padding(.leading, 48)
+                }
+            }
+            #endif
         }
         .ignoresSafeArea(.keyboard)
         .onAppear {
-            connection.add(appWindow)
+            appWindow = connection.add(appWindow)
             #if DEBUG
             connectToMockHost()
             #endif
@@ -96,7 +118,10 @@ struct RootView: View {
     private func fold(_ proxy: GeometryProxy) -> CGRect? {
         #if DEBUG
         // The simulator cannot be folded from a test.
-        if ProcessInfo.processInfo.environment["KAFES_MOCK_FOLD"] == "1" {
+        if mockFold == "book" {
+            return CGRect(x: proxy.size.width / 2 - 10, y: 0, width: 20, height: proxy.size.height)
+        }
+        if mockFold == "1" {
             return CGRect(x: 0, y: proxy.size.height / 2 - 10, width: proxy.size.width, height: 20)
         }
         #endif
@@ -105,6 +130,13 @@ struct RootView: View {
         if #available(iOS 27.1, *) { return proxy.reservedRegions(kind: .division).first?.frame }
         #endif
         return nil
+    }
+
+    private func displaySize(_ size: CGSize) -> CGSize {
+        #if DEBUG
+        if mockFold == "closed" { return CGSize(width: min(390, size.width), height: size.height) }
+        #endif
+        return size
     }
 
     #if DEBUG

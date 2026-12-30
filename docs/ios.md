@@ -38,14 +38,24 @@ sound, notifications, and what the PC gets. Changes are saved at once. Windows t
 connects, so while you are connected, choose **Reconnect Now** there. Tap a PC in Settings to change
 how to sign in to it or to remove it.
 
-Each Kafes window shows one Windows app, which fills it. The search field finds an app, and also runs
+Each pane shows one Windows app, which fills it. The search field finds an app, and also runs
 a program by its name, its path, or the app ID of a packaged app, such as
 `MSTeams_8wekyb3d8bbwe!MSTeams`.
 
-To see two side by side:
+On a wide display choose **Side by Side** from the Kafes button, or touch and hold a program and
+choose **Open on Other Side**. On an iPhone Duo folded like a book the two panes appear automatically.
+The outline shows which pane has the keyboard. **Swap Sides** exchanges the panes. Double-tap the
+divider to expand the focused app; choose **Side by Side** to bring the other back. Drag the divider
+when the display is flat. A whole Windows desktop stays in one piece.
 
-- **iPad:** choose **New Window** from the Kafes button.
-- **iPhone Duo:** open it in landscape and put Kafes in Split View twice.
+Close the Duo or fold it like a laptop to keep working in the focused pane. Unfold it to see both apps
+again. A separate Kafes window, such as one opened with **New Window** on iPad, takes the second pane's
+place on the same connection.
+
+**App pairs:** touch and hold a program on a saved PC, choose **Create App Pair…**, pick a second
+program and tap **Save**. Tap the pair to open or reuse both apps. On the outer display the first one
+appears; unfold to see the second. Touch and hold a pair to delete it or add it to the Home Screen.
+Pairs also appear in **Open Windows App** in Shortcuts and Siri.
 
 Once connected, the list of apps shows what is open on top, as it looks now. The round Kafes button
 leads back to it with **All Apps**. It also has the keyboard, the open Windows apps and
@@ -65,20 +75,31 @@ remembers them for each PC, and iOS asks once. In Teams on the PC, choose **Kafe
 
 - Kafes removes what the speaker plays from the microphone, so calls work without a headset.
 - The front camera is used. On an iPhone Duo it changes with the display you use.
+- In laptop mode the microphone button mutes the device input for Kafes. The camera button previews
+  what the PC is already capturing. The Teams menu switches to Teams and sends its Windows shortcuts
+  for microphone, video and raising a hand. Teams' own mute setting is separate from the device input.
 - The sound of a call goes on while you use another app. iOS stops the camera until you return,
   and on some devices also while Kafes shares the screen with another app.
 
-### Share the screen of the device
+### Share one Windows app or the screen of the device
 
 Turn on **Screen as a camera** in **Settings**. In a call, choose **Share Screen…** from the
-Kafes button and start the broadcast. Then choose **Share → Content from camera** in Teams and
+Kafes button. Choose a Windows app under **Share One Window** or choose **Share Entire Device**
+and start the iOS broadcast. Then choose **Share → Content from camera** in Teams and
 select **Kafes Screen**. Teams may offer this only with two cameras, so turn on **Camera** too.
-In apps without such a command, choose **Kafes Screen** in place of the camera. iOS shares
+In apps without such a command, choose **Kafes Screen** in place of the camera.
+
+**One window** shares just its picture, without other windows, separate dialogs, the control deck
+or iOS notifications. Only apps that Windows draws separately are eligible. Tap **Stop Sharing** to
+end it. It also stops when the window closes or is minimized, Kafes goes into the background or the
+connection is interrupted.
+
+**Entire device** uses the iOS broadcast. iOS shares
 everything on the screen, also from other apps, until you stop it or the connection ends. To stop,
 choose **Share Screen…** again and tap the button, or use the status bar in another app. Others see
 up to 1080p, without sound.
 
-- A broadcast starts only while the **Share Screen** sheet is open, or up to ten seconds after. In
+- A broadcast starts only while **Share Entire Device** is open, or up to ten seconds after. In
   that time, one from Control Center counts too, as iOS does not tell them apart.
 - Without **Play sound** or **Microphone**, iOS suspends Kafes soon after you leave it. The picture
   that others see then stands still, and the broadcast ends after a minute.
@@ -129,8 +150,16 @@ scrolls a page and draws in Paint, touching and holding is a right-click, and tw
 the app can do that. While the on-screen keyboard covers a part of the app, two fingers move the
 picture instead.
 
-A mouse, a trackpad and Apple Pencil work too. When an iPhone Duo is partly folded like a
-laptop, Windows is above the fold and a trackpad below it.
+A mouse, a trackpad and Apple Pencil work too. Fold an iPhone Duo like a laptop to put Windows above
+the fold. Below it are the open apps, keyboard button, Windows keys and a trackpad. Tap to click,
+touch and hold then move to drag, tap with two fingers to right-click, slide two fingers to scroll,
+or pinch to zoom around the pointer. Swipe three fingers sideways to switch apps or up for **All Apps**.
+The launcher puts running apps above the fold and search and favorites below it.
+
+On the outer display, swipe the Kafes button sideways to switch apps, or choose **Thumb Trackpad**
+to point from the bottom of the display. **Readable Size** enlarges the picture locally without changing
+the Windows text size. Pan with two fingers and choose **Fit to Screen** to reset. For small targets,
+choose **Precision Magnifier**, move a finger to aim and lift to click. Choose **Direct Touch** to finish.
 
 If a PC takes no touch, your fingers work as its mouse: tap to click, swipe to scroll, touch and hold
 to right-click or, when you then move, to drag. Two fingers zoom the picture.

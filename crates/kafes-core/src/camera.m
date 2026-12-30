@@ -8,6 +8,26 @@
 typedef enum { CameraUnknown, CameraStandard, CameraFullHD } CameraSize;
 static _Atomic(CameraSize) cameraSize;
 
+#if TARGET_OS_IOS
+// At most one retained frame. A preview observes the camera Windows already opened.
+static CVPixelBufferRef preview;
+static CFTimeInterval previewTime;
+
+static void setPreview(CVPixelBufferRef image) {
+    @synchronized (KafesCamera.class) {
+        CVPixelBufferRelease(preview);
+        preview = CVPixelBufferRetain(image);
+        previewTime = CACurrentMediaTime();
+    }
+}
+
+CVPixelBufferRef kafes_camera_preview(void) {
+    @synchronized (KafesCamera.class) {
+        return CACurrentMediaTime() - previewTime < 0.5 ? CVPixelBufferRetain(preview) : NULL;
+    }
+}
+#endif
+
 dispatch_queue_t cameraQueue(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
@@ -114,6 +134,9 @@ static NSData *annexB(CMSampleBufferRef sample) {
         CVPixelBufferRelease(self->_latest);
         self->_latest = NULL;
     });
+#if TARGET_OS_IOS
+    if (_session) setPreview(NULL);
+#endif
     _session = nil;
     if (_encoder) {
         VTCompressionSessionInvalidate(_encoder);
@@ -369,6 +392,9 @@ static NSData *annexB(CMSampleBufferRef sample) {
 
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample
        fromConnection:(AVCaptureConnection *)connection {
+#if TARGET_OS_IOS
+    setPreview(CMSampleBufferGetImageBuffer(sample));
+#endif
     // A delayed callback can deliver an old picture. Measure its age from
     // the sample timestamp on the capture session's synchronization clock.
     CMClockRef clock = _session.synchronizationClock;

@@ -3,8 +3,13 @@ import SwiftUI
 /// Windows in full screen, with one button for everything else.
 struct SessionView: View {
     @ObservedObject var appWindow: AppWindow
-    let layout: SessionLayout
+    let frame: CGRect
     let size: CGSize
+    let pad: CGRect?
+    let split: Bool
+    let canSplit: Bool
+    let thumbPad: Binding<Bool>?
+    let visible: Bool
 
     @EnvironmentObject private var connection: Connection
     @Environment(\.openWindow) private var openWindow
@@ -13,23 +18,46 @@ struct SessionView: View {
     @State private var canvas = CanvasReference()
     @State private var sharesScreen = false
     @State private var showsSettings = false
+    @State private var zoomed = false
+    @State private var precision = false
     /// Where the button is, as a part of its area, so that it stays visible as that changes.
     @State private var button = UnitPoint(x: 1, y: 0.5)
     @State private var buttonOffset = CGSize.zero
     /// What the on-screen keyboard and its bar cover at the bottom.
     @State private var covered: CGFloat = 0
 
+    private var launcher: Bool {
+        !connection.isDesktop && appWindow.windowID == nil && appWindow.opening == nil && connection.phase == .connected
+    }
+
+    private var laptop: Bool { pad != nil && thumbPad == nil }
+    private var deck: Bool { laptop && !launcher && !showsKeyboard && covered < 60 && connection.phase == .connected }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black
             RemoteCanvasView(connection: connection, appWindow: appWindow, reference: canvas,
-                             showsKeyboard: $showsKeyboard)
-                .frame(width: layout.canvas.width, height: layout.canvas.height)
-                .offset(x: layout.canvas.minX, y: layout.canvas.minY)
-            if let trackpad = layout.trackpad {
-                TrackpadView(canvas: canvas)
+                             showsKeyboard: $showsKeyboard, zoomed: $zoomed, precision: precision, visible: visible)
+                .frame(width: frame.width, height: frame.height)
+                .offset(x: frame.minX, y: frame.minY)
+            if let trackpad = pad, !launcher, !showsKeyboard, visible, connection.phase == .connected {
+                controls(height: trackpad.height)
                     .frame(width: trackpad.width, height: trackpad.height)
                     .offset(x: trackpad.minX, y: trackpad.minY)
+            }
+            if launcher && visible {
+                // Move the same search field above the fold when the keyboard covers it.
+                let lower = laptop && covered < (pad?.height ?? 0) - 120
+                let destination = lower ? pad ?? frame : frame
+                let obscured = max(0, covered - (size.height - destination.maxY))
+                if lower {
+                    RunningApps(appWindow: appWindow)
+                        .frame(width: frame.width, height: frame.height)
+                        .offset(x: frame.minX, y: frame.minY)
+                }
+                launcherView(separate: lower || (split && appWindow.primary === appWindow && appWindow.companion?.windowID == nil))
+                    .frame(width: destination.width, height: max(0, destination.height - obscured))
+                    .offset(x: destination.minX, y: destination.minY)
             }
             Group {
                 if connection.phase != .connected {
@@ -47,17 +75,16 @@ struct SessionView: View {
                     .background(Color.page)
                 } else if !connection.isDesktop, let opening = appWindow.opening {
                     ProgressPanel(title: opening.title, text: "Opening…", isOverPicture: false) { connection.stopWaiting(in: appWindow) }
-                } else if !connection.isDesktop, appWindow.windowID == nil {
-                    // Beside the camera of a closed iPhone Duo, the button has a place of its own.
-                    LauncherView(appWindow: appWindow, trailing: layout.canvas.maxX < size.width - diameter ? 0 : diameter)
-                        // The trackpad can be below it.
-                        .padding(.bottom, max(0, covered - (size.height - layout.canvas.maxY)))
                 }
             }
-            .frame(width: layout.canvas.width, height: layout.canvas.height)
-            .offset(x: layout.canvas.minX, y: layout.canvas.minY)
+            .frame(width: frame.width, height: frame.height)
+            .offset(x: frame.minX, y: frame.minY)
             // The card has all there is to do until then.
-            if connection.phase != .connecting { menuButton }
+            if connection.phase != .connecting && !deck && visible { menuButton }
+            if connection.presenting != nil && visible && !deck {
+                Button("Stop Sharing", systemImage: "stop.circle.fill") { connection.stopPresenting() }
+                    .buttonStyle(.borderedProminent).tint(.red).padding(8).offset(x: frame.minX, y: frame.minY)
+            }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
@@ -82,11 +109,55 @@ struct SessionView: View {
         }
         // A broadcast goes on while the connection comes back, and this can stop it.
         .onChange(of: connection.phase) { _, phase in if phase != .connected, phase != .interrupted { sharesScreen = false } }
+        .onChange(of: visible && connection.focused === appWindow && !launcher) { _, active in
+            if active { canvas.canvas?.becomeFirstResponder() }
+        }
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         // The taskbar is where the Home gesture starts.
         .defersSystemGestures(on: .all)
+    }
+
+    private func launcherView(separate: Bool) -> some View {
+        LauncherView(appWindow: appWindow, trailing: separate || frame.maxX < size.width - diameter ? 0 : diameter,
+                     separate: separate, canSplit: canSplit, compact: thumbPad != nil)
+    }
+
+    private func controls(height: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if deck {
+                HStack(spacing: 12) {
+                    Button("Show Keyboard", systemImage: "keyboard") { showsKeyboard = true }
+                        .labelStyle(.iconOnly).font(.title2).frame(width: 44, height: 48)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(connection.apps, id: \.id) { app in
+                                Button { connection.show(app.id, in: appWindow) } label: {
+                                    Label(app.title, systemImage: connection.icon(for: app.id))
+                                        .lineLimit(1).frame(maxWidth: 152).padding(.horizontal, 12).frame(height: 40)
+                                        .background(app.id == appWindow.windowID ? Color.accentColor : .tile, in: Capsule())
+                                }
+                            }
+                        }
+                    }
+                    MeetingControls(appWindow: appWindow, share: { sharesScreen = true })
+                    menu
+                }
+                .buttonStyle(.plain).padding(.horizontal, 14).frame(height: 54)
+                if height >= 200 { DeckKeys(canvas: canvas).frame(height: 60) }
+            }
+            TrackpadView(canvas: canvas, swipe: swipe)
+        }
+    }
+
+    private func swipe(_ direction: UISwipeGestureRecognizer.Direction) {
+        guard !connection.isDesktop else { return }
+        if direction == .up { return connection.showLauncher(in: appWindow) }
+        // The server's z-order changes after every switch. Cycle in stable order.
+        let ids = connection.apps.map(\.id).sorted()
+        guard let index = ids.firstIndex(where: { $0 == appWindow.windowID }), ids.count > 1 else { return }
+        connection.show(ids[(index + (direction == .left ? 1 : ids.count - 1)) % ids.count], in: appWindow)
     }
 
     private let diameter: CGFloat = 48
@@ -95,26 +166,33 @@ struct SessionView: View {
     /// a strip without a picture, where the button covers nothing.
     private var buttonArea: CGRect {
         let margin = diameter / 2 + 8
-        let left = max(margin, layout.canvas.minX / 2)
-        let right = max(margin, (size.width - layout.canvas.maxX) / 2)
-        return CGRect(x: left, y: layout.canvas.minY + margin + 16,
+        let left = max(margin, frame.minX / 2)
+        let right = max(margin, (size.width - frame.maxX) / 2)
+        return CGRect(x: left, y: frame.minY + margin + 16,
                       width: size.width - left - right,
-                      height: max(0, min(layout.canvas.height, size.height - covered - layout.canvas.minY) - 2 * (margin + 16)))
+                      height: max(0, min(frame.height, size.height - covered - frame.minY) - 2 * (margin + 16)))
     }
 
-    private var menuButton: some View {
+    private var menu: some View {
         let isDesktop = connection.isDesktop
         return KafesMenu(
             showsKeyboard: showsKeyboard, isDesktop: isDesktop,
             apps: connection.apps.map { .init(id: $0.id, title: $0.title, isShown: $0.id == appWindow.windowID) },
             showsApp: appWindow.windowID != nil,
+            options: .init(split: split, canSplit: canSplit, zoomed: zoomed, precision: precision, thumb: thumbPad?.wrappedValue),
             canShareScreen: connection.settings?.choices.extras.screen == true && (connection.phase == .connected || connection.phase == .interrupted),
-            // There are two columns. More windows, which iOS can open, have to share the first.
-            canOpenWindow: supportsMultipleWindows && !isDesktop && connection.appWindows.count < Columns.count,
+            canOpenWindow: supportsMultipleWindows && connection.canOpenWindow,
             diameter: diameter
         ) { choice in
             switch choice {
-            case .keyboard: showsKeyboard.toggle()
+            case .keyboard: connection.focus(appWindow); showsKeyboard.toggle()
+            case .zoom: canvas.canvas?.toggleReadable()
+            case .precision: precision.toggle()
+            case .thumb: thumbPad?.wrappedValue.toggle()
+            case .split:
+                if split { connection.focus(appWindow); appWindow.primary.expanded = true }
+                else { connection.split(appWindow) }
+            case .swap: connection.swapPanes(in: appWindow)
             case let .app(id): connection.show(id, in: appWindow)
             case .allApps: connection.showLauncher(in: appWindow)
             case .close: connection.closeApp(in: appWindow)
@@ -128,18 +206,26 @@ struct SessionView: View {
         .equatable()
         .accessibilityLabel("Kafes menu")
         .accessibilityIdentifier("menu")
-        .position(x: buttonArea.minX + buttonArea.width * button.x, y: buttonArea.minY + buttonArea.height * button.y)
-        .offset(buttonOffset)
-        .highPriorityGesture(DragGesture(minimumDistance: 8)
-            .onChanged { buttonOffset = $0.translation }
-            .onEnded { drag in
-                func part(_ start: CGFloat, _ change: CGFloat, _ length: CGFloat) -> CGFloat {
-                    length > 0 ? min(max(start + change / length, 0), 1) : start
-                }
-                button = UnitPoint(x: part(button.x, drag.translation.width, buttonArea.width),
-                                   y: part(button.y, drag.translation.height, buttonArea.height))
-                buttonOffset = .zero
-            })
+    }
+
+    private var menuButton: some View {
+        menu
+            .position(x: buttonArea.minX + buttonArea.width * button.x, y: buttonArea.minY + buttonArea.height * button.y)
+            .offset(buttonOffset)
+            .highPriorityGesture(DragGesture(minimumDistance: 8)
+                .onChanged { buttonOffset = $0.translation }
+                .onEnded { drag in
+                    defer { buttonOffset = .zero }
+                    if thumbPad != nil, !connection.isDesktop, connection.apps.count > 1,
+                       abs(drag.translation.width) > 44, abs(drag.translation.height) < 24, abs(drag.velocity.width) > 180 {
+                        return swipe(drag.translation.width < 0 ? .left : .right)
+                    }
+                    func part(_ start: CGFloat, _ change: CGFloat, _ length: CGFloat) -> CGFloat {
+                        length > 0 ? min(max(start + change / length, 0), 1) : start
+                    }
+                    button = UnitPoint(x: part(button.x, drag.translation.width, buttonArea.width),
+                                       y: part(button.y, drag.translation.height, buttonArea.height))
+                })
     }
 }
 
@@ -152,12 +238,18 @@ private struct KafesMenu: View, Equatable {
         let isShown: Bool
     }
 
-    enum Choice { case keyboard, app(UInt32), allApps, close, shareScreen, newWindow, otherMode, settings, disconnect }
+    enum Choice { case keyboard, app(UInt32), allApps, close, shareScreen, newWindow, otherMode, settings, disconnect, split, swap, zoom, precision, thumb }
+
+    struct Options: Equatable {
+        let split, canSplit, zoomed, precision: Bool
+        let thumb: Bool?
+    }
 
     let showsKeyboard: Bool
     let isDesktop: Bool
     let apps: [App]
     let showsApp: Bool
+    let options: Options
     let canShareScreen: Bool
     let canOpenWindow: Bool
     let diameter: CGFloat
@@ -166,12 +258,23 @@ private struct KafesMenu: View, Equatable {
     /// `choose` does the same for as long as the view is there.
     static func == (a: KafesMenu, b: KafesMenu) -> Bool {
         a.showsKeyboard == b.showsKeyboard && a.isDesktop == b.isDesktop && a.apps == b.apps && a.showsApp == b.showsApp
-            && a.canShareScreen == b.canShareScreen && a.canOpenWindow == b.canOpenWindow && a.diameter == b.diameter
+            && a.canShareScreen == b.canShareScreen && a.canOpenWindow == b.canOpenWindow && a.diameter == b.diameter && a.options == b.options
     }
 
     var body: some View {
         Menu {
             Button(showsKeyboard ? "Hide Keyboard" : "Show Keyboard", systemImage: "keyboard") { choose(.keyboard) }
+            if showsApp || isDesktop {
+                Button(options.zoomed ? "Fit to Screen" : "Readable Size", systemImage: options.zoomed ? "minus.magnifyingglass" : "plus.magnifyingglass") { choose(.zoom) }
+                Button(options.precision ? "Direct Touch" : "Precision Magnifier", systemImage: "scope") { choose(.precision) }
+                if let thumb = options.thumb {
+                    Button(thumb ? "Hide Thumb Trackpad" : "Thumb Trackpad", systemImage: "rectangle.bottomthird.inset.filled") { choose(.thumb) }
+                }
+            }
+            if options.canSplit {
+                Button(options.split ? "Expand This Side" : "Side by Side", systemImage: "rectangle.split.2x1") { choose(.split) }
+                if options.split { Button("Swap Sides", systemImage: "arrow.left.arrow.right") { choose(.swap) } }
+            }
             if !isDesktop {
                 Section {
                     ForEach(apps) { app in
@@ -250,6 +353,8 @@ private struct RemoteCanvasView: UIViewRepresentable {
     let appWindow: AppWindow
     let reference: CanvasReference
     @Binding var showsKeyboard: Bool
+    @Binding var zoomed: Bool
+    let precision, visible: Bool
 
     func makeUIView(context: Context) -> RemoteCanvas {
         let canvas = RemoteCanvas(connection: connection, appWindow: appWindow)
@@ -259,23 +364,41 @@ private struct RemoteCanvasView: UIViewRepresentable {
 
     func updateUIView(_ canvas: RemoteCanvas, context: Context) {
         canvas.onKeyboardHidden = { showsKeyboard = false }
+        canvas.onZoomChanged = { zoomed = $0 }
+        canvas.precision = precision
+        canvas.visible = visible
         canvas.showsKeyboard = showsKeyboard
+    }
+}
+
+private struct DeckKeys: UIViewRepresentable {
+    let canvas: CanvasReference
+
+    func makeUIView(context: Context) -> KeyBar {
+        KeyBar(deck: true) { [weak canvas] in canvas?.canvas?.perform($0) }
+    }
+
+    func updateUIView(_ view: KeyBar, context: Context) {
+        canvas.canvas?.deck = view
+        view.selected = canvas.canvas?.sticky ?? []
     }
 }
 
 /// The lower half of an iPhone Duo that is partly folded like a laptop.
 private struct TrackpadView: UIViewRepresentable {
     let canvas: CanvasReference
+    let swipe: (UISwipeGestureRecognizer.Direction) -> Void
 
     func makeUIView(context: Context) -> Pad {
         Pad(canvas: canvas)
     }
 
-    func updateUIView(_ view: Pad, context: Context) {}
+    func updateUIView(_ view: Pad, context: Context) { view.swipe = swipe }
 
     final class Pad: UIView {
         private let reference: CanvasReference
         private let pane = CALayer()
+        var swipe: ((UISwipeGestureRecognizer.Direction) -> Void)?
 
         init(canvas: CanvasReference) {
             reference = canvas
@@ -294,6 +417,14 @@ private struct TrackpadView: UIViewRepresentable {
             move.maximumNumberOfTouches = 1
             let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
             scroll.minimumNumberOfTouches = 2
+            scroll.maximumNumberOfTouches = 2
+            addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
+            for direction: UISwipeGestureRecognizer.Direction in [.left, .right, .up] {
+                let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
+                swipe.direction = direction
+                swipe.numberOfTouchesRequired = 3
+                addGestureRecognizer(swipe)
+            }
             let rightTap = UITapGestureRecognizer(target: self, action: #selector(rightTapped))
             rightTap.numberOfTouchesRequired = 2
             let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
@@ -322,6 +453,11 @@ private struct TrackpadView: UIViewRepresentable {
         }
 
         @objc private func scrolled(_ gesture: UIPanGestureRecognizer) { reference.canvas?.scrollPointer(gesture) }
+        @objc private func swiped(_ gesture: UISwipeGestureRecognizer) { swipe?(gesture.direction) }
+        @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+            reference.canvas?.zoomPointer(gesture.scale)
+            gesture.scale = 1
+        }
         @objc private func held(_ gesture: UILongPressGestureRecognizer) { reference.canvas?.holdPointer(gesture) }
         @objc private func tapped() { reference.canvas?.tapPointer(.left) }
         @objc private func rightTapped() { reference.canvas?.tapPointer(.right) }
