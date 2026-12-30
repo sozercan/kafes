@@ -163,24 +163,22 @@ struct StartMenuPicker: View {
 
     var body: some View {
         let groups = shortcuts.choices(open: open, installed: installed, search: search)
+        let program = WindowsLaunch.typedProgram(typed)
+        let matches = groups.flatMap(\.choices)
+        let exact = program.flatMap { StartMenuShortcuts.Choice.exactProgram($0, in: matches) }
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 TextField("Search, or enter a program or path", text: $search)
                     .textFieldStyle(.roundedBorder).controlSize(.large)
                     .focused($searching).onAppear { searching = true }
                     .onSubmit {
-                        guard let program = WindowsLaunch.typedProgram(typed) else { return }
-                        let matches = groups.flatMap(\.choices)
-                        if let exact = matches.first(where: { $0.program.lowercased() == program.lowercased() }) {
-                            add(exact.program, title: exact.name)
-                        } else if matches.count == 1, let match = matches.first, match.name.lowercased() == program.lowercased() {
-                            add(match.program, title: match.name)
-                        } else {
-                            // A path or executable can also be part of another program's path.
-                            if !matches.contains(where: { $0.name.localizedStandardContains(program) }) { addTyped() }
-                            return
+                        guard let program else { return }
+                        if let exact { return addTyped(exact) }
+                        if matches.count == 1, let match = matches.first, match.name.lowercased() == program.lowercased() {
+                            return addTyped(match)
                         }
-                        search = ""
+                        // A path or executable can also be part of another program's path.
+                        if !matches.contains(where: { $0.name.localizedStandardContains(program) }) { addTyped(nil) }
                     }
                 if !search.isEmpty {
                     Button { search = ""; searching = true } label: { Label("Clear search", systemImage: "xmark.circle.fill") }
@@ -188,14 +186,14 @@ struct StartMenuPicker: View {
                 }
             }
             if !typed.isEmpty {
-                if let program = WindowsLaunch.typedProgram(typed) {
+                if let program {
                     HStack {
                         Text("“\(program)” as a program or path").lineLimit(1).truncationMode(.middle).help(program)
                         Spacer(minLength: 8)
-                        if shortcuts.shows(program) {
+                        if shortcuts.shows(exact?.program ?? program) {
                             Text("Added").foregroundStyle(.secondary)
                         } else {
-                            Button("Add", action: addTyped).accessibilityLabel("Add program or path \(program)")
+                            Button("Add") { addTyped(exact) }.accessibilityLabel("Add program or path \(program)")
                         }
                     }.frame(minHeight: 28)
                 } else {
@@ -209,7 +207,7 @@ struct StartMenuPicker: View {
                             .accessibilityAddTraits(.isHeader)
                         ForEach(group.choices, id: \.program, content: row)
                     }
-                    if WindowsLaunch.typedProgram(typed) != nil && groups.isEmpty {
+                    if program != nil && groups.isEmpty {
                         Text("No matching apps. You can still add a program by name or full path.")
                             .font(.callout).foregroundStyle(.secondary)
                     } else if typed.isEmpty && installed.isEmpty {
@@ -238,8 +236,8 @@ struct StartMenuPicker: View {
         }.frame(minHeight: 28).help(StartMenuShortcuts.Entry(program: choice.program).path ?? choice.name)
     }
 
-    private func addTyped() {
-        if add(typed, title: nil) { search = ""; searching = true }
+    private func addTyped(_ choice: StartMenuShortcuts.Choice?) {
+        if add(choice?.program ?? typed, title: choice?.name) { search = ""; searching = true }
     }
 
     @discardableResult

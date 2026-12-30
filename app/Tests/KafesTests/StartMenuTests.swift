@@ -511,6 +511,21 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(shortcuts.choices(open: [writer], installed: [office], search: "acme").map(\.choices), [[office]])
     }
 
+    func testExactAppIDKeepsTheWindowsLaunchCommand() throws {
+        let teams = InstalledApp(name: "Teams", id: "MSTeams_8wekyb3d8bbwe!MSTeams")
+        let other = InstalledApp(name: "Teams", id: teams.id + "Preview")
+        var shortcuts = StartMenuShortcuts(saved: [:])
+        for input in [teams.id.lowercased(), teams.program] {
+            let matches = shortcuts.choices(open: [], installed: [other.choice, teams.choice], search: input).flatMap(\.choices)
+            let choice = try XCTUnwrap(StartMenuShortcuts.Choice.exactProgram(input, in: matches))
+            let index = try XCTUnwrap(shortcuts.add(choice.program, title: choice.name))
+            XCTAssertEqual(WindowsLaunch(shortcuts.entries[index].program), .appID(teams.id))
+            XCTAssertEqual(shortcuts.entries[index].name, teams.name)
+        }
+        XCTAssertEqual(shortcuts.visible.filter(\.addedManually).count, 1)
+        XCTAssertNil(StartMenuShortcuts.Choice.exactProgram("MSTeams", in: [teams.choice]))
+    }
+
     func testPastedPathsDistinguishAppsWithTheSameName() throws {
         let apps = [#"C:\Program Files\Writer.exe"#, #"D:\Work\Writer.exe"#].map { InstalledApp(name: "Editor", id: $0) }
         let start = StartMenu()

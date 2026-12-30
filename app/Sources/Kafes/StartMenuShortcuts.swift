@@ -134,6 +134,14 @@ struct StartMenuShortcuts {
         func matches(_ query: String) -> Bool {
             let identifier = InstalledApp.id(ofProgram: program) ?? program
             return query.isEmpty || name.localizedStandardContains(query) || identifier.localizedStandardContains(query)
+                || program.caseInsensitiveCompare(query) == .orderedSame
+        }
+
+        /// A bare Windows ID is searchable, but only the listed program tells Kafes how to launch it.
+        static func exactProgram(_ input: String, in matches: [Choice]) -> Choice? {
+            let key = input.lowercased()
+            return matches.first { $0.program.lowercased() == key }
+                ?? matches.first { InstalledApp.id(ofProgram: $0.program)?.lowercased() == key }
         }
     }
 
