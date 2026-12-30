@@ -220,6 +220,7 @@ final class StartMenuTests: XCTestCase {
         XCTAssertLessThan(menu.indexOfItem(withTitle: "Paint"), menu.indexOfItem(withTitle: "All Apps…"))
         let hidden = StartMenuShortcuts.builtIns.map { StartMenuShortcuts.Entry(program: $0.program, hidden: true) }
         start.update(.apps(host, preferences: hidden))
+        XCTAssertEqual(start.makeDockMenu(.apps(host, preferences: hidden)).items.first?.title, "All Apps…")
         XCTAssertEqual(menu.items.compactMap { $0.action == nil ? nil : $0.title }, [
             "All Apps…", "Run Program…", "Customize Start Menu…",
             "Switch to Windows Desktop", "Disconnect", "Quit Kafes",
