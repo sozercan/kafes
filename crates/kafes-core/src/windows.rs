@@ -1208,4 +1208,40 @@ mod tests {
         assert_eq!((decoded.width, decoded.height), (1, 2));
         assert_eq!(decoded.rgba, [0, 0, 255, 255, 255, 0, 0, 255]);
     }
+
+    fn icon_info(bpp: u8, (width, height): (u16, u16), color: &[u8], mask: &[u8]) -> IconInfo {
+        IconInfo {
+            cache_entry: IconInfo::NO_CACHE_ENTRY,
+            cache_id: IconInfo::NO_CACHE_ID,
+            bpp,
+            width,
+            height,
+            // Black, and one color that differs in each channel, as BGR0.
+            color_table: vec![0, 0, 0, 0, 30, 20, 10, 0],
+            bits_mask: mask.to_vec(),
+            bits_color: color.to_vec(),
+        }
+    }
+
+    #[test]
+    fn decodes_every_color_depth_and_uses_the_mask_without_alpha() {
+        let check = |bpp, width, color: &[u8], mask: &[u8], expected: &[u8]| {
+            let decoded = decode_icon(&icon_info(bpp, (width, 1), color, mask)).unwrap();
+            assert_eq!(decoded.rgba, expected, "{bpp} bits per pixel");
+        };
+        // The second pixel is transparent.
+        let expected = [10, 20, 30, 255, 0, 0, 0, 0, 10, 20, 30, 255];
+        check(4, 3, &[0x10, 0x10], &[0x40, 0], &expected);
+        // An index past the palette is black.
+        let expected = [10, 20, 30, 255, 0, 0, 0, 255];
+        check(8, 2, &[1, 9], &[0, 0], &expected);
+        let expected = [255, 0, 0, 255, 0, 0, 132, 255];
+        check(16, 2, &[0x00, 0x7C, 0x10, 0x00], &[0, 0], &expected);
+        check(24, 1, &[30, 20, 10, 0], &[0, 0], &[10, 20, 30, 255]);
+        // Without any alpha, the mask decides.
+        let expected = [10, 20, 30, 255, 1, 2, 3, 0];
+        check(32, 2, &[30, 20, 10, 0, 3, 2, 1, 0], &[0x40, 0], &expected);
+        // With alpha, it does not.
+        check(32, 1, &[30, 20, 10, 128], &[0x80, 0], &[10, 20, 30, 128]);
+    }
 }
