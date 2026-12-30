@@ -124,7 +124,7 @@ struct SettingsPage<Header: View>: View {
                 if capture.microphone { Text("Remove echo affects calls on all PCs. Turn it on when using speakers.") }
             }
             Section {
-                if ScreenShare.isAvailable { Toggle("Screen as a camera", isOn: extras.screen) }
+                Toggle("Screen as a camera", isOn: extras.screen)
                 Button {
                     replacements = connection.replacements[host.lowercased()] ?? 0
                     choosesFolder = true
@@ -145,7 +145,7 @@ struct SettingsPage<Header: View>: View {
                     Text(#"Open \\tsclient\Files in Windows File Explorer."#).textSelection(.enabled)
                 }
                 if extras.wrappedValue.printer { Text("Choose Kafes Printer in Windows to print or save a PDF here.") }
-                if extras.wrappedValue.screen { Text("Use Share Screen in the Kafes menu to start a broadcast, then choose Kafes Screen as the camera.") }
+                if extras.wrappedValue.screen { Text("Use Share Screen in the Kafes menu to choose what to share, then choose Kafes Screen as the camera.") }
             }
         }
         .modifier(PageWidth())

@@ -110,6 +110,22 @@ final class GeometryTests: XCTestCase {
         XCTAssertEqual(view.origin, .zero)
     }
 
+    func testReadingPositionSurvivesTheTwoStepsOfAnUnfold() {
+        var view = Viewport()
+        let outer = CGRect(x: 0, y: 0, width: 900, height: 1800)
+        view.resize(to: CGSize(width: 300, height: 600), source: outer, reach: outer)
+        view.zoom(by: 3, around: CGPoint(x: 120, y: 360))
+        let before = view.desktop(CGPoint(x: 150, y: 300))
+        let size = CGSize(width: 450, height: 650)
+        view.resize(to: size, source: outer, reach: outer)
+        let pane = CGRect(x: 2600, y: 0, width: 1350, height: 1950)
+        view.resize(to: size, source: pane, reach: pane)
+        let after = view.desktop(CGPoint(x: 225, y: 325))
+        XCTAssertEqual((after.x - pane.minX) / pane.width, before.x / outer.width, accuracy: 0.002)
+        XCTAssertEqual(after.y / pane.height, before.y / outer.height, accuracy: 0.002)
+        XCTAssertEqual(view.zoom, 3)
+    }
+
     func testAMenuBeyondTheEdgeCanBeReached() {
         var view = Viewport()
         view.screenScale = 2
@@ -137,7 +153,26 @@ final class GeometryTests: XCTestCase {
         XCTAssertEqual(laptop.canvas, CGRect(x: 0, y: 0, width: 890, height: 303))
         XCTAssertEqual(laptop.trackpad, CGRect(x: 0, y: 323, width: 890, height: 303))
         let book = SessionLayout(size: size, insets: insets, fold: CGRect(x: 435, y: 0, width: 20, height: 626))
-        XCTAssertEqual(book, open)
+        XCTAssertEqual(book.canvas, open.canvas, "a desktop can still span the display")
+        XCTAssertNil(book.trackpad)
+        XCTAssertEqual(book.split(at: 0.8)?.left, CGRect(x: 0, y: 0, width: 435, height: 626))
+        XCTAssertEqual(book.split(at: 0.2)?.right, CGRect(x: 455, y: 0, width: 435, height: 626))
+        XCTAssertNil(laptop.split(at: 0.5))
+    }
+
+    func testAFlatDividerCanMoveButNeverBeyondTheSafeArea() throws {
+        let insets: (CGFloat, CGFloat, CGFloat) = (25, 44, 14)
+        let flat = SessionLayout(size: CGSize(width: 910, height: 640), insets: insets, fold: nil)
+        for fraction: CGFloat in [-1, 0.4, 0.6, 2] {
+            let split = try XCTUnwrap(flat.split(at: fraction))
+            XCTAssertEqual(split.left.union(split.right), flat.canvas)
+            XCTAssertGreaterThanOrEqual(split.left.width, 280)
+            XCTAssertGreaterThanOrEqual(split.right.width, 280)
+            XCTAssertEqual(split.left.maxX, split.divider.minX)
+            XCTAssertEqual(split.divider.maxX, split.right.minX)
+        }
+        let outer = SessionLayout(size: CGSize(width: 390, height: 810), insets: insets, fold: nil)
+        XCTAssertNil(outer.split(at: 0.5))
     }
 
     func testTheSafeAreaAndAFoldNearTheEdge() {

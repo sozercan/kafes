@@ -1,7 +1,7 @@
 // A window or screen of the Mac, as a camera that Windows apps can show in a
 // call. Nothing leaves the Mac until the user picks it in the picker of macOS,
-// which is also what permits the capture. On iOS it is the whole screen, once
-// the user starts a broadcast with the button of iOS.
+// which is also what permits the capture. iOS can broadcast the device with
+// ReplayKit, or feed a single independent RemoteApp surface to the encoder.
 #import "camera.h"
 #import <CoreText/CoreText.h>
 #if TARGET_OS_OSX
@@ -129,7 +129,8 @@ static bool sweep(Broadcast *broadcast, int lock) {
 }
 
 bool kafes_screen_available(void) {
-    @autoreleasepool { return broadcast_path() != nil; }
+    // Only ReplayKit needs a shared app group. RemoteApp pictures are in process.
+    return true;
 }
 
 static void useBroadcast(void (^body)(Broadcast *, int)) {
@@ -154,6 +155,35 @@ static void withBroadcast(void (^body)(Broadcast *, int)) {
     dispatch_async(broadcastQueue(), ^{ useBroadcast(body); });
 }
 
+// Changes of source invalidate even a picture already in the encoder. The generation
+// advances only at start/stop, not on each repaint (encoding can take several frames).
+static CGImageRef windowImage;
+static uint64_t revision;
+static _Atomic uint64_t generation;
+static _Atomic bool deviceSelected;
+
+bool kafes_screen_window(CGImageRef image) {
+    @synchronized (KafesScreen.class) {
+        if (!!image != !!windowImage) {
+            if (image) {
+                __block bool available = true;
+                dispatch_sync(broadcastQueue(), ^{
+                    useBroadcast(^(Broadcast *broadcast, int lock) {
+                        available = broadcast_select_window(broadcast, lock);
+                    });
+                });
+                if (!available) return false;
+                atomic_store(&deviceSelected, false);
+            }
+            atomic_fetch_add(&generation, 1);
+        }
+        CGImageRelease(windowImage);
+        windowImage = CGImageRetain(image);
+        revision++;
+        return true;
+    }
+}
+
 // A broadcast ends itself within a second or two, but iOS can end its process before that is
 // done. If another one runs by then, its connection goes on with this.
 static void sweepAgain(int attempts) {
@@ -166,6 +196,7 @@ static void sweepAgain(int attempts) {
 }
 
 void kafes_screen_clear(bool end) {
+    if (end) kafes_screen_window(NULL);
     withBroadcast(^(Broadcast *broadcast, int lock) {
         if (end) broadcast_revoke(broadcast);
         if (!sweep(broadcast, lock) && end) sweepAgain(5);
@@ -187,6 +218,12 @@ void kafes_screen_connected(void) {
 }
 
 void kafes_screen_invite(bool invited) {
+    if (invited) {
+        @synchronized (KafesScreen.class) {
+            if (windowImage) return;
+            atomic_store(&deviceSelected, true);
+        }
+    }
     // Now, and not once this is its turn.
     BroadcastTime now = broadcast_time();
     withBroadcast(^(Broadcast *broadcast, int lock) { broadcast_invite(broadcast, invited, now); });
@@ -208,6 +245,7 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     int _lock;
     dispatch_source_t _timer;
     uint64_t _seen;
+    uint64_t _generation, _revision;
     // The broadcast that the last picture is from, or 0 for a note.
     uint32_t _run;
     // For pictures of the last size.
@@ -377,7 +415,6 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     if (failure) return failure;
     NSString *path = broadcast_path();
     if (path) _broadcast = broadcast_open(path.fileSystemRepresentation, &_lock);
-    if (!_broadcast) return @"cannot share memory with the broadcast extension";
     [self show:StartNote];
     _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _frames);
     dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / FPS, NSEC_PER_MSEC);
@@ -425,6 +462,36 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 // On _frames.
 - (void)look {
     if (self.stopped) return;
+    CGImageRef picture = NULL;
+    bool presenting, changed;
+    @synchronized (KafesScreen.class) {
+        changed = _generation != atomic_load(&generation);
+        if (changed) {
+            _generation = atomic_load(&generation);
+            CVPixelBufferRelease(_latest);
+            _latest = NULL;
+            _run = 0;
+        }
+        presenting = windowImage != NULL;
+        if (presenting && _revision != revision && self.pending(self.context)) {
+            picture = CGImageRetain(windowImage);
+            _revision = revision;
+        }
+    }
+    if (picture) {
+        CVPixelBufferRef image = [self windowPicture:picture];
+        CGImageRelease(picture);
+        if (image) [self took:image];
+        else _revision = 0;
+        CVPixelBufferRelease(image);
+    }
+    if (presenting) return;
+    if (changed) {
+        CVPixelBufferRef note = [self draw:EndNote];
+        [self took:note];
+        CVPixelBufferRelease(note);
+    }
+    if (!_broadcast || !atomic_load(&deviceSelected)) return;
     broadcast_read(_broadcast, broadcast_clock());
     uint32_t run = liveRun(_broadcast, _lock);
     if (run != _run) {
@@ -450,6 +517,38 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
     pthread_mutex_unlock(&probing);
     if (image) [self took:image];
     CVPixelBufferRelease(image);
+}
+
+// Off the main thread. The encoder fits this picture to the negotiated video size.
+- (CVPixelBufferRef)windowPicture:(CGImageRef)picture CF_RETURNS_RETAINED {
+    size_t width = CGImageGetWidth(picture), height = CGImageGetHeight(picture);
+    double scale = MIN(1, MIN((double)self.width / width, (double)self.height / height));
+    width = MAX(2, (size_t)(width * scale) & ~(size_t)1);
+    height = MAX(2, (size_t)(height * scale) & ~(size_t)1);
+    NSDictionary *attributes = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+    CVPixelBufferRef image = NULL;
+    if (CVPixelBufferCreate(NULL, width, height, kCVPixelFormatType_32BGRA,
+                            (__bridge CFDictionaryRef)attributes, &image)) return NULL;
+    if (CVPixelBufferLockBaseAddress(image, 0)) {
+        CVPixelBufferRelease(image);
+        return NULL;
+    }
+    CGColorSpaceRef colors = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(image), width, height, 8,
+        CVPixelBufferGetBytesPerRow(image), colors, kCGImageAlphaNoneSkipFirst | (CGBitmapInfo)kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(colors);
+    if (context) {
+        CGRect bounds = CGRectMake(0, 0, width, height);
+        CGContextFillRect(context, bounds);
+        CGContextDrawImage(context, bounds, picture);
+    }
+    CVPixelBufferUnlockBaseAddress(image, 0);
+    if (!context) {
+        CVPixelBufferRelease(image);
+        return NULL;
+    }
+    CGContextRelease(context);
+    return image;
 }
 
 // The last picture, if there is a new one that stayed whole.
@@ -503,7 +602,7 @@ static const int64_t RepeatTime = NSEC_PER_SEC / 10;
 
 #if !TARGET_OS_OSX
 - (bool)isCurrent {
-    return !_run || liveRun(_broadcast, _lock) == _run;
+    return _generation == atomic_load(&generation) && (!_run || liveRun(_broadcast, _lock) == _run);
 }
 #endif
 

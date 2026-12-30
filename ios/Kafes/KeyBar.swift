@@ -5,6 +5,7 @@ final class KeyBar: UIInputView {
     enum Action {
         case modifier(KeyCode.Modifier)
         case key(UInt16)
+        case shortcut(Character)
         case hide
     }
 
@@ -14,7 +15,7 @@ final class KeyBar: UIInputView {
         didSet { for (modifier, button) in modifiers { button.isSelected = selected.contains(modifier) } }
     }
 
-    init(perform: @escaping (Action) -> Void) {
+    init(deck: Bool = false, perform: @escaping (Action) -> Void) {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 60), inputViewStyle: .default)
         // Windows apps of any color show behind it.
         overrideUserInterfaceStyle = .dark
@@ -38,7 +39,7 @@ final class KeyBar: UIInputView {
             row.addArrangedSubview(button)
             return button
         }
-        _ = add(nil, "keyboard.chevron.compact.down", "Hide keyboard", .hide)
+        if !deck { _ = add(nil, "keyboard.chevron.compact.down", "Hide keyboard", .hide) }
         _ = add("Esc", nil, "Escape", .key(KeyCode.escape))
         _ = add("Tab", nil, "Tab", .key(KeyCode.tab))
         for (title, name, modifier) in [("Ctrl", "Control", KeyCode.Modifier.control), ("Alt", "Alt", .alt),
@@ -50,6 +51,11 @@ final class KeyBar: UIInputView {
                 button.configuration?.baseForegroundColor = button.isSelected ? .black : .white
             }
             modifiers[modifier] = button
+        }
+        if deck {
+            _ = add(nil, "doc.on.doc", "Copy", .shortcut("c"))
+            _ = add(nil, "clipboard", "Paste", .shortcut("v"))
+            _ = add(nil, "arrow.uturn.backward", "Undo", .shortcut("z"))
         }
         // The Start menu opens with the Windows key alone.
         _ = add(nil, "square.grid.2x2.fill", "Start menu", .key(KeyCode.Modifier.windows.rawValue))

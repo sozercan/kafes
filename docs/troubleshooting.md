@@ -39,7 +39,7 @@ turn off **Kafes → Settings → Hardware H.264 decoding** and reconnect.
 | My edits didn’t reach the Mac | Close the document in Windows. Look beside the original for a **(Windows)** copy if both changed. **Save As** makes a separate file; use a [shared folder](using-windows-apps.md#open-mac-files) for that. |
 | I can’t find my shared folder | In File Explorer’s address bar enter `\\tsclient\Mac` for a Mac or `\\tsclient\Files` for an iPad or iPhone. Choose the folder again after disconnecting on Mac or closing Kafes on iOS. |
 | The microphone or camera disappeared | Select the PC and connection route first, then check **Sharing**. Direct and Tailcat remember devices separately. After granting access in **System Settings → Privacy & Security**, turn the device back on and connect again. |
-| Teams only offers the Windows screen | Enable both the camera and screen as a camera before connecting. Choose **Share → Content from camera** and pick [Mac Screen](using-windows-apps.md#share-your-mac-screen-in-a-call) or [Kafes Screen](ios.md#share-the-screen-of-the-device). |
+| Teams only offers the Windows screen | Enable both the camera and screen as a camera before connecting. Choose **Share → Content from camera** and pick [Mac Screen](using-windows-apps.md#share-your-mac-screen-in-a-call) or [Kafes Screen](ios.md#share-one-windows-app-or-the-screen-of-the-device). |
 | The job didn’t print | On Mac, check the default printer and Print Center. On Windows, select **Mac Printer** and check for the **Microsoft Print to PDF** driver. On iOS, select **Kafes Printer** to get the print sheet. |
 
 ## Still stuck?

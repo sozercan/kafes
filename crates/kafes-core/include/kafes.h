@@ -14,6 +14,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __APPLE__
+#include <CoreGraphics/CGImage.h>
+#include <CoreVideo/CVPixelBuffer.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -337,6 +341,9 @@ typedef struct {
     void (*notifications_denied)(void *context);
     /* Whether Windows takes `kafes_touch` now, or only a mouse. A new connection starts without. */
     void (*touch_available)(void *context, bool available);
+    /* Optional. Desktop-derived pixels may contain other windows. Defaults to window_pixels. */
+    void (*desktop_crop)(void *context, uint32_t window_id, uint32_t content_width,
+                         uint32_t content_height, KafesRect region, const uint8_t *bgra, size_t length);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */
@@ -524,6 +531,12 @@ void kafes_screen_connected(void);
  * one, and any other start is refused. Call this every second, as it ends by itself after ten.
  */
 void kafes_screen_invite(bool invited);
+#ifdef __APPLE__
+/* iOS only. Select one independent window instead of ReplayKit. NULL ends the presentation. */
+bool kafes_screen_window(CGImageRef image);
+/* A retained sample from the running front camera. Never starts capture. */
+CVPixelBufferRef kafes_camera_preview(void) CF_RETURNS_RETAINED;
+#endif
 
 /* Sends log lines at `level` ("error", "warn", "info", "debug", "trace") to stderr. Call once. */
 void kafes_init_logging(const char *level);

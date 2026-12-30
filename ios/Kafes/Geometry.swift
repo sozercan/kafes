@@ -146,6 +146,20 @@ struct Viewport: Equatable {
         clamp()
     }
 
+    /// A fold can change the view and, one server round trip later, the remote
+    /// window. Keep looking at the same relative place through both changes.
+    mutating func resize(to newSize: CGSize, source newSource: CGRect, reach newReach: CGRect) {
+        let center = CGPoint(x: size.width / 2, y: (size.height - covered) / 2)
+        let old = desktop(center)
+        let previous = source
+        (size, source, reach) = (newSize, newSource, newReach)
+        guard zoom > 1, !previous.isEmpty, !source.isEmpty else { return }
+        let anchor = CGPoint(x: source.minX + (old.x - previous.minX) * source.width / previous.width,
+                             y: source.minY + (old.y - previous.minY) * source.height / previous.height)
+        let point = view(anchor)
+        pan(by: CGPoint(x: size.width / 2 - point.x, y: (size.height - covered) / 2 - point.y))
+    }
+
     /// Pans as little as possible to show `rect` of the desktop above the keyboard.
     mutating func reveal(_ rect: CGRect, margin: CGFloat = 24) {
         let target = view(rect).insetBy(dx: -margin, dy: -margin)
@@ -180,14 +194,43 @@ struct SessionLayout: Equatable {
     var canvas: CGRect
     /// A trackpad below the fold of an iPhone Duo that is partly folded like a laptop.
     var trackpad: CGRect?
+    /// The gap is fixed in book posture. On a flat display it follows the divider.
+    var crease: CGRect?
+
+    struct Split: Equatable {
+        let left, divider, right: CGRect
+    }
+
+    func split(at fraction: CGFloat) -> Split? {
+        guard trackpad == nil else { return nil }
+        let gap: CGRect
+        if let crease {
+            gap = crease
+        } else {
+            // Leave room for the launcher and keyboard on both sides. A phone on
+            // its side is wide enough, but not tall enough for two work areas.
+            let minimum: CGFloat = 280
+            guard canvas.width >= minimum * 2 + 12, canvas.height >= 420 else { return nil }
+            let x = min(max(canvas.width * fraction - 6, minimum), canvas.width - minimum - 12)
+            gap = CGRect(x: canvas.minX + x, y: canvas.minY, width: 12, height: canvas.height)
+        }
+        return Split(left: canvas.divided(atDistance: gap.minX - canvas.minX, from: .minXEdge).slice,
+                     divider: gap, right: canvas.divided(atDistance: canvas.maxX - gap.maxX, from: .maxXEdge).slice)
+    }
 
     /// `insets` are the safe area's. The bottom one is ignored: only the Home indicator is
     /// there, and it hides. `fold` is the crease while the display is partly folded.
     init(size: CGSize, insets: (top: CGFloat, left: CGFloat, right: CGFloat), fold: CGRect?) {
         canvas = CGRect(x: insets.left, y: insets.top, width: max(0, size.width - insets.left - insets.right),
                         height: max(0, size.height - insets.top))
-        // A vertical crease, as in a book, stays in the picture. Windows cannot lay out around it.
-        guard let fold, fold.width > fold.height, fold.minY - insets.top > 100, size.height - fold.maxY > 100 else { return }
+        guard let fold else { return }
+        if fold.height > fold.width {
+            if fold.minX - canvas.minX >= 240, canvas.maxX - fold.maxX >= 240 {
+                crease = CGRect(x: fold.minX, y: canvas.minY, width: fold.width, height: canvas.height)
+            }
+            return
+        }
+        guard fold.width > fold.height, fold.minY - insets.top > 100, size.height - fold.maxY > 100 else { return }
         canvas.size.height = fold.minY - insets.top
         trackpad = CGRect(x: 0, y: fold.maxY, width: size.width, height: size.height - fold.maxY)
     }

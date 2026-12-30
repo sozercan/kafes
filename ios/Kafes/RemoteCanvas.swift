@@ -15,6 +15,24 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     /// The Windows app that the zoom is for.
     private var shown: UInt32?
     var onKeyboardHidden: () -> Void = {}
+    var onZoomChanged: (Bool) -> Void = { _ in }
+    weak var deck: KeyBar?
+    var visible = true {
+        didSet {
+            guard visible != oldValue else { return }
+            if !visible { releaseInput() }
+            setNeedsFrame()
+        }
+    }
+
+    private var usesTouch: Bool { connection.takesTouch && viewport.zoom == 1 && !precision }
+    var precision = false {
+        didSet {
+            guard precision != oldValue else { return }
+            releaseInput()
+            chooseGestures()
+        }
+    }
 
     init(connection: Connection, appWindow: AppWindow) {
         self.connection = connection
@@ -43,6 +61,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             self, selector: #selector(sceneDeactivated(_:)), name: UIScene.willDeactivateNotification, object: nil
         )
         connection.register(self)
+        appWindow.canvas = self
         cursorChanged()
         setNeedsFrame()
     }
@@ -63,7 +82,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         link.add(to: .main, forMode: .common)
         self.link = link
         needsArranging = true
-        becomeFirstResponder()
+        if visible && (connection.focused == nil || connection.focused === appWindow) { becomeFirstResponder() }
     }
 
     private final class FrameTarget: NSObject {
@@ -75,7 +94,10 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     override func layoutSubviews() {
         super.layoutSubviews()
         viewport.screenScale = traitCollection.displayScale
-        viewport.size = bounds.size
+        if bounds.size != viewport.size {
+            viewport.resize(to: bounds.size, source: viewport.source, reach: viewport.reach)
+        }
+        updateKeyboard()
         content.contentsScale = traitCollection.displayScale
         setNeedsFrame()
     }
@@ -92,6 +114,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     }
 
     private func drawFrame(_ link: CADisplayLink) {
+        guard visible else { link.isPaused = true; return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -109,13 +132,13 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         if shown != appWindow.windowID {
             shown = appWindow.windowID
             viewport.fit()
+            onZoomChanged(false)
             // A swipe in the last one does not go on in this one.
             momentum = .zero
         }
-        // Only fingers that work as a mouse zoom the picture.
-        if connection.takesTouch, viewport.zoom != 1 { viewport.fit() }
-        viewport.source = picture.source
-        viewport.reach = picture.reach
+        if viewport.source != picture.source {
+            viewport.resize(to: bounds.size, source: picture.source, reach: picture.reach)
+        } else { viewport.reach = picture.reach }
         // Another app, or another place for this one: do not leave the pointer in the old one.
         if isPointerShown, !picture.source.isEmpty, presenters.isEmpty || !picture.reach.contains(position) { centerPointer() }
         for window in picture.windows where window.info.isTransient && presenters[window.info.id] == nil {
@@ -125,7 +148,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         content.setAffineTransform(CGAffineTransform(scaleX: viewport.factor, y: viewport.factor))
         content.position = viewport.view(CGPoint.zero)
         // Take hardware keys back from the launcher.
-        if presenters.isEmpty, !picture.windows.isEmpty { becomeFirstResponder() }
+        if presenters.isEmpty, !picture.windows.isEmpty, connection.focused === appWindow { becomeFirstResponder() }
         let ids = Set(picture.windows.map(\.info.id))
         for (id, presenter) in presenters where !ids.contains(id) {
             presenter.layer.removeFromSuperlayer()
@@ -248,7 +271,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         let fingers = touches.filter { $0.type == .direct }
         guard !fingers.isEmpty else { return }
         if phase == .started {
-            guard connection.takesTouch else { return }
+            guard usesTouch else { return }
             becomeFirstResponder()
             isPointerShown = false
         }
@@ -270,9 +293,10 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     /// Kafes needs none of its own once Windows takes fingers, except to show the rest of a picture
     /// that does not fit, such as above the keyboard.
     private func chooseGestures() {
-        let takesTouch = connection.takesTouch
-        for gesture in mouseGestures where gesture.isEnabled == takesTouch { gesture.isEnabled = !takesTouch }
-        let pans = !takesTouch || viewport.canPan
+        let mouse = !usesTouch && !precision
+        for gesture in mouseGestures where gesture.isEnabled != mouse { gesture.isEnabled = mouse }
+        if aim.isEnabled != precision { aim.isEnabled = precision }
+        let pans = mouse || viewport.canPan
         if twoFingers.isEnabled != pans { twoFingers.isEnabled = pans }
     }
 
@@ -289,8 +313,46 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
     /// Whether the two fingers on the screen have zoomed, so that Windows does not scroll as well.
     private var hasPinched = false
+    private lazy var aim = UILongPressGestureRecognizer(target: self, action: #selector(aimed(_:)))
+    private let lens = UIImageView()
+
+    /// Precision mode holds the click until lift, so inspecting a button never presses it.
+    @objc private func aimed(_ gesture: UILongPressGestureRecognizer) {
+        let point = gesture.location(in: self)
+        guard gesture.state == .began || gesture.state == .changed else {
+            lens.removeFromSuperview()
+            if gesture.state == .ended, bounds.contains(point) { tap(at: viewport.desktop(point)) }
+            return
+        }
+        let size = CGSize(width: 144, height: 96)
+        lens.bounds.size = size
+        lens.center = CGPoint(x: min(max(76, point.x), bounds.width - 76), y: point.y < 132 ? point.y + 80 : point.y - 80)
+        lens.layer.cornerRadius = 18
+        lens.clipsToBounds = true
+        lens.layer.borderWidth = 2
+        lens.layer.borderColor = UIColor.white.cgColor
+        lens.layer.zPosition = 2
+        if lens.superview == nil { addSubview(lens) }
+        lens.image = UIGraphicsImageRenderer(size: size).image { renderer in
+            let context = renderer.cgContext
+            context.translateBy(x: 72, y: 48)
+            context.saveGState()
+            context.scaleBy(x: 2.5 * viewport.factor, y: 2.5 * viewport.factor)
+            let pixel = viewport.desktop(point)
+            context.translateBy(x: -pixel.x, y: -pixel.y)
+            content.render(in: context)
+            context.restoreGState()
+            context.setStrokeColor(UIColor.systemRed.cgColor)
+            context.setLineWidth(2)
+            context.strokeEllipse(in: CGRect(x: -5, y: -5, width: 10, height: 10))
+        }
+    }
 
     private func addGestures() {
+        aim.minimumPressDuration = 0
+        aim.allowedTouchTypes = [UITouch.TouchType.direct.rawValue as NSNumber]
+        aim.isEnabled = false
+        addGestureRecognizer(aim)
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         let rightTap = UITapGestureRecognizer(target: self, action: #selector(rightTapped(_:)))
         rightTap.numberOfTouchesRequired = 2
@@ -340,6 +402,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     /// For the trackpad below the fold.
     func tapPointer(_ button: RemoteInput.Button) {
         guard showPointer() else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if button == .left { tap(at: position) } else { click(button, at: position) }
     }
 
@@ -422,8 +485,24 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
         if gesture.state == .began { hasPinched = true }
         guard gesture.numberOfTouches > 1 else { return }
-        viewport.zoom(by: gesture.scale, around: gesture.location(in: self))
+        zoom(by: gesture.scale, around: gesture.location(in: self))
         gesture.scale = 1
+    }
+
+    func toggleReadable() {
+        let anchor = CGPoint(x: bounds.midX, y: (bounds.height - viewport.covered) / 2)
+        zoom(by: viewport.zoom == 1 ? 1.65 : 1 / Viewport.maxZoom, around: anchor)
+    }
+
+    func zoomPointer(_ scale: CGFloat) {
+        guard showPointer() else { return }
+        zoom(by: scale, around: viewport.view(position))
+    }
+
+    private func zoom(by scale: CGFloat, around anchor: CGPoint) {
+        if usesTouch { connection.cancelFingers(in: appWindow) }
+        viewport.zoom(by: scale, around: anchor)
+        onZoomChanged(viewport.zoom > 1)
         setNeedsFrame()
     }
 
@@ -433,9 +512,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             resetScroll()
             connection.mouseMove(to: target(gesture), in: appWindow)
         case .ended:
-            momentum = gesture.velocity(in: self)
-            if hypot(momentum.x, momentum.y) < 100 { momentum = .zero }
-            link?.isPaused = false
+            coast(after: gesture)
         default: break
         }
         scroll(by: gesture.translation(in: self))
@@ -447,12 +524,18 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         wheel = ScrollDelta()
     }
 
-    /// The trackpad scrolls under the pointer, without adding momentum.
+    private func coast(after gesture: UIPanGestureRecognizer) {
+        momentum = gesture.velocity(in: gesture.view)
+        if hypot(momentum.x, momentum.y) < 100 { momentum = .zero }
+        link?.isPaused = false
+    }
+
+    /// The trackpad scrolls under the pointer.
     func scrollPointer(_ gesture: UIPanGestureRecognizer) {
         if gesture.state == .began {
             resetScroll()
             if showPointer() { connection.mouseMove(to: position, in: appWindow) }
-        }
+        } else if gesture.state == .ended { coast(after: gesture) }
         scroll(by: gesture.translation(in: gesture.view))
         gesture.setTranslation(.zero, in: gesture.view)
     }
@@ -549,7 +632,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     /// Those chosen on the bar above the on-screen keyboard, for the next key or click.
     private(set) var sticky: Set<KeyCode.Modifier> = [] {
-        didSet { keyBar.selected = sticky }
+        didSet { keyBar.selected = sticky; deck?.selected = sticky }
     }
     private var pressedModifiers: [KeyCode.Modifier] = []
 
@@ -592,6 +675,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         switch action {
         case let .modifier(modifier): sticky.formSymmetricDifference([modifier])
         case let .key(code): tapKey(code)
+        case let .shortcut(letter): if let code = KeyCode.key(for: letter) { tapKey(code, .control) }
         case .hide: onKeyboardHidden()
         }
     }
@@ -637,12 +721,21 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         }
     }
 
+    private var keyboardFrame: CGRect?
+
     @objc private func keyboardMoved(_ notification: Notification) {
-        guard let window, let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        keyboardFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        updateKeyboard()
+    }
+
+    private func updateKeyboard() {
+        guard let window, let frame = keyboardFrame else { return }
         let keyboard = convert(window.convert(frame, from: window.screen.coordinateSpace), from: window)
         // A floating keyboard leaves room beside it, and can be moved out of the way.
         let isDocked = keyboard.minX <= bounds.minX + 1 && keyboard.maxX >= bounds.maxX - 1
-        viewport.covered = showsKeyboard && isDocked ? max(0, min(bounds.height, bounds.maxY - keyboard.minY)) : 0
+        let covered = showsKeyboard && isDocked ? max(0, min(bounds.height, bounds.maxY - keyboard.minY)) : 0
+        guard covered != viewport.covered else { return }
+        viewport.covered = covered
         setNeedsFrame()
         textAreaChanged()
     }
@@ -727,6 +820,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     }
 
     func releaseInput() {
+        lens.removeFromSuperview()
         if let pressing {
             self.pressing = nil
             connection.mouseButton(pressing.button, pressed: false, at: position, in: appWindow)
@@ -737,7 +831,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         }
         // Ends the gesture as well, or it would start another drag.
         connection.cancelFingers(in: appWindow)
-        for gesture in ([press, holding] as [UIGestureRecognizer?]).compactMap({ $0 }) where gesture.isEnabled {
+        for gesture in ([press, holding, aim] as [UIGestureRecognizer?]).compactMap({ $0 }) where gesture.isEnabled {
             gesture.isEnabled = false
             gesture.isEnabled = true
         }
