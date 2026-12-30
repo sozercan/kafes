@@ -285,7 +285,8 @@ typedef struct {
      * The session connected, trusting the server as `trust` (a KAFES_TRUST_* value) says;
      * remember it for the next connection to this host. `sha256` is the certificate's
      * fingerprint as 64 lowercase hex digits with KAFES_TRUST_FINGERPRINT, and NULL
-     * otherwise. Called before KAFES_STATE_CONNECTED, after every connection.
+     * otherwise. Called before KAFES_STATE_CONNECTED, after every connection but those with
+     * KafesConfig.entra, which checks the PC in another way.
      */
     void (*server_trusted)(void *context, uint32_t trust, const char *sha256);
     /*
