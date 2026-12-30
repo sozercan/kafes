@@ -219,6 +219,7 @@ final class MockHostTests: XCTestCase {
         wait(for: "RemoteApp") { app.windows?.remoteWindows.first?.hasPixels == true }
         app.perform(.toggleDesktop)
         wait(for: "interactive desktop") { app.windows?.workspace?.firstResponder is RemoteContentView }
+        wait(for: "the round trip in the Start menu") { app.startMenu.latency != nil }
         let workspace = try XCTUnwrap(app.windows?.workspace)
         XCTAssertTrue(workspace.collectionBehavior.contains(.fullScreenPrimary))
         XCTAssertFalse(workspace.styleMask.contains(.fullScreen))

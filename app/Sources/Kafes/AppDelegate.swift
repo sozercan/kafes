@@ -5,7 +5,7 @@ import CKafes
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let connectWindow = ConnectWindowController()
-    private let startMenu = StartMenu()
+    let startMenu = StartMenu()
     @MainActor private final class Connection {
         let session: RemoteSession
         let windows: WindowManager

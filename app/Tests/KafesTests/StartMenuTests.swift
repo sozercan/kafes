@@ -94,10 +94,10 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(shown(), ["WorkPC", "Connected"])
         let paint = try XCTUnwrap(start.menu.item(withTitle: "Paint"))
         start.latency = 45
-        XCTAssertEqual(shown(), ["WorkPC", "Connected · 45 ms"])
+        XCTAssertEqual(shown(), ["WorkPC", "45 ms"])
         XCTAssertEqual(start.menu.items.first?.toolTip, "Connected to WorkPC. A round trip to the PC takes 45 ms.")
         start.latency = 0
-        XCTAssertEqual(shown(), ["WorkPC", "Connected · under 1 ms"])
+        XCTAssertEqual(shown(), ["WorkPC", "<1 ms"])
         XCTAssertTrue(start.menu.item(withTitle: "Paint") === paint)
 
         start.invalidate()

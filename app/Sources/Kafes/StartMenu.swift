@@ -204,10 +204,12 @@ final class StartMenu: NSObject {
 
     private func showLatency() {
         guard let connected else { return }
-        let time = latency.map { $0 < 1 ? "under 1 ms" : "\($0) ms" }
-        connected.status.stringValue = ["Connected", time].compactMap { $0 }.joined(separator: " · ")
+        // The green dot says that it is connected, and the name of the PC needs the space.
+        connected.status.stringValue = latency.map { $0 < 1 ? "<1 ms" : "\($0) ms" } ?? "Connected"
         let title = connected.item.title
-        connected.item.toolTip = time.map { "\(title). A round trip to the PC takes \($0)." } ?? title
+        connected.item.toolTip = latency.map {
+            "\(title). A round trip to the PC takes \($0 < 1 ? "less than 1 ms" : "\($0) ms")."
+        } ?? title
         connected.item.setAccessibilityLabel(connected.item.toolTip)
     }
 
