@@ -417,8 +417,9 @@ void kafes_touches_forget(KafesSession *session);
  * keyboard. macOS reports two keys of ISO keyboards the other way round: pass
  * kVK_ANSI_Grave for the key left of 1 and kVK_ISO_Section for the key next to left Shift.
  */
-void kafes_keyboard_layout(KafesSession *session, uint32_t layout);
 void kafes_key(KafesSession *session, uint16_t mac_key_code, bool pressed);
+/* Switches Windows to another keyboard layout. Does nothing for 0 or with full_desktop. */
+void kafes_keyboard_layout(KafesSession *session, uint32_t layout);
 /* Types UTF-8 text composed on the Mac, such as input method output. */
 void kafes_text(KafesSession *session, const char *utf8);
 /* Releases every key and button the server still thinks is held. */
