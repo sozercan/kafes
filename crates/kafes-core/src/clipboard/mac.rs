@@ -171,4 +171,70 @@ mod tests {
             matches!(text_only(SendInitiateFileCopy(vec![])), Some(SendInitiateCopy(v)) if v.is_empty())
         );
     }
+
+    /// Tells which formats reach the native clipboard, and takes no files.
+    #[derive(Debug)]
+    struct Native(std::sync::mpsc::Sender<Vec<ClipboardFormatId>>);
+
+    ironrdp::core::impl_as_any!(Native);
+
+    impl CliprdrBackend for Native {
+        fn temporary_directory(&self) -> &str {
+            ""
+        }
+        fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
+            ClipboardGeneralCapabilityFlags::all()
+        }
+        fn on_process_negotiated_capabilities(&mut self, flags: ClipboardGeneralCapabilityFlags) {
+            assert!(flags.is_empty());
+        }
+        fn on_ready(&mut self) {}
+        fn on_request_format_list(&mut self) {}
+        fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
+            let ids = formats.iter().map(|format| format.id).collect();
+            self.0.send(ids).unwrap();
+        }
+        fn on_format_data_request(&mut self, request: FormatDataRequest) {
+            self.0.send(vec![request.format]).unwrap();
+        }
+        fn on_format_data_response(&mut self, _: FormatDataResponse<'_>) {}
+        fn on_file_contents_request(&mut self, _: FileContentsRequest) {
+            panic!("text mode has no files");
+        }
+        fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {
+            panic!("text mode has no files");
+        }
+        fn on_lock(&mut self, _: LockDataId) {}
+        fn on_unlock(&mut self, _: LockDataId) {}
+    }
+
+    #[test]
+    fn text_mode_keeps_images_and_files_from_the_native_clipboard() {
+        let (reached, formats) = std::sync::mpsc::channel();
+        let (sender, _queue) = RdpInputSender::channel(1);
+        let mut backend = TextBackend {
+            native: Box::new(Native(reached)),
+            sender,
+        };
+        assert!(backend.client_capabilities().is_empty());
+        backend.on_process_negotiated_capabilities(ClipboardGeneralCapabilityFlags::all());
+
+        let images = [ClipboardFormatId::CF_DIB, ClipboardFormatId::CF_DIBV5];
+        // An empty list would erase the Mac pasteboard.
+        backend.on_remote_copy(&images.map(ClipboardFormat::new));
+        assert!(formats.try_recv().is_err());
+        backend.on_remote_copy(&[
+            ClipboardFormat::new(ClipboardFormatId::CF_DIB),
+            ClipboardFormat::new(TEXT),
+        ]);
+        assert_eq!(formats.try_recv().unwrap(), [TEXT]);
+
+        backend.on_format_data_request(FormatDataRequest { format: TEXT });
+        assert_eq!(formats.try_recv().unwrap(), [TEXT]);
+        // Windows can ask for what was never offered.
+        for format in images {
+            backend.on_format_data_request(FormatDataRequest { format });
+            assert!(formats.try_recv().is_err());
+        }
+    }
 }
