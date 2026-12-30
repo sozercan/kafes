@@ -744,6 +744,33 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(try tailcat.publicKey(), key)
     }
 
+    func testATailcatAddressIsNeverTakenForAPC() throws {
+        let defaults = try isolatedDefaults()
+        defaults.set(false, forKey: "savePassword")
+        let controller = ConnectWindowController(defaults: defaults, keychain: .init(
+            remove: { _ in errSecItemNotFound }, read: { _ in nil }, save: { _, _ in XCTFail("Unexpected password"); return false }
+        ))
+        defer { controller.close() }
+        var hosts: [String] = []
+        controller.onConnect = { hosts.append($0.host) }
+        let address = "tcomFwWCCcjS5nKNqAod034nWoJZW0LZqDhhC8U_dKdnDRYQ8uNGFpGQEu"
+        for host in [address, address + "#details", "desk-42#details"] {
+            controller.fill(host: host, username: "me", password: "typed")
+            controller.connectClicked()
+        }
+        XCTAssertEqual(hosts, [])
+        XCTAssertNil(defaults.string(forKey: "host"))
+        XCTAssertFalse(defaults.dictionaryRepresentation().keys.contains { $0.contains(address.lowercased()) })
+
+        // Ordinary names can start with the same letters.
+        let long = "tc-" + String(repeating: "a", count: 50) + ".example.com"
+        for host in ["tc-desk", long] {
+            controller.fill(host: host, username: "me", password: "typed")
+            controller.connectClicked()
+        }
+        XCTAssertEqual(hosts, ["tc-desk", long])
+    }
+
     // The code is what crates/kafes-setup/src/tunnel.rs makes.
     func testPairingCodeFillsTheForm() throws {
         let defaults = try isolatedDefaults()
