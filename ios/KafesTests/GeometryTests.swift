@@ -21,6 +21,11 @@ final class GeometryTests: XCTestCase {
         XCTAssertEqual(rect, KafesRect(x: 100, y: 160, width: 640, height: 480))
     }
 
+    func testAFrameBeyondTheLimitsStaysWithinThem() {
+        XCTAssertEqual(KafesRect(CGRect(x: -3e9, y: 3e9, width: 5e9, height: 480)),
+                       KafesRect(x: .min, y: .max, width: .max, height: 480))
+    }
+
     func testColumnsGrowForALargerScreenWithinTheLimitsOfRDP() {
         var columns = Columns(side: 2034)
         XCTAssertFalse(columns.fit(PixelSize(width: 1398, height: 2034)))
