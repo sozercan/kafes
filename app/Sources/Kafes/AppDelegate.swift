@@ -5,7 +5,8 @@ import CKafes
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let connectWindow = ConnectWindowController()
-    private let startMenu = StartMenu()
+    let startMenu = StartMenu()
+    private var latencyTimer: Timer?
     @MainActor private final class Connection {
         let session: RemoteSession
         let windows: WindowManager
@@ -20,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         /// Whether files dropped on a window are on their way.
         var isPasting = false
         var askedForSessions = false
+        private(set) var latency = LatencyMeter()
         /// Keeps the Mac awake while it exists.
         private var activity: NSObjectProtocol?
         private var running = RunningApps()
@@ -130,7 +132,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             ) : nil
         }
 
+        func measureLatency() {
+            guard let window = running.answeredWindow else { return latency = LatencyMeter() }
+            if latency.ask(about: window) { session.requestApplicationID(window) }
+        }
+
         func deliver(_ event: WindowEvent) {
+            latency.handle(event)
             switch event {
             case let .activeWindow(id): activeWindow = id
             case .interrupted(true): activeWindow = nil
@@ -641,6 +649,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 }
             }
             connection.deliver(event)
+            if case .applicationID = event { startMenu.latency = connection.latency.milliseconds }
         case let .tray(event): connection.tray?.handle(event)
         case let .notification(event): connection.notifications?.handle(event)
         case let .displayRequired(required): connection.requireDisplay(required)
@@ -795,6 +804,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         startMenu.update(startMenuState)
+    }
+
+    /// Measures the latency only while the menu shows it.
+    func menuWillOpen(_ menu: NSMenu) {
+        startMenu.latency = nil
+        apps?.measureLatency()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.apps?.measureLatency()
+                // The last app may have closed since.
+                if self.apps?.latency.milliseconds == nil { self.startMenu.latency = nil }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        latencyTimer?.invalidate()
+        latencyTimer = timer
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        latencyTimer?.invalidate()
+        latencyTimer = nil
     }
 
     private var startMenuState: StartMenu.State {

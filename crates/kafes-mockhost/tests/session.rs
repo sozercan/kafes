@@ -702,6 +702,152 @@ fn graphics_surfaces_preserve_alpha_and_partial_updates_across_a_reset() {
     );
 }
 
+/// How often the network benchmarks press a key or turn the wheel.
+const BENCH_PACE: Duration = Duration::from_millis(100);
+const BENCH_STEPS: usize = 400;
+
+/// Connects to the mock host at the address in `variable`, or to a new one on this Mac, and waits
+/// for the window of `program`. Dropping the host ends it.
+fn connect_benchmark(
+    variable: &str,
+    graphics: bool,
+    program: &str,
+) -> (Option<MockHost>, Session, Receiver<Event>, Screen, u32) {
+    let host = std::env::var(variable)
+        .is_err()
+        .then(|| start_mock_host(graphics));
+    let mut config = settings(host.as_ref().map_or(0, |host| host.port), Some(program));
+    if let Ok(address) = std::env::var(variable) {
+        config.host = address;
+    }
+    let (sender, events) = channel();
+    let session = Session::start(config, ChannelSink(sender)).unwrap();
+    let mut screen = Screen {
+        graphics,
+        ..Screen::default()
+    };
+    let timeout = Duration::from_secs(60);
+    wait_for(&events, &mut screen, "a window", timeout, |screen| {
+        screen
+            .active
+            .is_some_and(|id| screen.pixel(id, 10, 10).is_some())
+    });
+    let id = screen.active.unwrap();
+    (host, session, events, screen, id)
+}
+
+/// The longest time without a new picture.
+fn longest_gap(arrivals: &[Instant]) -> u128 {
+    let gaps = arrivals.windows(2).map(|pair| pair[1] - pair[0]);
+    gaps.max().unwrap_or_default().as_millis()
+}
+
+/// Types at a steady pace and prints how late each key shows. Bitmap mode does not wait for the
+/// client between pictures, so this is the delay of the connection alone.
+/// `scripts/bench-network.sh` adds delay and packet loss; see `docs/building.md`.
+#[test]
+#[ignore = "manual benchmark"]
+fn measure_typing() {
+    let (_host, session, events, mut screen, id) =
+        connect_benchmark("KAFES_BENCH_TYPING", false, "notepad.exe");
+    let columns = (640 - 24) / 16;
+    let start = Instant::now();
+    let deadline = start + BENCH_PACE * BENCH_STEPS as u32 + Duration::from_secs(60);
+    let (mut sent, mut arrivals) = (Vec::new(), Vec::new());
+    while arrivals.len() < BENCH_STEPS {
+        let typing = sent.len() < BENCH_STEPS;
+        let next = if typing {
+            start + BENCH_PACE * sent.len() as u32
+        } else {
+            deadline
+        };
+        match events.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(event) => screen.apply(event),
+            Err(RecvTimeoutError::Timeout) if typing => {
+                sent.push(Instant::now());
+                session.text("a");
+            }
+            Err(error) => panic!("only {} keys came back: {error}", arrivals.len()),
+        }
+        while arrivals.len() < sent.len() {
+            let index = arrivals.len() as i32;
+            let square = (14 + 16 * (index % columns), 42 + 16 * (index / columns));
+            if !screen.shows(id, square, layout::KEY_SQUARE) {
+                break;
+            }
+            arrivals.push(Instant::now());
+        }
+    }
+    let mut delays: Vec<_> = arrivals
+        .iter()
+        .zip(&sent)
+        .map(|(arrival, sent)| (*arrival - *sent).as_millis())
+        .collect();
+    delays.sort_unstable();
+    let percentile = |percent: usize| delays[(delays.len() - 1) * percent / 100];
+    println!(
+        "NETWORK typing: p50 {} ms, p95 {} ms, p99 {} ms, longest gap {} ms",
+        percentile(50),
+        percentile(95),
+        percentile(99),
+        longest_gap(&arrivals)
+    );
+}
+
+/// Redraws a small window at a steady pace, 96 KB each time, and prints how many pictures arrive.
+/// As in Windows, the mock host skips pictures while the client is behind.
+#[test]
+#[ignore = "manual benchmark; needs KAFES_BENCH_ALPHA=opaque"]
+fn measure_scrolling() {
+    let (_host, session, events, mut screen, id) =
+        connect_benchmark("KAFES_BENCH_SCROLLING", true, "redraw.exe");
+    let (width, height) = layout::MIN_SIZE;
+    session.move_window(
+        id,
+        Rect {
+            x: 120,
+            y: 120,
+            width,
+            height,
+        },
+    );
+    let timeout = Duration::from_secs(60);
+    wait_for(&events, &mut screen, "a small window", timeout, |screen| {
+        screen.canvases.get(&id).is_some_and(|canvas| {
+            canvas.size == (width, height) && canvas.pixels.iter().all(Option::is_some)
+        })
+    });
+    let start = Instant::now();
+    let mut arrivals = vec![start];
+    let mut turns = 0;
+    while turns < BENCH_STEPS {
+        let next = start + BENCH_PACE * turns as u32;
+        match events.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(event) => {
+                if let Event::Pixels { region, .. } = &event
+                    && (region.width, region.height) == (width, height)
+                {
+                    arrivals.push(Instant::now());
+                }
+                screen.apply(event);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                turns += 1;
+                session.mouse_wheel(true, -120);
+            }
+            Err(error) => panic!("the session ended: {error}"),
+        }
+    }
+    assert!(arrivals.len() > 1, "KAFES_BENCH_ALPHA=opaque is not set");
+    let pictures = arrivals.len() - 1;
+    arrivals.push(Instant::now());
+    println!(
+        "NETWORK scrolling: {:.1} of 10 pictures per second, longest gap {} ms",
+        pictures as f64 / start.elapsed().as_secs_f64(),
+        longest_gap(&arrivals)
+    );
+}
+
 /// The bar's size follows the display, so no single size may identify it.
 #[test]
 fn the_snap_bar_never_shows_whatever_the_display() {

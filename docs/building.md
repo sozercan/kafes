@@ -101,6 +101,31 @@ request shifts a gradient and sends all pixels, not a scroll command. Resizes al
 the listed width and 64 pixels narrower. Each case discards two warmups and checks edge and
 interior pixels. The test does not measure display presentation or dropped frames.
 
+### Measure typing and scrolling over a slow network
+
+`scripts/bench-network.sh <ssh host>` runs the mock host in Docker on a Linux computer that you reach
+with SSH, and connects this Mac to it over five kinds of network at the same time. That computer needs
+Debian or Ubuntu with cargo, rsync and Docker. Use one on a private network that this Mac reaches
+without a jump host, as the mock host lets everyone in while it runs. The delay and the packet loss
+stay inside the containers. It takes about a minute after the first build. Don't build anything
+meanwhile.
+
+- **Typing** presses a key ten times a second and prints how much later each one shows.
+- **Scrolling** redraws a small window ten times a second, 96 KB each time, and prints how many
+  pictures arrive and the longest time without one.
+
+The times end when the pictures reach the core, before the Mac draws them. The mock host sends pixels
+that are not compressed, and Linux decides how fast to send, so use the results to compare versions of
+Kafes and kinds of network, not to predict what Windows does. Only packets from the PC get delayed or
+lost.
+
+To measure without a network, run the same tests against a mock host on this Mac:
+
+```sh
+KAFES_BENCH_ALPHA=opaque cargo test --locked --release -p kafes-mockhost --test session -- \
+    --ignored --nocapture measure_
+```
+
 ### Real Windows timing in CI
 
 In the Mac `test` job, the existing Notepad integration test prints `Real Windows:` with two

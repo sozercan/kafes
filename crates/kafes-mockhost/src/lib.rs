@@ -12,6 +12,7 @@
 mod graphics;
 
 use core::num::{NonZeroU16, NonZeroUsize};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1159,15 +1160,16 @@ fn tls_acceptor() -> anyhow::Result<tokio_rustls::TlsAcceptor> {
 
 /// Builds the mock host listening on `127.0.0.1:port`; port 0 picks a free one.
 pub fn build(port: u16) -> anyhow::Result<RdpServer> {
-    build_server(port, false)
+    build_at(([127, 0, 0, 1], port).into(), false)
 }
 
 /// Offers the graphics pipeline for the desktop or individual RemoteApp windows.
 pub fn build_with_graphics(port: u16) -> anyhow::Result<RdpServer> {
-    build_server(port, true)
+    build_at(([127, 0, 0, 1], port).into(), true)
 }
 
-fn build_server(port: u16, graphics: bool) -> anyhow::Result<RdpServer> {
+/// Listens on any address. The mock host takes every user and password.
+pub fn build_at(address: SocketAddr, graphics: bool) -> anyhow::Result<RdpServer> {
     let wake = Arc::new(Notify::new());
     // The desk needs the server's event sender, which exists only once the server is built.
     let (placeholder, _) = mpsc::unbounded_channel();
@@ -1176,7 +1178,7 @@ fn build_server(port: u16, graphics: bool) -> anyhow::Result<RdpServer> {
     let desk: SharedDesk = Arc::new(Mutex::new(desk));
 
     let server = RdpServer::builder()
-        .with_addr(([127, 0, 0, 1], port))
+        .with_addr(address)
         .with_tls(tls_acceptor()?)
         .with_input_handler(Input(Arc::clone(&desk)))
         .with_display_handler(Display(Arc::clone(&desk)))

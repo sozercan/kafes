@@ -16,6 +16,10 @@ final class StartMenu: NSObject {
 
     let menu = NSMenu(title: "Windows Start")
     var onSelect: ((Command) -> Void)?
+    /// How long Windows takes to answer, in milliseconds. It changes the open menu in place.
+    var latency: Int? { didSet { showLatency() } }
+    /// The first item and its status while connected.
+    private var connected: (item: NSMenuItem, status: NSTextField)?
     private var statusItem: NSStatusItem?
     private var dockMenu: NSMenu?
     private var displayed: (State, [String: [Int]])?
@@ -47,6 +51,7 @@ final class StartMenu: NSObject {
         displayed = nil
         menu.cancelTracking()
         menu.removeAllItems()
+        connected = nil
         dockMenu = nil
     }
 
@@ -116,6 +121,7 @@ final class StartMenu: NSObject {
         if let displayed, displayed == inputs { return }
         displayed = inputs
         menu.removeAllItems()
+        connected = nil
         menu.autoenablesItems = false
         switch state {
         case let .disconnected(pcs):
@@ -132,7 +138,8 @@ final class StartMenu: NSObject {
             add("Disconnect", "eject", .disconnect)
             menu.addItem(.separator())
         case let .apps(host, _, _, _), let .desktop(host):
-            header(host, "Connected", .systemGreen, title: "Connected to \(host)")
+            connected = header(host, "Connected", .systemGreen, title: "Connected to \(host)")
+            showLatency()
             if case let .apps(_, _, preferences, installed) = state {
                 addPrograms(programs, preferences: preferences, installed: installed)
                 addDesktopSwitch(toDesktop: true)
@@ -195,8 +202,22 @@ final class StartMenu: NSObject {
         item.toolTip = "Reconnect to the same PC and account. Windows may ask you to sign in again."
     }
 
+    private func showLatency() {
+        guard let connected else { return }
+        // The green dot says that it is connected, and the name of the PC needs the space.
+        connected.status.stringValue = latency.map { $0 < 1 ? "<1 ms" : "\($0) ms" } ?? "Connected"
+        let title = connected.item.title
+        connected.item.toolTip = latency.map {
+            "\(title). Windows answers in \($0 < 1 ? "less than 1 ms" : "\($0) ms")."
+        } ?? title
+        connected.item.setAccessibilityLabel(connected.item.toolTip)
+    }
+
     // Only the status is custom. AppKit handles all interactive menu rows.
-    private func header(_ host: String, _ status: String, _ color: NSColor, title: String? = nil) {
+    @discardableResult
+    private func header(
+        _ host: String, _ status: String, _ color: NSColor, title: String? = nil
+    ) -> (item: NSMenuItem, status: NSTextField) {
         let name = NSTextField(labelWithString: host)
         name.font = .systemFont(ofSize: 14, weight: .semibold)
         name.usesSingleLineMode = true
@@ -230,6 +251,7 @@ final class StartMenu: NSObject {
         item.toolTip = title
         item.setAccessibilityLabel(title)
         menu.addItem(.separator())
+        return (item, label)
     }
 
     private func add(_ title: String, _ symbol: String, _ command: Command) {
