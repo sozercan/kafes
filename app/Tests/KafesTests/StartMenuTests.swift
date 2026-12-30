@@ -82,6 +82,32 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(selected, [.connect(nil)])
     }
 
+    func testConnectedHeaderFollowsTheLatencyWithoutANewMenu() throws {
+        _ = NSApplication.shared
+        let start = StartMenu()
+        func labels(in view: NSView?) -> [String] {
+            (view as? NSTextField).map { [$0.stringValue] } ?? view?.subviews.flatMap(labels) ?? []
+        }
+        func shown() -> [String] { labels(in: start.menu.items.first?.view) }
+
+        start.update(.apps("WorkPC"))
+        XCTAssertEqual(shown(), ["WorkPC", "Connected"])
+        let paint = try XCTUnwrap(start.menu.item(withTitle: "Paint"))
+        start.latency = 45
+        XCTAssertEqual(shown(), ["WorkPC", "Connected · 45 ms"])
+        XCTAssertEqual(start.menu.items.first?.toolTip, "Connected to WorkPC. A round trip to the PC takes 45 ms.")
+        start.latency = 0
+        XCTAssertEqual(shown(), ["WorkPC", "Connected · under 1 ms"])
+        XCTAssertTrue(start.menu.item(withTitle: "Paint") === paint)
+
+        start.invalidate()
+        start.update(.reconnecting("WorkPC"))
+        XCTAssertEqual(shown(), ["WorkPC", "Reconnecting…"])
+        start.latency = nil
+        start.update(.desktop("WorkPC"))
+        XCTAssertEqual(shown(), ["WorkPC", "Connected"])
+    }
+
     func testSavedPCsConnectFromStartAndTheDock() throws {
         _ = NSApplication.shared
         let start = StartMenu()

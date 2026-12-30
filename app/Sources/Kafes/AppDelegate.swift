@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         /// Whether files dropped on a window are on their way.
         var isPasting = false
         var askedForSessions = false
+        var latency: Int?
         /// Keeps the Mac awake while it exists.
         private var activity: NSObjectProtocol?
         private var running = RunningApps()
@@ -155,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
 
         func reconnecting(_ reason: SessionEvent.Reconnect) {
+            latency = nil
             if settings.mode == .desktop { return windows.sessionReconnecting(reason) }
             if reason == .resize { desktop.reconnectingToResize() }
             deliver(.interrupted(true))
@@ -642,6 +644,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             connection.deliver(event)
         case let .tray(event): connection.tray?.handle(event)
+        case let .latency(ms):
+            connection.latency = ms
+            startMenu.latency = ms
         case let .notification(event): connection.notifications?.handle(event)
         case let .displayRequired(required): connection.requireDisplay(required)
         }
@@ -795,6 +800,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         startMenu.update(startMenuState)
+        startMenu.latency = connection?.latency
     }
 
     private var startMenuState: StartMenu.State {

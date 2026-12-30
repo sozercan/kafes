@@ -336,6 +336,8 @@ typedef struct {
     void (*notifications_denied)(void *context);
     /* Whether Windows takes `kafes_touch` now, or only a mouse. A new connection starts without. */
     void (*touch_available)(void *context, bool available);
+    /* The PC measured the network again. `ms` is the current average round trip. */
+    void (*latency)(void *context, uint32_t ms);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */
