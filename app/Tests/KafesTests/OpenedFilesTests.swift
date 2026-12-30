@@ -374,6 +374,7 @@ extension OpenedFilesTests {
             ("COM1", "_COM1"), ("...", "File"), (".env", ".env"), ("u\u{308}.txt", "\u{fc}.txt"),
             (long + ".docx", String(repeating: "ä", count: 195) + ".docx"),
             ("a." + long, "a." + String(repeating: "ä", count: 198)),
+            (String(repeating: "a", count: 199) + " b", String(repeating: "a", count: 199)),
         ] {
             XCTAssertEqual(OpenedFiles.windowsName(name), expected)
         }

@@ -217,6 +217,8 @@ final class OpenedFiles {
             stem = "_" + stem
         }
         while stem.utf16.count + suffix.utf16.count > limit, !stem.isEmpty { stem.removeLast() }
+        // Without a suffix, the name can now end in one of these again.
+        while suffix.isEmpty, let last = stem.unicodeScalars.last, ends.contains(last) { stem.unicodeScalars.removeLast() }
         return stem.isEmpty && suffix.isEmpty ? "File" : stem + suffix
     }
 
