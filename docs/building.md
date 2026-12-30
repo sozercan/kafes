@@ -105,7 +105,7 @@ interior pixels. The test does not measure display presentation or dropped frame
 
 `scripts/bench-network.sh <ssh host>` runs the mock host in Docker on a Linux computer that you reach
 with SSH, and connects this Mac to it over five kinds of network at the same time. That computer needs
-cargo, rsync and Docker. The delay and the packet loss stay inside the containers. It takes about a
+Debian or Ubuntu with cargo, rsync and Docker. The delay and the packet loss stay inside the containers. It takes about a
 minute after the first build. Don't build anything meanwhile.
 
 - **Typing** presses a key ten times a second and prints how much later each one shows.

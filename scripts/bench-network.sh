@@ -1,8 +1,8 @@
 #!/bin/sh
 # Measures typing and scrolling over a slow network: scripts/bench-network.sh <ssh host>
 # The mock host runs in Docker on that Linux computer, once for each kind of network, and this Mac
-# connects to all of them at the same time. The computer needs cargo, rsync and Docker. Its own
-# network settings stay as they are.
+# connects to all of them at the same time. The computer needs Debian or Ubuntu with cargo, rsync
+# and Docker. Its own network settings stay as they are.
 set -eu
 
 remote=${1:?usage: scripts/bench-network.sh <ssh host>}

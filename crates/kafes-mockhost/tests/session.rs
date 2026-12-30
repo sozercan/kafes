@@ -772,16 +772,16 @@ fn measure_typing() {
         connect_benchmark("KAFES_BENCH_TYPING", false, "notepad.exe");
     let columns = (640 - 24) / 16;
     let start = Instant::now();
+    let deadline = start + BENCH_PACE * BENCH_STEPS as u32 + Duration::from_secs(60);
     let (mut sent, mut arrivals) = (Vec::new(), Vec::new());
     while arrivals.len() < BENCH_STEPS {
         let typing = sent.len() < BENCH_STEPS;
-        let next = start + BENCH_PACE * sent.len() as u32;
-        let wait = if typing {
-            next.saturating_duration_since(Instant::now())
+        let next = if typing {
+            start + BENCH_PACE * sent.len() as u32
         } else {
-            Duration::from_secs(60)
+            deadline
         };
-        match events.recv_timeout(wait) {
+        match events.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(event) => screen.apply(event),
             Err(RecvTimeoutError::Timeout) if typing => {
                 sent.push(Instant::now());
