@@ -1,5 +1,5 @@
-// Check what no compiler sees: the IronRDP fork, facts that several files repeat, and
-// links in the documentation. Run with `go -C scripts run .`, and with `-base origin/main`
+// Check what no compiler sees: the IronRDP fork, facts that several files repeat, the
+// files that start the iOS workflow, and links in the documentation. Run with `go -C scripts run .`, and with `-base origin/main`
 // to also check on GitHub that the fork's branch was not rewritten since that revision.
 package main
 
@@ -18,6 +18,7 @@ func main() {
 	}
 	locked := checkIronRDP()
 	checkFacts()
+	checkPaths()
 	checkLinks()
 	if *base != "" {
 		checkForkHistory(locked, *base)
