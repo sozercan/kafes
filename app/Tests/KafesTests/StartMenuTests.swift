@@ -95,7 +95,7 @@ final class StartMenuTests: XCTestCase {
         let paint = try XCTUnwrap(start.menu.item(withTitle: "Paint"))
         start.latency = 45
         XCTAssertEqual(shown(), ["WorkPC", "45 ms"])
-        XCTAssertEqual(start.menu.items.first?.toolTip, "Connected to WorkPC. A round trip to the PC takes 45 ms.")
+        XCTAssertEqual(start.menu.items.first?.toolTip, "Connected to WorkPC. Windows answers in 45 ms.")
         start.latency = 0
         XCTAssertEqual(shown(), ["WorkPC", "<1 ms"])
         XCTAssertTrue(start.menu.item(withTitle: "Paint") === paint)
@@ -106,6 +106,28 @@ final class StartMenuTests: XCTestCase {
         start.latency = nil
         start.update(.desktop("WorkPC"))
         XCTAssertEqual(shown(), ["WorkPC", "Connected"])
+    }
+
+    func testLatencyIsTheTimeUntilWindowsAnswers() {
+        var meter = LatencyMeter()
+        XCTAssertTrue(meter.ask(about: 7, at: 1))
+        // A late answer still counts from the first question.
+        XCTAssertFalse(meter.ask(about: 7, at: 2))
+        meter.handle(.applicationID(window: 8, id: "other"), at: 2.1)
+        XCTAssertNil(meter.milliseconds)
+        meter.handle(.applicationID(window: 7, id: "notepad"), at: 2.25)
+        XCTAssertEqual(meter.milliseconds, 1250)
+        // Without a question, the answer was for somebody else.
+        meter.handle(.applicationID(window: 7, id: "notepad"), at: 9)
+        XCTAssertEqual(meter.milliseconds, 1250)
+
+        // Windows answers for no window that is gone, so ask about another one.
+        XCTAssertTrue(meter.ask(about: 7, at: 10))
+        meter.handle(.windowDeleted(7), at: 10.1)
+        XCTAssertTrue(meter.ask(about: 8, at: 11))
+        meter.handle(.interrupted(true), at: 11.1)
+        XCTAssertNil(meter.milliseconds)
+        XCTAssertTrue(meter.ask(about: 9, at: 12))
     }
 
     func testSavedPCsConnectFromStartAndTheDock() throws {

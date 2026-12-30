@@ -217,9 +217,11 @@ final class MockHostTests: XCTestCase {
                                        commandAsControl: true, insecure: true))
         defer { app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
         wait(for: "RemoteApp") { app.windows?.remoteWindows.first?.hasPixels == true }
+        app.menuWillOpen(app.startMenu.menu)
+        wait(for: "the latency in the Start menu") { app.startMenu.latency != nil }
+        app.menuDidClose(app.startMenu.menu)
         app.perform(.toggleDesktop)
         wait(for: "interactive desktop") { app.windows?.workspace?.firstResponder is RemoteContentView }
-        wait(for: "the round trip in the Start menu") { app.startMenu.latency != nil }
         let workspace = try XCTUnwrap(app.windows?.workspace)
         XCTAssertTrue(workspace.collectionBehavior.contains(.fullScreenPrimary))
         XCTAssertFalse(workspace.styleMask.contains(.fullScreen))

@@ -410,8 +410,6 @@ pub trait Sink: Send + 'static {
     fn display_required(&mut self, _required: bool) {}
     /// Whether Windows takes fingers now, or only a mouse.
     fn touch_available(&mut self, _available: bool) {}
-    /// The server measured the network again. `ms` is its current average round trip.
-    fn latency(&mut self, _ms: u32) {}
     /// A Windows app posted a notification, on a PC with the helper.
     fn notification(&mut self, _notification: &Notification) {}
     /// It was dismissed on the PC, or its app took it back. Also called for ones from before.
@@ -1456,9 +1454,6 @@ impl<S: Sink> Router<S> {
             }
             Event::RdpeiInputState(state) => {
                 self.sink.touch_available(state.touch && !state.suspended);
-            }
-            Event::NetworkCharacteristics { average_rtt_ms, .. } => {
-                self.sink.latency(average_rtt_ms)
             }
             Event::DesktopSize(size) => {
                 self.desktop_resized(u32::from(size.width), u32::from(size.height))

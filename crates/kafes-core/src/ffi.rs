@@ -160,7 +160,6 @@ pub struct KafesCallbacks {
     notification_removed: Option<unsafe extern "C" fn(*mut c_void, u32)>,
     notifications_denied: Option<unsafe extern "C" fn(*mut c_void)>,
     touch_available: Option<unsafe extern "C" fn(*mut c_void, bool)>,
-    latency: Option<unsafe extern "C" fn(*mut c_void, u32)>,
 }
 
 /// See `include/kafes.h`.
@@ -278,7 +277,6 @@ impl Sink for KafesCallbacks {
     forward!(notify_icon_deleted(window_id: u32, id: u32));
     forward!(display_required(required: bool));
     forward!(touch_available(available: bool));
-    forward!(latency(ms: u32));
     forward!(notification_removed(id: u32));
     forward!(notifications_denied());
 

@@ -37,7 +37,6 @@ enum Event {
     NotifyIconDeleted(u32, u32),
     Balloon(Balloon),
     DisplayRequired(bool),
-    Latency(u32),
     Helper(Message),
 }
 
@@ -102,9 +101,6 @@ impl Sink for ChannelSink {
     fn display_required(&mut self, required: bool) {
         let _ = self.0.send(Event::DisplayRequired(required));
     }
-    fn latency(&mut self, ms: u32) {
-        let _ = self.0.send(Event::Latency(ms));
-    }
     // The mock host moves windows itself.
     fn move_size_started(&mut self, _: u32, _: MoveSize) {}
     fn move_size_ended(&mut self, _: u32) {}
@@ -124,7 +120,6 @@ struct Screen {
     notify_icons: BTreeMap<(u32, u32), NotifyIcon>,
     balloons: Vec<Balloon>,
     display_required: bool,
-    latency: Option<u32>,
     helper: Vec<Message>,
 }
 
@@ -211,7 +206,6 @@ impl Screen {
             }
             Event::Balloon(balloon) => self.balloons.push(balloon),
             Event::DisplayRequired(required) => self.display_required = required,
-            Event::Latency(ms) => self.latency = Some(ms),
             Event::Helper(message) => self.helper.push(message),
         }
     }
@@ -708,20 +702,6 @@ fn graphics_surfaces_preserve_alpha_and_partial_updates_across_a_reset() {
     );
 }
 
-#[test]
-fn the_pc_reports_the_round_trip() {
-    let host = start_mock_host(false);
-    let (sender, events) = channel();
-    let _session =
-        Session::start(settings(host.port, Some("first.exe")), ChannelSink(sender)).unwrap();
-    let mut screen = Screen::default();
-    wait_until(&events, &mut screen, "a round trip", |screen| {
-        screen.latency.is_some()
-    });
-    // Any more on the same computer means that this is not a time in milliseconds.
-    assert!(screen.latency.unwrap() < 1000, "{:?}", screen.latency);
-}
-
 /// How often the network benchmarks press a key or turn the wheel.
 const BENCH_PACE: Duration = Duration::from_millis(100);
 const BENCH_STEPS: usize = 400;
@@ -806,12 +786,11 @@ fn measure_typing() {
     delays.sort_unstable();
     let percentile = |percent: usize| delays[(delays.len() - 1) * percent / 100];
     println!(
-        "NETWORK typing: p50 {} ms, p95 {} ms, p99 {} ms, longest gap {} ms, PC reports {:?} ms",
+        "NETWORK typing: p50 {} ms, p95 {} ms, p99 {} ms, longest gap {} ms",
         percentile(50),
         percentile(95),
         percentile(99),
-        longest_gap(&arrivals),
-        screen.latency
+        longest_gap(&arrivals)
     );
 }
 
@@ -863,10 +842,9 @@ fn measure_scrolling() {
     let pictures = arrivals.len() - 1;
     arrivals.push(Instant::now());
     println!(
-        "NETWORK scrolling: {:.1} of 10 pictures per second, longest gap {} ms, PC reports {:?} ms",
+        "NETWORK scrolling: {:.1} of 10 pictures per second, longest gap {} ms",
         pictures as f64 / start.elapsed().as_secs_f64(),
-        longest_gap(&arrivals),
-        screen.latency
+        longest_gap(&arrivals)
     );
 }
 
@@ -1166,10 +1144,6 @@ fn real_windows_starts_notepad_through_tailcat() {
     std::fs::remove_dir_all(files).unwrap();
     exercise_real_display_request(&session, &events, &mut screen);
     exercise_real_tray(&session, &events, &mut screen);
-    eprintln!(
-        "Real Windows: reports a round trip of {:?} ms",
-        screen.latency
-    );
 }
 
 #[test]

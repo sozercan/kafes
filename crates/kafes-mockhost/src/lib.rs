@@ -1177,7 +1177,7 @@ pub fn build_at(address: SocketAddr, graphics: bool) -> anyhow::Result<RdpServer
     desk.keeps_windows = std::env::var("KAFES_MOCK_KEEP").as_deref() == Ok("1");
     let desk: SharedDesk = Arc::new(Mutex::new(desk));
 
-    let mut server = RdpServer::builder()
+    let server = RdpServer::builder()
         .with_addr(address)
         .with_tls(tls_acceptor()?)
         .with_input_handler(Input(Arc::clone(&desk)))
@@ -1205,9 +1205,6 @@ pub fn build_at(address: SocketAddr, graphics: bool) -> anyhow::Result<RdpServer
             height: MAX_DIMENSION,
         }))
         .build();
-    // Tell the client the round trip, as Windows does.
-    server.enable_autodetect();
-    server.enable_rtt_probes(Duration::from_millis(250));
     desk.lock().expect("desk lock").events = server.event_sender().clone();
     Ok(server)
 }

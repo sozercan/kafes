@@ -38,8 +38,6 @@ enum SessionEvent {
     case display(WindowEvent)
     #if os(macOS)
     case tray(TrayEvent)
-    /// The average round trip to the PC in milliseconds, as Windows last measured it.
-    case latency(Int)
     #else
     case touchAvailable(Bool)
     #endif
@@ -272,9 +270,6 @@ private final class Relay {
                 isSilent: balloon.flags & 0x10 != 0, // NIIF_NOSOUND
                 timeout: TimeInterval(balloon.timeout) / 1000
             ))))
-        }
-        callbacks.latency = { context, ms in
-            Relay.from(context).post(.latency(Int(ms)))
         }
         #else
         callbacks.touch_available = { context, available in

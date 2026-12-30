@@ -1,6 +1,6 @@
-//! Runs the mock host: `kafes-mockhost [port | address:port]`, `127.0.0.1:3390` by default. With `KAFES_MOCK_GFX=1` each
-//! window has a surface of its own, and with `KAFES_MOCK_KEEP=1` programs stay open for the next
-//! connection.
+//! Runs the mock host: `kafes-mockhost [port | address:port]`, `127.0.0.1:3390` by default. With
+//! `KAFES_MOCK_GFX=1` each window has a surface of its own, and with `KAFES_MOCK_KEEP=1` programs
+//! stay open for the next connection.
 
 use std::net::SocketAddr;
 

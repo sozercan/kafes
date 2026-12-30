@@ -16,7 +16,7 @@ final class StartMenu: NSObject {
 
     let menu = NSMenu(title: "Windows Start")
     var onSelect: ((Command) -> Void)?
-    /// The round trip to the PC in milliseconds. It changes the open menu in place.
+    /// How long Windows takes to answer, in milliseconds. It changes the open menu in place.
     var latency: Int? { didSet { showLatency() } }
     /// The first item and its status while connected.
     private var connected: (item: NSMenuItem, status: NSTextField)?
@@ -208,7 +208,7 @@ final class StartMenu: NSObject {
         connected.status.stringValue = latency.map { $0 < 1 ? "<1 ms" : "\($0) ms" } ?? "Connected"
         let title = connected.item.title
         connected.item.toolTip = latency.map {
-            "\(title). A round trip to the PC takes \($0 < 1 ? "less than 1 ms" : "\($0) ms")."
+            "\(title). Windows answers in \($0 < 1 ? "less than 1 ms" : "\($0) ms")."
         } ?? title
         connected.item.setAccessibilityLabel(connected.item.toolTip)
     }

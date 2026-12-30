@@ -11,9 +11,9 @@ Windows account. Choose **All Apps** to start any app installed on the PC by nam
 or **Run Program…** to enter a program name or path. These apps open in the same
 session.
 
-The number beside the PC, such as **45 ms**, is how long a round trip to it takes. Windows measures it
-from time to time while you are connected. Typing in Windows shows up at least this much later than in
-a Mac app.
+The number beside the PC, such as **45 ms**, is how long Windows takes to answer Kafes. What you type
+in Windows shows up about this much later than in a Mac app. Kafes measures it while the menu is open
+and a Windows app has a window, but not with Windows Desktop.
 
 Kafes reads the installed apps and their icons shortly after you open the first Windows app
 and keeps them for next time. To get them, Kafes runs PowerShell on the PC once per

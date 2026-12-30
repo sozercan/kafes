@@ -132,6 +132,9 @@ struct RunningApps {
         return shown ?? (visible.isEmpty ? open : visible).max { $0.id < $1.id }
     }
 
+    /// One whose app Windows named before, so that it answers the same question again.
+    var answeredWindow: UInt32? { windows.first { !$0.value.appID.isEmpty }?.key }
+
     var apps: [(appID: String, name: String)] {
         var seen = Set<String>()
         return windows.sorted { $0.key < $1.key }.map(\.value)

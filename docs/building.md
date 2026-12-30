@@ -106,13 +106,13 @@ interior pixels. The test does not measure display presentation or dropped frame
 `scripts/bench-network.sh <ssh host>` runs the mock host in Docker on a Linux computer that you reach
 with SSH, and connects this Mac to it over five kinds of network at the same time. That computer needs
 Debian or Ubuntu with cargo, rsync and Docker. Use one on a private network that this Mac reaches
-without a jump host, as the mock host lets everyone in while it runs. The delay and the packet loss stay inside the containers. It takes about a
-minute after the first build. Don't build anything meanwhile.
+without a jump host, as the mock host lets everyone in while it runs. The delay and the packet loss
+stay inside the containers. It takes about a minute after the first build. Don't build anything
+meanwhile.
 
 - **Typing** presses a key ten times a second and prints how much later each one shows.
 - **Scrolling** redraws a small window ten times a second, 96 KB each time, and prints how many
   pictures arrive and the longest time without one.
-- **PC reports** is the round trip that the Start menu would show.
 
 The times end when the pictures reach the core, before the Mac draws them. The mock host sends pixels
 that are not compressed, and Linux decides how fast to send, so use the results to compare versions of
@@ -133,5 +133,4 @@ elapsed times: starting the session through Tailcat until Notepad is active with
 and sending text until the test observes at least 200 changed pixels. These include the test
 receiver's work. The first canvas can contain the desktop background, and the next repaint
 can include other changes. Neither timing measures display latency or proves a keystroke
-caused the repaint. At the end the test prints the round trip that Windows reports, as in the
-Start menu. Use these to investigate slow runs, not as pass/fail thresholds.
+caused the repaint. Use them to investigate slow runs, not as pass/fail thresholds.
