@@ -1293,4 +1293,19 @@ mod tests {
         })]);
         assert_eq!(model.apply(vec![new(extra)]), [Change::Upserted(extra)]);
     }
+
+    #[test]
+    fn a_full_model_takes_no_new_notify_icons() {
+        let mut model = WindowModel::default();
+        let orders = (0..=MAX_NOTIFY_ICONS as u32).map(|id| {
+            WindowingOrder::NotifyIcon(NotifyIconOrder {
+                window_id: 9,
+                notify_icon_id: id,
+                is_new: true,
+                state: Some(Box::default()),
+            })
+        });
+        assert_eq!(model.apply(orders.collect()).len(), MAX_NOTIFY_ICONS);
+        assert_eq!(model.clear().len(), MAX_NOTIFY_ICONS);
+    }
 }
