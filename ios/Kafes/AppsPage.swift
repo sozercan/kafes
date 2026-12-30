@@ -27,13 +27,15 @@ struct AppsPage<Title: View, Controls: View>: View {
     @AppStorage("recentPrograms") private var recents = ""
     @State private var search = ""
     @FocusState private var editingSearch: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var forHomeScreen: HomeScreenApp?
     @State private var pairing: Program?
 
     /// Two next to each other on an iPhone, and room for more of the title on an iPad.
     private var paneWidth: CGFloat { compact ? 130 : 180 }
+    private var favoritesBelow: Bool { compact && !typeSize.isAccessibilitySize }
 
-    private var text: String { search.trimmingCharacters(in: .whitespaces) }
+    private var text: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var favorites: [Program] {
         Program.favorites(in: installed, recents: recents)
@@ -62,7 +64,7 @@ struct AppsPage<Title: View, Controls: View>: View {
         .scrollDismissesKeyboard(.immediately)
         .floatingBelow {
             VStack(spacing: 8) {
-                if compact && text.isEmpty {
+                if favoritesBelow && text.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 16) {
                             ForEach(favorites) { entry in tile(entry) }
@@ -79,6 +81,7 @@ struct AppsPage<Title: View, Controls: View>: View {
             }
         }
         .background(Color.page.ignoresSafeArea())
+        .onChange(of: pc) { search = "" }
         .sheet(item: $forHomeScreen) { HomeScreenGuide(app: $0) }
         .sheet(item: $pairing) { entry in
             if let pc {
@@ -108,7 +111,7 @@ struct AppsPage<Title: View, Controls: View>: View {
                     }
                 }
             }
-            if !compact { tiles }
+            if !favoritesBelow { tiles }
             if let openDesktop {
                 Button(action: openDesktop) {
                     Label("Windows Desktop", systemImage: "desktopcomputer")
@@ -119,7 +122,10 @@ struct AppsPage<Title: View, Controls: View>: View {
                 }
                 .buttonStyle(PressedTile())
             }
-            if !installed.isEmpty {
+            if installed.isEmpty {
+                Text("Open a Windows app to load All Apps. You can also run a program by name or path below.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
                 section("All Apps") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], alignment: .leading, spacing: 2) {
                         ForEach(all) { row($0) }
@@ -132,8 +138,12 @@ struct AppsPage<Title: View, Controls: View>: View {
 
     private var tiles: some View {
         section(windows.isEmpty ? nil : "Apps") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 64, maximum: 92), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 22) {
-                ForEach(favorites) { entry in tile(entry) }
+            if typeSize.isAccessibilitySize {
+                ForEach(favorites) { row($0) }
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64, maximum: 92), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 22) {
+                    ForEach(favorites) { entry in tile(entry) }
+                }
             }
         }
     }
@@ -141,22 +151,33 @@ struct AppsPage<Title: View, Controls: View>: View {
     private func tile(_ entry: Program) -> some View {
         AppTile(title: entry.title, symbol: entry.symbol, icon: entry.image, isBusy: entry.id == opening) { start(entry.id) }
             .contextMenu { actions(entry) }
+            .accessibilityActions { actions(entry) }
     }
 
     private var results: some View {
-        LazyVStack(alignment: .leading, spacing: 2) {
-            ForEach(found) { row($0) }
-            // Also with something found: the name of a program can be a part of the name of an app.
-            Button { start(text) } label: {
-                HStack(spacing: 14) {
-                    Image(systemName: "arrow.forward.circle").font(.title3).foregroundStyle(.secondary).frame(width: 28, height: 28)
-                    Text("Run “\(text)”").lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+        let matches = found
+        return LazyVStack(alignment: .leading, spacing: 2) {
+            if matches.isEmpty {
+                Text("No matching apps").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Try another name or enter a Windows program or path.").foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
+            ForEach(matches) { row($0) }
+            // Also with something found: the name of a program can be a part of the name of an app.
+            if let program = WindowsLaunch.typedProgram(text) {
+                Button { start(program) } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "arrow.forward.circle").font(.title3).foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28).accessibilityHidden(true)
+                        Text("Run “\(program)”").lineLimit(2).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text("Enter one program or path on a single line.").foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 8)
     }
@@ -164,25 +185,28 @@ struct AppsPage<Title: View, Controls: View>: View {
     /// Finds an app, or runs what Windows knows by a name or path.
     private var searchField: some View {
         HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
             TextField("Search or run", text: $search)
                 .focused($editingSearch)
                 .onChange(of: editingSearch) { _, editing in if editing { onSearchFocus() } }
+                .accessibilityHint("Go opens the first match, or runs the program you typed if there’s no match.")
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .submitLabel(.go)
                 // The first of those that are found, or the text itself, such as a path.
                 .onSubmit {
-                    guard !text.isEmpty else { return }
-                    start(found.first?.id ?? text)
+                    guard let program = WindowsLaunch.typedProgram(text) else { return }
+                    start(found.first?.id ?? program)
                 }
             if !search.isEmpty {
-                Button("Clear", systemImage: "xmark.circle.fill") { search = "" }
-                    .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                Button { search = ""; editingSearch = true } label: {
+                    Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Clear search").buttonStyle(.plain).foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 18)
-        .frame(height: 50)
+        .padding(.leading, 18).padding(.trailing, search.isEmpty ? 18 : 4)
+        .frame(minHeight: 50)
         .glass(in: Capsule(), isInteractive: true)
     }
 
@@ -204,15 +228,19 @@ struct AppsPage<Title: View, Controls: View>: View {
                     }
                 }
                 .frame(width: 28, height: 28)
-                Text(entry.title).lineLimit(1)
+                .accessibilityHidden(true)
+                Text(entry.title).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 Spacer(minLength: 0)
+                if opening == entry.id { ProgressView().accessibilityHidden(true) }
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
+        .accessibilityValue(entry.id == opening ? "Opening" : "")
         .contextMenu { actions(entry) }
+        .accessibilityActions { actions(entry) }
     }
 
     @ViewBuilder private func actions(_ entry: Program) -> some View {
@@ -228,6 +256,7 @@ struct AppsPage<Title: View, Controls: View>: View {
     }
 
     private func start(_ program: String) {
+        editingSearch = false
         search = ""
         if !Program.builtIn.contains(where: { $0.id == program }) {
             recents = Program.recents(recents, adding: program)
@@ -281,12 +310,13 @@ struct LauncherView: View {
                 Text(connection.settings?.host ?? "Kafes").font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.6)
                     .accessibilityAddTraits(.isHeader)
                 // The tile that was tapped shows it by itself.
-                if appWindow.isLaunching, opening == nil { ProgressView() }
+                if appWindow.isLaunching, opening == nil { ProgressView().accessibilityLabel("Opening…") }
             }
         } controls: { search in
             HStack(spacing: 12) {
                 search
                 Button("Open Files…", systemImage: "doc") { choosesFiles = true }
+                    .accessibilityHint("Open files in Windows. Saved changes go back to the originals.")
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .frame(width: 50, height: 50)
@@ -347,7 +377,8 @@ private struct AppTile: View {
                 .frame(width: 64, height: 64)
                 .background(Color.tile, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 // The icon says whose it is.
-                Text(title.hasPrefix("Microsoft ") ? String(title.dropFirst(10)) : title).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+                Text(title.hasPrefix("Microsoft ") ? String(title.dropFirst(10)) : title)
+                    .font(.caption).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.8)
             }
             .frame(width: 64)
             .contentShape(Rectangle())
@@ -382,7 +413,7 @@ private struct WindowPane: View {
                     .aspectRatio(4 / 3, contentMode: .fit)
                     .clipShape(shape)
                     .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                Text(title).font(.footnote).lineLimit(1).padding(.horizontal, 4)
+                Text(title).font(.footnote).lineLimit(2).truncationMode(.middle).padding(.horizontal, 4)
             }
             .contentShape(Rectangle())
         }
@@ -390,6 +421,7 @@ private struct WindowPane: View {
         .task(id: window.map(ObjectIdentifier.init)) { await follow() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
+        .accessibilityHint("Switch to this open window.")
         .accessibilityAddTraits(.isButton)
     }
 

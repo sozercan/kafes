@@ -41,6 +41,8 @@ how to sign in to it or to remove it.
 Each pane shows one Windows app, which fills it. The search field finds an app, and also runs
 a program by its name, its path, or the app ID of a packaged app, such as
 `MSTeams_8wekyb3d8bbwe!MSTeams`.
+**Go** opens the first result. To run exactly what you typed, tap the **Run** row below
+the results. You can paste one quoted path from Windows File Explorer.
 
 On a wide display choose **Side by Side** from the Kafes button, or touch and hold a program and
 choose **Open on Other Side**. On an iPhone Duo folded like a book the two panes appear automatically.

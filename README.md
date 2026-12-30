@@ -80,8 +80,12 @@ open apps on your Mac, and Windows sends no notifications to it.
 
 ### 3. Connect
 
-Enter your PC's name or address and your Windows user name and password, then click
-**Connect**.
+For **Direct**, enter the PC name printed after `Ready:` by `setup.ps1`, or its IP address.
+Use your Windows account password, not your Windows Hello PIN. For a name like `CORP\alex`,
+enter `alex` in **User name** and `CORP` in **Options → Domain**. Click **Connect**.
+
+For **Kafes Helper**, paste its full pairing code into **PC** and follow the
+[pairing steps](docs/tailcat.md#set-up-the-pc).
 
 <p align="center">
   <img src="docs/images/connect.png" width="600" alt="The Kafes connection window, with saved PCs beside the form for a PC, user name and password">
@@ -104,6 +108,8 @@ keep them in the Dock.
 
 ## Learn more
 
+- [Troubleshooting](docs/troubleshooting.md): find a fix by symptom, from the first sign-in
+  to missing apps, files and devices.
 - [Use Windows apps on your Mac](docs/using-windows-apps.md): the Start menu, keyboard
   shortcuts, Dock icons, Mac files, trackpad gestures, tray icons, Shortcuts and
   [limitations](docs/using-windows-apps.md#limitations).

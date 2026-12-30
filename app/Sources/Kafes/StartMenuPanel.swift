@@ -11,7 +11,7 @@ struct StartMenuPanel<Content: View>: View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 12) {
                 Image(nsImage: StartMenu.icon(size: 38)).accessibilityHidden(true)
-                Text(title).font(.system(size: 20, weight: .semibold)).fixedSize()
+                Text(title).font(.system(size: 20, weight: .semibold)).fixedSize().accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 Text(context)
                     .font(.callout).foregroundStyle(.secondary)
@@ -50,11 +50,15 @@ struct ProgramField: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "terminal").foregroundStyle(.secondary)
+            Image(systemName: "terminal").foregroundStyle(.secondary).accessibilityHidden(true)
             TextField("Program name or full path", text: $input)
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .onSubmit(submit)
+            if !input.isEmpty {
+                Button { input = ""; focused = true } label: { Label("Clear program", systemImage: "xmark.circle.fill") }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Clear program")
+            }
         }
         .padding(.horizontal, 14)
         .frame(height: 42)
@@ -84,19 +88,26 @@ struct RunProgramDialog: View {
         return result
     }
 
-    private var program: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var program: String? { WindowsLaunch.typedProgram(input) }
 
     var body: some View {
-        ProgramField(input: $input, submit: submit)
+        VStack(alignment: .leading, spacing: 6) {
+            ProgramField(input: $input, submit: submit)
+            if program == nil && !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("Enter one program or path on a single line.").foregroundStyle(.red)
+            } else {
+                Text("Try notepad.exe or paste a path from Windows File Explorer.").foregroundStyle(.secondary)
+            }
+        }.font(.callout)
         HStack {
             Spacer()
             Button("Cancel") { NSApp.stopModal() }.keyboardShortcut(.cancelAction)
             Button(action: submit) { Text("Run").frame(minWidth: 58) }
-                .keyboardShortcut(.defaultAction).disabled(program.isEmpty)
+                .keyboardShortcut(.defaultAction).disabled(program == nil)
         }.controlSize(.large)
     }
 
     private func submit() {
-        if !program.isEmpty { run(program) }
+        if let program { run(program) }
     }
 }

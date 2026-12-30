@@ -16,6 +16,7 @@ struct ConnectView: View {
     @State private var usesTailcat = false
     /// The pairing code or address of a Tailcat server. Empty to use the saved one.
     @State private var address = ""
+    @State private var copiedKey = false
     @State private var addressHost = ""
     @State private var usesWorkAccount = false
     @State private var staysSignedIn = true
@@ -75,7 +76,7 @@ struct ConnectView: View {
     /// Whether to ask before the PC goes away.
     @State private var removes = false
 
-    private enum Field { case host, username, password, domain }
+    private enum Field { case host, username, password, domain, address }
 
     private var canConnect: Bool {
         preparing == nil && !host.trimmed.isEmpty && !username.trimmed.isEmpty && (signsIn || !password.isEmpty)
@@ -98,6 +99,7 @@ struct ConnectView: View {
                             asksForPassword = false
                             // Not before the form is in place.
                             try? await Task.sleep(for: .seconds(0.6))
+                            guard !Task.isCancelled, focus == nil, !signsIn else { return }
                             focus = .password
                         }
                 }
@@ -193,10 +195,14 @@ struct ConnectView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .accessibilityHint("Choose a saved PC or account.")
                     } else {
                         pcName(pc)
                     }
-                    if preparing != nil, target?.program == nil { ProgressView() }
+                    if preparing != nil, target?.program == nil { ProgressView("Connecting…") }
+                }
+                if connection.savedPCs.contains(where: { $0 != pc && $0.host.lowercased() == pc.host.lowercased() }) {
+                    Text(pc.loginName).foregroundStyle(.secondary)
                 }
                 waitingFiles.foregroundStyle(.secondary)
             }
@@ -221,21 +227,27 @@ struct ConnectView: View {
                             HStack {
                                 Label {
                                     Text(pc.host)
-                                    Text(pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)")
+                                    Text(pc.loginName)
                                 } icon: {
                                     Image(systemName: "desktopcomputer").foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.tertiary)
+                                if pc == home {
+                                    Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true)
+                                }
+                                Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.tertiary).accessibilityHidden(true)
                             }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("\(pc.host), \(pc.loginName)")
+                        .accessibilityAddTraits(pc == home ? .isSelected : [])
+                        .accessibilityHint("Edit sign-in details or remove this PC.")
                     }
                     Button("Add PC", action: addPC)
-                }
+                } header: { Text("Saved PCs") }
                 Section { startPicker } footer: {
-                    Text("This is for the arrow on the page of a PC. Tapping an app opens that one.")
+                    Text("The Connect arrow uses this choice for all PCs. Tapping an app opens it instead.")
                 }
             }
             // What one PC gets is not for another.
@@ -252,7 +264,7 @@ struct ConnectView: View {
             ForEach(connection.savedPCs, id: \.self) { pc in
                 // Two users can have the same PC.
                 let isAlone = connection.savedPCs.filter { $0.host.lowercased() == pc.host.lowercased() }.count == 1
-                Text(isAlone ? pc.host : "\(pc.host) (\(pc.username))").tag(pc)
+                Text(isAlone ? pc.host : "\(pc.host) (\(pc.loginName))").tag(pc)
             }
         }
         .pickerStyle(.inline)
@@ -276,11 +288,13 @@ struct ConnectView: View {
             Section {
                 TextField("Name or address", text: $host, prompt: hint("Name or address"))
                     .keyboardType(.URL)
+                    .accessibilityHint("Enter the PC name or IP address, or paste a Kafes Helper pairing code.")
                     .focused($focus, equals: .host)
                     .onSubmit { focus = .username }
                     .submitLabel(.next)
                 TextField(signsIn ? "Work email" : "User name", text: $username, prompt: hint(signsIn ? "Work email" : "User name"))
                     .textContentType(.username)
+                    .keyboardType(signsIn ? .emailAddress : .default)
                     .focused($focus, equals: .username)
                     .onSubmit { if signsIn { connect() } else { focus = .password } }
                     .submitLabel(signsIn ? .go : .next)
@@ -294,6 +308,8 @@ struct ConnectView: View {
                         .submitLabel(.go)
                     TextField("Domain (optional)", text: $domain, prompt: hint("Domain (optional)"))
                         .focused($focus, equals: .domain)
+                        .submitLabel(.done)
+                        .onSubmit { focus = nil }
                     Toggle("Save password in Keychain", isOn: $savesPassword)
                 }
                 if TailcatTunnel.isAvailable || usesTailcat {
@@ -303,15 +319,32 @@ struct ConnectView: View {
                     }
                 }
                 if usesTailcat {
-                    TextField("Pairing code", text: $address, prompt: hint("Pairing code, or empty if saved"))
-                    Button("Copy Key of This Device", systemImage: "doc.on.doc", action: copyKey)
+                    SecureField("Pairing code", text: $address, prompt: hint("Pairing code, or empty if saved"))
+                        .focused($focus, equals: .address)
+                        .submitLabel(.done)
+                        .onSubmit { focus = nil }
+                    Button(copiedKey ? "Public Key Copied" : "Copy Key of This Device",
+                           systemImage: copiedKey ? "checkmark" : "doc.on.doc", action: copyKey)
+                        .accessibilityHint("Copies this device’s public key for your Tailcat server.")
+                        .task(id: copiedKey) {
+                            guard copiedKey else { return }
+                            try? await Task.sleep(for: .seconds(3))
+                            copiedKey = false
+                        }
                     Toggle("Sign in with Microsoft Entra", isOn: $usesWorkAccount)
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(usesTailcat
                         ? "Paste the pairing code from Kafes Helper on the PC. A Tailcat server needs the key of this device instead."
-                        : "Set up the PC with Kafes Helper or setup.ps1 from the Kafes repository first, and sign out of it.")
+                        : "For a direct connection, run setup.ps1 on the PC and sign out. For Kafes Helper, paste its pairing code into Name or address.")
+                    if !signsIn {
+                        Text("Use your Windows password, not your Windows Hello PIN.")
+                        if !savesPassword { Text("Connecting with saving off removes this account’s saved password.") }
+                    }
+                    Link(usesTailcat ? "Tailcat setup instructions" : "Windows setup instructions",
+                         destination: URL(string: usesTailcat ? "https://github.com/sozercan/kafes/blob/main/docs/tailcat.md"
+                                                              : "https://github.com/sozercan/kafes#2-set-up-windows")!)
                     if edited != nil { Text("Changes on this page are saved once you connect with the arrow.") }
                 }
             }
@@ -330,7 +363,7 @@ struct ConnectView: View {
                                 path = []
                             }
                         } message: {
-                            Text("Kafes forgets how to sign in to it. Nothing changes on the PC.")
+                            Text("Kafes forgets the sign-in for \(edited.loginName) on \(edited.host). Nothing changes on the PC.")
                         }
                 }
             }
@@ -340,7 +373,7 @@ struct ConnectView: View {
         .safeAreaInset(edge: .bottom) { signInNote.padding(.horizontal, 20).padding(.bottom, 8) }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                if preparing != nil { ProgressView() } else {
+                if preparing != nil { ProgressView().accessibilityLabel("Preparing connection") } else {
                     Button("Connect", systemImage: "arrow.right", action: connect).disabled(!canConnect)
                 }
             }
@@ -370,11 +403,14 @@ struct ConnectView: View {
         usesTailcat = true
         addressHost = code.pc
         address = code.address
-        focus = signsIn ? nil : .password
+        focus = username.trimmed.isEmpty || signsIn ? .username : .password
     }
 
     private func copyKey() {
-        do { UIPasteboard.general.string = try Tailcat().publicKey() }
+        do {
+            UIPasteboard.general.string = try Tailcat().publicKey()
+            copiedKey = true
+        }
         catch { connection.problem = .init(title: "Could not copy the key", message: error.localizedDescription) }
     }
 

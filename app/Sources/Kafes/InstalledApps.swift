@@ -11,6 +11,16 @@ enum WindowsLaunch: Equatable {
     case executable(String, arguments: String = "")
     case appID(String)
 
+    /// Explorer's Copy as path includes quotes. Accept one program, never multiple lines.
+    static func typedProgram(_ input: String) -> String? {
+        var program = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if program.count >= 2, program.first == "\"", program.last == "\"" {
+            program = program.dropFirst().dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !program.isEmpty, !program.contains("\0"), !program.contains(where: \.isNewline) else { return nil }
+        return program
+    }
+
     init(_ program: String, arguments: String = "") {
         guard let id = InstalledApp.id(ofProgram: program) else {
             self = .executable(program, arguments: arguments)

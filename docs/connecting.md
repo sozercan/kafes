@@ -10,7 +10,12 @@ After the first connection, Kafes lists the PC beside the form. Click its arrow,
 double-click it, to connect with the password or Microsoft sign-in in your Keychain.
 The Start menu and the menu of the Kafes Dock icon list the same PCs while you're
 disconnected. Control-click a PC and choose **Remove…** to forget it and its saved
-password or sign-in.
+password or sign-in. **New PC** clears the form without removing any saved PCs.
+
+With five or more saved PCs, type part of the PC name, user name or domain in **Find PC or user**.
+Press Return with one match to fill the form, or Escape to clear the filter. To reuse an address
+or a domain-qualified user name elsewhere, Control-click the row and choose **Copy PC Address**
+or **Copy User Name**.
 
 ## Windows domains
 
@@ -82,7 +87,8 @@ unless your network keeps changing.
 
 Kafes sends your credentials to the Windows host over an encrypted connection (Network Level
 Authentication) instead of typing them into a remote login screen. Saving your password in your
-Mac's Keychain is optional and enabled by default.
+Mac's Keychain is optional and enabled by default. To keep a PC in the list but remove the
+saved password, select the account, turn off **Save password in Keychain** and connect.
 
 For password sign-in, Kafes remembers the first certificate the PC presents (Windows
 signs its own). If a later connection presents a different one, Kafes stops **before

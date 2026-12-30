@@ -79,7 +79,8 @@ struct ShortcutApp: AppEntity {
         }
 
         func entities(matching string: String) async -> [ShortcutApp] {
-            ShortcutApp.all().filter { $0.program.title.localizedStandardContains(string) }
+            let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ShortcutApp.all().filter { $0.matches(query, title: $0.program.title) }
         }
 
         func suggestedEntities() async -> [ShortcutApp] { ShortcutApp.all() }

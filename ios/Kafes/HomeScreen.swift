@@ -27,8 +27,9 @@ struct RecentApp: Codable, Equatable {
         let pcs = SavedPC.all(in: defaults)
         UIApplication.shared.shortcutItems = all(in: defaults).compactMap { app in
             guard let pc = pcs.first(where: { $0.accountKey == app.pc }) else { return nil }
+            let sharedHost = pcs.contains { $0 != pc && $0.host.lowercased() == pc.host.lowercased() }
             return UIApplicationShortcutItem(
-                type: "open", localizedTitle: app.title, localizedSubtitle: pcs.count > 1 ? pc.host : nil,
+                type: "open", localizedTitle: app.title, localizedSubtitle: sharedHost ? pc.account : (pcs.count > 1 ? pc.host : nil),
                 icon: UIApplicationShortcutIcon(systemImageName: Program.named(app.program).symbol),
                 userInfo: ["pc": app.pc as NSString, "program": app.program as NSString]
             )
@@ -106,7 +107,9 @@ struct HomeScreenGuide: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var isSaved = false
+    @State private var saving = false
     @State private var problem: String?
+    @State private var shortcutsUnavailable = false
 
     var body: some View {
         let picture = app.picture
@@ -116,20 +119,29 @@ struct HomeScreenGuide: View {
                     VStack(spacing: 10) {
                         Image(uiImage: picture).resizable().frame(width: 76, height: 76)
                             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        Text(app.program.title).font(.headline)
+                            .accessibilityHidden(true)
+                        Text(app.program.title).font(.headline).textSelection(.enabled)
+                        Text(app.pc.account).font(.subheadline).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
                 }
                 Section {
                     step(1, "Save the picture for the icon.") {
-                        Button(isSaved ? "Saved in Photos" : "Save Picture", systemImage: isSaved ? "checkmark" : "square.and.arrow.down") { save(picture) }
-                            .disabled(isSaved)
+                        Button(isSaved ? "Saved in Photos" : saving ? "Saving…" : "Save Picture",
+                               systemImage: isSaved ? "checkmark" : "square.and.arrow.down") { save(picture) }
+                            .disabled(saving || isSaved)
                         if let problem { Text(problem).font(.footnote).foregroundStyle(.secondary) }
                     }
                     step(2, "Open Shortcuts. If there is no search field, tap Edit. Search for Kafes and add Open Windows App. Tap the pale word App in it, and choose \(app.program.title) on \(app.pc.host).") {
                         Button("Open Shortcuts", systemImage: "arrow.up.forward.app") {
-                            if let url = URL(string: "shortcuts://create-shortcut") { openURL(url) }
+                            if let url = URL(string: "shortcuts://create-shortcut") {
+                                openURL(url) { shortcutsUnavailable = !$0 }
+                            }
+                        }
+                        if shortcutsUnavailable {
+                            Text("Open Shortcuts and tap + to create a shortcut. If Shortcuts is missing, reinstall it from the App Store.")
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                     step(3, "Tap the name at the top and choose Add to Home Screen. Change the name to \(app.program.title). Tap Image, then Choose Photo, and pick the picture. Tap the checkmark.") {}
@@ -148,7 +160,7 @@ struct HomeScreenGuide: View {
 
     private func step<Content: View>(_ number: Int, _ text: String, @ViewBuilder content: () -> Content) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text("\(number)").font(.headline).foregroundStyle(.secondary).frame(width: 18)
+            Text("\(number)").font(.headline).foregroundStyle(.secondary).fixedSize().accessibilityLabel("Step \(number)")
             VStack(alignment: .leading, spacing: 10) {
                 Text(text)
                 content().buttonStyle(.borderless)
@@ -159,7 +171,11 @@ struct HomeScreenGuide: View {
     }
 
     private func save(_ picture: UIImage) {
+        guard !saving, !isSaved else { return }
+        saving = true
+        problem = nil
         Task {
+            defer { saving = false }
             guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
                 problem = "Allow Kafes to add photos in Settings → Apps → Kafes."
                 return

@@ -121,6 +121,19 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(explorer.waitForExistence(timeout: 20))
     }
 
+    func testClearUnmatchedSearchRestoresTheLauncher() throws {
+        try launch()
+        let search = app.textFields["Search or run"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 30))
+        search.tap()
+        search.typeText("zzmissing123.exe")
+        XCTAssertTrue(app.staticTexts["No matching apps"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Run “zzmissing123.exe”"].exists)
+        app.buttons["Clear search"].tap()
+        XCTAssertTrue(app.buttons["File Explorer"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["No matching apps"].exists)
+    }
+
     func testPartlyFolded() throws {
         try launch(["KAFES_MOCK_FOLD": "1", "KAFES_MOCK_DESKTOP": "1"])
         waitForCanvas("value CONTAINS %@", "×")

@@ -48,10 +48,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
     var confirmRemoval: (SavedPC) -> Bool = { pc in
         let alert = NSAlert("Remove “\(pc.host)” from Kafes?",
-                            "This also deletes the password or Microsoft sign-in Kafes saved for \(pc.username). Nothing changes on the PC.")
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+                            "This also deletes the password or Microsoft sign-in Kafes saved for \(pc.loginName). Nothing changes on the PC.")
+        return alert.confirm("Remove")
     }
 
     private static let formWidth: CGFloat = 364
@@ -194,6 +192,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
 
         route.segmentDistribution = .fillEqually
         route.setAccessibilityLabel("Connection")
+        route.setToolTip("Connect over your network using the PC’s name or IP address.", forSegment: 0)
+        route.setToolTip("Use Kafes Helper or your own Tailcat server to reach the PC away from home.", forSegment: 1)
         route.widthAnchor.constraint(equalToConstant: Self.formWidth).isActive = true
         copyKey.controlSize = .small
         copyKey.toolTip = "Copy this Mac’s public key for the Tailcat server’s allowlist."
@@ -213,8 +213,18 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         ])
         let account = column([route, credentials, entraBox, rememberRow, savePasswordBox, sharingSummary], spacing: 12)
 
+        hostField.toolTip = tailcat.helper == nil ? "Enter a PC name or IP address, including :port for a custom port."
+            : "Enter a PC name or IP address (optionally with :port), or paste a pairing code from Kafes Helper."
+        domainField.toolTip = #"For CORP\alex, enter CORP here and alex in User name. Leave this blank for a local account."#
+        passwordField.toolTip = "Use your Windows account password, not your Windows Hello PIN."
+        savePasswordBox.toolTip = "Turn this off and connect to remove the saved password for this account."
+        sharingButton.toolTip = "Choose which devices and folder Windows can use."
+        microphoneSwitch.toolTip = "Let Windows apps record from this Mac’s microphone. Audio playback is a separate setting."
+        cameraSwitch.toolTip = "Let Windows apps use the Mac’s default camera."
+        screenSwitch.toolTip = "Choose Mac Screen as the camera in Windows. macOS then asks which window or screen to share."
+        printerSwitch.toolTip = "Choose Mac Printer in Windows to print to this Mac’s default printer. Windows needs Microsoft Print to PDF."
         clipboardMenu.addItems(withTitles: ClipboardMode.allCases.map(\.title))
-        clipboardMenu.toolTip = "Choose what can be copied between this Mac and Windows in either direction."
+        clipboardMenu.toolTip = "Applies in both directions. Kafes remembers this choice for this PC and port."
         for button in [optionsButton, sharingButton] {
             button.isBordered = false
             button.setButtonType(.pushOnPushOff)
@@ -233,9 +243,11 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
         statusLabel.textColor = .secondaryLabelColor
+        statusLabel.isSelectable = true
         statusLabel.preferredMaxLayoutWidth = Self.formWidth - 24
         spinner.isHidden = true
         safariPaste.controlSize = .small
+        safariPaste.toolTip = "Copy the full address from Safari after signing in, then click here to finish."
         safariPaste.isHidden = true
         statusRow.isHidden = true
 
@@ -257,6 +269,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         savedPCs.select = { [weak self] in self?.select($0) }
         savedPCs.connect = { [weak self] in self?.connect(to: $0) }
         savedPCs.remove = { [weak self] in self?.remove($0) }
+        // Return in the filter may select a match, but must never connect to the old account.
+        savedPCs.searchFocusChanged = { [weak self] searching in self?.connectButton.keyEquivalent = searching ? "" : "\r" }
         NSLayoutConstraint.activate([
             sidebarWidth,
             material.topAnchor.constraint(equalTo: content.topAnchor),
@@ -401,7 +415,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             show(status: "")
         }
         guard usingEntra || !passwordField.stringValue.isEmpty else {
-            show(status: "Enter the password for \(pc.username).")
+            show(status: "Enter the Windows password for \(pc.loginName), not a PIN.")
             window?.makeFirstResponder(passwordField)
             return true
         }
@@ -615,6 +629,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         savePasswordBox.isHidden = usingEntra
         rememberRow.isHidden = !usingEntra
         connectButton.title = usingEntra ? "Sign In" : "Connect"
+        usernameField.placeholderString = usingEntra ? "Work email" : "Name or email"
+        optionsButton.toolTip = usingEntra ? "Choose what to share through the clipboard."
+            : "Choose what to share through the clipboard or enter a Windows domain."
         if usingEntra {
             passwordField.stringValue = ""
             retryPasswordLookup = nil
@@ -637,7 +654,9 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         do {
             let key = try tailcat.publicKey()
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(key, forType: .string)
+            guard NSPasteboard.general.setString(key, forType: .string) else {
+                return show(status: "Couldn’t copy the Mac public key. Try Copy Mac key again.")
+            }
             show(status: "Mac public key copied. Allow this key on your Tailcat server.")
         } catch {
             show(status: error.localizedDescription)
@@ -649,8 +668,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         for control in [microphoneSwitch, cameraSwitch, screenSwitch, printerSwitch, folderButton] {
             control.isEnabled = hasHost && connectButton.isEnabled
         }
+        let devices: String
+        if #available(macOS 14, *) { devices = "Microphone, camera and screen" } else { devices = "Microphone and camera" }
         sharingNote.stringValue = hasHost
-            ? "Microphone, camera and screen choices are saved for this PC. Printer and folder sharing last for this connection only."
+            ? "\(devices) choices are saved separately for Direct and Tailcat on this PC. Printer and folder sharing last for this connection only."
             : "Enter a PC name or address to choose what to share."
     }
 
@@ -662,10 +683,13 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         if printerSwitch.state == .on { names.append("printer") }
         if sharedFolder != nil { names.append("folder") }
         sharingSummary.stringValue = "Sharing " + ListFormatter.localizedString(byJoining: names)
+        sharingSummary.toolTip = sharingSummary.stringValue
         sharingSummary.isHidden = !sharing.isHidden || names.isEmpty
         folderLabel.stringValue = sharedFolder?.path ?? "Folder (read and write)"
         folderLabel.toolTip = sharedFolder?.path
         folderButton.title = sharedFolder == nil ? "Choose…" : "Stop Sharing"
+        folderButton.toolTip = sharedFolder == nil ? "Windows apps can read, edit and delete files in the folder you choose."
+            : #"Open \\tsclient\Mac in Windows File Explorer to see this folder."#
         folderButton.setAccessibilityLabel(sharedFolder == nil ? "Choose shared folder" : "Stop sharing folder")
     }
 
@@ -863,8 +887,8 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         addressHost = host
         loadDeviceSharing()
         updateSavedPCs()
-        show(status: "\(entra ? "Sign in" : "Enter your Windows password and connect"). The PC then asks to allow this Mac.")
-        window?.makeFirstResponder(usernameField.stringValue.isEmpty ? usernameField : passwordField)
+        show(status: "\(usingEntra ? "Check your work email and sign in" : "Enter your Windows password and connect"). The PC then asks to allow this Mac.")
+        window?.makeFirstResponder(usingEntra || username.isEmpty ? usernameField : passwordField)
     }
 
     func fill(host: String, username: String, password: String) {
@@ -905,7 +929,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
     private func captureDenied(_ control: NSSwitch, name: String) {
         control.state = .off
         updateSharingSummary()
-        show(status: "\(name) sharing turned off. Allow access in System Settings → Privacy & Security or connect without it.")
+        show(status: "\(name) sharing turned off. Allow Kafes in System Settings → Privacy & Security → \(name), then turn sharing back on, or connect without it.")
     }
 
     @objc func connectClicked() {
@@ -930,12 +954,19 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
                 printer: printerSwitch.state == .on
             )
         )
-        guard !settings.host.isEmpty, !settings.username.isEmpty else {
-            show(status: "Enter a PC name or address and your Windows user name.")
+        guard !settings.host.isEmpty else {
+            show(status: "Enter the name or IP address of your Windows PC.")
+            window?.makeFirstResponder(hostField)
             return
         }
         if settings.host.contains("#") || (settings.host.hasPrefix("tc") && !settings.host.contains(".") && settings.host.count >= 54) {
-            show(status: "Enter the Windows name in PC and paste the pairing code in the Tailcat field.")
+            show(status: "This looks like an incomplete pairing code. Paste the full code from Kafes Helper or enter the PC name.")
+            hostField.selectText(nil)
+            return
+        }
+        guard !settings.username.isEmpty else {
+            show(status: usingEntra ? "Enter your work email in User name." : "Enter your Windows user name or email.")
+            window?.makeFirstResponder(usernameField)
             return
         }
         guard allowCapture(.audio, control: microphoneSwitch, name: "Microphone"),
@@ -1048,6 +1079,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
         if let warning = forgetWarning, warning.account == entraAccount, !status.contains(warning.message) {
             message = status.isEmpty ? warning.message : "\(status)\n\(warning.message)"
         }
+        let announce = !message.isEmpty && message != statusLabel.stringValue && window?.isKeyWindow == true
         statusLabel.stringValue = message
         statusRow.isHidden = message.isEmpty && !busy
         let controls: [NSControl] = [
@@ -1066,5 +1098,10 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             spinner.stopAnimation(nil)
         }
         sizeToFit()
+        if announce, let window {
+            NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+                .announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ])
+        }
     }
 }

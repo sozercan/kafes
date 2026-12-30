@@ -7,6 +7,8 @@ struct SavedPC: Hashable {
     let username: String
     let domain: String
 
+    var loginName: String { domain.isEmpty ? username : "\(domain)\\\(username)" }
+
     var account: String { Keychain.account(host: host, username: username, domain: domain) }
 
     var accountKey: String { account.lowercased() }

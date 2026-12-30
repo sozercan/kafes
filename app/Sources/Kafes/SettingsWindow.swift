@@ -26,7 +26,9 @@ struct SettingsView: View {
         Form {
             Section("Windows Apps") {
                 Toggle("Show each app in the Dock", isOn: $dockIconPerApp)
+                    .help("Turn off to keep all Windows app windows under the Kafes Dock icon.")
                 Toggle("Use all displays", isOn: $useAllDisplays)
+                    .help("Windows treats your displays as one desktop. Use Window → Zoom to fill the current display.")
                 Toggle(isOn: $macFiles) {
                     Text("Open Mac files in Windows apps")
                     Text("Windows gets a copy of each file you open. Changes it saves go back to the original.")
@@ -39,16 +41,19 @@ struct SettingsView: View {
                 }
                 Toggle(isOn: $windowsNotifications) {
                     Text("Show the notifications of all Windows apps")
-                    Text("Kafes copies a small helper to the PC and runs it while you’re connected.")
+                    Text(macFiles ? "Kafes runs a small helper on the PC in Windows Apps mode."
+                                  : "Turn on “Open Mac files in Windows apps” to send the notification helper to the PC.")
                 }
                 // The helper travels in the same folder.
                 .disabled(!macFiles)
             }
             Section("Keyboard") {
                 Toggle("Send ⌘ as Ctrl", isOn: $commandAsControl)
+                    .help("Use ⌘C, ⌘V and ⌘S to copy, paste and save in Windows apps.")
                 Toggle(isOn: $macTextShortcuts) {
                     Text("Mac text editing shortcuts")
-                    Text("⌘ or ⌥ with an arrow key and ⌥⌫ work as in Mac apps, except in terminals.")
+                    Text(commandAsControl ? "⌘ or ⌥ with an arrow key and ⌥⌫ work as in Mac apps, except in terminals."
+                                          : "Turn on “Send ⌘ as Ctrl” to use Mac text editing shortcuts.")
                 }
                 .disabled(!commandAsControl)
             }
@@ -59,6 +64,7 @@ struct SettingsView: View {
                     Text("For calls without headphones. Other Mac apps play more quietly while Windows records.")
                 }
                 Toggle("Hardware H.264 decoding", isOn: $video)
+                    .help("If the Windows picture is distorted, try turning this off and reconnecting.")
             } header: {
                 Text("Audio and Video")
             } footer: {
