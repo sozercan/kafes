@@ -310,6 +310,16 @@ final class StartMenuTests: XCTestCase {
         }
         XCTAssertEqual(start.menu.items.filter { $0.title == "Notepad" }.count, 1)
         XCTAssertEqual(selected, (paths + [#"C:\Program Files\Writer.exe"#, "notepad.exe"]).map { .launch($0) })
+        // The Dock names them the same way.
+        let dock = start.makeDockMenu(.apps("WorkPC", programs: saved))
+        let titles = { (menu: NSMenu) in
+            menu.items.compactMap { item -> String? in
+                guard case .launch(_, "") = item.representedObject as? StartMenu.Command else { return nil }
+                return item.title
+            }
+        }
+        XCTAssertEqual(titles(dock), titles(start.menu))
+        for path in paths { XCTAssertNotNil(dock.item(withTitle: path), path) }
     }
 
     func testInstalledAppsOpenFromASubmenuUntilTheSessionEnds() throws {

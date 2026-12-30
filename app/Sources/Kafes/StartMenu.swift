@@ -71,10 +71,9 @@ final class StartMenu: NSObject {
         case .reconnecting, .desktop:
             add("Disconnect", .disconnect)
         case let .apps(_, programs, preferences, _):
-            for entry in StartMenuShortcuts(saved: programs, preferences: preferences).visible {
-                add(entry.name, .launch(entry.program))
-            }
-            menu.addItem(.separator())
+            let visible = StartMenuShortcuts(saved: programs, preferences: preferences).visible
+            for (title, entry) in Self.titles(for: visible) { add(title, .launch(entry.program)) }
+            if !visible.isEmpty { menu.addItem(.separator()) }
             add("All Apps…", Self.allApps)
             add("Run Program…", .runProgram)
             menu.addItem(.separator())
@@ -100,6 +99,15 @@ final class StartMenu: NSObject {
             let isUnique = counts[pc.username.lowercased()] == 1
             let user = isUnique || pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)"
             return ("Connect to \(pc.host) as \(user)", pc)
+        }
+    }
+
+    /// Shows the whole path only where programs share a name.
+    private static func titles(for entries: [StartMenuShortcuts.Entry]) -> [(String, StartMenuShortcuts.Entry)] {
+        let groups = Dictionary(grouping: entries) { $0.name.lowercased() }
+        return entries.map { entry in
+            let isUnique = entry.builtIn != nil || groups[entry.name.lowercased()]?.count == 1
+            return (isUnique ? entry.name : entry.program, entry)
         }
     }
 
@@ -157,12 +165,9 @@ final class StartMenu: NSObject {
         let shortcuts = StartMenuShortcuts(saved: programs, preferences: preferences)
         let visible = shortcuts.visible
         let icons = installed.icons
-        let groups = Dictionary(grouping: visible) { $0.name.lowercased() }
-        for entry in visible {
-            let name = entry.name
-            let title = entry.builtIn != nil || groups[name.lowercased()]?.count == 1 ? name : entry.program
+        for (title, entry) in Self.titles(for: visible) {
             let item = add(title, icons[entry.program.lowercased()] ?? entry.icon, .launch(entry.program))
-            item.toolTip = entry.path ?? name
+            item.toolTip = entry.path ?? entry.name
             guard entry.builtIn == nil, icons[entry.program.lowercased()] == nil, programs[entry.program] != nil else { continue }
             // Launch Services can take tens of milliseconds per new bundle.
             let show: @MainActor @Sendable (NSImage) -> Void = { [weak item] in item?.image = $0 }
