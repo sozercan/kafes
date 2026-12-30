@@ -142,6 +142,13 @@ fn mac_number(input: &str) -> String {
     digits.unwrap_or_default()
 }
 
+/// What the app calls the device it runs on.
+const DEVICE: &str = if cfg!(target_os = "ios") {
+    "device"
+} else {
+    "Mac"
+};
+
 fn ready_status(
     ready: Result<io::Result<u8>, tokio::time::error::Elapsed>,
     number: &str,
@@ -149,11 +156,11 @@ fn ready_status(
     match ready {
         Ok(Ok(0)) => Ok(()),
         Ok(Ok(1)) => Err(io::Error::other(format!(
-            "Tailcat timed out waiting for the PC to respond. Open Kafes Helper on the PC to allow this Mac ({number}), or check that the Tailcat server is running, the address is current and this Mac key is allowed."
+            "Tailcat timed out waiting for the PC to respond. Open Kafes Helper on the PC to allow this {DEVICE} ({number}), or check that the Tailcat server is running, the address is current and this {DEVICE} key is allowed."
         ))),
-        _ => Err(io::Error::other(
-            "Tailcat could not connect. Check the address, the PC and its list of allowed Mac keys",
-        )),
+        _ => Err(io::Error::other(format!(
+            "Tailcat could not connect. Check the address, the PC and its list of allowed {DEVICE} keys"
+        ))),
     }
 }
 
