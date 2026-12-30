@@ -161,7 +161,9 @@ struct Tailcat {
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
         try process.run()
-        if case let .validate(input) = operation { try stdin.fileHandleForWriting.write(contentsOf: Data((input + "\n").utf8)) }
+        // Writing to a helper that is already gone must not end Kafes. Its exit status says that it failed.
+        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        if case let .validate(input) = operation { try? stdin.fileHandleForWriting.write(contentsOf: Data((input + "\n").utf8)) }
         try stdin.fileHandleForWriting.close()
         let output = stdout.fileHandleForReading.readDataToEndOfFile()
         exited.wait()
