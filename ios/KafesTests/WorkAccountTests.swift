@@ -63,6 +63,20 @@ final class WorkAccountTests: XCTestCase {
         XCTAssertNoThrow(try WorkAccount.verified("someone else", for: settings, defaults: defaults))
     }
 
+    func testAConnectionWithAPasswordKeepsWhoseWorkAccountItWas() throws {
+        let defaults = emptyDefaults()
+        var settings = try settings()
+        settings.entraProfiles = try WorkAccount.verified("me", for: settings, defaults: defaults)
+        try WorkAccount.save(settings, defaults: defaults, tailcat: Tailcat(save: { _, _ in }))
+        XCTAssertTrue(WorkAccount.isUsed(for: settings.pc, defaults: defaults))
+
+        var direct = settings
+        (direct.tunnel, direct.entraProfiles) = (nil, nil)
+        XCTAssertTrue(try WorkAccount.remember(direct, nil, defaults: defaults), "there is no sign-in to save")
+        XCTAssertFalse(WorkAccount.isUsed(for: settings.pc, defaults: defaults))
+        XCTAssertThrowsError(try WorkAccount.verified("someone else", for: settings, defaults: defaults))
+    }
+
     func testCancellingDoesNotWaitForThePC() async throws {
         for fails in [false, true] {
             let account = WorkAccount(settings: try settings(), staysSignedIn: true, window: nil, defaults: emptyDefaults())
