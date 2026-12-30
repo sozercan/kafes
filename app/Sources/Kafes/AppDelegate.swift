@@ -632,7 +632,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .signedOut:
             signedOut(settings)
         case let .failed(detail):
-            sessionStopped(status: "Could not stay connected to \(settings.host): \(Self.readable(detail))")
+            let problem = isConnecting ? "Could not connect to" : "Could not stay connected to"
+            sessionStopped(status: "\(problem) \(settings.host): \(Self.readable(detail))")
         case let .serverTrusted(trust):
             if !settings.insecure { trustStore.remember(trust, host: settings.host) }
         case let .certificateRefused(sha256):
