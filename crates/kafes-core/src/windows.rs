@@ -1256,4 +1256,19 @@ mod tests {
         expected[17 * 4..].copy_from_slice(&[10, 20, 30, 0]);
         assert_eq!(decoded.rgba, expected);
     }
+
+    #[test]
+    fn refuses_icons_without_enough_pixels() {
+        for (bpp, size, color) in [
+            (32, (2, 1), 4),
+            (1, (9, 1), 1),
+            (24, (1, 2), 5),
+            (2, (1, 1), 4),
+            (32, (0, 1), 4),
+            (32, (1, 0), 4),
+        ] {
+            let icon = icon_info(bpp, size, &vec![0; color], &[]);
+            assert_eq!(decode_icon(&icon), None, "{bpp} bits per pixel, {size:?}");
+        }
+    }
 }
