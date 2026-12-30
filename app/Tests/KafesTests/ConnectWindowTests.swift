@@ -863,6 +863,24 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertThrowsError(try setup("invalid", saved: identity))
     }
 
+    func testAnEnrolledPCNeverAcceptsADiscoveredIdentity() throws {
+        let tenant = UUID(), device = UUID()
+        let enrolled = try enrollment(tenant: tenant, device: device)
+        let discovered = try JSONEncoder().encode([
+            "pc": "desk-42", "tenant": tenant.uuidString, "device": device.uuidString,
+            "serverKey": "nodekey:" + String(repeating: "a", count: 64),
+        ]).base64EncodedString()
+        // The same IDs do not replace the certificate, and nobody is asked to accept that.
+        for (saved, answer) in [(enrolled, discovered), (discovered, enrolled), (enrolled, enrolled)] {
+            XCTAssertThrowsError(try EntraEnrollment.verified(saved, host: "desk-42").verifyDiscovery(answer) { _ in
+                XCTFail("Asked to replace an enrolled PC")
+                return true
+            })
+        }
+        XCTAssertNil(try EntraEnrollment.savedDevice(enrolled, host: "desk-42"))
+        XCTAssertNotNil(try EntraEnrollment.savedDevice(discovered, host: "DESK-42:3390"))
+    }
+
     func testDefaultPairingDefersToCoreExceptForVerifiedRegistrationOnSameDevice() throws {
         let tenant = UUID(), device = UUID(), client = UUID()
         let pairing = try enrollment(tenant: tenant, device: device)
