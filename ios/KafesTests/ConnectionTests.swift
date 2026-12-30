@@ -25,8 +25,7 @@ final class ConnectionTests: XCTestCase {
     /// One of the mock hosts keeps them for the next connection.
     private func closePrograms() {
         for app in connection.apps {
-            let window = AppWindow()
-            connection.add(window)
+            let window = connection.add(AppWindow())
             connection.show(app.id, in: window)
             connection.closeApp(in: window)
         }
@@ -57,8 +56,7 @@ final class ConnectionTests: XCTestCase {
     }
 
     private func appWindow(_ width: CGFloat, _ height: CGFloat) -> AppWindow {
-        let window = AppWindow()
-        connection.add(window)
+        let window = connection.add(AppWindow())
         connection.resize(window, to: PixelSize(width: width, height: height))
         return window
     }
@@ -121,6 +119,63 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(app.surface?.pixel(x: 3, y: 3), 0)
         connection.handle(crop)
         XCTAssertNil(app.presentationImage())
+    }
+
+    func testMetadataAfterReconnectCannotShareThePreviousPicture() throws {
+        let frame = KafesRect(x: 0, y: 0, width: 4, height: 4)
+        func list(_ title: String) {
+            connection.handle(.windowUpserted(RemoteWindowInfo(id: 10, ownerID: 0, style: 0, extendedStyle: 0,
+                showState: 1, title: title, frame: frame, visible: frame)))
+        }
+        list("First app")
+        connection.handle(.windowPixels(id: 10, contentWidth: 4, contentHeight: 4, region: frame,
+                                        bgra: Data(repeating: 255, count: 64)))
+        let app = try XCTUnwrap(connection.windows[10])
+        let previous = try XCTUnwrap(app.surface)
+        XCTAssertNotNil(app.presentationImage())
+        connection.handle(.reconnecting("", .interruption))
+        list("Another app")
+        XCTAssertFalse(app.isStale)
+        XCTAssertTrue(app.surface === previous)
+        XCTAssertNil(app.presentationImage())
+        connection.handle(.windowPixels(id: 10, contentWidth: 4, contentHeight: 4,
+                                        region: KafesRect(x: 0, y: 0, width: 1, height: 1), bgra: Data(repeating: 0, count: 4)))
+        XCTAssertNotNil(app.presentationImage())
+        XCTAssertFalse(app.surface === previous)
+        XCTAssertEqual(app.surface?.pixel(x: 3, y: 3), 0, "the first update did not cover this pixel")
+    }
+
+    func testASecondSceneTakesThePendingCompanionLaunchEvenWhenThePrimaryHasFocus() throws {
+        let first = appWindow(1000, 800)
+        try connect(.apps, first)
+        let pane = try XCTUnwrap(connection.split(first))
+        XCTAssertTrue(connection.openExpected("silent1.exe", in: pane))
+        connection.focus(first)
+        first.expanded = true
+        XCTAssertTrue(connection.canOpenWindow)
+        let scene = appWindow(1100, 800)
+        XCTAssertFalse(connection.canOpenWindow)
+        XCTAssertTrue(connection.focused === first)
+        XCTAssertTrue(scene.isLaunching)
+        XCTAssertEqual(scene.opening?.id, "silent1.exe")
+        arrive(9001)
+        defer { connection.handle(.windowDeleted(9001)) }
+        identify(9001)
+        XCTAssertEqual(scene.windowID, 9001)
+        XCTAssertNil(first.windowID)
+        XCTAssertNil(scene.opening)
+        XCTAssertFalse(scene.isLaunching)
+    }
+
+    func testCompanionFocusFollowsItIntoItsOwnScene() throws {
+        let first = appWindow(1000, 800)
+        try connect(.apps, first)
+        let pane = try XCTUnwrap(connection.split(first))
+        connection.focus(pane)
+        let scene = appWindow(900, 800)
+        XCTAssertTrue(connection.focused === scene)
+        XCTAssertTrue(scene.primary === scene)
+        XCTAssertNil(first.companion)
     }
 
     func testPresentingStaysWithTheSelectedWindowAndEndsWhenItCloses() throws {
@@ -795,7 +850,7 @@ final class ConnectionTests: XCTestCase {
         connection.remove(right)
         let replacement = appWindow(1000, 800)
         XCTAssertEqual(replacement.windowID, rightApp.info.id)
-        connection.add(right)
+        XCTAssertTrue(connection.add(right) === right)
         XCTAssertNil(right.windowID)
         XCTAssertEqual(left.windowID, leftApp.info.id)
         XCTAssertEqual(replacement.windowID, rightApp.info.id)

@@ -17,6 +17,7 @@ struct AppsPage<Title: View, Controls: View>: View {
     var openDesktop: (() -> Void)?
     var beside: ((String) -> Void)?
     var showBeside: ((UInt32) -> Void)?
+    var onSearchFocus: () -> Void = {}
     var compact = false
     @ViewBuilder let title: Title
     /// Next to the search field, or in its place.
@@ -25,6 +26,7 @@ struct AppsPage<Title: View, Controls: View>: View {
     @EnvironmentObject private var connection: Connection
     @AppStorage("recentPrograms") private var recents = ""
     @State private var search = ""
+    @FocusState private var editingSearch: Bool
     @State private var forHomeScreen: HomeScreenApp?
     @State private var pairing: Program?
 
@@ -164,6 +166,8 @@ struct AppsPage<Title: View, Controls: View>: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Search or run", text: $search)
+                .focused($editingSearch)
+                .onChange(of: editingSearch) { _, editing in if editing { onSearchFocus() } }
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .submitLabel(.go)
@@ -271,7 +275,7 @@ struct LauncherView: View {
             } : nil,
             showBeside: canSplit ? { id in
                 if let other = connection.split(appWindow) { connection.show(id, in: other) }
-            } : nil, compact: compact
+            } : nil, onSearchFocus: { connection.focus(appWindow) }, compact: compact
         ) {
             HStack(spacing: 14) {
                 Text(connection.settings?.host ?? "Kafes").font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.6)

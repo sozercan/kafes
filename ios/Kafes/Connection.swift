@@ -536,26 +536,37 @@ final class Connection: ObservableObject {
 
     // MARK: App windows
 
-    func add(_ window: AppWindow) {
-        guard !appWindows.contains(where: { $0 === window }) else { return }
-        // A second system scene has priority over an in-scene split. It takes the
-        // vacated column rather than becoming a third view of the first one.
+    var canOpenWindow: Bool {
+        !isDesktop && appWindows.filter { $0.parent == nil }.count < Columns.count
+    }
+
+    /// A new scene takes over the companion itself. Launches, file opens, timeouts
+    /// and focus all refer to this object, even before Windows gives it an ID.
+    func add(_ window: AppWindow) -> AppWindow {
+        guard !appWindows.contains(where: { $0 === window }) else { return window }
         if window.parent == nil, let pane = appWindows.first(where: { $0.parent != nil }) {
-            let id = pane.windowID
-            remove(pane)
-            window.windowID = id
+            pane.canvas?.releaseInput()
+            objectWillChange.send()
+            pane.parent?.companion = nil
+            pane.parent = nil
+            pane.whole = window.whole
+            return pane
         }
         appWindows.append(window)
         // The connection may have outlasted its last scene while the first program was waiting.
         if appWindows.count == 1, phase == .connected {
             openStartProgram()
         }
-        if phase == .interrupted, session == nil { return startAgain() }
+        if phase == .interrupted, session == nil {
+            startAgain()
+            return window
+        }
         // A new app window takes a Windows app that no other shows.
         if window.windowID == nil { window.windowID = nextApp() }
         arrange()
         // A tap on a notification can come first.
         if phase == .connected { openPendingApp() }
+        return window
     }
 
     @discardableResult
@@ -569,8 +580,7 @@ final class Connection: ObservableObject {
         pane.parent = primary
         pane.size = primary.size
         primary.companion = pane
-        add(pane)
-        return pane
+        return add(pane)
     }
 
     func swapPanes(in window: AppWindow) {
@@ -1341,6 +1351,9 @@ final class Connection: ObservableObject {
         for window in windows.values {
             window.forgetPlace()
             window.isStale = true
+            // Metadata alone can revive a reused ID. Keep the last picture for
+            // display only; the first independent paint must start a new surface.
+            window.independent = false
         }
         (workArea, lastActive, active) = (nil, nil, nil)
     }

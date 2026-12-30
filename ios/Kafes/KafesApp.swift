@@ -45,7 +45,7 @@ struct KafesApp: App {
 /// One window of the app: the connection form, or Windows once connected.
 struct RootView: View {
     @EnvironmentObject private var connection: Connection
-    @StateObject private var appWindow = AppWindow()
+    @State private var appWindow = AppWindow()
     @Environment(\.displayScale) private var scale
     #if DEBUG
     @State private var mockFold = ProcessInfo.processInfo.environment["KAFES_MOCK_FOLD"]
@@ -66,6 +66,7 @@ struct RootView: View {
                     ConnectView(appWindow: appWindow)
                 } else {
                     WorkspaceView(appWindow: appWindow, layout: layout, size: full)
+                        .id(appWindow.id)
                         .ignoresSafeArea()
                 }
             }
@@ -92,7 +93,7 @@ struct RootView: View {
         }
         .ignoresSafeArea(.keyboard)
         .onAppear {
-            connection.add(appWindow)
+            appWindow = connection.add(appWindow)
             #if DEBUG
             connectToMockHost()
             #endif

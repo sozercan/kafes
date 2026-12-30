@@ -133,6 +133,22 @@ final class SessionTests: XCTestCase {
         keepScreenshot("trackpad")
     }
 
+    func testClosingKeepsTheLauncherBeingEdited() throws {
+        try launch(["KAFES_MOCK_FOLD": "book", "KAFES_MOCK_POSTURES": "1"])
+        guard app.frame.width >= 560 else { throw XCTSkip("Open the Duo to test both sides.") }
+        let fields = app.textFields.matching(identifier: "Search or run")
+        let right = fields.element(boundBy: 1)
+        XCTAssertTrue(right.waitForExistence(timeout: 30))
+        XCTAssertGreaterThan(right.frame.minX, fields.firstMatch.frame.maxX)
+        right.tap()
+        right.typeText("notes")
+        app.buttons["Change posture"].tap()
+        XCTAssertTrue(right.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(fields.firstMatch.value as? String, "notes")
+        fields.firstMatch.typeText("2")
+        XCTAssertEqual(fields.firstMatch.value as? String, "notes2")
+    }
+
     func testChangingPostureKeepsTheFocusedAppAndKeyboard() throws {
         try launch(["KAFES_MOCK_FOLD": "book", "KAFES_MOCK_POSTURES": "1"])
         let menus = app.buttons.matching(identifier: "menu")
