@@ -128,6 +128,17 @@ final class LocalMoveSizeTests: XCTestCase {
         )
     }
 
+    func testAMaximumBelowTheMinimumKeepsTheMinimum() throws {
+        let right = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_RIGHT, min: (1500, 0), max: (100, .max)))
+        for x: CGFloat in [400, 600] {
+            XCTAssertEqual(right.frames(pointer: CGPoint(x: x, y: 600), frame: window, visible: window).frame,
+                           KafesRect(x: 200, y: 300, width: 1500, height: 1000))
+        }
+        let left = try XCTUnwrap(tracking(KAFES_MOVE_SIZE_LEFT, min: (1500, 0), max: (0, .max)))
+        XCTAssertEqual(left.frames(pointer: CGPoint(x: 400, y: 600), frame: window, visible: window).frame,
+                       KafesRect(x: 300, y: 300, width: 1500, height: 1000))
+    }
+
     func testAFrameSetOnTheMacKeepsTheInvisibleBorders() {
         // 14 px invisible borders on the left, right and bottom.
         let frame = KafesRect(x: 186, y: 300, width: 1628, height: 1014)
