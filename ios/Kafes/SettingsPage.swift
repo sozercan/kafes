@@ -117,7 +117,7 @@ struct SettingsPage<Header: View>: View {
                 Text("The microphone and camera are for calls. Any app on the PC can use what you share while you are connected.")
             }
             Section {
-                if ScreenShare.isAvailable { Toggle("Screen as a camera", isOn: extras.screen) }
+                Toggle("Screen as a camera", isOn: extras.screen)
                 Button {
                     replacements = connection.replacements[host.lowercased()] ?? 0
                     choosesFolder = true

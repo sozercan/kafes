@@ -63,6 +63,8 @@ enum WindowEvent: Codable, Equatable {
     case interrupted(Bool)
     /// A window's icon as straight-alpha RGBA rows; `big` is the Alt-Tab size.
     case windowIcon(id: UInt32, big: Bool, width: Int, height: Int, rgba: Data)
+    #else
+    case desktopCrop(id: UInt32, width: Int, height: Int, region: KafesRect, bgra: Data)
     #endif
     case desktopReset(width: UInt32, height: UInt32)
     case windowUpserted(RemoteWindowInfo)
@@ -87,6 +89,8 @@ enum WindowEvent: Codable, Equatable {
             return bytes
         #if os(macOS)
         case let .windowIcon(_, _, _, _, bytes): return bytes
+        #else
+        case let .desktopCrop(_, _, _, _, bytes): return bytes
         #endif
         default: return Data()
         }
@@ -214,6 +218,13 @@ private final class Relay {
             guard let bgra else { return }
             Relay.from(context).paint(id, width, height, region, Data(bytes: bgra, count: length))
         }
+        #if os(iOS)
+        callbacks.desktop_crop = { context, id, width, height, region, bgra, length in
+            guard let bgra else { return }
+            Relay.from(context).post(.desktopCrop(id: id, width: Int(width), height: Int(height), region: region,
+                                                  bgra: Data(bytes: bgra, count: length)))
+        }
+        #endif
         callbacks.window_pixels_owned = { context, id, width, height, region, bgra, length in
             guard let bgra else { return }
             let pixels = Data(bytesNoCopy: bgra, count: length, deallocator: .custom { pointer, size in

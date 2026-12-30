@@ -9,6 +9,8 @@ import UIKit
 final class RemoteWindow {
     var info: RemoteWindowInfo
     var surface: WindowSurface?
+    /// Older PCs send crops of the composited desktop, which cannot be shared privately.
+    var independent = false
     /// How often Windows changed the picture.
     var paints = 0
     /// Windows can decline a size. Ask only once per frame, and restore before moving.
@@ -66,6 +68,13 @@ final class ConnectRequest {
 @MainActor
 final class AppWindow: ObservableObject, Identifiable {
     let id = UUID()
+    /// Both panes belong to a single scene. Keeping them alive while folded preserves
+    /// their column, scroll position, and any launch still being resolved by Windows.
+    @Published fileprivate(set) var companion: AppWindow?
+    fileprivate weak var parent: AppWindow?
+    var primary: AppWindow { parent ?? self }
+    @Published var expanded = false
+    weak var canvas: RemoteCanvas?
     /// The Windows app shown here.
     @Published fileprivate(set) var windowID: UInt32?
     /// Whether a program was asked for here and has no window yet.
@@ -152,6 +161,8 @@ final class Connection: ObservableObject {
     private var sharedFolder: URL?
     /// Keeps a broadcast of the screen going while there is a connection.
     private var sharing: Timer?
+    @Published private(set) var presenting: RemoteWindow?
+    private var presentation: Timer?
     /// The apps on the connected PC.
     @Published private(set) var installed: InstalledApps?
     private var powerShell: PowerShell?
@@ -163,7 +174,7 @@ final class Connection: ObservableObject {
     /// The first one shows the full desktop.
     @Published private(set) var appWindows: [AppWindow] = []
     /// The app window used last.
-    private(set) weak var focused: AppWindow?
+    @Published private(set) var focused: AppWindow?
     private let canvases = NSHashTable<RemoteCanvas>.weakObjects()
     private let defaults: UserDefaults
     private let network = NWPathMonitor()
@@ -231,7 +242,7 @@ final class Connection: ObservableObject {
         if problem?.retry != nil { problem = nil }
         disconnect()
         self.authorization = authorization
-        focused = window
+        focused = window.primary
         if !settings.insecure {
             AudioSession.start(playback: settings.choices.audio, microphone: settings.choices.capture.microphone,
                                removesEcho: settings.choices.removesEcho)
@@ -356,6 +367,7 @@ final class Connection: ObservableObject {
     }
 
     private func finish(_ problem: Problem?) {
+        stopPresenting()
         // Also one that could not start, as its sound did before it.
         let hadSession = settings != nil
         if let settings { unsaved = settings.tunnel?.pendingPairing.map { (settings.host, settings.username, $0) } }
@@ -395,6 +407,7 @@ final class Connection: ObservableObject {
     private func closeSession() {
         session?.close(waits: phase == .connected)
         session = nil
+        for pane in appWindows where pane.parent != nil { remove(pane) }
         resizing?.cancel()
         forgetFingers()
         // Switching modes can reuse the canvas, but not its held keys or gestures.
@@ -473,6 +486,7 @@ final class Connection: ObservableObject {
             return
         }
         pc.remove(from: defaults)
+        AppPair.forget(pc, defaults: defaults)
         // Tries again later if the Keychain is locked. Until then, the password is not used.
         Keychain.reconcileSavedAccounts(defaults: defaults, forgetting: pc.account)
         savedPCs = SavedPC.all(in: defaults)
@@ -489,6 +503,7 @@ final class Connection: ObservableObject {
     /// iOS suspends the app soon after it leaves the screen, except during a call or other
     /// sound. Ask for the time it takes to look something up in another app and come back.
     func enteredBackground() {
+        stopPresenting()
         // Also for a connection that starts while iOS asks for the microphone.
         isHidden = true
         guard session != nil else { return }
@@ -523,6 +538,13 @@ final class Connection: ObservableObject {
 
     func add(_ window: AppWindow) {
         guard !appWindows.contains(where: { $0 === window }) else { return }
+        // A second system scene has priority over an in-scene split. It takes the
+        // vacated column rather than becoming a third view of the first one.
+        if window.parent == nil, let pane = appWindows.first(where: { $0.parent != nil }) {
+            let id = pane.windowID
+            remove(pane)
+            window.windowID = id
+        }
         appWindows.append(window)
         // The connection may have outlasted its last scene while the first program was waiting.
         if appWindows.count == 1, phase == .connected {
@@ -536,6 +558,33 @@ final class Connection: ObservableObject {
         if phase == .connected { openPendingApp() }
     }
 
+    @discardableResult
+    func split(_ window: AppWindow) -> AppWindow? {
+        let primary = window.primary
+        guard !isDesktop, phase == .connected, appWindows.contains(where: { $0 === primary }) else { return nil }
+        primary.expanded = false
+        if let other = primary.companion { return window === primary ? other : primary }
+        guard appWindows.count < Columns.count else { return nil }
+        let pane = AppWindow()
+        pane.parent = primary
+        pane.size = primary.size
+        primary.companion = pane
+        add(pane)
+        return pane
+    }
+
+    func swapPanes(in window: AppWindow) {
+        let left = window.primary
+        guard let right = left.companion, !left.isLaunching, !right.isLaunching else { return }
+        left.canvas?.releaseInput()
+        right.canvas?.releaseInput()
+        (left.windowID, right.windowID) = (right.windowID, left.windowID)
+        (left.restoring, right.restoring) = (right.restoring, left.restoring)
+        (left.lost, right.lost) = (right.lost, left.lost)
+        focus(window === left ? right : left)
+        arrange()
+    }
+
     /// The last attempt to reconnect can have failed while there was no app window to size a new
     /// session for. The size of one can come after it, and Windows takes no empty desktop.
     private func startAgain() {
@@ -544,6 +593,9 @@ final class Connection: ObservableObject {
     }
 
     func remove(_ window: AppWindow) {
+        if let pane = window.companion { remove(pane) }
+        window.parent?.companion = nil
+        window.canvas?.releaseInput()
         appWindows.removeAll { $0 === window }
         // SwiftUI can bring it back after another window took its app.
         window.reset()
@@ -621,8 +673,15 @@ final class Connection: ObservableObject {
 
     /// Under the name that the PC has for it.
     func program(_ id: String) -> Program {
+        if AppPair.isPair(id), let pc = settings?.persistentPC,
+           let pair = AppPair.find(id, on: pc, defaults: defaults) { return pair.program }
         let program = Program.named(id)
         return program.listed(in: installed?.apps ?? []) ?? program
+    }
+
+    func icon(for id: UInt32) -> String {
+        guard let app = windows[id]?.appID else { return "macwindow" }
+        return Program.builtIn.first { Program.isSame($0.id, as: app) }?.symbol ?? "macwindow"
     }
 
     /// Returns whether Windows was asked for it.
@@ -645,11 +704,24 @@ final class Connection: ObservableObject {
     /// Shows a program that is open already, or starts it.
     @discardableResult
     func open(_ program: String, in window: AppWindow) -> Bool {
+        if AppPair.isPair(program) {
+            guard let pc = settings?.persistentPC, let pair = AppPair.find(program, on: pc, defaults: defaults) else { return false }
+            return openPair(pair, in: window)
+        }
         let open = apps.first { windows[$0.id]?.appID.map { Program.isSame(program, as: $0) } == true }
         guard let open, phase == .connected, !isDesktop else { return launch(program, in: window) }
         show(open.id, in: window)
         remember(program)
         return true
+    }
+
+    func openPair(_ pair: AppPair, in window: AppWindow) -> Bool {
+        let primary = window.primary
+        guard let other = split(primary) ?? appWindows.first(where: { $0 !== primary }) else { return false }
+        let first = openExpected(pair.first, in: primary)
+        let second = openExpected(pair.second, in: other)
+        focus(primary)
+        return first && second
     }
 
     /// Shows that this one comes, before Windows can be asked for it.
@@ -662,6 +734,7 @@ final class Connection: ObservableObject {
     func openExpected(_ program: String, in window: AppWindow) -> Bool {
         window.opening = nil
         guard open(program, in: window) else { return false }
+        if AppPair.isPair(program) { return true }
         guard launches.contains(where: { $0.window === window }) else { return true }
         expect(program, in: window)
         Task { [weak self, weak window] in
@@ -1028,6 +1101,7 @@ final class Connection: ObservableObject {
 
     /// Windows also takes windows off its list to list them again.
     private func forget(_ id: UInt32) {
+        if presenting?.info.id == id { stopPresenting() }
         stacking.removeAll { $0 == id }
         if active == id { active = nil }
         if lastActive == id { lastActive = nil }
@@ -1251,6 +1325,7 @@ final class Connection: ObservableObject {
     }
 
     private func interrupted() {
+        stopPresenting()
         // Every attempt reports this. Launches made in between are still to come.
         if phase != .interrupted { unanswered.removeAll() }
         phase = .interrupted
@@ -1326,7 +1401,9 @@ final class Connection: ObservableObject {
             forget(id)
             windowsChanged()
         case let .windowPixels(id, width, height, region, bgra):
-            paint(id, width: width, height: height, region: region, bgra: bgra)
+            paint(id, width: width, height: height, region: region, bgra: bgra, independent: id != 0)
+        case let .desktopCrop(id, width, height, region, bgra):
+            paint(id, width: width, height: height, region: region, bgra: bgra, independent: false)
         case let .windowScroll(id, move, rows):
             guard let surface = windows[id]?.surface, surface.scroll(move, rows: rows) else { break }
             painted(id, move.region, isNew: false)
@@ -1357,6 +1434,9 @@ final class Connection: ObservableObject {
     private func upsert(_ info: RemoteWindowInfo) {
         if let window = windows[info.id] ?? comeBack(info.id) {
             guard window.info != info || window.isStale else { return }
+            if window === presenting && (info.visible == nil || info.isMinimized || info.ownerID != window.info.ownerID) {
+                stopPresenting()
+            }
             // After an interruption or removal, another app can have got this number.
             if window.isStale, !isDesktop { session?.requestApplicationID(info.id) }
             if window.info.visible == nil { window.forgetPlace() }
@@ -1391,6 +1471,7 @@ final class Connection: ObservableObject {
     private func identified(_ id: UInt32, as appID: String) {
         guard let window = windows[id] else { return }
         let name = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name != window.appID { objectWillChange.send() }
         window.appID = name
         // The command can be done by now, but its console is still there for a moment.
         if window.isHeld, !PowerShell.isConsole(appID: appID) { release(window) }
@@ -1415,13 +1496,16 @@ final class Connection: ObservableObject {
         if windows[window.info.id] === window { windowsChanged() }
     }
 
-    private func paint(_ id: UInt32, width: Int, height: Int, region: KafesRect, bgra: Data) {
+    private func paint(_ id: UInt32, width: Int, height: Int, region: KafesRect, bgra: Data, independent: Bool) {
         if id == 0, windows[0] == nil {
             windows[0] = RemoteWindow(RemoteWindowInfo(id: 0, ownerID: 0, style: 0, extendedStyle: 0, showState: 0,
                                                        title: "", frame: KafesRect(), visible: nil))
         }
         guard let window = windows[id] else { return }
-        let isNew = window.surface?.matches(width, height) != true
+        let isNew = window.surface?.matches(width, height) != true || window.independent != independent
+        if !independent && window === presenting { stopPresenting() }
+        if window.independent != independent { objectWillChange.send() }
+        window.independent = independent
         if isNew { window.surface = WindowSurface(width: width, height: height) }
         if id == 0 {
             window.isStale = false
@@ -1430,6 +1514,42 @@ final class Connection: ObservableObject {
         }
         window.surface?.write(region: region, bgra: bgra)
         painted(id, region, isNew: isNew)
+    }
+
+    // MARK: Present one Windows app
+
+    @discardableResult
+    func present(_ window: RemoteWindow) -> Bool {
+        guard phase == .connected, !isDesktop, !isHidden, settings?.choices.extras.screen == true,
+              window.independent, windows[window.info.id] === window, isApp(window),
+              let picture = window.presentationImage() else { return false }
+        stopPresenting()
+        guard kafes_screen_window(picture) else { return false }
+        presenting = window
+        var paints = window.paints
+        var visible = window.info.visible
+        let timer = Timer(timeInterval: 1.0 / 15, repeats: true) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window, self.presenting === window else { return }
+                guard window.info.visible != nil, !window.isStale, !window.info.isMinimized else { return self.stopPresenting() }
+                guard window.paints != paints || window.info.visible != visible else { return }
+                guard let image = window.presentationImage() else { return self.stopPresenting() }
+                paints = window.paints
+                visible = window.info.visible
+                kafes_screen_window(image)
+            }
+        }
+        presentation = timer
+        RunLoop.main.add(timer, forMode: .common)
+        return true
+    }
+
+    func stopPresenting() {
+        guard presenting != nil else { return }
+        presentation?.invalidate()
+        presentation = nil
+        kafes_screen_window(nil)
+        presenting = nil
     }
 
     private func painted(_ id: UInt32, _ region: KafesRect, isNew: Bool) {

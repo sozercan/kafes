@@ -66,6 +66,19 @@ static BroadcastTime at(uint64_t clock) {
     XCTAssertFalse(broadcast_is_permitted(_extension, 100));
 }
 
+- (void)testWindowSharingCancelsACountdownButCannotReplaceALiveBroadcast {
+    XCTAssertTrue([self start]);
+    XCTAssertFalse(broadcast_select_window(_app, _appLock));
+    XCTAssertTrue(broadcast_live(_app, _appLock, 100));
+    broadcast_end(_extension);
+    flock(_extensionLock, LOCK_UN);
+    broadcast_invite(_app, true, at(100));
+    XCTAssertTrue(broadcast_select_window(_app, _appLock));
+    XCTAssertFalse([self beginAt:101]);
+    broadcast_invite(_app, true, at(101));
+    XCTAssertTrue([self beginAt:101]);
+}
+
 - (void)testACountdownForTheLastConnectionStartsNothing {
     broadcast_permit(_app, 100);
     broadcast_invite(_app, true, at(100));

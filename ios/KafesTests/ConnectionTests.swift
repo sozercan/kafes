@@ -79,6 +79,72 @@ final class ConnectionTests: XCTestCase {
     func testTwoAppsInTwoWindows() throws { try exerciseApps(graphics: false) }
     func testTwoAppsInTwoWindowsWithTheirOwnSurfaces() throws { try exerciseApps(graphics: true) }
 
+    func testPairKeepsItsAppsThroughFoldingSwappingAndASecondScene() throws {
+        let first = appWindow(1200, 900)
+        try connect(.apps, first)
+        let pair = AppPair(id: UUID(), title: "Notes", first: "explorer.exe", second: "notepad.exe")
+        XCTAssertTrue(connection.openPair(pair, in: first))
+        let second = try XCTUnwrap(first.companion)
+        wait(for: "both apps") { first.windowID != nil && second.windowID != nil && !first.isLaunching && !second.isLaunching }
+        let explorer = try XCTUnwrap(first.windowID)
+        let notepad = try XCTUnwrap(second.windowID)
+        XCTAssertTrue(connection.focused === first)
+        XCTAssertNotEqual(explorer, notepad)
+        connection.focus(second)
+        connection.resize(second, to: PixelSize(width: 900, height: 1500))
+        XCTAssertTrue(connection.focused === second)
+        connection.swapPanes(in: second)
+        XCTAssertEqual(first.windowID, notepad)
+        XCTAssertEqual(second.windowID, explorer)
+        XCTAssertTrue(connection.focused === first)
+        XCTAssertTrue(connection.split(first) === second)
+        let scene = appWindow(1000, 800)
+        XCTAssertNil(first.companion)
+        XCTAssertNil(connection.split(first))
+        XCTAssertEqual(scene.windowID, explorer)
+        XCTAssertEqual(connection.appWindows.count, 2)
+    }
+
+    func testWindowPresentationRejectsCompositedPixelsAndDropsThemOnSourceChange() throws {
+        let frame = KafesRect(x: 0, y: 0, width: 4, height: 4)
+        let info = RemoteWindowInfo(id: 10, ownerID: 0, style: 0, extendedStyle: 0, showState: 1, title: "A", frame: frame, visible: frame)
+        connection.handle(.windowUpserted(info))
+        let app = try XCTUnwrap(connection.windows[10])
+        let crop = WindowEvent.desktopCrop(id: 10, width: 4, height: 4, region: frame, bgra: Data(repeating: 255, count: 64))
+        connection.handle(crop)
+        XCTAssertNil(app.presentationImage())
+        let mixed = app.surface
+        connection.handle(.windowPixels(id: 10, contentWidth: 4, contentHeight: 4, region: KafesRect(x: 0, y: 0, width: 1, height: 1),
+                                        bgra: Data(repeating: 0, count: 4)))
+        XCTAssertFalse(app.surface === mixed)
+        XCTAssertNotNil(app.presentationImage())
+        XCTAssertEqual(app.surface?.pixel(x: 3, y: 3), 0)
+        connection.handle(crop)
+        XCTAssertNil(app.presentationImage())
+    }
+
+    func testPresentingStaysWithTheSelectedWindowAndEndsWhenItCloses() throws {
+        guard let host = ProcessInfo.processInfo.environment["KAFES_TEST_GRAPHICS_HOST"] else { throw XCTSkip("Needs the graphics mock host.") }
+        let first = appWindow(1000, 800)
+        var settings = ConnectionSettings(host: host, username: "kafes", password: "kafes", insecure: true)
+        settings.choices.extras.screen = true
+        connection.connect(settings, from: first)
+        wait(for: "the connection") { self.connection.phase == .connected }
+        connection.launch("explorer.exe", in: first)
+        wait(for: "the graphics surface") { first.windowID.flatMap { self.connection.windows[$0]?.independent } == true }
+        let shared = try XCTUnwrap(first.windowID.flatMap { connection.windows[$0] })
+        connection.present(shared)
+        XCTAssertTrue(connection.presenting === shared)
+        let other = try XCTUnwrap(connection.split(first))
+        connection.launch("notepad.exe", in: other)
+        wait(for: "the other app") { other.windowID != nil }
+        connection.swapPanes(in: other)
+        XCTAssertTrue(connection.presenting === shared)
+        connection.closeApp(in: other)
+        wait(for: "sharing to end") { self.connection.presenting == nil }
+        XCTAssertNotNil(first.windowID)
+    }
+
     private func exerciseApps(graphics: Bool) throws {
         let (left, right) = (appWindow(1200, 1600), appWindow(1100, 1600))
         try connect(.apps, graphics: graphics, left)
@@ -106,6 +172,7 @@ final class ConnectionTests: XCTestCase {
         }
 
         // The full width of the first app is drawn, not cut off by the second.
+        XCTAssertEqual(explorer.presentationImage() != nil, graphics)
         wait(for: "the close box of the first app") { shows(explorer, x: 1190, y: 10, color: 0xD93025) }
 
         // A menu belongs to the app window of its owner.

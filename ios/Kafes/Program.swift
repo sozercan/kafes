@@ -93,6 +93,11 @@ struct Program: Identifiable {
 
     /// The same however the user or the PC wrote it.
     var key: String { Self.key(of: id) }
+
+    static func searchAll(favorites: [Program], installed: [InstalledApp]) -> [Program] {
+        var seen = Set<String>()
+        return (favorites + installed.map(Self.installed)).filter { seen.insert($0.key).inserted }
+    }
     static func key(of id: String) -> String { (InstalledApp.id(ofProgram: id) ?? id).lowercased() }
 
     /// Whether a window of the app with this ID can come from starting `program`. Windows has an

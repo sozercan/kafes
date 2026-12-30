@@ -216,6 +216,15 @@ static inline void broadcast_invite(Broadcast *broadcast, bool invited, Broadcas
     atomic_store(&broadcast->invited, invited ? atomic_load(&broadcast->permit) : 0);
 }
 
+// A window presentation and a device broadcast share one outgoing camera. With
+// the extension locked out, withdraw any pending countdown. Never preempt it.
+static inline bool broadcast_select_window(Broadcast *broadcast, int descriptor) {
+    if (flock(descriptor, LOCK_SH | LOCK_NB)) return false;
+    atomic_store(&broadcast->invited, 0);
+    flock(descriptor, LOCK_UN);
+    return true;
+}
+
 static inline void broadcast_read(Broadcast *broadcast, uint64_t now) {
     atomic_store(&broadcast->read, now);
 }

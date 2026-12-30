@@ -25,7 +25,7 @@ struct ShortcutApp: AppEntity {
     }
 
     /// The programs that every PC has or that were opened here, and what the PC listed.
-    private static func apps(for pc: SavedPC, recent: [Program], defaults: UserDefaults) -> [ShortcutApp] {
+    private static func apps(for pc: SavedPC, recent: [Program], defaults: UserDefaults, includePairs: Bool = true) -> [ShortcutApp] {
         let listed = InstalledApps.saved(for: pc, defaults: defaults)
         let installed = listed.map {
             ShortcutApp(pc: pc, program: Program(id: $0.program, title: $0.name, symbol: "macwindow", icon: $0.icon))
@@ -35,7 +35,8 @@ struct ShortcutApp: AppEntity {
         let known = { (program: Program) in ShortcutApp(pc: pc, program: withIcon(program)) }
         var seen = Set<String>()
         // The PC has better names than those made from what the user typed.
-        return (Program.builtIn.map(known) + installed + recent.map(known)).filter { seen.insert($0.program.key).inserted }
+        let pairs = includePairs ? AppPair.all(on: pc, defaults: defaults).map { ShortcutApp(pc: pc, program: $0.program) } : []
+        return (pairs + Program.builtIn.map(known) + installed + recent.map(known)).filter { seen.insert($0.program.key).inserted }
     }
 
     static func all(in defaults: UserDefaults = .standard) -> [ShortcutApp] {
@@ -58,14 +59,18 @@ struct ShortcutApp: AppEntity {
         var matches: [String: ShortcutApp] = [:]
         for (pc, var remaining) in requested {
             // Keep the first match for each full ID and stop when this PC's requests are satisfied.
-            for app in apps(for: pc, recent: recent, defaults: defaults) {
+            let needsPairs = remaining.contains { $0.hasPrefix(pc.accountKey + "\nkafes-pair:") }
+            for app in apps(for: pc, recent: recent, defaults: defaults, includePairs: needsPairs) {
                 guard let id = remaining.remove(idOf(app)) else { continue }
                 matches[id] = app
                 if remaining.isEmpty { break }
             }
         }
         // A shortcut keeps working when its program is no longer a recent one.
-        return requests.map { matches[$0.id] ?? ShortcutApp(pc: $0.pc, program: .named($0.command)) }
+        return requests.compactMap {
+            if let match = matches[$0.id] { return match }
+            return AppPair.isPair($0.command) ? nil : ShortcutApp(pc: $0.pc, program: .named($0.command))
+        }
     }
 
     struct AppQuery: EntityStringQuery {

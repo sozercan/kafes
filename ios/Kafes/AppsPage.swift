@@ -15,6 +15,9 @@ struct AppsPage<Title: View, Controls: View>: View {
     var show: (RemoteWindowInfo) -> Void = { _ in }
     let open: (String) -> Void
     var openDesktop: (() -> Void)?
+    var beside: ((String) -> Void)?
+    var showBeside: ((UInt32) -> Void)?
+    var compact = false
     @ViewBuilder let title: Title
     /// Next to the search field, or in its place.
     @ViewBuilder let controls: (_ search: AnyView) -> Controls
@@ -23,9 +26,10 @@ struct AppsPage<Title: View, Controls: View>: View {
     @AppStorage("recentPrograms") private var recents = ""
     @State private var search = ""
     @State private var forHomeScreen: HomeScreenApp?
+    @State private var pairing: Program?
 
     /// Two next to each other on an iPhone, and room for more of the title on an iPad.
-    private var paneWidth: CGFloat { UIDevice.current.userInterfaceIdiom == .pad ? 180 : 130 }
+    private var paneWidth: CGFloat { compact ? 130 : 180 }
 
     private var text: String { search.trimmingCharacters(in: .whitespaces) }
 
@@ -55,36 +59,54 @@ struct AppsPage<Title: View, Controls: View>: View {
         .toolbar(text.isEmpty ? .automatic : .hidden, for: .navigationBar)
         .scrollDismissesKeyboard(.immediately)
         .floatingBelow {
-            controls(AnyView(searchField))
-                .padding(.horizontal, 20)
-                .padding(.trailing, trailing)
-                .padding(.bottom, 16)
-                .frame(maxWidth: 820)
+            VStack(spacing: 8) {
+                if compact && text.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 16) {
+                            ForEach(favorites) { entry in tile(entry) }
+                        }.padding(.horizontal, 20)
+                    }
+                    .padding(.vertical, 8)
+                    .background(Color.page)
+                }
+                controls(AnyView(searchField))
+                    .padding(.horizontal, 20)
+                    .padding(.trailing, trailing)
+                    .padding(.bottom, 16)
+                    .frame(maxWidth: 820)
+            }
         }
         .background(Color.page.ignoresSafeArea())
         .sheet(item: $forHomeScreen) { HomeScreenGuide(app: $0) }
+        .sheet(item: $pairing) { entry in
+            if let pc {
+                PairEditor(pc: pc, first: entry, programs: Program.searchAll(favorites: favorites, installed: installed))
+            }
+        }
     }
 
     private var apps: some View {
         VStack(alignment: .leading, spacing: 30) {
             title
+            if let pc {
+                PairShelf(pc: pc, open: open) { forHomeScreen = HomeScreenApp(pc: pc, program: $0) }
+                    .id(pc.accountKey)
+            }
             if !windows.isEmpty {
                 section("Open") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: paneWidth, maximum: 260), spacing: 16)], alignment: .leading, spacing: 20) {
                         ForEach(windows, id: \.id) { app in
                             WindowPane(title: app.title, window: connection.windows[app.id]) { show(app) }
+                                .contextMenu {
+                                    if let showBeside {
+                                        Button("Open on Other Side", systemImage: "rectangle.split.2x1") { showBeside(app.id) }
+                                    }
+                                }
                         }
                     }
                 }
             }
-            section(windows.isEmpty ? nil : "Apps") {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64, maximum: 92), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 22) {
-                    ForEach(favorites) { entry in
-                        AppTile(title: entry.title, symbol: entry.symbol, icon: entry.image, isBusy: entry.id == opening) { start(entry.id) }
-                            .contextMenu { homeScreenButton(entry) }
-                    }
-                }
-            }
+            if !compact { tiles }
             if let openDesktop {
                 Button(action: openDesktop) {
                     Label("Windows Desktop", systemImage: "desktopcomputer")
@@ -104,6 +126,19 @@ struct AppsPage<Title: View, Controls: View>: View {
             }
         }
         .padding(.vertical, 20)
+    }
+
+    private var tiles: some View {
+        section(windows.isEmpty ? nil : "Apps") {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 64, maximum: 92), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 22) {
+                ForEach(favorites) { entry in tile(entry) }
+            }
+        }
+    }
+
+    private func tile(_ entry: Program) -> some View {
+        AppTile(title: entry.title, symbol: entry.symbol, icon: entry.image, isBusy: entry.id == opening) { start(entry.id) }
+            .contextMenu { actions(entry) }
     }
 
     private var results: some View {
@@ -173,11 +208,15 @@ struct AppsPage<Title: View, Controls: View>: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
-        .contextMenu { homeScreenButton(entry) }
+        .contextMenu { actions(entry) }
     }
 
-    @ViewBuilder private func homeScreenButton(_ entry: Program) -> some View {
+    @ViewBuilder private func actions(_ entry: Program) -> some View {
+        if let beside {
+            Button("Open on Other Side", systemImage: "rectangle.split.2x1") { beside(entry.id) }
+        }
         if let pc {
+            Button("Create App Pair…", systemImage: "square.on.square") { pairing = entry }
             Button("Add to Home Screen…", systemImage: "plus.square.on.square") {
                 forHomeScreen = HomeScreenApp(pc: pc, program: entry)
             }
@@ -198,6 +237,7 @@ struct AppsPage<Title: View, Controls: View>: View {
 struct LauncherView: View {
     @ObservedObject var appWindow: AppWindow
     let trailing: CGFloat
+    let separate, canSplit, compact: Bool
     @EnvironmentObject private var connection: Connection
     @State private var opening: String?
     @State private var choosesFiles = false
@@ -219,10 +259,19 @@ struct LauncherView: View {
 
     private func page(_ installed: [InstalledApp]) -> some View {
         AppsPage(
-            installed: installed, windows: connection.apps, opening: appWindow.isLaunching ? opening : nil, trailing: trailing,
+            installed: installed, windows: separate ? [] : connection.apps, opening: appWindow.isLaunching ? opening : nil, trailing: trailing,
             pc: connection.settings.flatMap { $0.insecure ? nil : $0.pc },
             show: { connection.show($0.id, in: appWindow) },
-            open: { if connection.launch($0, in: appWindow) { opening = $0 } }
+            open: { program in
+                if AppPair.isPair(program) { connection.open(program, in: appWindow) }
+                else if connection.launch(program, in: appWindow) { opening = program }
+            },
+            beside: canSplit ? { program in
+                if let other = connection.split(appWindow) { connection.openExpected(program, in: other) }
+            } : nil,
+            showBeside: canSplit ? { id in
+                if let other = connection.split(appWindow) { connection.show(id, in: other) }
+            } : nil, compact: compact
         ) {
             HStack(spacing: 14) {
                 Text(connection.settings?.host ?? "Kafes").font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.6)
@@ -249,6 +298,26 @@ struct LauncherView: View {
             }
         }
         .onChange(of: appWindow.isLaunching) { _, isLaunching in if !isLaunching { opening = nil } }
+    }
+}
+
+struct RunningApps: View {
+    let appWindow: AppWindow
+    @EnvironmentObject private var connection: Connection
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 18) {
+                ForEach(connection.apps, id: \.id) { app in
+                    WindowPane(title: app.title, window: connection.windows[app.id]) { connection.show(app.id, in: appWindow) }
+                        .frame(maxWidth: 280)
+                }
+            }.padding(20)
+        }
+        .overlay {
+            if connection.apps.isEmpty { Label("Choose an app below", systemImage: "arrow.down").foregroundStyle(.secondary) }
+        }
+        .background(Color.page)
     }
 }
 
@@ -326,7 +395,8 @@ private struct WindowPane: View {
         var (paints, shown) = (-1, CGRect.null)
         while !Task.isCancelled {
             if let window, let visible = window.info.visible?.cgRect, window.paints != paints || visible != shown,
-               let image = snapshot(of: window, visible) {
+               let snapshot = window.visibleImage() {
+                let image = UIImage(cgImage: snapshot)
                 (paints, shown) = (window.paints, visible)
                 // Much smaller than the window, which can fill the screen.
                 let width = min(image.size.width, 260 * scale)
@@ -335,15 +405,5 @@ private struct WindowPane: View {
             }
             try? await Task.sleep(for: .seconds(2))
         }
-    }
-
-    /// Without what is out of view, which Windows does not vouch for.
-    private func snapshot(of window: RemoteWindow, _ visible: CGRect) -> UIImage? {
-        let frame = window.info.frame.cgRect
-        guard let surface = window.surface, !frame.isEmpty else { return nil }
-        let (x, y) = (CGFloat(surface.width) / frame.width, CGFloat(surface.height) / frame.height)
-        let part = CGRect(x: (visible.minX - frame.minX) * x, y: (visible.minY - frame.minY) * y,
-                          width: visible.width * x, height: visible.height * y).integral
-        return surface.makeImage()?.cropping(to: part).map(UIImage.init(cgImage:))
     }
 }
