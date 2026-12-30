@@ -1153,7 +1153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .notSaved(name, copy, reason):
             shown = copy
             alert = NSAlert("Couldn’t save the changes from Windows to “\(name)”.",
-                            "\(reason) Kafes keeps the Windows version until the next change saves.")
+                            "\(reason)\n\nKafes keeps the Windows version until the next change saves.")
         case let .unfinished(name, copy):
             shown = copy
             alert = NSAlert("Windows did not finish saving “\(name)”.",

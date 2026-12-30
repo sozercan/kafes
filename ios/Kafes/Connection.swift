@@ -817,7 +817,7 @@ final class Connection: ObservableObject {
         case let .notSaved(name, _, reason):
             later(Problem(
                 title: "Could not save the changes from Windows to “\(name)”",
-                message: "\(reason) Kafes keeps the Windows version until the next change saves."
+                message: "\(reason)\n\nKafes keeps the Windows version until the next change saves."
             ))
         case let .unfinished(name, copy):
             let isReachable = copy.deletingLastPathComponent().lastPathComponent == "Documents"
