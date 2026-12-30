@@ -26,6 +26,12 @@ final class CaptureTests: XCTestCase {
         XCTAssertThrowsError(try tailcat.tunnel(host: "pc", address: ""), "there is no saved address")
     }
 
+    func testTheQuestionOnThePCNamesNoMac() {
+        let tunnel = Tailcat.Tunnel(helper: URL(fileURLWithPath: "/"), input: "", macNumber: "884d b9bb")
+        XCTAssertEqual(tunnel.allowNote, "If Kafes Helper asks on the PC, allow this device: 884d b9bb")
+        XCTAssertNil(Tailcat.Tunnel(helper: URL(fileURLWithPath: "/"), input: "").allowNote)
+    }
+
     func testAPCThroughTailcatHasItsOwnFiles() {
         var settings = ConnectionSettings(host: "pc", username: "me", password: "")
         let direct = settings.filesKey

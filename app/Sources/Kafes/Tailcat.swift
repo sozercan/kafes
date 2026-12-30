@@ -16,7 +16,7 @@ struct Tailcat {
         var macNumber: String?
 
         var allowNote: String? {
-            macNumber.map { "If Kafes Helper asks on the PC, allow this Mac: \($0)" }
+            macNumber.map { "If Kafes Helper asks on the PC, allow this \(Tailcat.device): \($0)" }
         }
     }
 
@@ -125,15 +125,17 @@ struct Tailcat {
         let json = try saved ?? run(.generate)
         guard !json.contains("\n"), let fields = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8)),
               let key = fields["public_key"], key.hasPrefix("nodekey:"), key.count == 72 else {
-            throw SessionError(message: "Could not read this Mac’s Tailcat identity.")
+            throw SessionError(message: "Could not read this \(Self.device)’s Tailcat identity.")
         }
         if saved == nil { try save(Self.clientAccount, json) }
         return (json, key)
     }
 
     #if os(iOS)
+    private static let device = "device"
     private static let unavailable = SessionError(message: "This copy of Kafes was built without Tailcat. Install Go on the Mac and build it again.")
     #else
+    private static let device = "Mac"
     private static let unavailable = SessionError(message: "This build needs the Tailcat helper and macOS 14 or later.")
     #endif
     private static let invalidAddress = SessionError(message: "Enter the complete Tailcat address starting with tc.")
