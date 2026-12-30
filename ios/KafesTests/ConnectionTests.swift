@@ -1070,7 +1070,72 @@ final class ConnectionTests: XCTestCase {
         try checkTrackpad(in: right)
     }
 
-    private func checkTrackpad(in window: AppWindow) throws {
+    private final class TrackpadPan: UIPanGestureRecognizer {
+        private var fingers = 0
+        private var offset = CGPoint.zero
+        private var speed = CGPoint.zero
+        private var delivered: XCTestExpectation?
+        override var numberOfTouches: Int { fingers }
+        override func velocity(in view: UIView?) -> CGPoint { speed }
+
+        override func translation(in view: UIView?) -> CGPoint {
+            delivered?.fulfill()
+            return offset
+        }
+
+        func send(_ phase: State, fingers: Int, by offset: CGPoint, velocity: CGPoint = .zero) {
+            self.fingers = fingers
+            speed = velocity
+            self.offset = offset
+            // UIKit may defer the action. Wait for the pad to consume this sample.
+            let sample = XCTestExpectation(description: "trackpad pan")
+            delivered = sample
+            state = phase
+            XCTAssertEqual(XCTWaiter.wait(for: [sample], timeout: 2), .completed)
+            delivered = nil
+        }
+    }
+
+    func testTrackpadScrollsWithTwoFingersWithoutMovingThePointer() throws {
+        let window = appWindow(1000, 800)
+        try connect(.apps, graphics: true, window)
+        connection.launch("redraw.exe", in: window)
+        wait(for: "the app") { window.windowID != nil }
+        let app = try XCTUnwrap(window.windowID.flatMap { connection.windows[$0] })
+        // The mock shifts the gradient by 64 rows for each vertical wheel event.
+        wait(for: "the gradient") { shows(app, x: 100, y: 64, color: 0xC04020) }
+        try checkTrackpad(in: window) { canvas in
+            let reference = CanvasReference()
+            reference.canvas = canvas
+            let pan = TrackpadPan()
+            let pad = TrackpadView.Pad(canvas: reference, pan: pan)
+            canvas.window?.addSubview(pad)
+            XCTAssertEqual(pan.minimumNumberOfTouches, 1)
+            XCTAssertEqual(pan.maximumNumberOfTouches, 2)
+            let swipe = CGPoint(x: 0, y: -75)
+            pan.send(.began, fingers: 2, by: .zero)
+            pan.send(.ended, fingers: 0, by: swipe)
+            wait(for: "the first scroll", timeout: 5) { shows(app, x: 100, y: 64, color: 0xC08020) }
+
+            pan.send(.began, fingers: 1, by: CGPoint(x: 12, y: 0))
+            pan.send(.changed, fingers: 2, by: swipe)
+            let flick = CGPoint(x: 0, y: -1000)
+            pan.send(.changed, fingers: 1, by: swipe, velocity: flick)
+            pan.send(.ended, fingers: 0, by: swipe, velocity: flick)
+            wait(for: "the second scroll", timeout: 5) { shows(app, x: 100, y: 64, color: 0xC0C020) }
+            // Let the display link run with the pointer still over the gradient.
+            let deadline = Date(timeIntervalSinceNow: 0.25)
+            while Date() < deadline, shows(app, x: 100, y: 64, color: 0xC0C020) {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+            XCTAssertTrue(shows(app, x: 100, y: 64, color: 0xC0C020), "the last finger must not start momentum")
+        }
+        let menu = try XCTUnwrap(connection.picture(for: window).windows.last?.info.frame.cgRect)
+        XCTAssertGreaterThan(menu.minX, app.info.frame.cgRect.midX)
+        XCTAssertEqual(menu.minY, app.info.frame.cgRect.midY, accuracy: 1)
+    }
+
+    private func checkTrackpad(in window: AppWindow, pan: (RemoteCanvas) -> Void = { _ in }) throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let screen = UIWindow(windowScene: scene)
         let canvas = RemoteCanvas(connection: connection, appWindow: window)
@@ -1079,6 +1144,7 @@ final class ConnectionTests: XCTestCase {
         screen.isHidden = false
         defer { screen.isHidden = true }
         wait(for: "the picture") { canvas.accessibilityValue?.hasPrefix("1000×800") == true }
+        pan(canvas)
         canvas.tapPointer(.right)
         wait(for: "the menu") { self.connection.picture(for: window).windows.count == 2 }
         XCTAssertTrue(connection.focused === window)

@@ -244,8 +244,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         return true
     }
 
-    /// Moves the pointer for the trackpad below the fold, by a distance on the screen.
-    func movePointer(by offset: CGPoint) {
+    /// Moves the trackpad pointer by a distance on the screen.
+    private func movePointer(by offset: CGPoint) {
         guard showPointer() else { return }
         // Fast movements go further, so that one swipe crosses the desktop.
         let gain = min(3, 1 + hypot(offset.x, offset.y) / 12) / viewport.factor
@@ -530,14 +530,35 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         link?.isPaused = false
     }
 
-    /// The trackpad scrolls under the pointer.
-    func scrollPointer(_ gesture: UIPanGestureRecognizer) {
+    private enum PadMotion { case pointing, scrolling, lifting }
+    private var padMotion = PadMotion.pointing
+
+    /// Scroll under the pointer. Lifting one finger before the other must not move it
+    /// or give the scroll the velocity of the remaining finger.
+    func panPointer(_ gesture: UIPanGestureRecognizer) {
+        let offset = gesture.translation(in: gesture.view)
+        defer { gesture.setTranslation(.zero, in: gesture.view) }
         if gesture.state == .began {
             resetScroll()
-            if showPointer() { connection.mouseMove(to: position, in: appWindow) }
-        } else if gesture.state == .ended { coast(after: gesture) }
-        scroll(by: gesture.translation(in: gesture.view))
-        gesture.setTranslation(.zero, in: gesture.view)
+            padMotion = .pointing
+        }
+        // The final sample belongs to the last motion even when no fingers remain.
+        if gesture.state == .began || gesture.state == .changed {
+            if gesture.numberOfTouches == 2, padMotion != .scrolling {
+                guard showPointer() else { return }
+                connection.mouseMove(to: position, in: appWindow)
+                padMotion = .scrolling
+            } else if gesture.numberOfTouches != 2, padMotion == .scrolling {
+                padMotion = .lifting
+            }
+        } else if gesture.state != .ended { return }
+        switch padMotion {
+        case .pointing: movePointer(by: offset)
+        case .scrolling:
+            scroll(by: offset)
+            if gesture.state == .ended { coast(after: gesture) }
+        case .lifting: break
+        }
     }
 
     private func scroll(by offset: CGPoint, speed: CGFloat = 0.4) {
