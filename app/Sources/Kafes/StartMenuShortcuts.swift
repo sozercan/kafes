@@ -131,14 +131,23 @@ struct StartMenuShortcuts {
         let program: String
         let name: String
 
+        static func builtInProgram(_ input: String) -> String? {
+            InstalledApp.builtInPrograms[(InstalledApp.id(ofProgram: input) ?? input).lowercased()]
+        }
+
         func matches(_ query: String) -> Bool {
             let identifier = InstalledApp.id(ofProgram: program) ?? program
             return query.isEmpty || name.localizedStandardContains(query) || identifier.localizedStandardContains(query)
                 || program.caseInsensitiveCompare(query) == .orderedSame
         }
 
-        /// A bare Windows ID is searchable, but only the listed program tells Kafes how to launch it.
+        /// Use the launch command rather than saving a bare Windows ID as an executable.
         static func exactProgram(_ input: String, in matches: [Choice]) -> Choice? {
+            if let program = builtInProgram(input) {
+                if let listed = matches.first(where: { $0.program == program }) { return listed }
+                // The built-in can already be on the menu before Windows lists any apps.
+                return Choice(program: program, name: Entry(program: program).name)
+            }
             let key = input.lowercased()
             return matches.first { $0.program.lowercased() == key }
                 ?? matches.first { InstalledApp.id(ofProgram: $0.program)?.lowercased() == key }
@@ -149,11 +158,12 @@ struct StartMenuShortcuts {
     /// those the user removed that are in neither list.
     func choices(open: [Choice], installed: [Choice], search: String = "") -> [(title: String, choices: [Choice])] {
         let search = WindowsLaunch.typedProgram(search) ?? search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let alias = Choice.builtInProgram(search)
         let removed = entries.filter(\.hidden).map { Choice(program: $0.program, name: $0.name) }
         var seen = Set<String>()
         return [("Open Now", open), ("Installed", installed), ("Removed", removed)].compactMap { title, choices in
             let new = choices.filter {
-                $0.matches(search) && seen.insert($0.program.lowercased()).inserted
+                ($0.matches(search) || $0.program.lowercased() == alias) && seen.insert($0.program.lowercased()).inserted
             }
             return new.isEmpty ? nil : (title, new)
         }

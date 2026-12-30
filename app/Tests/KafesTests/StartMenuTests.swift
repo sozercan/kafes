@@ -511,6 +511,24 @@ final class StartMenuTests: XCTestCase {
         XCTAssertEqual(shortcuts.choices(open: [writer], installed: [office], search: "acme").map(\.choices), [[office]])
     }
 
+    func testBuiltInIDsReuseTheExecutableEvenBeforeTheCatalogArrives() throws {
+        for (id, program) in InstalledApp.builtInPrograms {
+            let app = InstalledApp(name: "Localized name", id: id)
+            var shortcuts = StartMenuShortcuts(saved: [:])
+            for input in [id.uppercased(), #"shell:AppsFolder\"# + id] {
+                let existing = try XCTUnwrap(StartMenuShortcuts.Choice.exactProgram(input, in: []))
+                XCTAssertTrue(shortcuts.shows(existing.program))
+                shortcuts.remove(program)
+                let matches = shortcuts.choices(open: [], installed: [app.choice], search: input).flatMap(\.choices)
+                XCTAssertEqual(matches, [app.choice])
+                let choice = try XCTUnwrap(StartMenuShortcuts.Choice.exactProgram(input, in: matches))
+                let index = try XCTUnwrap(shortcuts.add(choice.program, title: choice.name))
+                XCTAssertEqual(WindowsLaunch(shortcuts.entries[index].program), .executable(program))
+                XCTAssertEqual(shortcuts.visible.count, shortcuts.standard.count)
+            }
+        }
+    }
+
     func testExactAppIDKeepsTheWindowsLaunchCommand() throws {
         let teams = InstalledApp(name: "Teams", id: "MSTeams_8wekyb3d8bbwe!MSTeams")
         let other = InstalledApp(name: "Teams", id: teams.id + "Preview")
