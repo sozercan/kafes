@@ -13,6 +13,22 @@ final class ConnectWindowTests: XCTestCase {
         return view.subviews.flatMap(visibleControls)
     }
 
+    func testIncompleteAccountFocusesTheMissingFieldAndOffersCopyableFeedback() throws {
+        let controller = ConnectWindowController(defaults: try isolatedDefaults())
+        defer { controller.close() }
+        let window = try XCTUnwrap(controller.window)
+        let content = try XCTUnwrap(window.contentView)
+        controller.onConnect = { _ in XCTFail("An incomplete account must stay in the form") }
+        for (host, missing) in [(" ", "PC"), ("work", "User name")] {
+            controller.fill(host: host, username: "", password: "")
+            controller.connectClicked()
+            let fields = visibleControls(in: content).compactMap { $0 as? NSTextField }
+            let field = try XCTUnwrap(fields.first { $0.isEditable && $0.accessibilityLabel() == missing })
+            XCTAssertNotNil(field.currentEditor())
+            XCTAssertTrue(fields.contains { !$0.isEditable && $0.isSelectable && $0.stringValue.hasPrefix("Enter") })
+        }
+    }
+
     func testMigrationRetriesOnlyTheOriginalDomainAccount() throws {
         let defaults = try isolatedDefaults()
         defaults.set("pc:3390", forKey: "host")
@@ -2057,6 +2073,9 @@ final class ConnectWindowTests: XCTestCase {
         let defaults = try isolatedDefaults()
         for host in ["build.example", "office", "surface-laptop-with-a-long-name.example"] {
             SavedPC(host: host, username: "me@example.com", domain: "").save(in: defaults)
+        }
+        for domain in ["CORP", "WEST"] {
+            SavedPC(host: "office", username: "alex", domain: domain).save(in: defaults)
         }
         defaults.set("office", forKey: "host")
         defaults.set("me@example.com", forKey: "username")

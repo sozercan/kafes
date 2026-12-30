@@ -130,17 +130,22 @@ struct StartMenuShortcuts {
     struct Choice: Equatable {
         let program: String
         let name: String
+
+        func matches(_ query: String) -> Bool {
+            let identifier = InstalledApp.id(ofProgram: program) ?? program
+            return query.isEmpty || name.localizedStandardContains(query) || identifier.localizedStandardContains(query)
+        }
     }
 
     /// The programs that match `search`: those open now, the rest of the installed ones, and
     /// those the user removed that are in neither list.
     func choices(open: [Choice], installed: [Choice], search: String = "") -> [(title: String, choices: [Choice])] {
-        let search = search.trimmingCharacters(in: .whitespaces)
+        let search = WindowsLaunch.typedProgram(search) ?? search.trimmingCharacters(in: .whitespacesAndNewlines)
         let removed = entries.filter(\.hidden).map { Choice(program: $0.program, name: $0.name) }
         var seen = Set<String>()
         return [("Open Now", open), ("Installed", installed), ("Removed", removed)].compactMap { title, choices in
             let new = choices.filter {
-                (search.isEmpty || $0.name.localizedStandardContains(search)) && seen.insert($0.program.lowercased()).inserted
+                $0.matches(search) && seen.insert($0.program.lowercased()).inserted
             }
             return new.isEmpty ? nil : (title, new)
         }
@@ -149,11 +154,7 @@ struct StartMenuShortcuts {
     /// Pasting a path copied from Explorer often includes surrounding quotes.
     @discardableResult
     mutating func add(_ input: String, title: String? = nil) -> Int? {
-        var program = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if program.count >= 2, program.first == "\"", program.last == "\"" {
-            program = program.dropFirst().dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !program.isEmpty, !program.contains("\0"), !program.contains(where: \.isNewline) else { return nil }
+        guard let program = WindowsLaunch.typedProgram(input) else { return nil }
         if let index = entries.firstIndex(where: { $0.program.lowercased() == program.lowercased() }) {
             if entries[index].hidden {
                 // It comes back at the end, like any other addition.

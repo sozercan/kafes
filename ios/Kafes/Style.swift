@@ -46,9 +46,12 @@ private struct BottomFade: View {
 
 /// Gives way a little under the finger.
 struct PressedTile: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.95 : 1)
-            .animation(.snappy(duration: 0.2), value: configuration.isPressed)
+            .opacity(reduceMotion && configuration.isPressed ? 0.65 : 1)
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.95 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
     }
 }

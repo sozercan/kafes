@@ -9,7 +9,8 @@ Once connected, start File Explorer, Calculator, Notepad or Paint directly. The
 menu also lists [saved launchers](#dock-icons-and-spotlight) for this PC and
 Windows account. Choose **All Apps** to start any app installed on the PC by name,
 or **Run Program…** to enter a program name or path. These apps open in the same
-session.
+session. For paths with spaces, you can paste the result of **Copy as path** in Windows
+File Explorer directly into **Run Program…**, including the quotes.
 
 The number beside the PC, such as **45 ms**, is how long Windows takes to answer Kafes. What you type
 in Windows shows up about this much later than in a Mac app. Kafes measures it while the menu is open
@@ -44,9 +45,10 @@ that allows PowerShell.
 To add an app you have open, Control-click its Dock icon and choose **Keep in Start
 Menu**. The same menu removes it again.
 
-Choose **Customize Start Menu…** to change the rest. Drag apps to reorder them, and
-click ✕ or press Delete to remove one. **Add App…** finds open, installed and removed
-apps by name, and also takes a program name or full path. Click **Save** when you are
+Choose **Customize Start Menu…** from Start, the Kafes Dock menu or **File** in Kafes.
+Drag apps to reorder them, or select one and press ⌥⌘↑ or ⌥⌘↓. Click ✕ or press Delete
+to remove one. **Add App…** (⇧⌘N) finds open, installed and removed apps by name,
+executable or path, and also takes a program name or full path. Click **Save** when you are
 done. Kafes remembers the list separately for each PC and Windows account. Removing an
 app leaves its Dock and Spotlight launchers alone. **Restore Defaults** brings back
 the four built-in shortcuts and all saved launchers.

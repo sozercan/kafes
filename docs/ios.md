@@ -41,6 +41,8 @@ how to sign in to it or to remove it.
 Each Kafes window shows one Windows app, which fills it. The search field finds an app, and also runs
 a program by its name, its path, or the app ID of a packaged app, such as
 `MSTeams_8wekyb3d8bbwe!MSTeams`.
+**Go** opens the first result. To run exactly what you typed, tap the **Run** row below
+the results. You can paste one quoted path from Windows File Explorer.
 
 To see two side by side:
 

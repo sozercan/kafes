@@ -140,12 +140,12 @@ final class StartMenuTests: XCTestCase {
         start.update(.disconnected(pcs))
         start.menu.performActionForItem(at: start.menu.indexOfItem(withTitle: "Connect to home"))
         let dock = start.makeDockMenu(.disconnected(pcs))
-        XCTAssertEqual(dock.items.map(\.title), ["Connect to home", "Connect to work as me", "Connect to work as admin"])
+        XCTAssertEqual(dock.items.map(\.title), ["Connect to home", "Connect to work as me", "Connect to work as admin", "", "Connect to Windows…"])
         dock.performActionForItem(at: 2)
         XCTAssertEqual(selected, [.connect(pcs[0]), .connect(pcs[2])])
         let domains = ["", "CORP"].map { SavedPC(host: "work", username: "me", domain: $0) }
         XCTAssertEqual(start.makeDockMenu(.disconnected(domains)).items.map(\.title),
-                       ["Connect to work as me", #"Connect to work as CORP\me"#])
+                       ["Connect to work as me", #"Connect to work as CORP\me"#, "", "Connect to Windows…"])
 
         let apps = start.makeDockMenu(.apps("work"))
         XCTAssertGreaterThan(apps.indexOfItem(withTitle: "All Apps…"), 0)
@@ -169,7 +169,7 @@ final class StartMenuTests: XCTestCase {
             duplicate,
         ]
         let dock = start.makeDockMenu(.disconnected(pcs))
-        XCTAssertEqual(dock.items.map(\.title), [
+        XCTAssertEqual(dock.items.prefix(pcs.count).map(\.title), [
             #"Connect to BÜRO as Team\Zoë"#,
             #"Connect to Work as East\Admin"#,
             "Connect to Home",
@@ -178,7 +178,22 @@ final class StartMenuTests: XCTestCase {
             #"Connect to Work as East\Admin"#,
         ])
         XCTAssertEqual(dock.items.compactMap { $0.representedObject as? StartMenu.Command },
-                       pcs.map { .connect($0) })
+                       pcs.map { .connect($0) } + [.connect(nil)])
+    }
+
+    func testDockCommandsFollowTheSessionMode() throws {
+        let start = StartMenu()
+        var selected: [StartMenu.Command] = []
+        start.onSelect = { selected.append($0) }
+        let connect = start.makeDockMenu(.disconnected())
+        connect.performActionForItem(at: 0)
+        let apps = start.makeDockMenu(.apps("work"))
+        apps.performActionForItem(at: try XCTUnwrap(apps.items.firstIndex { $0.title == "Customize Start Menu…" }))
+        apps.performActionForItem(at: try XCTUnwrap(apps.items.firstIndex { $0.title.contains("Desktop") }))
+        let desktop = start.makeDockMenu(.desktop("work"))
+        XCTAssertNil(desktop.item(withTitle: "Customize Start Menu…"))
+        desktop.performActionForItem(at: 0)
+        XCTAssertEqual(selected, [.connect(nil), .customize, .toggleDesktop, .toggleDesktop])
     }
 
     func testDesktopOffersOnlySessionCommandsAndSwitchingBack() throws {
@@ -494,5 +509,22 @@ final class StartMenuTests: XCTestCase {
         let writer = StartMenuShortcuts.Choice(program: "W.EXE", name: "Writer")
         let office = StartMenuShortcuts.Choice(program: "w.exe", name: "Acme Office")
         XCTAssertEqual(shortcuts.choices(open: [writer], installed: [office], search: "acme").map(\.choices), [[office]])
+    }
+
+    func testPastedPathsDistinguishAppsWithTheSameName() throws {
+        let apps = [#"C:\Program Files\Writer.exe"#, #"D:\Work\Writer.exe"#].map { InstalledApp(name: "Editor", id: $0) }
+        let start = StartMenu()
+        start.update(.apps("work", installed: .init(apps)))
+        let menu = try XCTUnwrap(start.menu.item(withTitle: "All Apps")?.submenu)
+        for (index, app) in apps.enumerated() {
+            let item = try XCTUnwrap(menu.item(at: index))
+            XCTAssertTrue(item.title.contains(app.id))
+            XCTAssertEqual(item.representedObject as? StartMenu.Command, .launch(app.id))
+        }
+        let pasted = " \"\(apps[0].id)\"\r\n"
+        XCTAssertEqual(WindowsLaunch.typedProgram(pasted), apps[0].id)
+        XCTAssertNil(WindowsLaunch.typedProgram(apps.map(\.id).joined(separator: "\r\n")))
+        let matches = StartMenuShortcuts(saved: [:]).choices(open: [], installed: apps.map(\.choice), search: pasted)
+        XCTAssertEqual(matches.flatMap(\.choices), [apps[0].choice])
     }
 }

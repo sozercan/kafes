@@ -66,9 +66,15 @@ final class StartMenu: NSObject {
         switch state {
         case let .disconnected(pcs):
             for (title, pc) in Self.titles(for: pcs) { add(title, .connect(pc)) }
+            if !pcs.isEmpty { menu.addItem(.separator()) }
+            add("Connect to Windows…", .connect(nil))
         case .connecting:
             add("Cancel Connection", .disconnect)
-        case .reconnecting, .desktop:
+        case .reconnecting:
+            add("Disconnect", .disconnect)
+        case .desktop:
+            add("Switch to Windows Apps (Reconnect)", .toggleDesktop)
+            menu.addItem(.separator())
             add("Disconnect", .disconnect)
         case let .apps(_, programs, preferences, _):
             let visible = StartMenuShortcuts(saved: programs, preferences: preferences).visible
@@ -76,7 +82,9 @@ final class StartMenu: NSObject {
             if !visible.isEmpty { menu.addItem(.separator()) }
             add("All Apps…", Self.allApps)
             add("Run Program…", .runProgram)
+            add("Customize Start Menu…", .customize)
             menu.addItem(.separator())
+            add("Switch to Windows Desktop (Reconnect)", .toggleDesktop)
             add("Disconnect", .disconnect)
         }
         dockMenu = menu
@@ -97,7 +105,7 @@ final class StartMenu: NSObject {
         return pcs.map { pc in
             guard let counts = userCounts[pc.host.lowercased()] else { return ("Connect to \(pc.host)", pc) }
             let isUnique = counts[pc.username.lowercased()] == 1
-            let user = isUnique || pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)"
+            let user = isUnique ? pc.username : pc.loginName
             return ("Connect to \(pc.host) as \(user)", pc)
         }
     }
@@ -134,7 +142,9 @@ final class StartMenu: NSObject {
         switch state {
         case let .disconnected(pcs):
             header("Kafes", "Disconnected", .tertiaryLabelColor)
-            for (title, pc) in Self.titles(for: pcs) { add(title, "play.desktopcomputer", .connect(pc)) }
+            for (title, pc) in Self.titles(for: pcs) {
+                add(title, "play.desktopcomputer", .connect(pc)).toolTip = "Connect as \(pc.loginName) on \(pc.host)"
+            }
             add("Connect to Windows…", "desktopcomputer", .connect(nil))
             menu.addItem(.separator())
         case let .connecting(host):
@@ -185,12 +195,19 @@ final class StartMenu: NSObject {
 
     /// Without a list, File Explorer shows the apps instead.
     private func addAllApps(_ installed: [InstalledApp], icons: [String: NSImage]) {
-        guard !installed.isEmpty else { return add("All Apps…", "square.grid.3x3", Self.allApps) }
+        guard !installed.isEmpty else {
+            add("All Apps…", "square.grid.3x3", Self.allApps).toolTip = "Browse the PC’s apps in Windows File Explorer."
+            return
+        }
         let all = NSMenu(title: "All Apps")
         all.autoenablesItems = false
+        let byName = Dictionary(grouping: installed) { $0.name.lowercased() }
         for app in installed {
             let icon = icons[app.program.lowercased()] ?? StartMenuShortcuts.Entry(program: app.program).icon
-            add(app.name, icon, .launch(app.program), to: all)
+            let duplicate = byName[app.name.lowercased()]?.count != 1
+            let title = duplicate ? "\(app.name) — \(app.id)" : app.name
+            let item = add(title, icon, .launch(app.program), to: all)
+            item.toolTip = duplicate ? title : StartMenuShortcuts.Entry(program: app.program).path ?? app.name
         }
         all.addItem(.separator())
         add("Open in File Explorer…", nil, Self.allApps, to: all)
@@ -259,7 +276,8 @@ final class StartMenu: NSObject {
         return (item, label)
     }
 
-    private func add(_ title: String, _ symbol: String, _ command: Command) {
+    @discardableResult
+    private func add(_ title: String, _ symbol: String, _ command: Command) -> NSMenuItem {
         add(title, NSImage(systemSymbolName: symbol, accessibilityDescription: nil), command)
     }
 

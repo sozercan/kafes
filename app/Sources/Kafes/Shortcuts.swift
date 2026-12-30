@@ -12,8 +12,7 @@ struct ShortcutPC: AppEntity {
     var id: String { pc.accountKey }
 
     var displayRepresentation: DisplayRepresentation {
-        let user = pc.domain.isEmpty ? pc.username : "\(pc.domain)\\\(pc.username)"
-        return DisplayRepresentation(title: "\(pc.host)", subtitle: "\(user)", image: .init(systemName: "desktopcomputer"))
+        DisplayRepresentation(title: "\(pc.host)", subtitle: "\(pc.loginName)", image: .init(systemName: "desktopcomputer"))
     }
 
     static func all(in defaults: UserDefaults = .standard) -> [ShortcutPC] {
@@ -34,10 +33,18 @@ struct ShortcutPC: AppEntity {
         }
 
         func entities(matching string: String) async -> [ShortcutPC] {
-            ShortcutPC.all().filter { $0.pc.account.localizedStandardContains(string) }
+            let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ShortcutPC.all().filter { query.isEmpty || $0.pc.account.localizedStandardContains(query) }
         }
 
         func suggestedEntities() async -> [ShortcutPC] { ShortcutPC.all() }
+    }
+}
+
+extension ShortcutApp {
+    func matches(_ query: String, title: String) -> Bool {
+        query.isEmpty || title.localizedStandardContains(query) || pc.account.localizedStandardContains(query)
+            || command.localizedStandardContains(query)
     }
 }
 

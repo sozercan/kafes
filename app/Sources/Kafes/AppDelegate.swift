@@ -928,6 +928,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         main.addItem(submenu("File", dockApp != nil ? [close] : [
             item("Connect to Windows…", #selector(showConnection(_:)), "n"),
             item("Run Program…", #selector(runProgram(_:))),
+            item("Customize Start Menu…", #selector(customizeStartMenu(_:))),
             item("Switch to Windows Desktop", #selector(toggleDesktop(_:))),
             item("Disconnect", #selector(disconnect(_:))),
             .separator(),
@@ -952,7 +953,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         main.addItem(windowMenu)
         NSApp.windowsMenu = windowMenu.submenu
         if dockApp == nil {
-            let help = submenu("Help", [item("Kafes Help", #selector(showHelp(_:)))])
+            func topic(_ title: String, _ path: String) -> NSMenuItem {
+                let link = item(title, #selector(showHelp(_:)))
+                link.representedObject = path
+                return link
+            }
+            let help = submenu("Help", [
+                topic("Kafes Help", "#readme"),
+                topic("Troubleshooting", "blob/main/docs/troubleshooting.md"),
+                .separator(),
+                topic("Connect to a PC", "blob/main/docs/connecting.md"),
+                topic("Set Up Tailcat", "blob/main/docs/tailcat.md"),
+                topic("Microsoft Entra Sign-In", "blob/main/docs/entra.md"),
+                .separator(),
+                topic("Keyboard Shortcuts", "blob/main/docs/using-windows-apps.md#keyboard-shortcuts"),
+                topic("Open Mac Files", "blob/main/docs/using-windows-apps.md#open-mac-files"),
+                topic("Share Devices", "blob/main/docs/connecting.md#share-devices-with-windows"),
+            ])
             main.addItem(help)
             NSApp.helpMenu = help.submenu
         }
@@ -961,7 +978,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(runProgram(_:)):
+        case #selector(runProgram(_:)), #selector(customizeStartMenu(_:)):
             return apps != nil
         case #selector(showConnection(_:)):
             if case .disconnected = phase { return true }
@@ -1001,8 +1018,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         perform(.toggleDesktop)
     }
 
-    @objc private func showHelp(_ sender: Any?) {
-        if let url = URL(string: "https://github.com/sozercan/kafes#readme") { NSWorkspace.shared.open(url) }
+    @objc private func customizeStartMenu(_ sender: Any?) {
+        perform(.customize)
+    }
+
+    @objc private func showHelp(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String,
+              let url = URL(string: "https://github.com/sozercan/kafes/" + path) else { return }
+        NSWorkspace.shared.open(url)
     }
 
     @objc private func disconnect(_ sender: Any?) {

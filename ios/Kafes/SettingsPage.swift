@@ -49,6 +49,7 @@ struct SettingsPage<Header: View>: View {
 
     @EnvironmentObject private var connection: Connection
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("scalePercent") private var scalePercent = Choices.defaultScale
     @AppStorage("audio") private var audio = true
     @AppStorage("windowsNotifications") private var notifications = false
@@ -90,6 +91,7 @@ struct SettingsPage<Header: View>: View {
             if needsConnection {
                 Section {
                     Button("Reconnect Now", systemImage: "arrow.clockwise", action: reconnect)
+                        .accessibilityHint("Reconnect to \(host) to apply these changes.")
                 } footer: {
                     Text("Windows takes your changes the next time that Kafes connects. Your apps stay open on the PC.")
                 }
@@ -97,12 +99,16 @@ struct SettingsPage<Header: View>: View {
             header
             Section {
                 Picker("Size of text and buttons", selection: $scalePercent) {
-                    ForEach([150, 200, 250, 300], id: \.self) { Text("\($0)%").tag($0) }
+                    ForEach([150, 200, 250, 300], id: \.self) { scale in
+                        Text(scale == Choices.defaultScale ? "\(scale)% (Default)" : "\(scale)%").tag(scale)
+                    }
                 }
                 Toggle("Play sound", isOn: $audio)
                 Toggle("Windows notifications", isOn: $notifications)
+            } header: {
+                Text("All PCs")
             } footer: {
-                Text("For notifications, Kafes runs a small helper on the PC.")
+                Text("Larger sizes fit less of Windows on screen. Notifications require Windows Apps mode and run a small helper on the PC.")
             }
             Section {
                 Picker("Clipboard", selection: $clipboard) {
@@ -114,7 +120,8 @@ struct SettingsPage<Header: View>: View {
             } header: {
                 Text("Share with \(host)").padding(.top, 12)
             } footer: {
-                Text("The microphone and camera are for calls. Any app on the PC can use what you share while you are connected.")
+                Text("Clipboard sharing works both ways. Any app on the PC can use what you share while connected.")
+                if capture.microphone { Text("Remove echo affects calls on all PCs. Turn it on when using speakers.") }
             }
             Section {
                 if ScreenShare.isAvailable { Toggle("Screen as a camera", isOn: extras.screen) }
@@ -125,18 +132,26 @@ struct SettingsPage<Header: View>: View {
                     LabeledContent("Folder", value: extras.wrappedValue.folder?.lastPathComponent ?? "None").contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityHint("Choose a folder Windows apps can read, change and delete files in.")
                 if extras.wrappedValue.folder != nil {
                     Button("Stop Sharing the Folder", role: .destructive) { extras.wrappedValue.folder = nil }
                 }
                 Toggle("Printer", isOn: extras.printer)
+            } header: {
+                Text("Until you close Kafes")
             } footer: {
-                Text("These are shared until you close Kafes.")
+                Text("Windows apps can read, change and delete files in a shared folder.")
+                if extras.wrappedValue.folder != nil {
+                    Text(#"Open \\tsclient\Files in Windows File Explorer."#).textSelection(.enabled)
+                }
+                if extras.wrappedValue.printer { Text("Choose Kafes Printer in Windows to print or save a PDF here.") }
+                if extras.wrappedValue.screen { Text("Use Share Screen in the Kafes menu to start a broadcast, then choose Kafes Screen as the camera.") }
             }
         }
         .modifier(PageWidth())
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .animation(.default, value: needsConnection)
+        .animation(reduceMotion ? nil : .default, value: needsConnection)
         .onChange(of: capture) { _, capture in capture.save(host: host, tailcat: tailcat) }
         // Another window can have got another PC for this name, which gets nothing that was chosen here.
         .onChange(of: connection.replacements[host.lowercased()]) {

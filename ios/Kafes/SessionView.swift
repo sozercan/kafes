@@ -9,6 +9,7 @@ struct SessionView: View {
     @EnvironmentObject private var connection: Connection
     @Environment(\.openWindow) private var openWindow
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsKeyboard = false
     @State private var canvas = CanvasReference()
     @State private var sharesScreen = false
@@ -67,7 +68,7 @@ struct SessionView: View {
             let frame = window.convert(screen, from: window.screen.coordinateSpace)
             // One that floats leaves room beside it.
             let isDocked = frame.minX <= 1 && frame.maxX >= window.bounds.width - 1
-            withAnimation(.snappy) { covered = isDocked ? max(0, window.bounds.height - frame.minY) : 0 }
+            withAnimation(reduceMotion ? nil : .snappy) { covered = isDocked ? max(0, window.bounds.height - frame.minY) : 0 }
         }
         .sheet(isPresented: $sharesScreen) { ScreenShare() }
         .sheet(isPresented: $showsSettings) {
@@ -127,6 +128,10 @@ struct SessionView: View {
         }
         .equatable()
         .accessibilityLabel("Kafes menu")
+        .accessibilityHint("Show the keyboard, switch windows or disconnect. Drag to move this button.")
+        .accessibilityAction(named: "Move to left edge") { button.x = 0 }
+        .accessibilityAction(named: "Move to right edge") { button.x = 1 }
+        .accessibilityAction(named: "Reset position") { button = UnitPoint(x: 1, y: 0.5) }
         .accessibilityIdentifier("menu")
         .position(x: buttonArea.minX + buttonArea.width * button.x, y: buttonArea.minY + buttonArea.height * button.y)
         .offset(buttonOffset)
@@ -176,6 +181,7 @@ private struct KafesMenu: View, Equatable {
                 Section {
                     ForEach(apps) { app in
                         Button(app.title, systemImage: app.isShown ? "checkmark" : "macwindow") { choose(.app(app.id)) }
+                            .accessibilityAddTraits(app.isShown ? .isSelected : [])
                     }
                     Button("All Apps", systemImage: "square.grid.2x2") { choose(.allApps) }
                     if showsApp { Button("Close This App", systemImage: "xmark") { choose(.close) } }
@@ -188,6 +194,7 @@ private struct KafesMenu: View, Equatable {
                 if canOpenWindow { Button("New Window", systemImage: "rectangle.split.2x1") { choose(.newWindow) } }
                 Button(isDesktop ? "Switch to Windows Apps" : "Switch to Windows Desktop",
                        systemImage: isDesktop ? "macwindow.on.rectangle" : "desktopcomputer") { choose(.otherMode) }
+                    .accessibilityHint("Reconnects to this PC.")
                 Button("Settings", systemImage: "gearshape") { choose(.settings) }
                 Button("Disconnect", systemImage: "eject", role: .destructive) { choose(.disconnect) }
             }
@@ -222,11 +229,13 @@ private struct ProgressPanel: View {
 
     private var content: some View {
         VStack(spacing: 20) {
-            ProgressView().controlSize(.large)
+            ProgressView().controlSize(.large).accessibilityHidden(true)
             VStack(spacing: 4) {
-                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.6)
+                Text(title).font(.headline).lineLimit(2).truncationMode(.middle).minimumScaleFactor(0.8)
                 Text(text).foregroundStyle(.secondary)
             }
+            .multilineTextAlignment(.center)
+            .accessibilityElement(children: .combine)
             if let note { Text(note).font(.footnote).multilineTextAlignment(.center) }
             // Glass does not go on glass.
             if isOverPicture {
@@ -288,6 +297,7 @@ private struct TrackpadView: UIViewRepresentable {
             layer.addSublayer(pane)
             isAccessibilityElement = true
             accessibilityLabel = "Trackpad"
+            accessibilityHint = "Slide one finger to move the pointer, tap to click, or use two fingers to scroll or right-click."
             accessibilityIdentifier = "trackpad"
             accessibilityTraits = .allowsDirectInteraction
             let move = UIPanGestureRecognizer(target: self, action: #selector(moved(_:)))

@@ -24,10 +24,12 @@ struct ScreenShare: View {
                         .accessibilityLabel("Start or stop sharing")
                     if connection.phase == .connected {
                         Text("Tap the button and start the broadcast. Then choose **Kafes Screen** as the camera in the call.")
+                        Text("In Teams, choose **Share → Content from camera**. If it’s missing, enable Camera in Kafes Settings too.")
                     } else {
                         Text("Kafes is reconnecting. You can stop sharing now, and start again once it is back.")
                     }
-                    Text("Others can see everything on this screen, including notifications, until you stop it here or in the status bar. Without sound or the microphone in Kafes, iOS pauses Kafes some time after you leave it, and sharing ends a minute later.")
+                    Text("Others can see everything on this screen, including notifications, without device audio. **Done** only closes these instructions. Stop the broadcast with the button above or in the status bar.")
+                    Text("Without sound or the microphone in Kafes, iOS pauses Kafes some time after you leave it, and sharing ends a minute later.")
                         .foregroundStyle(.secondary)
                 }
                 .multilineTextAlignment(.center)

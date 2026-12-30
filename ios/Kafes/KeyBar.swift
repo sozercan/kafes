@@ -33,6 +33,8 @@ final class KeyBar: UIInputView {
             style.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
             let button = UIButton(configuration: style, primaryAction: UIAction { _ in perform(action) })
             button.accessibilityLabel = name
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.isPointerInteractionEnabled = true
             row.addArrangedSubview(button)
             return button
         }
@@ -42,6 +44,7 @@ final class KeyBar: UIInputView {
         for (title, name, modifier) in [("Ctrl", "Control", KeyCode.Modifier.control), ("Alt", "Alt", .alt),
                                         ("Shift", "Shift", .shift), ("Win", "Windows", .windows)] {
             let button = add(title, nil, name, .modifier(modifier))
+            button.accessibilityHint = "Applies to the next key or touch. Tap again to release."
             button.configurationUpdateHandler = { button in
                 button.configuration?.background.backgroundColor = button.isSelected ? UIColor.white : .clear
                 button.configuration?.baseForegroundColor = button.isSelected ? .black : .white
@@ -57,7 +60,7 @@ final class KeyBar: UIInputView {
         _ = add("Del", nil, "Forward delete", .key(KeyCode.forwardDelete))
 
         let scroller = UIScrollView()
-        scroller.showsHorizontalScrollIndicator = false
+        scroller.indicatorStyle = .white
         // The camera of a closed iPhone Duo is above the keyboard, not beside it.
         scroller.contentInsetAdjustmentBehavior = .never
         let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
@@ -90,7 +93,7 @@ final class KeyBar: UIInputView {
             // Only sideways.
             scroller.contentLayoutGuide.heightAnchor.constraint(equalTo: scroller.frameLayoutGuide.heightAnchor),
             row.centerYAnchor.constraint(equalTo: scroller.contentLayoutGuide.centerYAnchor),
-            row.heightAnchor.constraint(equalToConstant: 36),
+            row.heightAnchor.constraint(equalToConstant: 44),
         ])
     }
 
