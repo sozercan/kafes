@@ -167,4 +167,19 @@ mod tests {
             assert_eq!(Message::decode(&message), None, "{message:?}");
         }
     }
+
+    #[test]
+    fn a_text_over_its_limit_is_refused() {
+        for (index, limit) in LIMITS.into_iter().enumerate() {
+            for (length, is_good) in [(limit, true), (limit + 1, false)] {
+                let mut message = vec![VERSION, POSTED, 7, 0, 0, 0];
+                for text in 0..LIMITS.len() {
+                    let length = if text == index { length } else { 0 };
+                    message.extend((length as u16).to_le_bytes());
+                    message.resize(message.len() + length, b'a');
+                }
+                assert_eq!(Message::decode(&message).is_some(), is_good, "{index}");
+            }
+        }
+    }
 }
