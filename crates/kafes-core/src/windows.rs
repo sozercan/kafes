@@ -1271,4 +1271,26 @@ mod tests {
             assert_eq!(decode_icon(&icon), None, "{bpp} bits per pixel, {size:?}");
         }
     }
+
+    #[test]
+    fn a_full_model_takes_no_new_windows_but_still_follows_the_ones_it_has() {
+        let mut model = WindowModel::default();
+        let extra = MAX_WINDOWS as u32;
+        let new = |id| state_order(id, true, placed(0, 0, 10, 10));
+        let changes = model.apply((0..=extra).map(new).collect());
+        assert_eq!(changes.len(), MAX_WINDOWS);
+        assert!(model.get(extra).is_none());
+        assert_eq!(model.resize_margins.entries().len(), MAX_WINDOWS);
+
+        let changes = model.apply(vec![state_order(0, false, placed(5, 5, 10, 10))]);
+        assert_eq!(changes, [Change::Upserted(0)]);
+
+        // One that closes makes room.
+        model.apply(vec![WindowingOrder::Window(WindowOrder {
+            window_id: 0,
+            is_new: false,
+            body: WindowOrderBody::Deleted,
+        })]);
+        assert_eq!(model.apply(vec![new(extra)]), [Change::Upserted(extra)]);
+    }
 }
