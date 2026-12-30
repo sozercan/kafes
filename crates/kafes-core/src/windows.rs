@@ -1244,4 +1244,16 @@ mod tests {
         // With alpha, it does not.
         check(32, 1, &[30, 20, 10, 128], &[0x80, 0], &[10, 20, 30, 128]);
     }
+
+    #[test]
+    fn decodes_monochrome_icon_rows_with_padding() {
+        // Rows of nine pixels take two bytes. The bottom one comes first.
+        let color = [0x00, 0x80, 0x80, 0x00];
+        let mask = [0x00, 0x80, 0x00, 0x00];
+        let decoded = decode_icon(&icon_info(1, (9, 2), &color, &mask)).unwrap();
+        let mut expected = [0_u8, 0, 0, 255].repeat(18);
+        expected[..4].copy_from_slice(&[10, 20, 30, 255]);
+        expected[17 * 4..].copy_from_slice(&[10, 20, 30, 0]);
+        assert_eq!(decoded.rgba, expected);
+    }
 }
