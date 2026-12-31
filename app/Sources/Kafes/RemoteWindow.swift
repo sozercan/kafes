@@ -111,7 +111,9 @@ final class RemoteWindow: NSWindow {
         isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        // macOS draws a shadow again for each change inside of the window. During a video, that takes more
+        // of the GPU than everything else that shows it.
+        hasShadow = false
         animationBehavior = .none
         acceptsMouseMovedEvents = true
         isRestorable = false
