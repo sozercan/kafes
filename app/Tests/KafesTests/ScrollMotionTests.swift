@@ -60,6 +60,64 @@ final class ScrollMotionTests: XCTestCase {
         }
     }
 
+    func testScrollsAndPaintsMatchMovingEachRow() throws {
+        let width = 40, height = 90
+        let surface = try XCTUnwrap(WindowSurface(width: width, height: height))
+        var expected = (0..<(width * height)).map { UInt32($0) | 0xff00_0000 }
+        let all = KafesRect(x: 0, y: 0, width: UInt32(width), height: UInt32(height))
+        XCTAssertTrue(surface.write(region: all, bgra: expected.withUnsafeBytes { Data($0) }))
+        var buffers: [WindowSurface.Buffer] = []
+        var front: IOSurface?
+        var random = SystemRandomNumberGenerator()
+        for step in 0..<600 {
+            // Mostly one pane, with its margin and scroll bar in turn as in Edge, but sometimes other columns.
+            let left = step % 23 == 22 ? Int.random(in: 0..<20, using: &random) : 3 - step % 2
+            let columns = step % 23 == 22 ? Int.random(in: 1...20, using: &random) : 30 + step % 3 * 2
+            let distance = Int.random(in: 1...20, using: &random) * (Bool.random(using: &random) ? 1 : -1)
+            let count = Int.random(in: 1...(height - abs(distance) - 2), using: &random)
+            let top = max(0, -distance) + Int.random(in: 0...(height - abs(distance) - count), using: &random)
+            // Fractional scaling repeats some rows.
+            let rows = (0..<count).map { i -> UInt16 in
+                let row = top + i + distance
+                return UInt16(i % 9 == 4 && abs(distance) > 1 ? row - distance.signum() : row)
+            }
+            var region = KafesRect(x: Int32(left), y: Int32(top), width: UInt32(columns), height: UInt32(count))
+            let move = WindowScroll(contentWidth: width, contentHeight: height, region: region)
+            XCTAssertTrue(surface.scroll(move, rows: rows.withUnsafeBytes { Data($0) }))
+            for index in buffers.indices { buffers[index].invalidate(region.cgRect) }
+            let old = expected
+            for (i, row) in rows.enumerated() {
+                for x in left..<(left + columns) { expected[(top + i) * width + x] = old[Int(row) * width + x] }
+            }
+            if step % 3 != 0 {
+                let x = Int.random(in: 0..<30, using: &random), y = Int.random(in: 0..<80, using: &random)
+                region = KafesRect(x: Int32(x), y: Int32(y), width: 10, height: 10)
+                let tile = (0..<100).map { UInt32(step * 1000 + $0) | 0xff00_0000 }
+                XCTAssertTrue(surface.write(region: region, bgra: tile.withUnsafeBytes { Data($0) }))
+                for index in buffers.indices { buffers[index].invalidate(region.cgRect) }
+                for i in 0..<100 { expected[(y + i / 10) * width + x + i % 10] = tile[i] }
+            }
+            if step % 50 == 49 {
+                let image = try XCTUnwrap(surface.makeImage())
+                let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                for y in 0..<height {
+                    let start = y * image.bytesPerRow
+                    XCTAssertEqual(bytes[start..<(start + width * 4)],
+                                   expected[(y * width)..<((y + 1) * width)].withUnsafeBytes { Data($0) })
+                }
+            }
+            guard surface.bgra(rows: 0..<height) == expected.withUnsafeBytes({ Data($0) }) else {
+                return XCTFail("Wrong pixels after step \(step)")
+            }
+            XCTAssertEqual(surface.pixel(x: 5, y: 40), expected[40 * width + 5] & 0xff_ffff)
+            XCTAssertEqual(surface.bgra(rows: 7..<60, columns: 2..<35).prefix(4),
+                           expected[7 * width + 2..<7 * width + 3].withUnsafeBytes { Data($0) })
+            guard case let .ready(next) = surface.frame(in: &buffers, replacing: front, limit: 3) else { return XCTFail() }
+            assertPixels(next, match: surface)
+            front = next
+        }
+    }
+
     func testDirtyRegionsMergeTouchingStripsAndBoundScatteredPaints() throws {
         let surface = try XCTUnwrap(WindowSurface(width: 512, height: 32))
         var buffer = WindowSurface.Buffer(storage: try XCTUnwrap(surface.makeDisplayBuffer()), dirty: [])
