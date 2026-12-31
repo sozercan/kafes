@@ -53,7 +53,7 @@ env:
 
 jobs:
   # Choose before requesting a runner. Test both Xcodes on main, but only
-  # queue a Duo for PRs that touch the app, UI tests or simulator setup.
+  # queue a Duo for PRs that touch the app, extension, UI tests or simulator setup.
   devices:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -70,7 +70,7 @@ jobs:
           duo='{"device":"iPhone Duo","runner":"xcode-27","xcode":"27.2","windows":false}'
           # Compare the tested merge to its first parent. Missing history runs both.
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet --no-renames HEAD^1 HEAD -- \
-            ios/Kafes ios/KafesUITests ios/Kafes.xcodeproj .github/workflows/ios.yml scripts/test-ios.sh; then
+            ios ':(exclude)ios/KafesTests/**' .github/workflows/ios.yml scripts/test-ios.sh; then
             echo "include=[$ipad]" >> "$GITHUB_OUTPUT"
           else
             echo "include=[$ipad,$duo]" >> "$GITHUB_OUTPUT"
