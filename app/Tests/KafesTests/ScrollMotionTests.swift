@@ -375,6 +375,39 @@ final class ScrollMotionTests: XCTestCase {
         XCTAssertEqual(bytes[8 * snapshot.bytesPerRow + 3 * 4], 255)
     }
 
+    func testThirdBufferStaysWhileFramesComeAndGoesOnceItIsQuiet() throws {
+        _ = NSApplication.shared
+        let display = SurfaceView(frame: full)
+        display.wantsLayer = true
+        let surface = try XCTUnwrap(WindowSurface(width: 72, height: 116))
+        display.surface = surface
+        let seen = NSHashTable<IOSurface>.weakObjects()
+        func present(_ value: UInt8) throws -> IOSurface {
+            let region = KafesRect(x: 0, y: 0, width: 1, height: 1)
+            XCTAssertTrue(surface.write(region: region, bgra: Data(repeating: value, count: 4)))
+            display.surfaceChanged(in: region)
+            display.updateLayer()
+            let image = try XCTUnwrap(display.layer?.contents as? IOSurface)
+            seen.add(image)
+            return image
+        }
+        try autoreleasepool {
+            let first = try present(1), second = try present(2)
+            first.incrementUseCount()
+            second.incrementUseCount()
+            let third = try present(3)
+            first.decrementUseCount()
+            second.decrementUseCount()
+            for value in 4..<10 as Range<UInt8> {
+                let next = try present(value)
+                XCTAssertTrue(next === first || next === second || next === third)
+            }
+            XCTAssertEqual(seen.allObjects.count, 3)
+        }
+        wait(until: autoreleasepool { seen.allObjects.count } == 2)
+        XCTAssertEqual(seen.allObjects.count, 2)
+    }
+
     func testStationaryRefreshSkipsCopyButReplacementPaintCannotReuseOldRows() throws {
         _ = NSApplication.shared
         try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
