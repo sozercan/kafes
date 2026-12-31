@@ -2428,6 +2428,43 @@ mod tests {
     }
 
     #[test]
+    fn premultiplied_surface_tiles_keep_their_bytes() {
+        let (mut router, recorder) = router();
+        let changes = router.model.apply(vec![window_order(1, true, DESKTOP)]);
+        router.apply_changes(changes);
+        recorder.take();
+        let bgra = |region, data: &[u8]| {
+            let mut update = tile(1, (4, 4), region, data);
+            update.format = WindowPixelFormat::PremultipliedBgra;
+            update
+        };
+        let seen = |region, bgra: &[u8]| Seen::Pixels {
+            id: 1,
+            content: (4, 4),
+            region,
+            bgra: bgra.to_vec(),
+        };
+
+        router.surface_updates(&mut [bgra((0, 0, 2, 1), &[10, 20, 60, 128, 5, 0, 30, 64])]);
+        assert_eq!(
+            recorder.take(),
+            [seen(rect(0, 0, 2, 1), &[10, 20, 60, 128, 5, 0, 30, 64])]
+        );
+
+        router.surface_updates(&mut [
+            bgra((1, 1, 2, 3), &[10, 20, 60, 128, 7, 8, 90, 200]),
+            bgra((2, 1, 3, 3), &[5, 0, 30, 64, 1, 2, 3, 4]),
+        ]);
+        assert_eq!(
+            recorder.take(),
+            [seen(
+                rect(1, 1, 2, 2),
+                &[10, 20, 60, 128, 5, 0, 30, 64, 7, 8, 90, 200, 1, 2, 3, 4]
+            )]
+        );
+    }
+
+    #[test]
     fn surface_tiles_keep_order_and_stop_at_gaps_resizes_and_other_windows() {
         let (mut router, recorder) = router();
         let changes = router.model.apply(vec![
