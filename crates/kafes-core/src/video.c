@@ -9,10 +9,17 @@ typedef struct {
     uint16_t width, height;
 } Decoder;
 
+// The rows of a decoded picture, readable until kafes_video_release.
 typedef struct {
-    uint8_t *y, *u, *v;
+    CVPixelBufferRef image;
+    const uint8_t *y, *uv;
+    size_t yStride, uvStride;
+} LentPicture;
+
+typedef struct {
+    CVImageBufferRef image;
     OSStatus status;
-} DecodedPlanes;
+} Output;
 
 bool kafes_video_available(void) {
     return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
@@ -31,47 +38,46 @@ void kafes_video_destroy(Decoder *decoder) {
     free(decoder);
 }
 
-// Preserve the decoder's original sample values. IronRDP combines AVC444 views and
-// does the full-range BT.709 conversion after getting the raw planes.
 static void output(void *context, void *frame, OSStatus status, VTDecodeInfoFlags flags,
                    CVImageBufferRef image, CMTime pts, CMTime duration) {
+    (void)context;
     (void)pts;
     (void)duration;
-    const Decoder *decoder = context;
-    DecodedPlanes *picture = frame;
+    Output *result = frame;
     if (status != noErr) {
-        picture->status = status;
-        return;
+        result->status = status;
+    } else if (image && !(flags & kVTDecodeInfo_FrameDropped) && !result->image) {
+        result->image = CVBufferRetain(image);
     }
-    if (!image || (flags & kVTDecodeInfo_FrameDropped)) return;
+}
+
+// Lend the decoder's original sample values. IronRDP combines AVC444 views and does the
+// full-range BT.709 conversion itself.
+static bool lend(const Decoder *decoder, CVPixelBufferRef image, LentPicture *picture) {
     const OSType type = CVPixelBufferGetPixelFormatType(image);
     if (type != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
-        type != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) return;
-
+        type != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) return false;
     const size_t w = decoder->width, h = decoder->height;
     const size_t cw = (w + 1) / 2, ch = (h + 1) / 2;
     if (CVPixelBufferGetPlaneCount(image) != 2 ||
         CVPixelBufferGetWidthOfPlane(image, 0) < w || CVPixelBufferGetHeightOfPlane(image, 0) < h ||
         CVPixelBufferGetWidthOfPlane(image, 1) < cw || CVPixelBufferGetHeightOfPlane(image, 1) < ch ||
-        CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
-
-    const uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(image, 0);
-    const uint8_t *uv = CVPixelBufferGetBaseAddressOfPlane(image, 1);
-    const size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(image, 0);
-    const size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(image, 1);
-    if (y && uv && yStride >= w && uvStride >= 2 * cw) {
-        for (size_t row = 0; row < h; row++)
-            memcpy(picture->y + row * w, y + row * yStride, w);
-        for (size_t row = 0; row < ch; row++) {
-            const uint8_t *src = uv + row * uvStride;
-            for (size_t col = 0; col < cw; col++) {
-                picture->u[row * cw + col] = src[2 * col];
-                picture->v[row * cw + col] = src[2 * col + 1];
-            }
-        }
-        picture->status = noErr;
-    }
+        CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return false;
+    *picture = (LentPicture){
+        .image = image,
+        .y = CVPixelBufferGetBaseAddressOfPlane(image, 0),
+        .uv = CVPixelBufferGetBaseAddressOfPlane(image, 1),
+        .yStride = CVPixelBufferGetBytesPerRowOfPlane(image, 0),
+        .uvStride = CVPixelBufferGetBytesPerRowOfPlane(image, 1),
+    };
+    if (picture->y && picture->uv && picture->yStride >= w && picture->uvStride >= 2 * cw) return true;
     CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+    return false;
+}
+
+void kafes_video_release(const LentPicture *picture) {
+    CVPixelBufferUnlockBaseAddress(picture->image, kCVPixelBufferLock_ReadOnly);
+    CVPixelBufferRelease(picture->image);
 }
 
 static OSStatus openSession(Decoder *decoder) {
@@ -101,8 +107,8 @@ fail:
     return NULL;
 }
 
-OSStatus kafes_video_decode(Decoder *decoder, const uint8_t *data, size_t length,
-                            uint8_t *y, uint8_t *u, uint8_t *v) {
+// On success, the caller owns `picture` until kafes_video_release.
+OSStatus kafes_video_decode(Decoder *decoder, const uint8_t *data, size_t length, LentPicture *picture) {
     CMBlockBufferRef block = NULL;
     CMSampleBufferRef sample = NULL;
     OSStatus status = CMBlockBufferCreateWithMemoryBlock(NULL, NULL, length, NULL, NULL, 0,
@@ -115,20 +121,23 @@ OSStatus kafes_video_decode(Decoder *decoder, const uint8_t *data, size_t length
     CFRelease(block);
     if (status) return status;
 
-    DecodedPlanes picture = {y, u, v, kVTVideoDecoderBadDataErr};
+    Output result = {NULL, noErr};
     // No asynchronous or temporal processing. The callback finishes before return,
     // so its output belongs to this sample, even for paired AVC444 frames.
-    status = decoder->session ? VTDecompressionSessionDecodeFrame(decoder->session, sample, 0, &picture, NULL)
+    status = decoder->session ? VTDecompressionSessionDecodeFrame(decoder->session, sample, 0, &result, NULL)
                               : kVTInvalidSessionErr;
     if (status == kVTInvalidSessionErr) {
         // iOS takes the decoder away while the app is off the screen. A new one starts with
         // the next picture that needs no other, which Windows sends once it may send again.
         closeSession(decoder);
         status = openSession(decoder);
-        if (!status) status = VTDecompressionSessionDecodeFrame(decoder->session, sample, 0, &picture, NULL);
+        if (!status) status = VTDecompressionSessionDecodeFrame(decoder->session, sample, 0, &result, NULL);
     }
     CFRelease(sample);
-    return status ? status : picture.status;
+    if (!status) status = result.status;
+    if (!status && result.image && lend(decoder, result.image, picture)) return noErr;
+    CVBufferRelease(result.image);
+    return status ? status : kVTVideoDecoderBadDataErr;
 }
 
 // For tests: what iOS does to the session while the app is off the screen.
