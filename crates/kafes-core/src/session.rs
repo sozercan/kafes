@@ -932,6 +932,10 @@ pub(crate) fn build_config(
         // Core Graphics and IOSurface compose this format.
         .with_window_pixel_format(WindowPixelFormat::PremultipliedBgra)
         .with_window_pictures(settings.window_pictures)
+        // The desktop then gets the pictures and scrolls of windows.
+        .with_output_window(
+            (!matches!(settings.mode, Mode::Apps { .. })).then_some(u64::from(DESKTOP_ID)),
+        )
         .with_h264_decoder(if settings.video {
             crate::video::decoder_factory()
         } else {
@@ -1010,6 +1014,9 @@ pub(crate) fn build_config(
     let config = builder.build().context("invalid connection settings")?;
     Ok((config, devices))
 }
+
+/// What the sink calls the full desktop. No window has this ID.
+const DESKTOP_ID: u32 = 0;
 
 enum PaintSource {
     /// Last visible size. A move alone must not flash stale pixels from the desktop.
@@ -1115,7 +1122,10 @@ impl<S: Sink> Router<S> {
                 bounds: desktop,
                 pixels: Vec::new(),
             },
-            sources: BTreeMap::new(),
+            sources: full_desktop
+                .then_some((DESKTOP_ID, PaintSource::Surface(None)))
+                .into_iter()
+                .collect(),
             unseen: VecDeque::new(),
             repaint: Box::new(|_| true),
             stale: BTreeSet::new(),
@@ -1220,6 +1230,9 @@ impl<S: Sink> Router<S> {
         changes.retain(|change| matches!(change, Change::NotifyIconDeleted { .. }));
         self.apply_changes(changes);
         self.sources.clear();
+        if self.full_desktop {
+            self.stop_desktop_scrolls();
+        }
         // The next connection starts with new pictures.
         self.unseen.clear();
         self.desktop.pixels.clear();
@@ -1240,6 +1253,7 @@ impl<S: Sink> Router<S> {
     fn desktop_resized(&mut self, width: u32, height: u32) {
         // A full desktop can reset the graphics pipeline at the same resolution.
         if self.full_desktop {
+            self.stop_desktop_scrolls();
             return self.sink.desktop_reset(width, height);
         }
         let bounds = &mut self.desktop.bounds;
@@ -1252,6 +1266,11 @@ impl<S: Sink> Router<S> {
         // The desktop clips each window's visible part.
         let ids: Vec<u32> = self.model.iter().map(|window| window.id).collect();
         self.apply_changes(ids.into_iter().map(Change::Upserted));
+    }
+
+    /// Until the next paint of the whole desktop.
+    fn stop_desktop_scrolls(&mut self) {
+        self.sources.insert(DESKTOP_ID, PaintSource::Surface(None));
     }
 
     fn desktop_update(
@@ -1270,7 +1289,10 @@ impl<S: Sink> Router<S> {
                 .map(|pixel| (pixel | 0xFF00_0000).to_le_bytes())
                 .collect::<Vec<_>>()
                 .into_flattened();
-            self.sink.window_pixels_owned(0, size, region, bgra);
+            self.sink
+                .window_pixels_owned(DESKTOP_ID, size, region, bgra);
+            // This is not in the surface whose rows move.
+            self.stop_desktop_scrolls();
             return;
         }
         let desktop = &mut self.desktop;
@@ -1527,9 +1549,7 @@ impl<S: Sink> Router<S> {
                 let changes = self.model.apply(orders);
                 self.apply_changes(changes);
             }
-            Event::WindowSurfaceUpdates(mut updates) if !self.full_desktop => {
-                self.surface_updates(&mut updates)
-            }
+            Event::WindowSurfaceUpdates(mut updates) => self.surface_updates(&mut updates),
             Event::RdpeiInputState(state) => {
                 self.sink.touch_available(state.touch && !state.suspended);
             }
@@ -2190,6 +2210,30 @@ mod tests {
             }]
         );
         assert!(router.desktop.pixels.is_empty());
+    }
+
+    #[test]
+    fn full_desktop_takes_the_updates_of_its_surface() {
+        let recorder = Recorder::default();
+        let mut router = Router::new(DESKTOP, true, recorder.clone());
+        let whole = |id| tile(id, (2, 2), (0, 0, 2, 2), &[7; 16]);
+        router.surface_updates(&mut [whole(u64::from(DESKTOP_ID)), whole(9)]);
+        let seen = recorder.take();
+        assert_eq!(seen.len(), 1, "it has no other windows");
+        assert!(matches!(
+            &seen[0],
+            Seen::Pixels {
+                id: 0,
+                content: (2, 2),
+                ..
+            }
+        ));
+
+        // After an interruption, too.
+        router.interrupt();
+        recorder.take();
+        router.surface_updates(&mut [whole(u64::from(DESKTOP_ID))]);
+        assert_eq!(recorder.take().len(), 1);
     }
 
     #[test]
