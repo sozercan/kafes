@@ -33,6 +33,8 @@ final class WorkspaceWindow: NSWindow, NSWindowDelegate {
         collectionBehavior = [.fullScreenPrimary]
         contentMinSize = NSSize(width: 320, height: 200)
         backgroundColor = .black
+        // See `RemoteWindow`.
+        hasShadow = false
         desktop.autoresizesSubviews = false
         desktop.wantsLayer = true
         desktop.layer?.masksToBounds = true
