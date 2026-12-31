@@ -33,6 +33,14 @@ final class WindowSurface {
     private static let maxStrips = 16
     var allocationSize: Int { storage?.allocationSize ?? context.bytesPerRow * height }
 
+    #if os(macOS)
+    /// Pictures that the bitmap lacks, from the oldest to the newest. Their regions do not overlap. The
+    /// bitmap gets them when something needs their pixels, and what is painted over them cuts them.
+    private var pictures: [(picture: WindowPicture, regions: [CGRect])] = []
+    private static let maxPictures = 4
+    private static let maxRegions = 128
+    #endif
+
     func matches(_ width: Int, _ height: Int) -> Bool { self.width == width && self.height == height }
 
     init?(width: Int, height: Int) {
@@ -69,6 +77,75 @@ final class WindowSurface {
         surface?.setAttachment(CGColorSpace.sRGB, forKey: kIOSurfaceColorSpace as String)
         return surface
     }
+
+    #if os(macOS)
+    /// Shows parts of a picture from here on. Returns `false` if they do not fit the surface.
+    func show(_ picture: WindowPicture, in regions: [CGRect]) -> Bool {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        guard !regions.isEmpty, regions.count <= Self.maxRegions,
+              regions.allSatisfy({
+                  !$0.isEmpty && bounds.contains($0) && $0 == $0.integral
+                      && picture.covers($0, contentWidth: width, contentHeight: height)
+              }) else { return false }
+        // The bitmap does not have the alpha of an opaque picture yet, which this one is to keep.
+        if !picture.isOpaque, pictures.contains(where: { old in
+            old.picture.isOpaque && old.regions.contains { region in regions.contains { $0.intersects(region) } }
+        }) { settlePictures() }
+        regions.forEach(cutPictures)
+        pictures.append((picture, regions))
+        // The GPU finds the alpha of a row where the row is in memory.
+        settleRows()
+        if storage == nil || PictureRenderer.shared == nil || WindowPicture.isOverLimit || pictures.count > Self.maxPictures
+            || pictures.reduce(0, { $0 + $1.regions.count }) > Self.maxRegions {
+            settlePictures()
+        }
+        return true
+    }
+
+    /// Forgets what pictures show within `rect`, which other pixels replace.
+    private func cutPictures(_ rect: CGRect) {
+        guard !pictures.isEmpty else { return }
+        for index in pictures.indices where pictures[index].regions.contains(where: { $0.intersects(rect) }) {
+            pictures[index].regions = pictures[index].regions.flatMap { $0.subtracting(rect) }
+        }
+        pictures.removeAll { $0.regions.isEmpty }
+        if pictures.reduce(0, { $0 + $1.regions.count }) > Self.maxRegions { settlePictures() }
+    }
+
+    /// Puts the pictures into the bitmap, for whoever reads it.
+    private func settlePictures() {
+        guard !pictures.isEmpty else { return }
+        let parts = pictures
+        pictures.removeAll()
+        settleRows()
+        if let storage, PictureRenderer.shared?.settle(parts, into: storage) == true { return }
+        guard let base = context.data else { return }
+        if let storage, storage.lock(options: [], seed: nil) != 0 { return }
+        defer { _ = storage?.unlock(options: [], seed: nil) }
+        for (picture, regions) in parts {
+            for region in regions {
+                picture.convert(region, contentWidth: width, contentHeight: height, into: base, stride: context.bytesPerRow)
+            }
+        }
+    }
+
+    /// Completes a display buffer on the GPU. Only what pictures leave uncovered comes from the bitmap.
+    private func paintPictures(into image: IOSurface, dirty: [CGRect]) -> Bool {
+        guard let storage, let renderer = PictureRenderer.shared else { return false }
+        var rest = dirty.filter { !$0.isEmpty }
+        for region in pictures.flatMap(\.regions) { rest = rest.flatMap { $0.subtracting(region) } }
+        let parts = pictures.compactMap { part -> (picture: WindowPicture, regions: [CGRect])? in
+            let regions = part.regions.filter { region in dirty.contains { $0.intersects(region) } }
+            return regions.isEmpty ? nil : (part.picture, regions)
+        }
+        return copy(to: image, dirty: rest) && (parts.isEmpty || renderer.paint(parts, over: storage, into: image))
+    }
+
+    #else
+    // The session paints H.264 pictures itself.
+    private func cutPictures(_ rect: CGRect) {}
+    private func settlePictures() {}
+    #endif
 
     func makeDisplayBuffer() -> IOSurface? {
         guard storage != nil else { return nil }
@@ -158,6 +235,16 @@ final class WindowSurface {
             buffers.append(Buffer(storage: storage, dirty: [CGRect(x: 0, y: 0, width: width, height: height)]))
         }
         let image = buffers[index].storage
+        #if os(macOS)
+        if !pictures.isEmpty {
+            if scroll == nil, paintPictures(into: image, dirty: buffers[index].dirty) {
+                buffers[index].dirty.removeAll(keepingCapacity: true)
+                buffers[index].gridPixels = 0
+                return .ready(image)
+            }
+            settlePictures()
+        }
+        #endif
         guard copy(to: image, dirty: buffers[index].dirty, scroll: scroll, previous: current) else { return .unavailable }
         buffers[index].dirty.removeAll(keepingCapacity: true)
         buffers[index].gridPixels = 0
@@ -332,6 +419,7 @@ final class WindowSurface {
         else {
             return false
         }
+        cutPictures(region.cgRect)
         if let storage, storage.lock(options: [], seed: nil) != 0 { return false }
         defer { _ = storage?.unlock(options: [], seed: nil) }
         let rowBytes = context.bytesPerRow
@@ -371,6 +459,13 @@ final class WindowSurface {
                 let row = source(i)
                 guard row < height, down ? row < top + i : row > top + i else { return false }
             }
+            #if os(macOS)
+            // The rows that move, and those that they come from.
+            let sources = (0..<count).map(source)
+            let first = min(top, sources.min() ?? top), last = max(top + count - 1, sources.max() ?? top)
+            let band = CGRect(x: left, y: first, width: columns, height: last - first + 1)
+            if pictures.contains(where: { $0.regions.contains { $0.intersects(band) } }) { settlePictures() }
+            #endif
             if strips.count > Self.maxStrips {
                 settleRows()
                 guard strips.isEmpty else { return false }
@@ -411,6 +506,7 @@ final class WindowSurface {
         let rows = rows.clamped(to: 0..<height)
         let columns = (columns ?? 0..<width).clamped(to: 0..<width)
         guard let base = context.data, !rows.isEmpty, !columns.isEmpty else { return Data() }
+        settlePictures()
         let packed = columns.count * 4
         if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return Data() }
         defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
@@ -462,6 +558,7 @@ final class WindowSurface {
 
     /// A snapshot of the pixels. Later writes do not change it.
     func makeImage() -> CGImage? {
+        settlePictures()
         settleRows()
         guard strips.isEmpty else { return nil }
         if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return nil }
@@ -474,12 +571,29 @@ final class WindowSurface {
         guard (0..<width).contains(x), (0..<height).contains(y), let base = context.data else {
             return nil
         }
+        settlePictures()
         if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return nil }
         defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
         let row = strips.first { $0.columns.contains(x) }?.rows[y] ?? y
         return base.load(fromByteOffset: row * context.bytesPerRow + x * 4, as: UInt32.self) & 0x00FF_FFFF
     }
 }
+
+#if os(macOS)
+private extension CGRect {
+    /// Up to four parts of the rectangle that are not in `hole`.
+    func subtracting(_ hole: CGRect) -> [CGRect] {
+        let common = intersection(hole)
+        guard !common.isEmpty else { return [self] }
+        return [
+            CGRect(x: minX, y: minY, width: width, height: common.minY - minY),
+            CGRect(x: minX, y: common.minY, width: common.minX - minX, height: common.height),
+            CGRect(x: common.maxX, y: common.minY, width: maxX - common.maxX, height: common.height),
+            CGRect(x: minX, y: common.maxY, width: width, height: maxY - common.maxY),
+        ].filter { !$0.isEmpty }
+    }
+}
+#endif
 
 extension CGImage {
     /// Contiguous 32-bit rows. Window regions use the drawing context’s BGRA format,

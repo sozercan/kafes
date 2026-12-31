@@ -5,6 +5,8 @@ import AppKit
 protocol DockAppLink: AnyObject {
     var bundleID: String { get }
     func send(_ command: DockCommand)
+    /// Returns `false` without room for the picture, which then has to go as pixels.
+    func share(_ update: PictureUpdate, id: UInt32, contentWidth: Int, contentHeight: Int) -> Bool
     func replay(_ surface: WindowSurface, id: UInt32)
     func end()
 }
@@ -12,12 +14,18 @@ protocol DockAppLink: AnyObject {
 extension WindowSurface {
     /// Keep each payload within 16 MiB, even on a large Retina display.
     func sendBands(id: UInt32, to send: (DockCommand) -> Void) {
-        let bandRows = max((16 << 20) / (width * 4), 1)
-        for top in stride(from: 0, to: height, by: bandRows) {
-            let rows = top..<min(top + bandRows, height)
-            let region = KafesRect(x: 0, y: Int32(top), width: UInt32(width), height: UInt32(rows.count))
-            send(.display(.windowPixels(id: id, contentWidth: width, contentHeight: height,
-                                        region: region, bgra: bgra(rows: rows))))
+        sendBands(of: KafesRect(x: 0, y: 0, width: UInt32(width), height: UInt32(height)), id: id) { send(.display($0)) }
+    }
+
+    func sendBands(of area: KafesRect, id: UInt32, to send: (WindowEvent) -> Void) {
+        let columns = Int(area.x)..<(Int(area.x) + Int(area.width))
+        let bottom = Int(area.y) + Int(area.height)
+        let bandRows = max((16 << 20) / (columns.count * 4), 1)
+        for top in stride(from: Int(area.y), to: bottom, by: bandRows) {
+            let rows = top..<min(top + bandRows, bottom)
+            let region = KafesRect(x: area.x, y: Int32(top), width: area.width, height: UInt32(rows.count))
+            send(.windowPixels(id: id, contentWidth: width, contentHeight: height,
+                               region: region, bgra: bgra(rows: rows, columns: columns)))
         }
     }
 }
@@ -173,7 +181,7 @@ final class DockRouter {
             }
         case let .windowDeleted(id):
             delete(id)
-        case let .windowPixels(id, _, _, _, _), let .windowScroll(id, _, _),
+        case let .windowPixels(id, _, _, _, _), let .windowScroll(id, _, _), let .windowPicture(id, _, _, _),
              let .windowIcon(id, _, _, _, _), let .moveSize(id, _):
             if let window = windows[id] { deliver(event, to: window) }
         case .desktopReset: break // The displays changed; `follow` has the new geometry.
@@ -402,6 +410,14 @@ final class DockRouter {
             if resized, let app = window.app, !retainSurfaces(for: app) { return }
             if resized, case .parked = window.route, remainingBytes < 0 { window.surface = nil }
         case let .windowScroll(_, move, rows): window.surface?.scroll(move, rows: rows)
+        case let .windowPicture(id, width, height, update):
+            guard let surface = window.surface, surface.matches(width, height), let picture = update.picture,
+                  surface.show(picture, in: update.regions.map(\.cgRect)), let app = window.app else { return }
+            if !app.link.share(update, id: id, contentWidth: width, contentHeight: height) {
+                // The bitmap has the picture by now.
+                for region in update.regions { surface.sendBands(of: region, id: id) { window.app?.send($0) } }
+            }
+            return
         case let .windowIcon(_, big, _, _, _) where window.app == nil: window.icons[big] = event
         default: break
         }

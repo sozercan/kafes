@@ -94,6 +94,8 @@ struct ConnectionSettings {
     /// Keeps what the Mac plays out of its microphone.
     var removeEcho = true
     var video = true
+    /// Paints H.264 pictures with the GPU rather than the CPU.
+    var gpuVideo = true
     /// The notifications of all Windows apps, through a helper on the PC.
     var notifications = false
     var sharing = DeviceSharing()

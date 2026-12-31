@@ -945,6 +945,7 @@ final class ConnectWindowController: NSWindowController, NSTextFieldDelegate, NS
             audio: Preference.audio.isOn(in: defaults),
             removeEcho: Preference.removeEcho.isOn(in: defaults),
             video: Preference.video.isOn(in: defaults),
+            gpuVideo: Preference.gpuVideo.isOn(in: defaults),
             notifications: Preference.windowsNotifications.isOn(in: defaults),
             sharing: DeviceSharing(
                 microphone: microphoneSwitch.state == .on,

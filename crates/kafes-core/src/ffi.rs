@@ -16,8 +16,8 @@ use crate::entra::SignIn;
 use crate::keymap::CommandKey;
 use crate::notifications::Notification;
 use crate::session::{
-    ClipboardMode, Cursor, Launch, Mode, MoveSize, Session, SessionState, Settings, Sharing, Sink,
-    Touch, TouchPhase,
+    ClipboardMode, Cursor, Launch, Mode, MoveSize, PicturePaint, Session, SessionState, Settings,
+    Sharing, Sink, Touch, TouchPhase,
 };
 use crate::trust::ServerTrust;
 use crate::windows::{Balloon, Icon, NotifyIcon, Rect, Window};
@@ -161,6 +161,21 @@ pub struct KafesCallbacks {
     notifications_denied: Option<unsafe extern "C" fn(*mut c_void)>,
     touch_available: Option<unsafe extern "C" fn(*mut c_void, bool)>,
     desktop_crop: Option<TileCallback<u8>>,
+    window_picture: Option<unsafe extern "C" fn(*mut c_void, *const KafesPicture)>,
+}
+
+/// See `include/kafes.h`.
+#[repr(C)]
+pub struct KafesPicture {
+    window_id: u32,
+    content_width: u32,
+    content_height: u32,
+    mapped_width: u32,
+    mapped_height: u32,
+    opaque: bool,
+    regions: *const Rect,
+    region_count: usize,
+    pixel_buffer: *mut c_void,
 }
 
 /// See `include/kafes.h`.
@@ -341,6 +356,28 @@ impl Sink for KafesCallbacks {
         let pixels = Box::into_raw(bgra.into_boxed_slice()).cast::<u8>();
         // SAFETY: the receiver owns this independent allocation until kafes_pixels_free.
         unsafe { callback(self.context, id, content.0, content.1, region, pixels, len) }
+    }
+
+    fn accepts_window_pictures(&self) -> bool {
+        self.window_picture.is_some() && self.window_pixels.is_some()
+    }
+
+    fn window_picture(&mut self, id: u32, content: (u32, u32), picture: &PicturePaint<'_>) {
+        if let Some(callback) = self.window_picture {
+            let picture = KafesPicture {
+                window_id: id,
+                content_width: content.0,
+                content_height: content.1,
+                mapped_width: picture.mapped.0,
+                mapped_height: picture.mapped.1,
+                opaque: picture.opaque,
+                regions: picture.regions.as_ptr(),
+                region_count: picture.regions.len(),
+                pixel_buffer: picture.image,
+            };
+            // SAFETY: the regions and the pixel buffer are valid for the call.
+            unsafe { callback(self.context, &raw const picture) }
+        }
     }
 
     fn accepts_window_scrolls(&self) -> bool {
@@ -819,6 +856,7 @@ unsafe fn start_session(
             audio: config.audio,
             remove_echo: config.remove_echo,
             video: config.video,
+            window_pictures: false,
             sharing: Sharing {
                 microphone: config.microphone,
                 camera: config.camera,

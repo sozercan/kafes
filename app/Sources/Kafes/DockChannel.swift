@@ -50,7 +50,8 @@ enum DockRequest: DockMessage, Equatable {
 }
 
 /// The producer and the proxy take turns owning one large paint at a time.
-/// Keep the mapping alive even if a message outlives its socket.
+/// Keep the mapping alive even if a message outlives its socket. `PictureSlots` has more of them, for
+/// what the GPU of either process reads or writes.
 private final class DockPixels {
     static let capacity = Int(KAFES_DOCK_CAPACITY)
     static let flag: UInt32 = 1 << 31
@@ -68,6 +69,8 @@ private final class DockPixels {
 /// A frame is two little-endian 32-bit lengths, a JSON message of the first length and a
 /// payload of the second. A high payload bit selects shared pixels instead of inline bytes.
 /// The first such payload carries a descriptor. Two zero lengths release the slot.
+/// The first message with a picture in a new slot carries a descriptor too. A zero length and the number
+/// of the slot, from one, release that.
 /// Reads happen on a thread of their own and are delivered on the
 /// main queue; writes happen in order on a serial queue, so a slow reader never blocks the
 /// main thread.
@@ -87,6 +90,8 @@ final class DockChannel<Incoming: DockMessage> {
         case ready(DockPixels), busy(DockPixels)
     }
     private var slot = Slot.unallocated
+    /// Where pictures wait for the other end.
+    let pictures = PictureSlots()
 
     /// Called on the main queue with the complete message.
     var onMessage: ((Incoming) -> Void)?
@@ -149,6 +154,14 @@ final class DockChannel<Incoming: DockMessage> {
             var reader: Int32 = -1
             defer { if reader >= 0 { Darwin.close(reader) } }
             var size = UInt32(payload.count)
+            if case let .windowPicture(_, _, _, update) = message.update {
+                // Without the picture, what follows would be painted over the wrong pixels.
+                guard let copy = update.copy, let descriptor = pictures.send(copy) else {
+                    close()
+                    return
+                }
+                reader = descriptor
+            }
             if case .windowPixels = message.update, payload.count >= 256 << 10, payload.count <= DockPixels.capacity {
                 if case .unallocated = slot {
                     slot = kafes_dock_create(&reader).map { .ready(DockPixels($0)) } ?? .unavailable
@@ -195,6 +208,7 @@ final class DockChannel<Incoming: DockMessage> {
 
     private func readLoop() {
         var incoming: DockPixels?
+        var memories: [Int: PictureMemory] = [:]
         while let lengths = readExactly(8) {
             let messageLength = Int(lengths.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian)
             let size = lengths.withUnsafeBytes {
@@ -204,6 +218,10 @@ final class DockChannel<Incoming: DockMessage> {
                 writes.async { [self] in
                     if case let .busy(pixels) = slot { slot = .ready(pixels) }
                 }
+                continue
+            }
+            if messageLength == 0, Incoming.self == DockRequest.self {
+                guard size <= UInt32(PictureSlots.limit), pictures.release(Int(size) - 1) else { break }
                 continue
             }
             let payloadLength = Int(size & ~DockPixels.flag)
@@ -225,7 +243,7 @@ final class DockChannel<Incoming: DockMessage> {
                 guard let inline = readExactly(payloadLength) else { break }
                 payload = inline
             }
-            guard deliver(header, payload: payload, shared: size & DockPixels.flag != 0) else { break }
+            guard deliver(header, payload: payload, shared: size & DockPixels.flag != 0, memories: &memories) else { break }
         }
         close()
         // Pending writes fail fast on the shut-down socket; then nothing uses it any more.
@@ -240,7 +258,7 @@ final class DockChannel<Incoming: DockMessage> {
         }
     }
 
-    private func deliver(_ header: Data, payload: Data, shared: Bool) -> Bool {
+    private func deliver(_ header: Data, payload: Data, shared: Bool, memories: inout [Int: PictureMemory]) -> Bool {
         let decoder = JSONDecoder()
         decoder.dataDecodingStrategy = .custom { decoder in
             let field = try decoder.singleValueContainer()
@@ -249,13 +267,42 @@ final class DockChannel<Incoming: DockMessage> {
             }
             return payload
         }
-        guard let message = try? decoder.decode(Incoming.self, from: header),
+        guard var message = try? decoder.decode(Incoming.self, from: header),
               (message.update?.payload.count ?? 0) == payload.count else { return false }
         if shared { guard case .windowPixels = message.update else { return false } }
         if case let .windowScroll(_, move, rows) = message.update,
            rows.count != Int(move.region.height) * MemoryLayout<UInt16>.size { return false }
+        if case let .windowPicture(id, width, height, update) = message.update {
+            guard let picture = receive(update, memories: &memories),
+                  let command = DockCommand.display(.windowPicture(id: id, contentWidth: width, contentHeight: height, picture))
+                    as? Incoming else { return false }
+            message = command
+        }
         return deliveries.deliver(header.count + (message.update?.deliveryBytes ?? 0)) { [weak self] in
             self?.onMessage?(message)
+        }
+    }
+
+    /// Finds the picture in shared memory, which goes back to the other end with its last reference.
+    private func receive(_ update: PictureUpdate, memories: inout [Int: PictureMemory]) -> PictureUpdate? {
+        guard let index = update.slot, (0..<PictureSlots.limit).contains(index),
+              update.layout.fits(PictureMemory.capacity),
+              let memory = memories[index] ?? kafes_dock_receive(fd).map(PictureMemory.init) else { return nil }
+        memories[index] = memory
+        let shared = SharedPicture(slot: index, layout: update.layout, memory: memory) { [weak self] in
+            self?.releasePicture(index)
+        }
+        var update = update
+        update.picture = WindowPicture(.shared(shared), mappedWidth: update.mappedWidth, mappedHeight: update.mappedHeight,
+                                       isOpaque: update.isOpaque)
+        return update.picture == nil ? nil : update
+    }
+
+    private func releasePicture(_ index: Int) {
+        writes.async { [self] in
+            var frame = Data(count: 4)
+            withUnsafeBytes(of: UInt32(index + 1).littleEndian) { frame.append(contentsOf: $0) }
+            if !isClosed, !writeAll(frame) { close() }
         }
     }
 

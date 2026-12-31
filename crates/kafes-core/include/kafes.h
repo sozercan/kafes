@@ -259,6 +259,26 @@ typedef struct {
     const char *body;
 } KafesNotification;
 
+/* A decoded picture to paint into parts of a window. */
+typedef struct {
+    uint32_t window_id;
+    /* The size of the bitmap to fit to the whole window frame, as for window_pixels. */
+    uint32_t content_width, content_height;
+    /* The top-left part of the picture that fills the content. Column x of the content shows
+     * column x * mapped_width / content_width of the picture, rounded down, and rows alike. */
+    uint32_t mapped_width, mapped_height;
+    /* Whether the pixels are opaque. Otherwise they keep the alpha of the window, and their
+     * colors are to be multiplied by it. */
+    bool opaque;
+    /* In content pixels. They do not overlap. */
+    const KafesRect *regions;
+    size_t region_count;
+    /* A CVPixelBufferRef with an IOSurface of 8-bit luma and interleaved chroma, which are to be
+     * converted with the full-range BT.709 transform whatever its attachments say. Retain it to
+     * use it after the callback. Nothing writes to it any more. */
+    void *pixel_buffer;
+} KafesPicture;
+
 typedef struct {
     void *context;
     void (*state)(void *context, uint32_t state, const char *message);
@@ -344,6 +364,9 @@ typedef struct {
     /* Optional. Desktop-derived pixels may contain other windows. Defaults to window_pixels. */
     void (*desktop_crop)(void *context, uint32_t window_id, uint32_t content_width,
                          uint32_t content_height, KafesRect region, const uint8_t *bgra, size_t length);
+    /* Optional for clients retaining every window paint in order. Comes in place of window_pixels
+     * for large H.264 pictures, and changes nothing outside of its regions. */
+    void (*window_picture)(void *context, const KafesPicture *picture);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */

@@ -23,7 +23,9 @@ use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp::rdpei::contact::TouchFrameBuilder;
 pub use ironrdp::rdpei::contact::TouchPhase;
 use ironrdp::session::GracefulDisconnectReason;
-use ironrdp_egfx::compositor::{WindowPixelFormat, WindowScrollSubscription, WindowUpdate};
+use ironrdp_egfx::compositor::{
+    WindowPicture, WindowPixelFormat, WindowScrollSubscription, WindowUpdate,
+};
 use ironrdp_rail::pdu::{
     ActivatePdu, ClientStatusPdu, ClientSystemParameter, ExecutePdu, ExecuteResult,
     GetApplicationIdRequestPdu, LanguageImeInfoPdu, LanguageProfileType, LocalMoveSizePdu,
@@ -41,6 +43,7 @@ use crate::drives::Devices;
 use crate::keymap::{self, CommandKey};
 use crate::notifications::{self, Message, Notification};
 use crate::trust::{ServerTrust, TrustGuard};
+use crate::video::Picture;
 use crate::windows::{
     Balloon, Change, Icon, Margins, NotifyIcon, Rect, ResizeMargins, Window, WindowModel,
 };
@@ -170,6 +173,8 @@ pub struct Settings {
     /// Records the microphone without the sound of the default output device.
     pub remove_echo: bool,
     pub video: bool,
+    /// Whether the sink paints large H.264 pictures itself. `Session::start` asks it.
+    pub window_pictures: bool,
     pub sharing: Sharing,
     /// Windows keyboard layout or 0 to keep the server's choice.
     pub keyboard_layout: u32,
@@ -356,6 +361,15 @@ impl MoveSize {
 
 /// Receives session events. Every method but `clipboard_waker` is called on the session's own
 /// thread.
+/// What `Sink::window_picture` paints. See `window_picture` in kafes.h.
+pub struct PicturePaint<'a> {
+    /// A CVPixelBuffer with 8-bit luma and interleaved chroma planes, valid for the call.
+    pub image: *mut std::ffi::c_void,
+    pub regions: &'a [Rect],
+    pub mapped: (u32, u32),
+    pub opaque: bool,
+}
+
 pub trait Sink: Send + 'static {
     /// Called once as the session starts. The result runs on any thread when
     /// `Session::poll_clipboard` has something to do, and not again before that is called.
@@ -383,6 +397,12 @@ pub trait Sink: Send + 'static {
     fn desktop_crop(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: &[u8]) {
         self.window_pixels(id, content, region, bgra);
     }
+    /// Whether `window_picture` can come in place of the pixels of large H.264 pictures.
+    fn accepts_window_pictures(&self) -> bool {
+        false
+    }
+    /// A decoded picture to paint into parts of a window. The sink can retain its CVPixelBuffer.
+    fn window_picture(&mut self, _id: u32, _content: (u32, u32), _picture: &PicturePaint<'_>) {}
     /// A large standalone update. Asynchronous sinks can keep the allocation.
     fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
         self.window_pixels(id, content, region, &bgra);
@@ -453,7 +473,8 @@ pub struct Session {
 
 impl Session {
     /// Starts connecting.
-    pub fn start(settings: Settings, sink: impl Sink) -> anyhow::Result<Self> {
+    pub fn start(mut settings: Settings, sink: impl Sink) -> anyhow::Result<Self> {
+        settings.window_pictures = sink.accepts_window_pictures();
         let desktop = Rect {
             x: 0,
             y: 0,
@@ -910,6 +931,7 @@ pub(crate) fn build_config(
         .with_background_graphics(true)
         // Core Graphics and IOSurface compose this format.
         .with_window_pixel_format(WindowPixelFormat::PremultipliedBgra)
+        .with_window_pictures(settings.window_pictures)
         .with_h264_decoder(if settings.video {
             crate::video::decoder_factory()
         } else {
@@ -1263,6 +1285,31 @@ impl<S: Sink> Router<S> {
         }
     }
 
+    fn window_picture(&mut self, id: u32, size: (u32, u32), update: &WindowPicture) {
+        let Some(source) = self.sources.get_mut(&id) else {
+            // Its window repaints once it is there, which includes the picture.
+            self.note_unseen(id);
+            return;
+        };
+        let Some(picture) = update.picture.as_any().downcast_ref::<Picture>() else {
+            return;
+        };
+        if matches!(source, PaintSource::Desktop(_)) {
+            *source = PaintSource::Surface(None);
+        }
+        let regions: Vec<_> = update.regions.iter().map(Rect::from).collect();
+        self.sink.window_picture(
+            id,
+            size,
+            &PicturePaint {
+                image: picture.image(),
+                regions: &regions,
+                mapped: (update.mapped.0.into(), update.mapped.1.into()),
+                opaque: update.opaque,
+            },
+        );
+    }
+
     // IronRDP often delivers a frame as thousands of adjacent ~64px tiles.
     // Join only touching tiles in delivery order, never across frames or a
     // gap: there are no pixels to fill that gap in a delta update.
@@ -1282,6 +1329,11 @@ impl<S: Sink> Router<S> {
                         &first.scroll_rows,
                     );
                 }
+                updates = &mut updates[1..];
+                continue;
+            }
+            if let Some(update) = &first.picture {
+                self.window_picture(id, size, update);
                 updates = &mut updates[1..];
                 continue;
             }
@@ -1706,6 +1758,7 @@ mod tests {
             audio: true,
             remove_echo: true,
             video: false,
+            window_pictures: false,
             sharing: Sharing::default(),
             keyboard_layout: 0x0407,
             insecure: false,
