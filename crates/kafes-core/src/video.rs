@@ -3,10 +3,13 @@
 
 use std::borrow::Cow;
 use std::ffi::c_void;
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
 use ironrdp::client::h264::H264DecoderFactory;
-use ironrdp_egfx::decode::{DecodedFrame, DecoderError, DecoderResult, H264Decoder, Yuv420Frame};
+use ironrdp_egfx::decode::{
+    DecodedFrame, DecoderError, DecoderResult, H264Decoder, Yuv420Frame, Yuv420View,
+};
 use ironrdp_egfx::pdu::{annex_b_to_avc, is_avc_format};
 
 unsafe extern "C" {
@@ -24,10 +27,74 @@ unsafe extern "C" {
         decoder: *mut c_void,
         sample: *const u8,
         length: usize,
-        y: *mut u8,
-        u: *mut u8,
-        v: *mut u8,
+        picture: *mut RawPicture,
     ) -> i32;
+    fn kafes_video_release(picture: *const RawPicture);
+}
+
+/// Matches `LentPicture` in video.c.
+#[repr(C)]
+struct RawPicture {
+    image: *mut c_void,
+    y: *const u8,
+    uv: *const u8,
+    y_stride: usize,
+    uv_stride: usize,
+}
+
+/// A picture in the memory of VideoToolbox, which cannot reuse it before this is dropped.
+struct Picture {
+    raw: RawPicture,
+    width: u16,
+    height: u16,
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        // SAFETY: kafes_video_decode returned the picture, and this is its only owner.
+        unsafe { kafes_video_release(&raw const self.raw) }
+    }
+}
+
+impl Picture {
+    fn planes(&self) -> (&[u8], &[u8]) {
+        let height = usize::from(self.height);
+        // SAFETY: both planes have at least these rows, and stay locked for reading until drop.
+        unsafe {
+            (
+                std::slice::from_raw_parts(self.raw.y, self.raw.y_stride * height),
+                std::slice::from_raw_parts(self.raw.uv, self.raw.uv_stride * height.div_ceil(2)),
+            )
+        }
+    }
+
+    fn view(&self) -> DecoderResult<Yuv420View<'_>> {
+        let (y, uv) = self.planes();
+        let (width, height) = (self.width, self.height);
+        Yuv420View::interleaved(width, height, y, self.raw.y_stride, uv, self.raw.uv_stride)
+    }
+
+    /// AVC444 needs both of its pictures at the same time, so it keeps copies.
+    fn copy_to(&self, out: &mut Yuv420Frame) {
+        let (width, chroma_width) = (usize::from(self.width), usize::from(self.width.div_ceil(2)));
+        let (y, uv) = self.planes();
+        let (out_y, out_u, out_v) = out.packed_planes_mut(self.width, self.height);
+        for (out, row) in out_y
+            .chunks_exact_mut(width)
+            .zip(y.chunks_exact(self.raw.y_stride))
+        {
+            out.copy_from_slice(&row[..width]);
+        }
+        for ((u, v), row) in out_u
+            .chunks_exact_mut(chroma_width)
+            .zip(out_v.chunks_exact_mut(chroma_width))
+            .zip(uv.chunks_exact(self.raw.uv_stride))
+        {
+            for ((u, v), &[cb, cr]) in u.iter_mut().zip(v).zip(row.as_chunks::<2>().0) {
+                (*u, *v) = (cb, cr);
+            }
+        }
+    }
 }
 
 pub(crate) fn decoder_factory() -> Option<H264DecoderFactory> {
@@ -80,18 +147,15 @@ impl Session {
         })
     }
 
-    fn decode_into(&mut self, sample: &[u8], out: &mut Yuv420Frame) -> DecoderResult<()> {
-        let (y, u, v) = out.packed_planes_mut(self.width, self.height);
-        // SAFETY: The handle is live, and the output planes have the exact lengths
-        // the decoder writes for its immutable dimensions. No pointer is retained.
+    fn decode(&mut self, sample: &[u8]) -> DecoderResult<Picture> {
+        let mut raw = MaybeUninit::uninit();
+        // SAFETY: The handle is live, and the sample is valid through the call.
         let status = unsafe {
             kafes_video_decode(
                 self.handle.as_ptr(),
                 sample.as_ptr(),
                 sample.len(),
-                y.as_mut_ptr(),
-                u.as_mut_ptr(),
-                v.as_mut_ptr(),
+                raw.as_mut_ptr(),
             )
         };
         if status != 0 {
@@ -99,7 +163,12 @@ impl Session {
                 "VideoToolbox decode failed ({status})"
             )));
         }
-        Ok(())
+        Ok(Picture {
+            // SAFETY: a successful decode fills in the picture and passes it to the caller.
+            raw: unsafe { raw.assume_init() },
+            width: self.width,
+            height: self.height,
+        })
     }
 }
 
@@ -135,6 +204,25 @@ impl Decoder {
         }
         Ok(())
     }
+
+    fn decode_picture(&mut self, data: &[u8]) -> DecoderResult<Picture> {
+        // The protocol specifies Annex B. VideoToolbox takes four-byte lengths,
+        // which some servers already send.
+        let sample = if is_avc_format(data) {
+            Cow::Borrowed(data)
+        } else {
+            Cow::Owned(annex_b_to_avc(data))
+        };
+        if sample.is_empty() {
+            return Err(DecoderError::msg("missing H.264 picture"));
+        }
+        self.configure(&sample)?;
+        let session = match &mut self.session {
+            Some(session) => session,
+            None => self.session.insert(Session::new(&self.sps, &self.pps)?),
+        };
+        session.decode(&sample)
+    }
 }
 
 impl H264Decoder for Decoder {
@@ -153,22 +241,18 @@ impl H264Decoder for Decoder {
     }
 
     fn decode_yuv420_into(&mut self, data: &[u8], out: &mut Yuv420Frame) -> DecoderResult<()> {
-        // The protocol specifies Annex B. VideoToolbox takes four-byte lengths,
-        // which some servers already send.
-        let sample = if is_avc_format(data) {
-            Cow::Borrowed(data)
-        } else {
-            Cow::Owned(annex_b_to_avc(data))
-        };
-        if sample.is_empty() {
-            return Err(DecoderError::msg("missing H.264 picture"));
-        }
-        self.configure(&sample)?;
-        let session = match &mut self.session {
-            Some(session) => session,
-            None => self.session.insert(Session::new(&self.sps, &self.pps)?),
-        };
-        session.decode_into(&sample, out)
+        self.decode_picture(data)?.copy_to(out);
+        Ok(())
+    }
+
+    fn decode_yuv420_with(
+        &mut self,
+        data: &[u8],
+        _scratch: &mut Yuv420Frame,
+        paint: &mut dyn FnMut(Yuv420View<'_>),
+    ) -> DecoderResult<()> {
+        paint(self.decode_picture(data)?.view()?);
+        Ok(())
     }
 
     fn reset(&mut self) {
@@ -262,6 +346,12 @@ mod tests {
         };
         let mut decoder = factory.create().unwrap();
         assert!(decoder.supports_yuv420());
+        let region = ironrdp_pdu::geometry::ExclusiveRectangle {
+            left: 3,
+            top: 5,
+            right: 64,
+            bottom: 48,
+        };
         let avc = annex_b_to_avc(INTER);
         let mut picture = Yuv420Frame::default();
         decoder.decode_yuv420_into(KEY, &mut picture).unwrap();
@@ -274,6 +364,14 @@ mod tests {
             assert_eq!(picture.u_row(23).unwrap()[31], 90);
             assert_eq!(picture.v_row(23).unwrap()[31], 240);
         }
+        let (mut lent, mut scratch) = (Vec::new(), Yuv420Frame::default());
+        decoder
+            .decode_yuv420_with(KEY, &mut scratch, &mut |view| {
+                view.region_to_rgba_into(&region, &mut lent)
+            })
+            .unwrap();
+        assert_eq!(lent, picture.region_to_rgba(&region));
+        assert_eq!(scratch.width(), 0, "the picture was copied");
         decoder.reset();
         assert!(decoder.decode_yuv420(INTER).is_err());
         let frame = decoder.decode(&annex_b_to_avc(KEY)).unwrap();

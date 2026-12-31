@@ -23,7 +23,7 @@ use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp::rdpei::contact::TouchFrameBuilder;
 pub use ironrdp::rdpei::contact::TouchPhase;
 use ironrdp::session::GracefulDisconnectReason;
-use ironrdp_egfx::compositor::{WindowScrollSubscription, WindowUpdate};
+use ironrdp_egfx::compositor::{WindowPixelFormat, WindowScrollSubscription, WindowUpdate};
 use ironrdp_rail::pdu::{
     ActivatePdu, ClientStatusPdu, ClientSystemParameter, ExecutePdu, ExecuteResult,
     GetApplicationIdRequestPdu, LanguageImeInfoPdu, LanguageProfileType, LocalMoveSizePdu,
@@ -908,6 +908,8 @@ pub(crate) fn build_config(
         // Windows 11 ends RemoteApp sessions that do not use the graphics pipeline.
         .with_graphics_pipeline(true)
         .with_background_graphics(true)
+        // Core Graphics and IOSurface compose this format.
+        .with_window_pixel_format(WindowPixelFormat::PremultipliedBgra)
         .with_h264_decoder(if settings.video {
             crate::video::decoder_factory()
         } else {
@@ -1302,6 +1304,7 @@ impl<S: Sink> Router<S> {
                 width: u32::from(tiles[count - 1].region.right - first.region.left),
                 ..Rect::from(&first.region)
             };
+            let format = first.format;
             let bgra = if count == 1 {
                 // Keep the common single-rectangle path in place.
                 tiles[0].data.as_mut_slice()
@@ -1318,7 +1321,9 @@ impl<S: Sink> Router<S> {
                 }
                 self.scratch.as_mut_slice()
             };
-            premultiply_bgra(bgra);
+            if format == WindowPixelFormat::Rgba {
+                premultiply_bgra(bgra);
+            }
             if count == 1 && bgra.len() >= 64 << 10 {
                 self.sink
                     .window_pixels_owned(id, size, region, std::mem::take(&mut tiles[0].data));
@@ -1370,7 +1375,7 @@ fn strip_length(updates: &[WindowUpdate]) -> usize {
     updates.len()
 }
 
-/// IronRDP supplies straight RGBA. Core Graphics expects premultiplied BGRA.
+/// For window pixels that IronRDP did not compose itself. Core Graphics expects premultiplied BGRA.
 fn premultiply_bgra(rgba: &mut [u8]) {
     // Check short runs of pixels: a block wider than a row can hit a
     // translucent window border every time, even with an opaque interior.
@@ -2419,6 +2424,43 @@ mod tests {
                     0, 4, 255,
                 ],
             }]
+        );
+    }
+
+    #[test]
+    fn premultiplied_surface_tiles_keep_their_bytes() {
+        let (mut router, recorder) = router();
+        let changes = router.model.apply(vec![window_order(1, true, DESKTOP)]);
+        router.apply_changes(changes);
+        recorder.take();
+        let bgra = |region, data: &[u8]| {
+            let mut update = tile(1, (4, 4), region, data);
+            update.format = WindowPixelFormat::PremultipliedBgra;
+            update
+        };
+        let seen = |region, bgra: &[u8]| Seen::Pixels {
+            id: 1,
+            content: (4, 4),
+            region,
+            bgra: bgra.to_vec(),
+        };
+
+        router.surface_updates(&mut [bgra((0, 0, 2, 1), &[10, 20, 60, 128, 5, 0, 30, 64])]);
+        assert_eq!(
+            recorder.take(),
+            [seen(rect(0, 0, 2, 1), &[10, 20, 60, 128, 5, 0, 30, 64])]
+        );
+
+        router.surface_updates(&mut [
+            bgra((1, 1, 2, 3), &[10, 20, 60, 128, 7, 8, 90, 200]),
+            bgra((2, 1, 3, 3), &[5, 0, 30, 64, 1, 2, 3, 4]),
+        ]);
+        assert_eq!(
+            recorder.take(),
+            [seen(
+                rect(1, 1, 2, 2),
+                &[10, 20, 60, 128, 5, 0, 30, 64, 7, 8, 90, 200, 1, 2, 3, 4]
+            )]
         );
     }
 
