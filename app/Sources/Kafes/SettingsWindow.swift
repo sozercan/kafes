@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(Preference.audio.rawValue) private var audio = true
     @AppStorage(Preference.removeEcho.rawValue) private var removeEcho = true
     @AppStorage(Preference.video.rawValue) private var video = true
+    @AppStorage(Preference.gpuVideo.rawValue) private var gpuVideo = true
     @AppStorage(Preference.windowsNotifications.rawValue) private var windowsNotifications = false
 
     static func makeWindow() -> NSWindow {
@@ -65,6 +66,9 @@ struct SettingsView: View {
                 }
                 Toggle("Hardware H.264 decoding", isOn: $video)
                     .help("If the Windows picture is distorted, try turning this off and reconnecting.")
+                Toggle("Show H.264 video with the GPU", isOn: $gpuVideo)
+                    .help("Uses less energy for video and calls in Windows Apps mode.")
+                    .disabled(!video)
             } header: {
                 Text("Audio and Video")
             } footer: {

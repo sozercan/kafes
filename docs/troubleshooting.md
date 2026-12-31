@@ -28,7 +28,8 @@ Click the four-pane **Windows Start** icon to check the PC name and connection s
 
 If the windows are dim and ignore input, check the network first. Kafes waits for it to return,
 then [tries to reconnect](connecting.md#lost-connections). For a distorted picture while connected,
-turn off **Kafes → Settings → Hardware H.264 decoding** and reconnect.
+turn off **Kafes → Settings → Show H.264 video with the GPU** and reconnect. If that does not help, turn off
+**Hardware H.264 decoding** too.
 
 ## Files, calls and printing
 

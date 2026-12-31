@@ -992,6 +992,7 @@ mod tests {
             audio: false,
             remove_echo: false,
             video: false,
+            window_pictures: false,
             sharing: crate::session::Sharing {
                 microphone: true,
                 camera: true,

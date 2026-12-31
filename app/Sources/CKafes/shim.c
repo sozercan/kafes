@@ -71,3 +71,28 @@ void *kafes_dock_receive(int socket) {
     close(reader);
     return base == MAP_FAILED ? NULL : base;
 }
+
+static uint8_t clampByte(int value) { return value < 0 ? 0 : value > 255 ? 255 : (uint8_t)value; }
+
+// The integer transform of MS-RDPEGFX 3.3.8.3.1, as IronRDP and the GPU compute it.
+void kafes_picture_convert(const KafesPlanes *picture, uint8_t *bgra, size_t stride,
+                           size_t x, size_t y, size_t width, size_t height) {
+    for (size_t row = y; row < y + height; row++) {
+        const size_t line = row * picture->mapped_height / picture->content_height;
+        const uint8_t *luma = picture->luma + line * picture->luma_stride;
+        const uint8_t *chroma = picture->chroma + line / 2 * picture->chroma_stride;
+        uint8_t *out = bgra + row * stride + 4 * x;
+        for (size_t column = x; column < x + width; column++, out += 4) {
+            const size_t source = column * picture->mapped_width / picture->content_width;
+            const int l = luma[source], u = chroma[source & ~(size_t)1] - 128, v = chroma[source | 1] - 128;
+            const unsigned alpha = picture->opaque ? 255 : out[3];
+            const uint8_t colors[] = {clampByte(l + 2 * u + ((-37 * u) >> 8)), clampByte(l + ((-48 * u - 120 * v) >> 8)),
+                                      clampByte(l + 2 * v + ((-109 * v) >> 8))};
+            for (int i = 0; i < 3; i++) {
+                const unsigned product = colors[i] * alpha + 128;
+                out[i] = (uint8_t)((product + (product >> 8)) >> 8);
+            }
+            out[3] = (uint8_t)alpha;
+        }
+    }
+}

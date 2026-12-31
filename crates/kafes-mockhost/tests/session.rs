@@ -350,6 +350,7 @@ fn settings(port: u16, program: Option<&str>) -> Settings {
         audio: false,
         remove_echo: false,
         video: false,
+        window_pictures: false,
         sharing: Default::default(),
         keyboard_layout: 0,
         insecure: true,

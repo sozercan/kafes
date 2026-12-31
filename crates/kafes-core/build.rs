@@ -22,6 +22,7 @@ fn main() {
         "CoreText",
         "QuartzCore",
         "CoreVideo",
+        "IOSurface",
         "CoreFoundation",
         "AVFoundation",
         "Foundation",

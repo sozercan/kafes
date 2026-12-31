@@ -443,6 +443,14 @@ final class RemoteContentView: NSView {
         }
     }
 
+    /// The session paints a whole window before its first picture, so the bitmap is there.
+    func paint(contentWidth: Int, contentHeight: Int, _ update: PictureUpdate) {
+        guard let surface, surface.matches(contentWidth, contentHeight), let picture = update.picture,
+              surface.show(picture, in: update.regions.map(\.cgRect)) else { return }
+        FrameTrace.mark("Picture applied", windowID: remoteWindow?.info.id)
+        update.regions.forEach(surfaceView.surfaceChanged)
+    }
+
     func scroll(_ move: WindowScroll, rows: Data) {
         if surface?.scroll(move, rows: rows) == true {
             FrameTrace.mark("Scroll applied", windowID: remoteWindow?.info.id)

@@ -98,6 +98,31 @@ final class DockAppHost: DockAppLink {
         flush()
     }
 
+    func share(_ update: PictureUpdate, id: UInt32, contentWidth: Int, contentHeight: Int) -> Bool {
+        // The replay of the window includes the picture.
+        if initialSurfaces[id] != nil { return true }
+        let channel: DockChannel<DockRequest>
+        switch connection {
+        case let .ready(ready), let .writing(ready): channel = ready
+        case .connecting: return false
+        case .ended: return true
+        }
+        // A picture that still waits is no use once a newer one shows everywhere that it does.
+        if case let .windowPicture(waitingID, width, height, waiting) = unsent.last?.update, waitingID == id,
+           width == contentWidth, height == contentHeight, update.covers(waiting) {
+            unsent.removeLast()
+            unsentBytes -= waiting.layout.bytes
+        }
+        guard let picture = update.picture, let copy = channel.pictures.copy(picture) else { return false }
+        var update = update
+        update.slot = copy.slot
+        update.layout = copy.layout
+        update.copy = copy
+        update.picture = nil
+        send(.display(.windowPicture(id: id, contentWidth: contentWidth, contentHeight: contentHeight, update)))
+        return true
+    }
+
     func send(_ command: DockCommand) {
         if case .ended = connection { return }
         // The router has already applied these deltas. Replaying a scroll

@@ -5,7 +5,7 @@ import XCTest
 
 @testable import Kafes
 
-private func dockChannels() throws -> (DockChannel<DockRequest>, DockChannel<DockCommand>) {
+func dockChannels() throws -> (DockChannel<DockRequest>, DockChannel<DockCommand>) {
     var fds: [Int32] = [0, 0]
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
     return (DockChannel(fd: fds[0]), DockChannel(fd: fds[1]))
@@ -44,6 +44,12 @@ private final class FakeLink: DockAppLink {
     }
     func replay(_ surface: WindowSurface, id: UInt32) {
         surface.sendBands(id: id, to: send)
+    }
+    var sharesPictures = true
+    func share(_ update: PictureUpdate, id: UInt32, contentWidth: Int, contentHeight: Int) -> Bool {
+        guard sharesPictures else { return false }
+        send(.display(.windowPicture(id: id, contentWidth: contentWidth, contentHeight: contentHeight, update)))
+        return true
     }
 
     func end() { ended = true }
@@ -1616,6 +1622,46 @@ final class DockRouterTests: XCTestCase {
         XCTAssertFalse(surface.scroll(move, rows: Data([2, 0, 4, 0])))
         XCTAssertFalse(surface.scroll(move, rows: Data([0, 0, 3, 0])))
         XCTAssertEqual(surface.bgra(rows: 0..<4), pixels)
+    }
+
+    func testPicturesReachTheDockAppAsPixelsWithoutRoomAndSurviveItsFailure() throws {
+        router.handle(window(1))
+        router.handle(.applicationID(window: 1, id: "video.exe"))
+        let link = try XCTUnwrap(links.first)
+        let all = KafesRect(x: 0, y: 0, width: 200, height: 100)
+        let blank = Data(repeating: 255, count: 200 * 100 * 4)
+        router.handle(.windowPixels(id: 1, contentWidth: 200, contentHeight: 100, region: all, bgra: blank))
+        func update(_ seed: Int) throws -> PictureUpdate {
+            let picture = try WindowPictureTests.picture(WindowPictureTests.buffer(width: 208, height: 112, seed: seed), mapped: (200, 100))
+            return PictureUpdate(picture, regions: [KafesRect(x: 10, y: 20, width: 150, height: 60)])
+        }
+        func shown(_ update: PictureUpdate) throws -> Data {
+            let surface = try XCTUnwrap(WindowSurface(width: 200, height: 100))
+            surface.write(region: all, bgra: blank)
+            XCTAssertTrue(surface.show(try XCTUnwrap(update.picture), in: update.regions.map(\.cgRect)))
+            return surface.bgra(rows: 0..<100)
+        }
+
+        let first = try update(1)
+        router.handle(.windowPicture(id: 1, contentWidth: 200, contentHeight: 100, first))
+        XCTAssertEqual(link.received.last?.update, .windowPicture(id: 1, contentWidth: 200, contentHeight: 100, first))
+
+        link.sharesPictures = false
+        let second = try update(2)
+        router.handle(.windowPicture(id: 1, contentWidth: 200, contentHeight: 100, second))
+        guard case let .windowPixels(_, _, _, region, bgra) = link.received.last?.update else { return XCTFail("Expected pixels") }
+        XCTAssertEqual(region, second.regions[0])
+        let expected = try XCTUnwrap(WindowSurface(width: 200, height: 100))
+        expected.write(region: all, bgra: blank)
+        expected.write(region: region, bgra: bgra)
+        XCTAssertEqual(expected.bgra(rows: 0..<100), try shown(second))
+
+        link.sharesPictures = true
+        let third = try update(3)
+        router.handle(.windowPicture(id: 1, contentWidth: 200, contentHeight: 100, third))
+        router.dockAppFailed(bundleID: link.bundleID)
+        let recovered = try XCTUnwrap(local.remoteWindows.first?.remoteView.surface)
+        XCTAssertEqual(recovered.bgra(rows: 0..<100), try shown(third))
     }
 
     func testPendingAndRecoveredWindowsRetainScrollOrder() throws {
