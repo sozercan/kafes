@@ -185,6 +185,9 @@ final class SurfaceView: NSView {
     }
 
     private var buffers: [WindowSurface.Buffer] = []
+    private static let quietTime: TimeInterval = 1
+    private var lastPresentation: TimeInterval = 0
+    private var isTrimming = false
     private var motion = ScrollMotion()
     private var stopRefreshing: (() -> Void)?
     // Intermediate buffers stay dirty until restored to the server image.
@@ -289,13 +292,8 @@ final class SurfaceView: NSView {
         let moving = motion.isMoving
         let step = moving ? motion.step(at: time) : nil
         defer {
-            if !motion.isMoving, buffers.count > 2 {
-                let front = layer.contents as? IOSurface
-                // Dropping a busy buffer would let the next paint allocate a fourth.
-                if let spare = buffers.firstIndex(where: { $0.storage !== front && !$0.storage.isInUse }) {
-                    buffers.remove(at: spare)
-                }
-            }
+            lastPresentation = CACurrentMediaTime()
+            if buffers.count > 2 { trimWhenQuiet() }
             refreshWhileMoving()
         }
         if step == nil && isCurrent(current) { return }
@@ -309,6 +307,24 @@ final class SurfaceView: NSView {
         }
         receivedUpdate = false
         FrameTrace.mark("Layer updated", windowID: (self.window as? RemoteWindow)?.info.id)
+    }
+
+    /// A new buffer needs a copy of the whole window, so keep the third while frames still come.
+    private func trimWhenQuiet() {
+        guard !isTrimming else { return }
+        isTrimming = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.quietTime) { [weak self] in
+            guard let self else { return }
+            isTrimming = false
+            guard buffers.count > 2 else { return }
+            let front = layer?.contents as? IOSurface
+            // Dropping a busy buffer would let the next paint allocate a fourth.
+            guard !motion.isMoving, CACurrentMediaTime() - lastPresentation >= Self.quietTime,
+                  let spare = buffers.firstIndex(where: { $0.storage !== front && !$0.storage.isInUse }) else {
+                return trimWhenQuiet()
+            }
+            buffers.remove(at: spare)
+        }
     }
 
     // AppKit also draws into offscreen contexts for printing and snapshots.

@@ -43,8 +43,12 @@ final class StartMenu: NSObject {
         statusItem = item
     }
 
+    /// Session events arrive on the main queue. Opened from there, the menu would hold up all
+    /// that follow until it closes, so open it from the run loop.
     func open() {
-        statusItem?.button?.performClick(nil)
+        RunLoop.main.perform { [weak self] in
+            MainActor.assumeIsolated { _ = self?.statusItem?.button?.performClick(nil) }
+        }
     }
 
     func invalidate() {

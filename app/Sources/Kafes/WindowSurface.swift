@@ -22,6 +22,15 @@ final class WindowSurface {
     let height: Int
     private let context: CGContext
     let storage: IOSurface?
+    /// Columns with their rows in other places in memory, from left to right. Scrolling changes
+    /// `rows`, the place of each row, and copies only the rows that are now there twice.
+    private struct Strip {
+        var columns: Range<Int>
+        var rows: [Int]
+    }
+    private var strips: [Strip] = []
+    /// A program can scroll with and without its margins and scroll bar in turn, which needs a few.
+    private static let maxStrips = 16
     var allocationSize: Int { storage?.allocationSize ?? context.bytesPerRow * height }
 
     func matches(_ width: Int, _ height: Int) -> Bool { self.width == width && self.height == height }
@@ -174,6 +183,12 @@ final class WindowSurface {
             guard !region.isEmpty else { return }
             let left = Int(region.minX) * 4
             let top = Int(region.minY)
+            if source === storage {
+                let first = top + offset
+                return read(rows: first..<(first + Int(region.height)),
+                            columns: Int(region.minX)..<Int(region.maxX), from: storage.baseAddress,
+                            to: dst + top * dstStride + left, stride: dstStride)
+            }
             Self.copyRows(from: source.baseAddress + (top + offset) * source.bytesPerRow + left,
                           stride: source.bytesPerRow,
                           to: dst + top * dstStride + left, stride: dstStride,
@@ -226,6 +241,84 @@ final class WindowSurface {
         }
     }
 
+    /// Splits columns where the places of their rows differ. `rows` is `nil` if nothing moved.
+    private func forEachPart(of columns: Range<Int>, _ body: (_ columns: Range<Int>, _ rows: [Int]?) -> Void) {
+        var left = columns.lowerBound
+        for strip in strips {
+            let part = strip.columns.clamped(to: left..<columns.upperBound)
+            guard !part.isEmpty else { continue }
+            if left < part.lowerBound { body(left..<part.lowerBound, nil) }
+            body(part, strip.rows)
+            left = part.upperBound
+        }
+        if left < columns.upperBound { body(left..<columns.upperBound, nil) }
+    }
+
+    private func read(rows: Range<Int>, columns: Range<Int>, from base: UnsafeRawPointer,
+                      to target: UnsafeMutableRawPointer, stride: Int) {
+        let rowBytes = context.bytesPerRow
+        forEachPart(of: columns) { part, places in
+            let source = base + part.lowerBound * 4
+            let target = target + (part.lowerBound - columns.lowerBound) * 4
+            if let places {
+                for (index, row) in rows.enumerated() {
+                    memcpy(target + index * stride, source + places[row] * rowBytes, part.count * 4)
+                }
+            } else {
+                Self.copyRows(from: source + rows.lowerBound * rowBytes, stride: rowBytes,
+                              to: target, stride: stride, bytes: part.count * 4, rows: rows.count)
+            }
+        }
+    }
+
+    /// Moves all rows to their own places, as Core Graphics expects them.
+    private func settleRows() {
+        guard !strips.isEmpty, let base = context.data else { return }
+        if let storage, storage.lock(options: [], seed: nil) != 0 { return }
+        defer { _ = storage?.unlock(options: [], seed: nil) }
+        let rowBytes = context.bytesPerRow
+        withUnsafeTemporaryAllocation(byteCount: rowBytes, alignment: 16) { saved in
+            guard let saved = saved.baseAddress else { return }
+            for var strip in strips {
+                let start = base + strip.columns.lowerBound * 4
+                let bytes = strip.columns.count * 4
+                for first in 0..<height where strip.rows[first] != first {
+                    memcpy(saved, start + first * rowBytes, bytes)
+                    var row = first
+                    while strip.rows[row] != first {
+                        let next = strip.rows[row]
+                        memcpy(start + row * rowBytes, start + next * rowBytes, bytes)
+                        strip.rows[row] = row
+                        row = next
+                    }
+                    memcpy(start + row * rowBytes, saved, bytes)
+                    strip.rows[row] = row
+                }
+            }
+            strips.removeAll()
+        }
+    }
+
+    /// Makes strips of exactly `columns`, so that they can scroll without the others.
+    private func splitStrips(for columns: Range<Int>) {
+        var result: [Strip] = []
+        forEachPart(of: 0..<width) { part, rows in
+            let inside = part.clamped(to: columns)
+            if inside.isEmpty {
+                if let rows { result.append(Strip(columns: part, rows: rows)) }
+                return
+            }
+            if let rows, part.lowerBound < inside.lowerBound {
+                result.append(Strip(columns: part.lowerBound..<inside.lowerBound, rows: rows))
+            }
+            result.append(Strip(columns: inside, rows: rows ?? Array(0..<height)))
+            if let rows, inside.upperBound < part.upperBound {
+                result.append(Strip(columns: inside.upperBound..<part.upperBound, rows: rows))
+            }
+        }
+        strips = result
+    }
+
     /// Copies `region.width * region.height` BGRA pixels into `region`. Returns false when
     /// the region does not fit the surface or the data is short.
     @discardableResult
@@ -244,15 +337,23 @@ final class WindowSurface {
         let rowBytes = context.bytesPerRow
         bgra.withUnsafeBytes { source in
             guard let sourceBase = source.baseAddress else { return }
-            Self.copyRows(from: sourceBase, stride: regionWidth * 4,
-                          to: base + top * rowBytes + left * 4, stride: rowBytes,
-                          bytes: regionWidth * 4, rows: regionHeight)
+            forEachPart(of: left..<(left + regionWidth)) { part, places in
+                let source = sourceBase + (part.lowerBound - left) * 4
+                let target = base + part.lowerBound * 4
+                if let places {
+                    for row in 0..<regionHeight {
+                        memcpy(target + places[top + row] * rowBytes, source + row * regionWidth * 4, part.count * 4)
+                    }
+                } else {
+                    Self.copyRows(from: source, stride: regionWidth * 4, to: target + top * rowBytes, stride: rowBytes,
+                                  bytes: part.count * 4, rows: regionHeight)
+                }
+            }
         }
         return true
     }
 
-    /// Read the original rows in overlap-safe order. Fractional scaling can
-    /// repeat a source row, so a single rectangular memmove is insufficient.
+    /// Fractional scaling can repeat a source row, so this takes a list of them.
     @discardableResult
     func scroll(_ move: WindowScroll, rows: Data) -> Bool {
         let r = move.region
@@ -270,13 +371,36 @@ final class WindowSurface {
                 let row = source(i)
                 guard row < height, down ? row < top + i : row > top + i else { return false }
             }
+            if strips.count > Self.maxStrips {
+                settleRows()
+                guard strips.isEmpty else { return false }
+            }
             if let storage, storage.lock(options: [], seed: nil) != 0 { return false }
             defer { _ = storage?.unlock(options: [], seed: nil) }
+            let moved = left..<(left + columns)
+            splitStrips(for: moved)
             let stride = context.bytesPerRow
-            let start = base + left * 4
-            for step in 0..<count {
-                let i = down ? count - 1 - step : step
-                memcpy(start + (top + i) * stride, start + source(i) * stride, columns * 4)
+            var isShown = [Bool](repeating: false, count: height)
+            for index in strips.indices where moved.contains(strips[index].columns.lowerBound) {
+                let old = strips[index].rows
+                var places = old
+                for i in 0..<count { places[top + i] = old[source(i)] }
+                // Rows that now have the same place get copies, in the places that no row has.
+                for row in 0..<height { isShown[row] = false }
+                var repeated: [Int] = []
+                for row in 0..<height {
+                    if isShown[places[row]] { repeated.append(row) } else { isShown[places[row]] = true }
+                }
+                let start = base + strips[index].columns.lowerBound * 4
+                let bytes = strips[index].columns.count * 4
+                var free = 0
+                for row in repeated {
+                    while isShown[free] { free += 1 }
+                    memcpy(start + free * stride, start + places[row] * stride, bytes)
+                    places[row] = free
+                    free += 1
+                }
+                strips[index].rows = places
             }
             return true
         }
@@ -287,15 +411,13 @@ final class WindowSurface {
         let rows = rows.clamped(to: 0..<height)
         let columns = (columns ?? 0..<width).clamped(to: 0..<width)
         guard let base = context.data, !rows.isEmpty, !columns.isEmpty else { return Data() }
-        let rowBytes = context.bytesPerRow
         let packed = columns.count * 4
         if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return Data() }
         defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
         var data = Data(count: rows.count * packed)
         data.withUnsafeMutableBytes { target in
             guard let targetBase = target.baseAddress else { return }
-            Self.copyRows(from: base + rows.lowerBound * rowBytes + columns.lowerBound * 4, stride: rowBytes,
-                          to: targetBase, stride: packed, bytes: packed, rows: rows.count)
+            read(rows: rows, columns: columns, from: base, to: targetBase, stride: packed)
         }
         return data
     }
@@ -340,6 +462,8 @@ final class WindowSurface {
 
     /// A snapshot of the pixels. Later writes do not change it.
     func makeImage() -> CGImage? {
+        settleRows()
+        guard strips.isEmpty else { return nil }
         if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return nil }
         defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
         return context.makeImage()
@@ -352,7 +476,8 @@ final class WindowSurface {
         }
         if let storage, storage.lock(options: .readOnly, seed: nil) != 0 { return nil }
         defer { _ = storage?.unlock(options: .readOnly, seed: nil) }
-        return base.load(fromByteOffset: y * context.bytesPerRow + x * 4, as: UInt32.self) & 0x00FF_FFFF
+        let row = strips.first { $0.columns.contains(x) }?.rows[y] ?? y
+        return base.load(fromByteOffset: row * context.bytesPerRow + x * 4, as: UInt32.self) & 0x00FF_FFFF
     }
 }
 
