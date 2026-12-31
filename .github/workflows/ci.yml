@@ -2,8 +2,17 @@ name: CI
 
 on:
   pull_request:
-    # The iOS workflow tests the iOS app.
-    paths-ignore: &elsewhere [README.md, 'docs/**', 'ios/**', .github/workflows/ios.yml, 'scripts/*ios*']
+    # Lint runs on every change. The iOS workflow tests the iOS app.
+    paths-ignore: &elsewhere
+      - README.md
+      - 'docs/**'
+      - t3.json
+      - .github/workflows/closed.yml
+      - .github/workflows/lint.yml
+      - 'scripts/*.go'
+      - 'ios/**'
+      - .github/workflows/ios.yml
+      - 'scripts/*ios*'
   push:
     branches: [main]
     paths-ignore: *elsewhere
@@ -87,16 +96,16 @@ jobs:
         shell: pwsh
         run: scripts/test-setup.ps1 "$env:RUNNER_TEMP\setup\KafesHelperSetup.exe"
 
-  # GitHub often has no macOS runner free right away, and a run waits for its
-  # slowest one. Two macOS jobs of about the same length: this one, and the
-  # test job with the packaged app and real Windows.
+  # Give feedback even while the Mac is queued. Unlike setup, these checks
+  # also run on changes to the helper and mock host.
   checks:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - &install-rust
+        id: rust
         name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
@@ -109,54 +118,15 @@ jobs:
 
       - name: Clippy
         run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --workspace --exclude kafes-core --all-targets --locked -- -D warnings
           cargo clippy --locked -p kafes-helper -p kafes-setup --target x86_64-pc-windows-gnullvm -- -D warnings
 
       - name: Rust tests
         run: |
-          cargo test --workspace --locked
+          cargo test --workspace --exclude kafes-core --locked
           cargo test --locked -p ironrdp-egfx --lib
 
-      - name: Build Kafes Helper for the PC
-        run: scripts/build-setup.sh
-
-      - name: Standalone Entra broker checks
-        run: |
-          swift test --package-path broker
-          scripts/build-entra-broker.sh
-
-      # Reuse Tailcat only when the runner image, Go version, build script and
-      # helper sources match.
-      - id: image
-        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: tailcat
-        with:
-          path: |
-            build/tailcat/KafesTailcat
-            build/tailcat/LICENSE
-          key: tailcat-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ env.GO_VERSION }}-${{ hashFiles('scripts/build-tailcat.sh', 'tailcat/**') }}
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.tailcat.outputs.cache-hit != 'true'
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-
-      - name: Check the app with the native Entra broker
-        env:
-          KAFES_TAILCAT_PREBUILT: ${{ steps.tailcat.outputs.cache-hit }}
-        run: |
-          KAFES_ENTRA_BROKER=1 KAFES_TAILCAT=1 scripts/build.sh
-          scripts/check-bundle.sh broker
-
-      # The broker setting changes only sign-in. The default app tests cover the rest.
-      - name: Sign-in tests with the native Entra broker
-        run: >-
-          KAFES_ENTRA_BROKER=1 swift test --package-path app --scratch-path app/.build/broker
-          --filter 'ConnectWindowTests|Entra|ShortcutActionsTests'
-
+  # Request one Mac for the native tests and all three app variants.
   test:
     runs-on: macos-15
     timeout-minutes: 45
@@ -195,6 +165,7 @@ jobs:
       # The windows-host job serves Remote Desktop only to this key. Share it
       # first so Windows is ready by the time the tests below finish.
       - name: Build the Tailcat helper and a Mac identity for real Windows
+        id: helper
         env:
           PREBUILT: ${{ steps.tailcat.outputs.cache-hit }}
         run: |
@@ -204,17 +175,57 @@ jobs:
           plutil -extract public_key raw "$RUNNER_TEMP/identity.json" > "$RUNNER_TEMP/mac/key"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: key
         with:
           name: kafes-mac-key-${{ github.run_attempt }}
           path: ${{ runner.temp }}/mac/key
           retention-days: 1
 
+      # The session tests link the Apple client and are empty on Linux.
+      - name: Clippy for the Apple client and session tests
+        if: &rust-ready ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo clippy --locked -p kafes-core -p kafes-mockhost --all-targets -- -D warnings
+
+      - name: Test the Apple client
+        if: *rust-ready
+        run: cargo test --locked -p kafes-core
+
+      - name: Test sessions against the mock host
+        if: *rust-ready
+        run: cargo test --locked -p kafes-mockhost --test session
+
+      - name: Standalone Entra broker checks
+        if: *rust-ready
+        run: |
+          swift test --package-path broker
+          scripts/build-entra-broker.sh
+
+      # Each build replaces Kafes.app. Leave the default Safari app for the
+      # packaged tests, even if another variant failed.
+      - name: Check the app with the native Entra broker
+        id: broker
+        if: &helper-ready ${{ !cancelled() && steps.helper.outcome == 'success' }}
+        env:
+          KAFES_TAILCAT_PREBUILT: 'true'
+        run: |
+          KAFES_ENTRA_BROKER=1 KAFES_TAILCAT=1 scripts/build.sh
+          scripts/check-bundle.sh broker
+
+      - name: Sign-in tests with the native Entra broker
+        if: ${{ !cancelled() && steps.broker.outcome == 'success' }}
+        run: >-
+          KAFES_ENTRA_BROKER=1 swift test --package-path app --scratch-path app/.build/broker
+          --filter 'ConnectWindowTests|Entra|ShortcutActionsTests'
+
       - name: Check the direct-only app
+        if: *rust-ready
         run: |
           KAFES_TAILCAT=0 KAFES_ENTRA_BROKER=0 scripts/build.sh
           scripts/check-bundle.sh direct
 
       - name: Check the default Safari app with automatic Tailcat detection
+        id: safari
+        if: *helper-ready
         env:
           KAFES_TAILCAT_PREBUILT: 'true'
         run: |
@@ -222,22 +233,28 @@ jobs:
           scripts/check-bundle.sh safari
 
       - name: Reconnect through Tailcat 0.6.0
+        if: &app-ready ${{ !cancelled() && steps.safari.outcome == 'success' }}
         run: |
           scripts/test-tailcat.sh
           # Cargo builds the mock host for this integration test. Reuse it below.
           test -x target/debug/kafes-mockhost
 
       - name: Launch the packaged app and verify the Notepad Dock window
+        if: *app-ready
         run: swift scripts/test-packaged-app.swift
 
       - name: App tests
+        if: *app-ready
         run: swift test --package-path app
 
       # Last, so a Tailcat relay outage cannot skip the tests above.
       - name: Wait for the Windows host
+        id: host
+        if: ${{ !cancelled() && steps.key.outcome == 'success' && steps.safari.outcome == 'success' }}
         run: scripts/await-artifact.sh "kafes-windows-host-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/host" windows-host
 
       - name: Start Notepad on real Windows through Tailcat
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: |
           host="$RUNNER_TEMP/host"
           echo "::add-mask::$(cat "$host/password")"

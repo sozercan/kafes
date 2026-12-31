@@ -52,19 +52,36 @@ env:
   GO_VERSION: '1.27.4'
 
 jobs:
+  # Choose before requesting a runner. Test both Xcodes on main, but only
+  # queue a Duo for PRs that touch the app, UI tests or simulator setup.
+  devices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.select.outputs.include }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - id: select
+        run: |
+          ipad='{"device":"iPad Pro 13-inch (M5)","runner":"macos-26","xcode":"26.6","windows":true}'
+          duo='{"device":"iPhone Duo","runner":"xcode-27","xcode":"27.2","windows":false}'
+          # Compare the tested merge to its first parent. Missing history runs both.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet --no-renames HEAD^1 HEAD -- \
+            ios/Kafes ios/KafesUITests ios/Kafes.xcodeproj .github/workflows/ios.yml scripts/test-ios.sh; then
+            echo "include=[$ipad]" >> "$GITHUB_OUTPUT"
+          else
+            echo "include=[$ipad,$duo]" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
+    needs: devices
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - device: iPad Pro 13-inch (M5)
-            runner: macos-26
-            xcode: '26.6'
-            windows: true
-          # Only Xcode 27 has this simulator. Its runners can be hard to get.
-          - device: iPhone Duo
-            runner: xcode-27
-            xcode: '27.2'
+        include: ${{ fromJSON(needs.devices.outputs.include) }}
     name: ${{ matrix.device }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -131,6 +148,12 @@ jobs:
           rustup target add aarch64-apple-ios
           cargo clippy -p kafes-core --target aarch64-apple-ios --locked -- -D warnings
 
+      # On Duo the release build can take minutes with the simulator running.
+      # Use the same build script and target directory as the Xcode build phase.
+      - name: Build the iOS core before booting the Duo
+        if: matrix.runner == 'xcode-27'
+        run: PLATFORM_NAME=iphonesimulator scripts/build-ios-core.sh
+
       - name: Test in the simulator
         run: scripts/test-ios.sh '${{ matrix.device }}'
 
@@ -169,6 +192,7 @@ jobs:
 
   # Keep the Windows runner and its setup timeout out of the macOS queue.
   mac-ready:
+    needs: devices
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     permissions:
