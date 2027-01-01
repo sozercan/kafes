@@ -17,6 +17,9 @@ final class SurfaceFrames {
     private var motion = ScrollMotion()
     /// What the page moved while the compositor still read all buffers.
     private var missed = 0
+    /// Whether the page on the screen is not where the bitmap has it. A scroll that was canceled leaves it
+    /// there until the next presentation, and another cannot start from that.
+    private var isDisplaced = false
     // Intermediate buffers stay dirty until restored to the server image.
     // Track actual deliveries separately so stationary ticks need no copy.
     private var receivedUpdate = false
@@ -33,15 +36,19 @@ final class SurfaceFrames {
     /// For a window that got another bitmap.
     func reset() {
         motion = ScrollMotion()
+        isDisplaced = false
         buffers.removeAll()
     }
 
     func wheel(_ units: Int16) { motion.wheel(units, at: CACurrentMediaTime()) }
     /// In pixels of the surface from the top left corner.
     func fingerDown(at point: CGPoint, slop: CGFloat) { motion.fingerDown(at: point, slop: slop, time: CACurrentMediaTime()) }
-    func fingerMoved(to point: CGPoint) { motion.fingerMoved(to: point, time: CACurrentMediaTime()) }
+    func fingerMoved(to point: CGPoint) {
+        if canMove { motion.fingerMoved(to: point, time: CACurrentMediaTime()) }
+    }
     func fingerUp() { motion.fingerUp(time: CACurrentMediaTime()) }
     func cancelScroll() { motion = ScrollMotion() }
+    private var canMove: Bool { motion.isMoving || !isDisplaced }
 
     /// Ends a scroll that has nothing left to show, also if nobody draws the window meanwhile.
     func settle() {
@@ -50,7 +57,7 @@ final class SurfaceFrames {
 
     /// Call once `WindowSurface` has moved the rows.
     func scrolled(_ move: WindowScroll, rows: Data) {
-        motion.received(move, rows: rows, at: CACurrentMediaTime())
+        if canMove { motion.received(move, rows: rows, at: CACurrentMediaTime()) }
         invalidate(move.region)
     }
 
@@ -69,7 +76,7 @@ final class SurfaceFrames {
     func next(of surface: WindowSurface, at time: TimeInterval) -> Frame {
         let current = front()
         if motion.isMoving, !buffers.contains(where: { $0.storage === current }) { motion.finish() }
-        let step = motion.step(at: time).map { ScrollMotion.Step(viewport: $0.viewport, advance: $0.advance + missed, remaining: $0.remaining) }
+        let step = motion.step(at: time).map { ScrollMotion.Step(viewport: $0.viewport, shown: $0.shown, advance: $0.advance + missed, remaining: $0.remaining) }
         missed = 0
         defer {
             lastPresentation = CACurrentMediaTime()
@@ -80,13 +87,16 @@ final class SurfaceFrames {
         receivedUpdate = false
         // During resize or scrolling the compositor can still be reading both buffers.
         switch surface.frame(in: &buffers, replacing: current, limit: 3, scroll: step) {
-        case let .ready(image): return .ready(image)
+        case let .ready(image):
+            isDisplaced = (step?.remaining ?? 0) != 0
+            return .ready(image)
         case .busy:
             missed = step?.advance ?? 0
             receivedUpdate = true
             return .busy
         case .unavailable:
             motion.finish()
+            isDisplaced = false
             return .unavailable
         }
     }

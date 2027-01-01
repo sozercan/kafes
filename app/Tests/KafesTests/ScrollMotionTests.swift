@@ -151,7 +151,7 @@ final class ScrollMotionTests: XCTestCase {
         XCTAssertLessThanOrEqual(dirty.count, 128)
         XCTAssertLessThan(dirty.reduce(0) { $0 + $1.width * $1.height }, CGFloat(surface.width * surface.height) / 3)
 
-        let step = ScrollMotion.Step(viewport: viewport, advance: 1, remaining: 2)
+        let step = ScrollMotion.Step(viewport: viewport, shown: viewport, advance: 1, remaining: 2)
         guard case let .ready(intermediate) = surface.frame(in: &buffers, replacing: second, limit: 2, scroll: step)
         else { return XCTFail() }
         XCTAssertTrue(intermediate === first)
@@ -459,8 +459,8 @@ final class ScrollMotionTests: XCTestCase {
                                          rows: rows.withUnsafeBytes { Data($0) }))
             paint(KafesRect(x: Int32(random(0..<900)), y: Int32(random(0..<900)), width: 300, height: 90))
             // In turn with what the front lacks, and without.
-            let step = ScrollMotion.Step(viewport: CGRect(x: left, y: 60, width: width - left - 100, height: height - 120),
-                                         advance: random(0..<40), remaining: random(-80..<80))
+            let page = CGRect(x: left, y: 60, width: width - left - 100, height: height - 120)
+            let step = ScrollMotion.Step(viewport: page, shown: page, advance: random(0..<40), remaining: random(-80..<80))
             var images: [IOSurface] = []
             for isInBackground in [false, true] {
                 PictureRenderer.isInBackground = isInBackground
@@ -472,6 +472,52 @@ final class ScrollMotionTests: XCTestCase {
             XCTAssertEqual(bytes(images[0]), bytes(images[1]))
             front = images[0]
         }
+    }
+
+    /// The rest of a page that only a part of has moved so far is in another place on the screen.
+    func testAPageThatGrowsTakesNoRowsThatHaveNotMoved() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 72, height: 116))
+        let front = try XCTUnwrap(surface.makeDisplayBuffer()), back = try XCTUnwrap(surface.makeDisplayBuffer())
+        func fill(_ value: UInt32) {
+            let pixels = [UInt32](repeating: value, count: 72 * 116)
+            XCTAssertTrue(surface.write(region: KafesRect(x: 0, y: 0, width: 72, height: 116), bgra: pixels.withUnsafeBytes { Data($0) }))
+        }
+        fill(0xff00_0001)
+        XCTAssertTrue(surface.copy(to: front, dirty: [full]))
+        fill(0xff00_0002)
+        let page = CGRect(x: 3, y: 8, width: 64, height: 100)
+        for (shown, strip) in [(page, UInt32(0xff00_0001)), (CGRect(x: 3, y: 8, width: 64, height: 50), 0xff00_0002)] {
+            let step = ScrollMotion.Step(viewport: page, shown: shown, advance: 1, remaining: -7)
+            XCTAssertTrue(surface.copy(to: back, dirty: [full], scroll: step, previous: front))
+            XCTAssertEqual(back.lock(options: .readOnly, seed: nil), 0)
+            XCTAssertEqual((back.baseAddress + 103 * back.bytesPerRow + 12).load(as: UInt32.self), strip)
+            _ = back.unlock(options: .readOnly, seed: nil)
+        }
+    }
+
+    func testAScrollDoesNotStartFromACanceledOne() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 72, height: 116))
+        var front: IOSurface?
+        let frames = SurfaceFrames { front }
+        func present() {
+            if case let .ready(image) = frames.next(of: surface, at: CACurrentMediaTime()) { front = image }
+        }
+        func scrollPage() {
+            let (move, rows) = scroll(14)
+            frames.wheel(-1)
+            XCTAssertTrue(surface.scroll(move, rows: rows))
+            frames.scrolled(move, rows: rows)
+        }
+        present()
+        scrollPage()
+        present()
+        XCTAssertTrue(frames.isMoving)
+        frames.cancelScroll()
+        scrollPage()
+        XCTAssertFalse(frames.isMoving, "the page on the screen is still between two places")
+        present()
+        scrollPage()
+        XCTAssertTrue(frames.isMoving)
     }
 
     func testBusyDisplayBuffersAreNeverOverwrittenAndCancelShowsExactBitmap() throws {

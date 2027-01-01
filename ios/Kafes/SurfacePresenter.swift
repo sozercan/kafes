@@ -77,6 +77,7 @@ final class SurfacePresenter {
 
     /// Call once per frame while `needsFrame`.
     func present(at time: TimeInterval) {
+        if frames.isMoving, UIAccessibility.isReduceMotionEnabled { cancelScroll() }
         guard needsFrame else { return }
         guard let surface else {
             layer.contents = nil

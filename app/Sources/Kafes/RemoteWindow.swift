@@ -278,6 +278,7 @@ final class SurfaceView: NSView {
         let scaled = window is WorkspaceWindow || (window as? RemoteWindow)?.isOnAnotherScale == true
         layer.minificationFilter = scaled ? .linear : .nearest
         layer.magnificationFilter = .nearest
+        if frames.isMoving, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { frames.cancelScroll() }
         defer { refreshWhileMoving() }
         switch frames.next(of: surface, at: time) {
         case .unchanged: return
