@@ -1267,8 +1267,12 @@ fn exercise_real_sign_out(config: &Settings, files: &std::path::Path) {
     };
     let found = others(&ask("sessions", ""));
     assert_eq!(found.len(), 1, "only the one with the desktop");
-    // Another number is nobody's, or not the user's.
-    assert_eq!(others(&ask("sign-out", "99999")), found);
+    // These are the session in use, those of Windows and of other people, and nobody's.
+    let wrong: Vec<String> = (0..200)
+        .map(|id: u32| id.to_string())
+        .filter(|id| !found.contains(id))
+        .collect();
+    assert_eq!(others(&ask("sign-out", &wrong.join(" "))), found);
     assert!(others(&ask("sign-out", &found[0])).is_empty());
     assert!(others(&ask("sessions", "")).is_empty());
 }
