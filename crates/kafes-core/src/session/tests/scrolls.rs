@@ -211,5 +211,12 @@ async fn retained_scrolls_preserve_pixels_and_order_across_remap_and_reconnect()
     )
     .await;
     assert_eq!(decision.await.unwrap(), AutoReconnectDecision::Continue);
-    assert_eq!(recorder.take(), [Seen::Upserted(7, Some(bounds))]);
+    assert_eq!(
+        recorder.take(),
+        [
+            Seen::Upserted(7, Some(bounds)),
+            Seen::Frame(true),
+            Seen::Frame(false)
+        ]
+    );
 }

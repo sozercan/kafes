@@ -407,6 +407,8 @@ pub trait Sink: Send + 'static {
     fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
         self.window_pixels(id, content, region, &bgra);
     }
+    /// What comes until the call with `false` belongs to one frame, to be shown at once.
+    fn frame(&mut self, _open: bool) {}
     /// Opt in only when the sink retains the window bitmap and processes every
     /// paint and row copy in order.
     fn accepts_window_scrolls(&self) -> bool {
@@ -1343,13 +1345,18 @@ impl<S: Sink> Router<S> {
             };
             let size = (u32::from(first.width), u32::from(first.height));
             if !first.scroll_rows.is_empty() {
-                if let Some(PaintSource::Surface(Some(_))) = self.sources.get(&id) {
-                    self.sink.window_scroll(
+                match self.sources.get(&id) {
+                    Some(PaintSource::Surface(Some(_))) => self.sink.window_scroll(
                         id,
                         size,
                         Rect::from(&first.region),
                         &first.scroll_rows,
-                    );
+                    ),
+                    // It was on its way when the copies ended. Its rows come with all of the window instead.
+                    Some(_) => {
+                        (self.repaint)(id);
+                    }
+                    None => {}
                 }
                 updates = &mut updates[1..];
                 continue;
@@ -1549,7 +1556,12 @@ impl<S: Sink> Router<S> {
                 let changes = self.model.apply(orders);
                 self.apply_changes(changes);
             }
-            Event::WindowSurfaceUpdates(mut updates) => self.surface_updates(&mut updates),
+            Event::WindowSurfaceUpdates(mut updates) => {
+                // A scroll moves its rows first. Without the paints after that, it shows some twice.
+                self.sink.frame(true);
+                self.surface_updates(&mut updates);
+                self.sink.frame(false);
+            }
             Event::RdpeiInputState(state) => {
                 self.sink.touch_available(state.touch && !state.suspended);
             }
@@ -1884,6 +1896,7 @@ mod tests {
 
     #[derive(Debug, PartialEq, Eq)]
     enum Seen {
+        Frame(bool),
         Upserted(u32, Option<Rect>),
         Deleted(u32),
         Pixels {
@@ -1932,6 +1945,9 @@ mod tests {
                 region,
                 bgra: bgra.to_vec(),
             });
+        }
+        fn frame(&mut self, open: bool) {
+            self.0.lock().unwrap().push(Seen::Frame(open));
         }
         fn accepts_window_scrolls(&self) -> bool {
             true
@@ -2212,6 +2228,26 @@ mod tests {
         assert!(router.desktop.pixels.is_empty());
     }
 
+    /// IronRDP can have sent it before it knew that the copies ended.
+    #[test]
+    fn a_row_copy_that_comes_too_late_asks_for_the_whole_window() {
+        let recorder = Recorder::default();
+        let mut router = Router::new(DESKTOP, true, recorder.clone());
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let requests = asked.clone();
+        router.repaint = Box::new(move |id| {
+            requests.lock().unwrap().push(id);
+            true
+        });
+        full_desktop(&mut router, [0; 16]);
+        recorder.take();
+        let mut copy = tile(u64::from(DESKTOP_ID), (4, 4), (0, 0, 4, 3), &[]);
+        copy.scroll_rows = vec![1, 2, 3];
+        router.surface_updates(&mut [copy]);
+        assert!(recorder.take().is_empty());
+        assert_eq!(*asked.lock().unwrap(), [DESKTOP_ID]);
+    }
+
     #[test]
     fn full_desktop_takes_the_updates_of_its_surface() {
         let recorder = Recorder::default();
@@ -2232,8 +2268,13 @@ mod tests {
         // After an interruption, too.
         router.interrupt();
         recorder.take();
-        router.surface_updates(&mut [whole(u64::from(DESKTOP_ID))]);
-        assert_eq!(recorder.take().len(), 1);
+        router.output(RdpOutputEvent::WindowSurfaceUpdates(vec![whole(
+            u64::from(DESKTOP_ID),
+        )]));
+        assert!(matches!(
+            recorder.take()[..],
+            [Seen::Frame(true), Seen::Pixels { .. }, Seen::Frame(false)]
+        ));
     }
 
     #[test]

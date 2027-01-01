@@ -162,6 +162,7 @@ pub struct KafesCallbacks {
     touch_available: Option<unsafe extern "C" fn(*mut c_void, bool)>,
     desktop_crop: Option<TileCallback<u8>>,
     window_picture: Option<unsafe extern "C" fn(*mut c_void, *const KafesPicture)>,
+    frame: Option<unsafe extern "C" fn(*mut c_void, bool)>,
 }
 
 /// See `include/kafes.h`.
@@ -377,6 +378,13 @@ impl Sink for KafesCallbacks {
             };
             // SAFETY: the regions and the pixel buffer are valid for the call.
             unsafe { callback(self.context, &raw const picture) }
+        }
+    }
+
+    fn frame(&mut self, open: bool) {
+        if let Some(callback) = self.frame {
+            // SAFETY: the callback takes no pointers besides the context.
+            unsafe { callback(self.context, open) }
         }
     }
 

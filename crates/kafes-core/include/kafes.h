@@ -367,6 +367,9 @@ typedef struct {
     /* Optional for clients retaining every window paint in order. Comes in place of window_pixels
      * for large H.264 pictures, and changes nothing outside of its regions. */
     void (*window_picture)(void *context, const KafesPicture *picture);
+    /* Optional. The paints between a call with true and the next with false belong together.
+     * Show them at once, as a scroll is incomplete without the paints after it. */
+    void (*frame)(void *context, bool open);
 } KafesCallbacks;
 
 /* May be called on any thread, including after the session ends. */

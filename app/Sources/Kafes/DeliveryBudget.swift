@@ -7,6 +7,9 @@ final class DeliveryBudget {
     private let limit: Int
     private var used = 0
     private var stopped = false
+    /// What waits for the end of its group. Only for the thread that delivers.
+    private var group: [@MainActor () -> Void]?
+    private var groupBytes = 0
 
     init(limit: Int = 64 << 20) {
         self.limit = max(0, limit)
@@ -14,12 +17,27 @@ final class DeliveryBudget {
 
     @discardableResult
     func deliver(_ bytes: Int, _ body: @escaping @MainActor () -> Void) -> Bool {
+        if group != nil {
+            group?.append(body)
+            groupBytes += bytes
+            return true
+        }
         guard reserve(bytes) else { return false }
         DispatchQueue.main.async { [self] in
             defer { release(bytes) }
             body()
         }
         return true
+    }
+
+    /// Runs what is delivered until `endGroup` in one turn of the main thread, so that no window shows a part of it.
+    func beginGroup() { group = group ?? [] }
+
+    func endGroup() {
+        let bodies = group ?? [], bytes = groupBytes
+        group = nil
+        groupBytes = 0
+        if !bodies.isEmpty { deliver(bytes) { bodies.forEach { $0() } } }
     }
 
     // Also charge small events, so a stream of control messages has a bound.
