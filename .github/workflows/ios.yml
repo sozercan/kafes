@@ -136,12 +136,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mac"
           build/tailcat/KafesTailcat generate > "$RUNNER_TEMP/identity.json"
           plutil -extract public_key raw "$RUNNER_TEMP/identity.json" > "$RUNNER_TEMP/mac/key"
+          # The PC gets it before the tests connect.
+          scripts/build-windows.sh kafes-helper KafesHelper "$RUNNER_TEMP/mac"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.windows
         with:
           name: kafes-mac-key-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/mac/key
+          path: ${{ runner.temp }}/mac
           retention-days: 1
 
       # The simulator build covers the code with each Xcode. What only a device compiles is much the
