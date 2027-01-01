@@ -27,6 +27,11 @@
 		0881248C33F67C015D84331E /* PowerShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 688697C353AA3BAB56A78846 /* PowerShell.swift */; };
 		5688D1428267B8065C1E54B2 /* WindowsNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23CEEA102D6A4EC2B8E2DAFF /* WindowsNotifications.swift */; };
 		6D6D1509E1D28E996D1E5DFF /* WindowSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1429636FDDE67536001E201 /* WindowSurface.swift */; };
+		E0947962F1410D41B5C4AE67 /* PictureRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4560967CD0E30D9C73A95185 /* PictureRenderer.swift */; };
+		C78FE6CED2F7877719E73E98 /* SharedPicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C0C7FD69AC49E2AA27A0CAB /* SharedPicture.swift */; };
+		BA98925C9A7DCF0E44F1A9E5 /* shim.c in Sources */ = {isa = PBXBuildFile; fileRef = 3309A0134080FCE1E8D4E897 /* shim.c */; };
+		016CE83C9280F1E49A212E13 /* WindowPictureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6816EE7CAB88FCCC5EC0D91F /* WindowPictureTests.swift */; };
+		944FBF504777A612ED980F21 /* Waiting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F2FBE83DF48634DFA988423 /* Waiting.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -90,6 +95,11 @@
 		688697C353AA3BAB56A78846 /* PowerShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PowerShell.swift; path = ../app/Sources/Kafes/PowerShell.swift; sourceTree = SOURCE_ROOT; };
 		23CEEA102D6A4EC2B8E2DAFF /* WindowsNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WindowsNotifications.swift; path = ../app/Sources/Kafes/WindowsNotifications.swift; sourceTree = SOURCE_ROOT; };
 		F1429636FDDE67536001E201 /* WindowSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WindowSurface.swift; path = ../app/Sources/Kafes/WindowSurface.swift; sourceTree = SOURCE_ROOT; };
+		4560967CD0E30D9C73A95185 /* PictureRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PictureRenderer.swift; path = ../app/Sources/Kafes/PictureRenderer.swift; sourceTree = SOURCE_ROOT; };
+		8C0C7FD69AC49E2AA27A0CAB /* SharedPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SharedPicture.swift; path = ../app/Sources/Kafes/SharedPicture.swift; sourceTree = SOURCE_ROOT; };
+		3309A0134080FCE1E8D4E897 /* shim.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = shim.c; path = ../app/Sources/CKafes/shim.c; sourceTree = SOURCE_ROOT; };
+		6816EE7CAB88FCCC5EC0D91F /* WindowPictureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WindowPictureTests.swift; path = ../app/Tests/KafesTests/WindowPictureTests.swift; sourceTree = SOURCE_ROOT; };
+		5F2FBE83DF48634DFA988423 /* Waiting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Waiting.swift; path = ../app/Tests/KafesTests/Waiting.swift; sourceTree = SOURCE_ROOT; };
 		E6D5E6FD25D984CC3EA7B970 /* Kafes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Kafes.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2FC03072F255815771F1CE88 /* KafesTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KafesTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A53EA1AD23C051D3C47DBBCB /* KafesUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KafesUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -172,6 +182,11 @@
 				688697C353AA3BAB56A78846 /* PowerShell.swift */,
 				23CEEA102D6A4EC2B8E2DAFF /* WindowsNotifications.swift */,
 				F1429636FDDE67536001E201 /* WindowSurface.swift */,
+				4560967CD0E30D9C73A95185 /* PictureRenderer.swift */,
+				8C0C7FD69AC49E2AA27A0CAB /* SharedPicture.swift */,
+				3309A0134080FCE1E8D4E897 /* shim.c */,
+				6816EE7CAB88FCCC5EC0D91F /* WindowPictureTests.swift */,
+				5F2FBE83DF48634DFA988423 /* Waiting.swift */,
 			);
 			name = "Shared with the Mac app";
 			sourceTree = "<group>";
@@ -388,6 +403,9 @@
 				0881248C33F67C015D84331E /* PowerShell.swift in Sources */,
 				5688D1428267B8065C1E54B2 /* WindowsNotifications.swift in Sources */,
 				6D6D1509E1D28E996D1E5DFF /* WindowSurface.swift in Sources */,
+				E0947962F1410D41B5C4AE67 /* PictureRenderer.swift in Sources */,
+				C78FE6CED2F7877719E73E98 /* SharedPicture.swift in Sources */,
+				BA98925C9A7DCF0E44F1A9E5 /* shim.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -395,6 +413,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				016CE83C9280F1E49A212E13 /* WindowPictureTests.swift in Sources */,
+				944FBF504777A612ED980F21 /* Waiting.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -448,7 +468,10 @@
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_OPTIMIZATION_LEVEL = 0;
 				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = "$(SRCROOT)/../crates/kafes-core/src";
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/../app/Sources/CKafes/include",
+					"$(SRCROOT)/../crates/kafes-core/src",
+				);
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				KAFES_APP_GROUP = "group.$(KAFES_BUNDLE_ID)";
 				KAFES_BUNDLE_ID = dev.kafes.Kafes;
@@ -484,7 +507,10 @@
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				HEADER_SEARCH_PATHS = "$(SRCROOT)/../crates/kafes-core/src";
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/../app/Sources/CKafes/include",
+					"$(SRCROOT)/../crates/kafes-core/src",
+				);
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				KAFES_APP_GROUP = "group.$(KAFES_BUNDLE_ID)";
 				KAFES_BUNDLE_ID = dev.kafes.Kafes;

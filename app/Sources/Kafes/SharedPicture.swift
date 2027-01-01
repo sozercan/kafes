@@ -2,6 +2,7 @@ import CKafes
 import Foundation
 import Metal
 
+#if os(macOS)
 /// Memory for one picture that Kafes and a Dock app both have, and nobody else.
 final class PictureMemory {
     static let capacity = Int(KAFES_DOCK_CAPACITY)
@@ -137,6 +138,7 @@ final class PictureSlots {
         return true
     }
 }
+#endif
 
 /// What a window shows of a picture, on its way from the session to the window, which can be in a Dock app.
 struct PictureUpdate: Codable, Equatable {
@@ -150,7 +152,9 @@ struct PictureUpdate: Codable, Equatable {
     var slot: Int?
     /// The picture itself, which each process has for itself.
     var picture: WindowPicture?
+    #if os(macOS)
     var copy: PictureSlots.Copy?
+    #endif
 
     private enum CodingKeys: CodingKey { case regions, mappedWidth, mappedHeight, isOpaque, layout, slot }
 

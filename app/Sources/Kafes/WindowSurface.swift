@@ -33,13 +33,11 @@ final class WindowSurface {
     private static let maxStrips = 16
     var allocationSize: Int { storage?.allocationSize ?? context.bytesPerRow * height }
 
-    #if os(macOS)
     /// Pictures that the bitmap lacks, from the oldest to the newest. Their regions do not overlap. The
     /// bitmap gets them when something needs their pixels, and what is painted over them cuts them.
     private var pictures: [(picture: WindowPicture, regions: [CGRect])] = []
     private static let maxPictures = 4
     private static let maxRegions = 128
-    #endif
 
     func matches(_ width: Int, _ height: Int) -> Bool { self.width == width && self.height == height }
 
@@ -78,7 +76,6 @@ final class WindowSurface {
         return surface
     }
 
-    #if os(macOS)
     /// Shows parts of a picture from here on. Returns `false` if they do not fit the surface.
     func show(_ picture: WindowPicture, in regions: [CGRect]) -> Bool {
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
@@ -95,6 +92,7 @@ final class WindowSurface {
         pictures.append((picture, regions))
         // The GPU finds the alpha of a row where the row is in memory.
         settleRows()
+        // In the background, the next one usually hides this before anything needs its pixels.
         if storage == nil || PictureRenderer.shared == nil || WindowPicture.isOverLimit || pictures.count > Self.maxPictures
             || pictures.reduce(0, { $0 + $1.regions.count }) > Self.maxRegions {
             settlePictures()
@@ -113,12 +111,12 @@ final class WindowSurface {
     }
 
     /// Puts the pictures into the bitmap, for whoever reads it.
-    private func settlePictures() {
+    func settlePictures() {
         guard !pictures.isEmpty else { return }
         let parts = pictures
         pictures.removeAll()
         settleRows()
-        if let storage, PictureRenderer.shared?.settle(parts, into: storage) == true { return }
+        if let storage, PictureRenderer.current?.settle(parts, into: storage) == true { return }
         guard let base = context.data else { return }
         if let storage, storage.lock(options: [], seed: nil) != 0 { return }
         defer { _ = storage?.unlock(options: [], seed: nil) }
@@ -131,7 +129,7 @@ final class WindowSurface {
 
     /// Completes a display buffer on the GPU. Only what pictures leave uncovered comes from the bitmap.
     private func paintPictures(into image: IOSurface, dirty: [CGRect]) -> Bool {
-        guard let storage, let renderer = PictureRenderer.shared else { return false }
+        guard let storage, let renderer = PictureRenderer.current else { return false }
         var rest = dirty.filter { !$0.isEmpty }
         for region in pictures.flatMap(\.regions) { rest = rest.flatMap { $0.subtracting(region) } }
         let parts = pictures.compactMap { part -> (picture: WindowPicture, regions: [CGRect])? in
@@ -140,12 +138,6 @@ final class WindowSurface {
         }
         return copy(to: image, dirty: rest) && (parts.isEmpty || renderer.paint(parts, over: storage, into: image))
     }
-
-    #else
-    // The session paints H.264 pictures itself.
-    private func cutPictures(_ rect: CGRect) {}
-    private func settlePictures() {}
-    #endif
 
     func makeDisplayBuffer() -> IOSurface? {
         guard storage != nil else { return nil }
@@ -235,7 +227,6 @@ final class WindowSurface {
             buffers.append(Buffer(storage: storage, dirty: [CGRect(x: 0, y: 0, width: width, height: height)]))
         }
         let image = buffers[index].storage
-        #if os(macOS)
         if !pictures.isEmpty {
             if scroll == nil, paintPictures(into: image, dirty: buffers[index].dirty) {
                 buffers[index].dirty.removeAll(keepingCapacity: true)
@@ -244,7 +235,6 @@ final class WindowSurface {
             }
             settlePictures()
         }
-        #endif
         guard copy(to: image, dirty: buffers[index].dirty, scroll: scroll, previous: current) else { return .unavailable }
         buffers[index].dirty.removeAll(keepingCapacity: true)
         buffers[index].gridPixels = 0
@@ -459,13 +449,11 @@ final class WindowSurface {
                 let row = source(i)
                 guard row < height, down ? row < top + i : row > top + i else { return false }
             }
-            #if os(macOS)
             // The rows that move, and those that they come from.
             let sources = (0..<count).map(source)
             let first = min(top, sources.min() ?? top), last = max(top + count - 1, sources.max() ?? top)
             let band = CGRect(x: left, y: first, width: columns, height: last - first + 1)
             if pictures.contains(where: { $0.regions.contains { $0.intersects(band) } }) { settlePictures() }
-            #endif
             if strips.count > Self.maxStrips {
                 settleRows()
                 guard strips.isEmpty else { return false }
@@ -579,7 +567,6 @@ final class WindowSurface {
     }
 }
 
-#if os(macOS)
 private extension CGRect {
     /// Up to four parts of the rectangle that are not in `hole`.
     func subtracting(_ hole: CGRect) -> [CGRect] {
@@ -593,7 +580,6 @@ private extension CGRect {
         ].filter { !$0.isEmpty }
     }
 }
-#endif
 
 extension CGImage {
     /// Contiguous 32-bit rows. Window regions use the drawing context’s BGRA format,

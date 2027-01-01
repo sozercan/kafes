@@ -9,7 +9,9 @@ final class WindowPicture {
     /// 8-bit luma, and chroma with a U and a V sample in turn at half the resolution.
     enum Planes {
         case decoded(CVPixelBuffer)
+        #if os(macOS)
         case shared(SharedPicture)
+        #endif
     }
 
     let planes: Planes
@@ -28,9 +30,11 @@ final class WindowPicture {
             guard CVPixelBufferGetPlaneCount(buffer) == 2 else { return nil }
             width = CVPixelBufferGetWidthOfPlane(buffer, 0)
             height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        #if os(macOS)
         case let .shared(picture):
             width = picture.layout.width
             height = picture.layout.height
+        #endif
         }
         // The GPU multiplies these with coordinates in 32 bits.
         guard (1...Int(UInt16.max)).contains(mappedWidth), (1...Int(UInt16.max)).contains(mappedHeight) else { return nil }
@@ -74,8 +78,10 @@ final class WindowPicture {
             guard let luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
                   let chroma = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else { return }
             convert(luma, CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), chroma, CVPixelBufferGetBytesPerRowOfPlane(buffer, 1))
+        #if os(macOS)
         case let .shared(picture):
             convert(picture.base, picture.layout.stride, picture.base + picture.layout.chromaOffset, picture.layout.stride)
+        #endif
         }
     }
 }
@@ -104,8 +110,12 @@ struct PictureLayout: Codable, Equatable {
 
 /// Converts pictures and composes them with the alpha of a window in one pass.
 final class PictureRenderer {
-    /// `nil` on a Mac without a usable GPU, which leaves the conversion to the CPU.
+    /// `nil` on a device without a usable GPU, which leaves the conversion to the CPU.
     static let shared = PictureRenderer()
+    /// iOS refuses the GPU to an app in the background. Only for the main thread.
+    static var isInBackground = false
+    /// For work that starts now.
+    static var current: PictureRenderer? { isInBackground ? nil : shared }
 
     private struct Region {
         var origin: SIMD2<UInt32>
@@ -169,8 +179,7 @@ final class PictureRenderer {
 
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
-              // Regions of any size need dispatches that do not round up to whole groups.
-              device.supportsFamily(.mac2) || device.supportsFamily(.apple4),
+              Self.isUsable(device),
               let library = try? device.makeLibrary(source: Self.code, options: nil),
               let opaquePipeline = Self.pipeline(library, isOpaque: true),
               let alphaPipeline = Self.pipeline(library, isOpaque: false) else { return nil }
@@ -178,6 +187,15 @@ final class PictureRenderer {
         self.queue = queue
         self.opaquePipeline = opaquePipeline
         self.alphaPipeline = alphaPipeline
+    }
+
+    /// Regions of any size need dispatches that do not round up to whole groups.
+    private static func isUsable(_ device: MTLDevice) -> Bool {
+        #if targetEnvironment(simulator)
+        true // It says that it is an older one, but is the GPU of the Mac.
+        #else
+        device.supportsFamily(.mac2) || device.supportsFamily(.apple4)
+        #endif
     }
 
     private static func pipeline(_ library: MTLLibrary, isOpaque: Bool) -> MTLComputePipelineState? {
@@ -238,6 +256,7 @@ final class PictureRenderer {
         }
     }
 
+    #if os(macOS)
     /// Where a decoder wrote a picture, for a copy that takes half the energy of one between textures.
     private struct PictureSource {
         let memory: MTLBuffer
@@ -271,6 +290,7 @@ final class PictureRenderer {
               }) else { return nil }
         return PictureSource(memory: memory, luma: luma, chroma: chroma, layout: layout)
     }
+    #endif
 
     /// The bitmap of a window or a display buffer. The BGRA bytes are read and written as they are.
     private func bitmap(_ surface: IOSurface) -> MTLTexture? {
@@ -286,6 +306,7 @@ final class PictureRenderer {
                   let luma = texture(surface, plane: 0, .r8Uint, picture.width, picture.height, .shaderRead),
                   let chroma = texture(surface, plane: 1, .rg8Uint, chromaWidth, chromaHeight, .shaderRead) else { return nil }
             return (luma, chroma)
+        #if os(macOS)
         case let .shared(shared):
             func plane(_ format: MTLPixelFormat, _ width: Int, _ height: Int, _ offset: Int) -> MTLTexture? {
                 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
@@ -296,6 +317,7 @@ final class PictureRenderer {
             guard let luma = plane(.r8Uint, picture.width, picture.height, 0),
                   let chroma = plane(.rg8Uint, chromaWidth, chromaHeight, shared.layout.chromaOffset) else { return nil }
             return (luma, chroma)
+        #endif
         }
     }
 
@@ -364,6 +386,7 @@ final class PictureRenderer {
         return commands.status == .completed
     }
 
+    #if os(macOS)
     /// Starts to copy the planes of a decoded picture into `buffer`, and returns how they lie there.
     func copy(_ picture: WindowPicture, into buffer: MTLBuffer) -> (commands: MTLCommandBuffer, layout: PictureLayout)? {
         guard let commands = queue.makeCommandBuffer(), let encoder = commands.makeBlitCommandEncoder() else { return nil }
@@ -392,4 +415,5 @@ final class PictureRenderer {
         commands.commit()
         return (commands, layout)
     }
+    #endif
 }

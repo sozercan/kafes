@@ -72,10 +72,8 @@ enum WindowEvent: Codable, Equatable {
     case windowDeleted(UInt32)
     case windowPixels(id: UInt32, contentWidth: Int, contentHeight: Int, region: KafesRect, bgra: Data)
     case windowScroll(id: UInt32, move: WindowScroll, rows: Data)
-    #if os(macOS)
     /// Comes in place of the pixels of a large H.264 picture, for the GPU.
     case windowPicture(id: UInt32, contentWidth: Int, contentHeight: Int, PictureUpdate)
-    #endif
     case activeWindow(UInt32?)
     case zOrder([UInt32])
     case cursor(RemoteCursor)
@@ -103,10 +101,8 @@ enum WindowEvent: Codable, Equatable {
 
     var deliveryBytes: Int {
         if case let .windowScroll(_, move, rows) = self { return max(rows.count, move.paintBytes) }
-        #if os(macOS)
         // The memory that waits with it.
         if case let .windowPicture(_, _, _, update) = self { return update.layout.bytes }
-        #endif
         return payload.count
     }
 }
@@ -255,7 +251,6 @@ private final class Relay {
                 id: id, move: move, rows: Data(bytes: rows, count: count * MemoryLayout<UInt16>.size)
             ))
         }
-        #if os(macOS)
         if paintsPictures {
             callbacks.window_picture = { context, picture in
                 guard let picture = picture?.pointee, let image = picture.pixel_buffer,
@@ -270,7 +265,6 @@ private final class Relay {
                 ))
             }
         }
-        #endif
         callbacks.active_window = { context, id in
             Relay.from(context).post(.activeWindow(id == 0 ? nil : id))
         }
@@ -408,8 +402,9 @@ final class RemoteSession {
         }
         defer { withExtendedLifetime(authorization) {} }
         relay.handler = handler
+        relay.paintsPictures = PictureRenderer.shared != nil
         #if os(macOS)
-        relay.paintsPictures = settings.video && settings.gpuVideo && PictureRenderer.shared != nil
+        if !settings.video || !settings.gpuVideo { relay.paintsPictures = false }
         #endif
         var callbacks = relay.callbacks
         var errorBuffer = [CChar](repeating: 0, count: 512)

@@ -504,6 +504,9 @@ final class Connection: ObservableObject {
     /// sound. Ask for the time it takes to look something up in another app and come back.
     func enteredBackground() {
         stopPresenting()
+        PictureRenderer.isInBackground = true
+        // A suspended app should not hold the memory of the decoder.
+        for window in windows.values { window.surface?.settlePictures() }
         // Also for a connection that starts while iOS asks for the microphone.
         isHidden = true
         guard session != nil else { return }
@@ -519,6 +522,7 @@ final class Connection: ObservableObject {
     }
 
     func becameActive() {
+        PictureRenderer.isInBackground = false
         Keychain.reconcileSavedAccounts(defaults: defaults)
         kafes_screen_clear(false)
         endBackgroundTask()
@@ -1420,6 +1424,10 @@ final class Connection: ObservableObject {
         case let .windowScroll(id, move, rows):
             guard let surface = windows[id]?.surface, surface.scroll(move, rows: rows) else { break }
             painted(id, move.region, isNew: false)
+        case let .windowPicture(id, width, height, update):
+            guard let surface = windows[id]?.surface, surface.matches(width, height), let picture = update.picture,
+                  surface.show(picture, in: update.regions.map(\.cgRect)) else { break }
+            for region in update.regions { painted(id, region, isNew: false) }
         case let .activeWindow(id):
             // The new window may not be listed or identified yet. Remember the one losing
             // the keyboard now that we know whether it was a console.
