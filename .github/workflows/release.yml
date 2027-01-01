@@ -34,6 +34,7 @@ jobs:
       dmg: ${{ steps.version.outputs.dmg }}
       sha256: ${{ steps.dmg.outputs.sha256 }}
       helper_sha256: ${{ steps.helper.outputs.sha256 }}
+      session_sha256: ${{ steps.helper.outputs.session_sha256 }}
       signed: ${{ steps.signing.outputs.signed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,8 +151,9 @@ jobs:
           KAFES_VERSION: ${{ steps.version.outputs.version }}
         run: |
           scripts/build-setup.sh
-          cp build/setup/KafesHelperSetup.exe .
+          cp build/setup/KafesHelperSetup.exe build/setup/KafesHelper.exe .
           echo "sha256=$(shasum -a 256 KafesHelperSetup.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "session_sha256=$(shasum -a 256 KafesHelper.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -159,6 +161,7 @@ jobs:
           path: |
             ${{ steps.version.outputs.dmg }}
             KafesHelperSetup.exe
+            KafesHelper.exe
           if-no-files-found: error
 
   # Published releases are immutable here, so to replace one, tag a new version.
@@ -182,6 +185,7 @@ jobs:
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
           SHA256: ${{ needs.build.outputs.sha256 }}
           HELPER_SHA256: ${{ needs.build.outputs.helper_sha256 }}
+          SESSION_SHA256: ${{ needs.build.outputs.session_sha256 }}
           SIGNED: ${{ needs.build.outputs.signed }}
         run: |
           {
@@ -194,15 +198,17 @@ jobs:
               echo "This build is signed ad hoc. macOS may ask again for access you gave an earlier version."
             fi
             echo
-            echo "**KafesHelperSetup.exe** is only for a PC that you reach through Tailcat. It is not signed,"
-            echo "so when Windows blocks it, click **More info**, then **Run anyway**."
+            echo "**KafesHelperSetup.exe** is only for a PC that you reach through Tailcat. **KafesHelper.exe** is for"
+            echo "other PCs, and optional. See [Kafes Helper](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/helper.md)."
+            echo "They are not signed, so Windows may ask before it runs them."
             echo
             echo "SHA-256:"
             echo "- \`$DMG\`: \`$SHA256\`"
             echo "- \`KafesHelperSetup.exe\`: \`$HELPER_SHA256\`"
+            echo "- \`KafesHelper.exe\`: \`$SESSION_SHA256\`"
             echo
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" "$DMG" KafesHelperSetup.exe --verify-tag --title "$GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" "$DMG" KafesHelperSetup.exe KafesHelper.exe --verify-tag --title "$GITHUB_REF_NAME" \
             --prerelease="$PRERELEASE" --generate-notes --notes-file notes.md
 
   # A job of its own, so that re-running it after a failure leaves the release alone.

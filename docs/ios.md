@@ -132,7 +132,7 @@ drive redirection, and Windows apps rather than the desktop.
 ## All apps, notifications and Shortcuts
 
 - **All apps:** the list of apps includes everything in the Start menu of the PC, a moment after the
-  first Windows app is open. It needs a PC that allows PowerShell and drive redirection.
+  first Windows app is open. It needs [Kafes Helper](helper.md) on the PC, and drive redirection.
 - **Notifications:** with **Windows notifications** in **Settings**, Kafes shows those of all Windows apps, as
   [on the Mac](using-windows-apps.md#notifications-of-all-windows-apps). They arrive while Kafes is
   connected, which ends soon after you leave the app unless a call or other sound goes on.

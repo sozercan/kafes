@@ -17,7 +17,7 @@ on:
       - 'app/Sources/Kafes/Keychain.swift'
       - 'app/Sources/Kafes/OpenedFiles.swift'
       - 'app/Sources/Kafes/PictureRenderer.swift'
-      - 'app/Sources/Kafes/PowerShell.swift'
+      - 'app/Sources/Kafes/PCHelper.swift'
       - 'app/Sources/Kafes/RemoteSession.swift'
       - 'app/Sources/Kafes/RemoteWindowInfo.swift'
       - 'app/Sources/Kafes/SavedPC.swift'

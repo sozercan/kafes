@@ -17,6 +17,8 @@ pub struct Files {
     pub folder: PathBuf,
     pub program: PathBuf,
     pub tailcat: PathBuf,
+    /// Kafes starts it from here.
+    pub helper: PathBuf,
     /// The keys of the Macs that may connect, one per line.
     pub allowed: PathBuf,
     /// The service writes only here.
@@ -38,6 +40,7 @@ impl Files {
         Ok(Self {
             program: folder.join(format!("{NAME}.exe")),
             tailcat: folder.join("tailcat.exe"),
+            helper: folder.join("KafesHelper.exe"),
             allowed: folder.join("allowed-macs.txt"),
             address: tunnel.join("address.txt"),
             waiting: tunnel.join("waiting.txt"),

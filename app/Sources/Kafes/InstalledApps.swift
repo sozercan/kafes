@@ -105,7 +105,7 @@ struct InstalledApp: Codable, Equatable {
         }
     }
 
-    /// Reads what PowerShell wrote. The PC chooses the contents, so take only what a menu can show.
+    /// Reads what the helper wrote. The PC chooses the contents, so take only what a menu can show.
     static func list(from data: Data) throws -> [InstalledApp] {
         let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
         let json = data.starts(with: byteOrderMark) ? data.dropFirst(byteOrderMark.count) : data
@@ -237,14 +237,13 @@ final class InstalledApps: ObservableObject {
     }
 
     /// Reads the list once per connection. Call this only while a Windows app is open: Windows
-    /// signs a session out soon after its last program ends, and PowerShell must not be that one.
+    /// signs a session out soon after its last program ends, and the helper must not be that one.
     @MainActor
-    func refresh(with powerShell: PowerShell) {
+    func refresh(with helper: PCHelper) {
         guard request == .idle, let pc, let folder else { return }
         // A list can arrive after Kafes stopped waiting for it, which this removes.
-        let file = PowerShell.file("installed-apps-", ".json", in: folder)
-        let started = powerShell.run(Self.script(writingTo: file.lastPathComponent), file: file,
-                                     limit: Self.sizeLimit, timeout: Self.timeout) { [weak self] result in
+        let file = PCHelper.file("installed-apps-", ".json", in: folder)
+        let started = helper.run("apps", Self.size, file: file, limit: Self.sizeLimit, timeout: Self.timeout) { [weak self] result in
             do { try self?.take(result.get(), for: pc) }
             catch { NSLog("Kafes: could not list the installed apps: %@", error.localizedDescription) }
         }
@@ -266,75 +265,9 @@ final class InstalledApps: ObservableObject {
     }
 
     #if os(macOS)
-    private static let isLarge = false
+    private static let size: [String] = []
     #else
-    /// iOS shows them as large as those of its own apps.
-    private static let isLarge = true
+    /// iOS shows their icons as large as those of its own apps.
+    private static let size = ["large"]
     #endif
-
-    /// Store apps come with their icon in several sizes: 32 pixels fill a menu on a Retina display.
-    /// Others have it in the program. Drive redirection takes long to open a file and for every
-    /// write, so this opens it while it reads the icons, and then writes once. If the PC does not
-    /// allow any of that, it sends the names alone.
-    static func script(writingTo file: String, isLarge: Bool = isLarge) -> String {
-        // Windows has most icons with 256 pixels, but .NET gets only 32 of them from a program.
-        // Without its own type, as where the PC allows no such code, the small ones have to do.
-        let prepare = isLarge ? #"""
-          $side = 96; $icons = $null; $handles = New-Object IntPtr[] 1; $ids = New-Object int[] 1;
-          try { $icons = Add-Type -PassThru -Namespace Kafes -Name Icons -MemberDefinition ('[DllImport(Quser32.dllQ, CharSet = CharSet.Unicode)]
-            public static extern int PrivateExtractIcons(string file, int index, int width, int height, IntPtr[] icons, int[] ids, int count, int flags);').Replace('Q', [string][char]34) } catch {};
-        """# : ""
-        let sizes = isLarge ? "'targetsize-256_altform-unplated.', 'altform-unplated_targetsize-256.', 'targetsize-96_altform-unplated.', 'scale-400.', " : ""
-        let shrink = isLarge ? #"""
-                  if ($path) { $image = [Drawing.Image]::FromFile($path);
-                    if ($image.Width -gt $side) { $png = New-Object IO.MemoryStream;
-                      (New-Object Drawing.Bitmap($image, $side, $side)).Save($png, [Drawing.Imaging.ImageFormat]::Png);
-                      $icon = [Convert]::ToBase64String($png.ToArray()) }; $image.Dispose() }
-        """# : ""
-        let large = isLarge ? #"""
-                $bitmap = $null; $handles[0] = [IntPtr]::Zero;
-                if ($icons -and $icons::PrivateExtractIcons($program, 0, $side, $side, $handles, $ids, 1, 0) -gt 0 -and $handles[0] -ne [IntPtr]::Zero) {
-                  $bitmap = [Drawing.Icon]::FromHandle($handles[0]).ToBitmap() } else { $bitmap = [Drawing.Icon]::ExtractAssociatedIcon($program).ToBitmap() };
-        """# : #"""
-                $bitmap = [Drawing.Icon]::ExtractAssociatedIcon($program).ToBitmap();
-        """#
-        return PowerShell.command(#"""
-        $ErrorActionPreference = 'Stop'; $file = '\\tsclient\Kafes\\#(file)';
-        try {
-          Add-Type -AssemblyName System.Drawing;
-          $items = (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items();
-          if (-not $items.Count) { throw 'No apps' };
-          $open = [PowerShell]::Create().AddScript({ [IO.File]::Create($args[0], 1) }).AddArgument($file);
-          $opening = $open.BeginInvoke();
-          \#(prepare)
-          $apps = @(foreach ($app in $items) {
-            $icon = $null;
-            try {
-              $program = switch ($app.Path) {
-                'Microsoft.Windows.Explorer' { $env:windir + '\explorer.exe' }
-                'Microsoft.Windows.ControlPanel' { $env:windir + '\system32\control.exe' }
-                default { $app.ExtendedProperty('System.Link.TargetParsingPath') } };
-              if (-not $program) {
-                $logo = Join-Path $app.ExtendedProperty('System.AppUserModel.PackageInstallPath') $app.ExtendedProperty('System.Tile.SmallLogoPath');
-                $path = $null; foreach ($kind in \#(sizes)'targetsize-32_altform-unplated.', 'altform-unplated_targetsize-32.',
-                    'targetsize-48_altform-unplated.', 'altform-unplated_targetsize-48.',
-                    'targetsize-24_altform-unplated.', 'scale-200.', 'scale-100.', '') {
-                  $path = [IO.Path]::ChangeExtension($logo, $kind + 'png');
-                  if ([IO.File]::Exists($path)) { $icon = [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)); break }; $path = $null }
-                \#(shrink)
-              } elseif (([IO.DriveInfo]$program).DriveType -eq 'Fixed') {
-                $png = New-Object IO.MemoryStream;
-                \#(large)
-                $bitmap.Save($png, [Drawing.Imaging.ImageFormat]::Png);
-                $icon = [Convert]::ToBase64String($png.ToArray()) }
-            } catch {};
-            @{ Name = $app.Name; AppID = $app.Path; Icon = $icon } });
-          $json = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress $apps));
-          if ($json.Length -gt \#(sizeLimit)) { throw 'Too large' };
-          $stream = $open.EndInvoke($opening)[0]; $stream.Write($json, 0, $json.Length); $stream.Close()
-        } catch {
-          try { if (-not $stream) { $stream = $open.EndInvoke($opening)[0] }; $stream.Close() } catch {};
-          ConvertTo-Json -Compress @(Get-StartApps | Select-Object Name, AppID) | Set-Content -Encoding UTF8 -LiteralPath $file }
-        """#)
-    }
 }

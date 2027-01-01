@@ -1,5 +1,7 @@
 #!/bin/sh
-# Builds build/setup/KafesHelperSetup.exe, which people run on the PC to reach it through Tailcat.
+# Builds build/setup/KafesHelper.exe, which does on the PC what Remote Desktop cannot, and
+# build/setup/KafesHelperSetup.exe, which people run on the PC to reach it through Tailcat. That
+# one installs the other too.
 # It contains the Tailcat server that Tailscale publishes for Windows. Microsoft Defender takes
 # version 0.8.0 for a trojan and removes it.
 set -eu
@@ -20,4 +22,12 @@ if [ ! -f "$out/$name.gz" ]; then
     mv "$out/$name.tmp" "$out/$name.gz"
     rm "$out/$name.zip" "$out/tailcat.exe"
 fi
-KAFES_TAILCAT_SERVER="$out/$name.gz" scripts/build-windows.sh kafes-setup KafesHelperSetup "$out"
+scripts/build-windows.sh kafes-helper KafesHelper "$out"
+# Windows does not come with the libraries of the compiler.
+for library in unwind gcc winpthread; do
+    if LC_ALL=C grep -aqiE "lib$library[a-z0-9_.+-]*\.dll" "$out/KafesHelper.exe"; then
+        echo "KafesHelper.exe needs a library that Windows does not have: $library" >&2
+        exit 1
+    fi
+done
+KAFES_HELPER="$out/KafesHelper.exe" KAFES_TAILCAT_SERVER="$out/$name.gz" scripts/build-windows.sh kafes-setup KafesHelperSetup "$out"

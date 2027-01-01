@@ -5,8 +5,8 @@ import XCTest
 final class DroppedFilesTests: XCTestCase {
     private var folder: URL!
     private var arguments: [String] = []
-    @MainActor private lazy var powerShell = PowerShell { [unowned self] program, argument in
-        XCTAssertEqual(program, "powershell.exe")
+    @MainActor private lazy var helper = PCHelper { [unowned self] program, argument in
+        XCTAssertEqual(program, PCHelper.program)
         arguments.append(argument)
         return true
     }
@@ -31,21 +31,17 @@ final class DroppedFilesTests: XCTestCase {
     }
 
     @MainActor func testWindowsGetsThePathsInAFileAndAnswersThere() throws {
-        // PowerShell also ends a string at a typographic quote.
         let paths = [#"\\tsclient\Kafes\1\Müller’s $(calc) `n.txt"#, #"\\tsclient\Kafes\2\b.txt"#]
         var results: [String?] = []
         let copy = { [unowned self] in
-            XCTAssertTrue(DroppedFiles.copy(paths, folder: folder, with: powerShell) { result in
+            XCTAssertTrue(DroppedFiles.copy(paths, folder: folder, with: helper) { result in
                 if case let .failure(error) = result { results.append(error.localizedDescription) } else { results.append(nil) }
             })
         }
         copy()
         let request = try XCTUnwrap(files.first)
         XCTAssertEqual(try String(contentsOf: request, encoding: .utf8), paths.map { $0 + "\r\n" }.joined())
-        XCTAssertTrue(arguments[0].contains(#"'\\tsclient\Kafes\\#(request.lastPathComponent)'"#))
-        XCTAssertFalse(arguments[0].contains("calc"))
-        XCTAssertEqual(arguments[0].filter { $0 == "\"" }.count, 2, "Windows would end the command early")
-        XCTAssertTrue(powerShell.isConsole(appID: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"))
+        XCTAssertEqual(arguments, [#"clipboard \\tsclient\Kafes\\#(request.lastPathComponent)"#])
 
         setxattr(request.path, OpenedFiles.writingMark, "", 0, 0, 0)
         try Data().write(to: request)
@@ -58,7 +54,6 @@ final class DroppedFilesTests: XCTestCase {
         RunLoop.main.run(until: Date() + 0.3)
         XCTAssertEqual(results, [nil])
         XCTAssertTrue(files.isEmpty)
-        XCTAssertFalse(powerShell.isConsole(appID: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"))
 
         copy()
         try Data("The clipboard is in use.".utf8).write(to: try XCTUnwrap(files.first))
@@ -69,7 +64,7 @@ final class DroppedFilesTests: XCTestCase {
     @MainActor func testARequestCanBeLongerThanAnyAnswer() throws {
         var results: [Data?] = []
         let request = Data(repeating: 0x61, count: 100)
-        XCTAssertTrue(powerShell.run("", file: folder.appendingPathComponent("1"), request: request, limit: 9, timeout: 5) {
+        XCTAssertTrue(helper.run("", file: folder.appendingPathComponent("1"), request: request, limit: 9, timeout: 5) {
             results.append(try? $0.get())
         })
         RunLoop.main.run(until: Date() + 0.3)
@@ -98,7 +93,7 @@ final class DroppedFilesTests: XCTestCase {
     @MainActor func testAnUnansweredCommandFails() {
         var failed = 0
         let run = { [unowned self] (name: String) in
-            _ = powerShell.run("", file: folder.appendingPathComponent(name), request: Data("?".utf8), limit: 9, timeout: 0.2) {
+            _ = helper.run("", file: folder.appendingPathComponent(name), request: Data("?".utf8), limit: 9, timeout: 0.2) {
                 if case .failure = $0 { failed += 1 }
             }
         }
@@ -107,30 +102,28 @@ final class DroppedFilesTests: XCTestCase {
         XCTAssertEqual(failed, 1)
         XCTAssertTrue(files.isEmpty)
 
-        XCTAssertFalse(PowerShell { _, _ in false }.run("", file: folder.appendingPathComponent("2"), request: Data("?".utf8),
+        XCTAssertFalse(PCHelper { _, _ in false }.run("", file: folder.appendingPathComponent("2"), request: Data("?".utf8),
                                                         limit: 9, timeout: 1) { _ in XCTFail("it never ran") })
         XCTAssertTrue(files.isEmpty)
     }
 
-    @MainActor func testTellsItsPowerShellFromTheUsers() {
+    @MainActor func testAHelperThatDoesNotStartEndsItsCommand() {
         var failures: [String] = []
         let run = { [unowned self] (name: String) in
-            _ = powerShell.run("", file: folder.appendingPathComponent(name), limit: 9, timeout: 60) {
+            _ = helper.run("", file: folder.appendingPathComponent(name), limit: 9, timeout: 60) {
                 if case let .failure(error) = $0 { failures.append("\(name): \(error.localizedDescription)") }
             }
         }
-        powerShell.userLaunched("powershell.exe")
-        powerShell.userLaunched("notepad.exe")
         run("1")
-        powerShell.userLaunched("powershell.exe")
         run("2")
-        XCTAssertFalse(powerShell.completed("notepad.exe", failure: nil))
-        XCTAssertEqual((1...4).map { powerShell.completed("powershell.exe", failure: "no \($0)") }, [false, true, false, true])
-        XCTAssertEqual(failures, ["1: no 2", "2: no 4"])
+        XCTAssertFalse(helper.completed("notepad.exe", failure: "no"))
+        XCTAssertTrue(helper.completed(PCHelper.program, failure: nil))
+        XCTAssertTrue(helper.completed(PCHelper.program, failure: "It is not there."))
+        XCTAssertFalse(helper.completed(PCHelper.program, failure: "It is not there."))
+        XCTAssertEqual(failures, ["2: Kafes Helper did not start on the PC. It is not there."])
 
         run("3")
-        powerShell.connectionLost()
-        powerShell.userLaunched("powershell.exe")
-        XCTAssertFalse(powerShell.completed("powershell.exe", failure: nil))
+        helper.connectionLost()
+        XCTAssertFalse(helper.completed(PCHelper.program, failure: nil), "it was for the last connection")
     }
 }
