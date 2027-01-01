@@ -585,7 +585,7 @@ final class Connection: ObservableObject {
         // A new app window takes a Windows app that no other shows.
         if window.windowID == nil { window.windowID = nextApp() }
         // It can need the other column, also with the size of the one before.
-        followSizes()
+        if !isDesktop { followSizes() }
         arrange()
         // A tap on a notification can come first.
         if phase == .connected { openPendingApp() }
