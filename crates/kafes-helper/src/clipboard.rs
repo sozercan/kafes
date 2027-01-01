@@ -21,7 +21,7 @@ use crate::Result;
 
 /// `request` has one path in each line.
 pub fn copy(request: &str) -> Result<()> {
-    let request = std::fs::read_to_string(request)?;
+    let request = crate::patiently(|| std::fs::read_to_string(request))?;
     // Each path ends with a null, and the list with another.
     let mut paths: Vec<u16> = Vec::new();
     for path in request.lines().filter(|path| !path.is_empty()) {

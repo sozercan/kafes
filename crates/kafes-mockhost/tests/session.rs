@@ -1265,6 +1265,7 @@ fn exercise_real_sign_out(config: &Settings, files: &std::path::Path) {
             .map(str::to_owned)
             .collect()
     };
+    // This can start before Windows has the folder of the Mac again.
     let found = others(&ask("sessions", ""));
     assert_eq!(found.len(), 1, "only the one with the desktop");
     // These are the session in use, those of Windows and of other people, and nobody's.

@@ -27,7 +27,7 @@ fn main() -> std::process::ExitCode {
     let [command, file, rest @ ..] = &arguments[..] else {
         return std::process::ExitCode::FAILURE;
     };
-    let answer = |text: &[u8]| std::fs::write(file, text);
+    let answer = |text: &[u8]| patiently(|| std::fs::write(file, text));
     let result = match *command {
         "apps" => apps::list(rest == ["large"]),
         "sessions" => sessions::list(),
@@ -51,6 +51,20 @@ fn main() -> std::process::ExitCode {
     match result.or_else(|error| Ok::<_, std::io::Error>(error.to_string().into_bytes())) {
         Ok(text) if answer(&text).is_ok() => std::process::ExitCode::SUCCESS,
         _ => std::process::ExitCode::FAILURE,
+    }
+}
+
+/// The folder that Kafes shares can come a while after the session, as after a reconnection.
+#[cfg(windows)]
+fn patiently<T>(action: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        match action() {
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            result => return result,
+        }
     }
 }
 
