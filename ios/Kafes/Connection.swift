@@ -180,10 +180,8 @@ final class Connection: ObservableObject {
     private let network = NWPathMonitor()
     private var resizing: Task<Void, Never>?
     private(set) var requestedDesktop: PixelSize?
-    /// What each connection starts with.
+    /// What each connection starts with: the size of the first one, or of the last that a resize took.
     private var firstDesktop = PixelSize(width: 0, height: 0)
-    /// Whether the PC takes another connection for another size.
-    private var resizeReconnects = false
     /// Whether the PC gave less than Kafes asked for. Asking for more then changes nothing, which takes another connection.
     private var isLimited = false
     /// While Windows signs in, it ignores another size for the desktop of its apps. Kafes would have to connect again.
@@ -284,7 +282,7 @@ final class Connection: ObservableObject {
         _ = columns.fit(PixelSize(width: screen.width, height: screen.height))
         desktop = isDesktop ? window.size : columns.start
         (firstDesktop, requestedDesktop) = (desktop, desktop)
-        (resizeReconnects, isLimited) = (false, false)
+        isLimited = false
         phase = .connecting
         workArea = slot(of: window)
         settings.openedFiles = nil
@@ -1363,8 +1361,8 @@ final class Connection: ObservableObject {
         // A new connection sends pictures, also when it was made in the background.
         if isHidden { session?.setVisible(false) }
         remember()
-        // Each connection starts with the size of the first one, or with less if the PC has a limit.
-        if !isDesktop, !resizeReconnects { (requestedDesktop, isLimited) = (firstDesktop, desktop.isSmaller(than: firstDesktop)) }
+        // The PC gives less if it has a limit.
+        if !isDesktop { (requestedDesktop, isLimited) = (firstDesktop, desktop.isSmaller(than: firstDesktop)) }
         settled = Date(timeIntervalSinceNow: Self.settling)
         followSizes()
         arrange()
@@ -1405,7 +1403,7 @@ final class Connection: ObservableObject {
         switch event {
         case .connected: connected()
         case let .reconnecting(_, reason):
-            if reason == .resize { resizeReconnects = true }
+            if reason == .resize, let requestedDesktop { firstDesktop = requestedDesktop }
             interrupted()
         case .signedOut, .ended(""): finish(nil)
         case let .ended(message): finish(Problem(title: "Disconnected", message: message))

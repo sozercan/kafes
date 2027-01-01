@@ -368,6 +368,28 @@ final class ConnectionTests: XCTestCase {
         for window in [first, second] { XCTAssertEqual(connection.slot(of: window), CGRect(x: 0, y: 0, width: 1000, height: 1200)) }
     }
 
+    /// The one that a resize takes, and all after it, start with the size asked for then.
+    func testAConnectionForAnotherSizeIsNoLimit() throws {
+        let first = appWindow(1000, 1600)
+        try connect(.apps, graphics: true, first)
+        let start = connection.desktop
+        _ = try XCTUnwrap(connection.split(first))
+        wait(for: "a wider desktop") { self.connection.desktop.width > start.width }
+        let wide = try XCTUnwrap(connection.requestedDesktop)
+        func reconnect(_ reason: SessionEvent.Reconnect) {
+            connection.handle(.reconnecting("", reason))
+            connection.handle(.display(.desktopReset(width: UInt32(wide.width), height: UInt32(wide.height))))
+            connection.handle(.connected)
+        }
+        reconnect(.resize)
+        connection.resize(first, to: PixelSize(width: 1000, height: 3400))
+        wait(for: "a request for a larger desktop") { self.connection.requestedDesktop != wide }
+        Connection.settling = 60
+        defer { Connection.settling = 0 }
+        reconnect(.interruption)
+        XCTAssertEqual(connection.requestedDesktop, wide, "the larger one is to be asked for again")
+    }
+
     /// A pane can keep the size of the whole window.
     func testTheDesktopGetsItsOtherColumnForASplitWindow() throws {
         let first = appWindow(1000, 1600)
