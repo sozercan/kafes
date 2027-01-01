@@ -371,6 +371,17 @@ final class ConnectionTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(connection.requestedDesktop).width, start.width)
     }
 
+    /// An app window that takes the place of another starts without its size.
+    func testASlowAnswerDoesNotHurryTheSizeOfTheWholeDesktop() throws {
+        let window = appWindow(1000, 1600)
+        try connect(.desktop, window)
+        let asked = try XCTUnwrap(connection.requestedDesktop)
+        connection.handle(.display(.desktopReset(width: 800, height: 600)))
+        connection.resize(window, to: PixelSize(width: 200, height: 200))
+        connection.handle(.display(.desktopReset(width: UInt32(asked.width), height: UInt32(asked.height))))
+        XCTAssertEqual(connection.requestedDesktop, asked)
+    }
+
     /// The one that a resize takes, and all after it, start with the size asked for then.
     func testAConnectionForAnotherSizeIsNoLimit() throws {
         let first = appWindow(1000, 1600)

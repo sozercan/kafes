@@ -1455,7 +1455,7 @@ final class Connection: ObservableObject {
             for window in windows.values { window.forgetPlace() }
             arrange()
             // It was only slow to answer. What Kafes did not ask for meanwhile can still be needed.
-            if wasLimited, !isLimited { followSizes() }
+            if !isDesktop, wasLimited, !isLimited { followSizes() }
         case let .windowUpserted(info): upsert(info)
         case let .windowDeleted(id):
             forget(id)
