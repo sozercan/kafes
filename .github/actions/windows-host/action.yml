@@ -65,6 +65,8 @@ runs:
         .\windows\setup.ps1
         # setup.ps1 opens the firewall for Remote Desktop; the tunnel connects locally.
         Disable-NetFirewallRule -Group '@FirewallAPI.dll,-28752'
+        # As on Windows 11, one user gets a session for the desktop and another for apps.
+        Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fSingleSessionPerUser 0
         Set-Service TermService -StartupType Manual
         Start-Service TermService
         $bytes = New-Object byte[] 18
@@ -72,13 +74,23 @@ runs:
         $password = 'Kf1!' + [Convert]::ToBase64String($bytes).Replace('+', 'a').Replace('/', 'b')
         net user kafes $password /add /y
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        net localgroup Administrators kafes /add
+        # A standard user, as most people are.
+        net localgroup 'Remote Desktop Users' kafes /add
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         New-Item -ItemType Directory "$env:RUNNER_TEMP\host" | Out-Null
         Set-Content "$env:RUNNER_TEMP\host\password" $password -NoNewline
         Set-Content "$env:RUNNER_TEMP\host\name" $env:COMPUTERNAME -NoNewline
         $listening = Test-NetConnection localhost -Port 3389
         if (-not $listening.TcpTestSucceeded) { throw 'Remote Desktop is not listening' }
+
+    - name: Install Kafes Helper, if the job with the tests sent one
+      shell: pwsh
+      run: |
+        $helper = "$env:RUNNER_TEMP\mac\KafesHelper.exe"
+        if (Test-Path $helper) {
+          $folder = New-Item -ItemType Directory "$env:ProgramFiles\Kafes Helper"
+          Copy-Item $helper $folder
+        }
 
     - name: Serve Remote Desktop through Tailcat
       shell: pwsh

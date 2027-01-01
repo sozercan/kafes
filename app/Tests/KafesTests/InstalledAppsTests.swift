@@ -76,7 +76,7 @@ final class InstalledAppsTests: XCTestCase {
          {"Name":"word again","AppID":"WORD"},{"Name":" ","AppID":"blank"},{"Name":"No ID","AppID":""},
          {"Name":"Two\nlines","AppID":"lines"},{"Name":"Website","AppID":"https://example.com"}]
         """#
-        // Windows PowerShell starts the file with a byte order mark.
+        // A file from Windows can start with a byte order mark.
         let apps = try InstalledApp.list(from: Data([0xEF, 0xBB, 0xBF]) + Data(json.utf8))
         XCTAssertEqual(apps.map(\.name), ["Édition 9", "Édition 10", "Word"])
         XCTAssertThrowsError(try InstalledApp.list(from: Data("[{".utf8)))
@@ -130,10 +130,10 @@ final class InstalledAppsTests: XCTestCase {
         let changed = expectation(description: "updated icon")
         installed.onChange = changed.fulfill
         var argument = ""
-        let shell = PowerShell { argument = $1; return true }
-        installed.refresh(with: shell)
+        let helper = PCHelper { argument = $1; return true }
+        installed.refresh(with: helper)
         let path = try XCTUnwrap(argument.range(of: #"\\tsclient\Kafes\"#)).upperBound
-        let file = folder.appendingPathComponent(String(argument[path...].prefix { $0 != "'" }))
+        let file = folder.appendingPathComponent(String(argument[path...].prefix { $0 != " " }))
         try JSONEncoder().encode([app]).write(to: file)
         wait(for: [changed], timeout: 5)
         let refreshed = try open()
@@ -154,28 +154,24 @@ final class InstalledAppsTests: XCTestCase {
         let document = folder.appendingPathComponent("installed-apps-report.json")
         for file in [leftover, document] { try Data().write(to: file) }
         var arguments: [String] = []
-        installed.refresh(with: PowerShell { _, _ in false })
-        let powerShell = PowerShell { program, argument in
-            XCTAssertEqual(program, "powershell.exe")
+        installed.refresh(with: PCHelper { _, _ in false })
+        let helper = PCHelper { program, argument in
+            XCTAssertEqual(program, #"C:\Program Files\Kafes Helper\KafesHelper.exe"#)
             arguments.append(argument)
             return true
         }
-        installed.refresh(with: powerShell)
-        installed.refresh(with: powerShell)
+        installed.refresh(with: helper)
+        installed.refresh(with: helper)
         XCTAssertEqual(arguments.count, 1, "once per connection")
         XCTAssertFalse(FileManager.default.fileExists(atPath: leftover.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: document.path))
-        XCTAssertTrue(powerShell.isConsole(appID: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"))
-        XCTAssertFalse(powerShell.isConsole(appID: "MSTeams_8wekyb3d8bbwe!MSTeams"))
-
-        // Only the first result belongs to Kafes. The user can start PowerShell as well.
-        XCTAssertFalse(powerShell.completed("notepad.exe", failure: nil))
-        XCTAssertTrue(powerShell.completed("powershell.exe", failure: nil))
-        XCTAssertFalse(powerShell.completed("powershell.exe", failure: nil))
+        XCTAssertFalse(helper.completed("notepad.exe", failure: nil))
+        XCTAssertTrue(helper.completed(PCHelper.program, failure: nil))
+        XCTAssertFalse(helper.completed(PCHelper.program, failure: nil))
 
         let argument = try XCTUnwrap(arguments.first)
         let start = try XCTUnwrap(argument.range(of: #"\\tsclient\Kafes\"#)).upperBound
-        let file = folder.appendingPathComponent(String(argument[start...].prefix { $0 != "'" }))
+        let file = folder.appendingPathComponent(String(argument[start...].prefix { $0 != " " }))
         try Data(#"[{"Name":"Teams","AppID":"MSTeams!App"}]"#.utf8).write(to: file)
         setxattr(file.path, OpenedFiles.writingMark, "", 0, 0, 0)
         RunLoop.main.run(until: Date() + 0.8)
@@ -190,7 +186,6 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertEqual(original.choice(appID: "MSTeams!App", name: "Window")?.name, "Window")
         RunLoop.main.run(until: Date() + 0.1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-        XCTAssertFalse(powerShell.isConsole(appID: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"))
 
         XCTAssertEqual(InstalledApps(for: settings, defaults: defaults).apps, installed.apps)
         var other = settings!
@@ -205,10 +200,10 @@ final class InstalledAppsTests: XCTestCase {
         for link in [false, true] {
             let installed = InstalledApps(for: settings, defaults: defaults)
             var argument = ""
-            let powerShell = PowerShell { argument = $1; return true }
-            installed.refresh(with: powerShell)
+            let helper = PCHelper { argument = $1; return true }
+            installed.refresh(with: helper)
             let start = try XCTUnwrap(argument.range(of: #"\\tsclient\Kafes\"#)).upperBound
-            let file = folder.appendingPathComponent(String(argument[start...].prefix { $0 != "'" }))
+            let file = folder.appendingPathComponent(String(argument[start...].prefix { $0 != " " }))
             if link {
                 try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere)
             } else {
@@ -224,11 +219,11 @@ final class InstalledAppsTests: XCTestCase {
     @MainActor func testReconnectRetriesOnlyUntilAListDecodes() throws {
         let installed = InstalledApps(for: settings, defaults: defaults)
         var requests: [String] = []
-        let shell = PowerShell { _, arguments in requests.append(arguments); return true }
+        let helper = PCHelper { _, arguments in requests.append(arguments); return true }
         func answer(_ text: String) throws {
             let argument = try XCTUnwrap(requests.last)
             let start = try XCTUnwrap(argument.range(of: #"\\tsclient\Kafes\"#)).upperBound
-            let file = folder.appendingPathComponent(String(argument[start...].prefix { $0 != "'" }))
+            let file = folder.appendingPathComponent(String(argument[start...].prefix { $0 != " " }))
             try Data(text.utf8).write(to: file)
             let deadline = Date() + 5
             while FileManager.default.fileExists(atPath: file.path), Date() < deadline {
@@ -236,25 +231,25 @@ final class InstalledAppsTests: XCTestCase {
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
         }
-        installed.refresh(with: shell)
+        installed.refresh(with: helper)
         try answer("[{")
         installed.connectionLost()
-        installed.refresh(with: shell)
+        installed.refresh(with: helper)
         XCTAssertEqual(requests.count, 2, "an incomplete list should be retried")
         installed.connectionLost()
         try answer(#"[{"Name":"Word","AppID":"Word"}]"#)
-        installed.refresh(with: shell)
+        installed.refresh(with: helper)
         XCTAssertEqual(installed.apps.map(\.name), ["Word"])
         XCTAssertEqual(requests.count, 2, "a valid late answer still counts")
     }
 
     @MainActor func testNeedsTheSharedFolder() {
         settings.openedFiles = nil
-        let powerShell = PowerShell { _, _ in XCTFail("nowhere to write, or a mock host"); return true }
-        InstalledApps(for: settings, defaults: defaults).refresh(with: powerShell)
+        let helper = PCHelper { _, _ in XCTFail("nowhere to write, or a mock host"); return true }
+        InstalledApps(for: settings, defaults: defaults).refresh(with: helper)
         settings.openedFiles = folder
         settings.insecure = true
-        InstalledApps(for: settings, defaults: defaults).refresh(with: powerShell)
+        InstalledApps(for: settings, defaults: defaults).refresh(with: helper)
     }
 
     func testKnowsTheOpenApps() {

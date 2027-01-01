@@ -17,10 +17,9 @@ in Windows shows up about this much later than in a Mac app. Kafes measures it w
 and a Windows app has a window, but not with Windows Desktop.
 
 Kafes reads the installed apps and their icons shortly after you open the first Windows app
-and keeps them for next time. To get them, Kafes runs PowerShell on the PC once per
-connection. Until there is a list, or if the PC blocks PowerShell or drive redirection
-or **Open Mac files in Windows apps** is off in Settings, **All Apps…** opens the apps
-in a Windows File Explorer window instead.
+and keeps them for next time. This needs [Kafes Helper](helper.md) on the PC. Until there is
+a list, or if the PC blocks drive redirection or **Open Mac files in Windows apps** is off in
+Settings, **All Apps…** opens the apps in a Windows File Explorer window instead.
 
 Choose **Switch to Windows Desktop** for the entire desktop, including the
 taskbar and Start menu. Resize the Mac window or use the green button for
@@ -39,8 +38,8 @@ screen, and does not let them share one. Switching or disconnecting leaves both 
 program that still runs in the other session, such as Microsoft Edge, may then not open in this
 one. When you open a Windows app and another session of yours is there, Kafes offers to sign
 out of it, which closes everything in it. If you keep the session, Kafes does not ask about it
-again until you restart Kafes. This needs **Open Mac files in Windows apps** turned on and a PC
-that allows PowerShell.
+again until you restart Kafes. This needs [Kafes Helper](helper.md) on the PC and **Open Mac files
+in Windows apps** turned on.
 
 To add an app you have open, Control-click its Dock icon and choose **Keep in Start
 Menu**. The same menu removes it again.
@@ -141,8 +140,8 @@ to: where in the window you drop them makes no difference. It takes a few second
 or type in Windows before then, Kafes leaves the files on the Windows clipboard for you to paste.
 A program that takes no pasted files ignores them.
 
-The program gets copies, as [above](#open-mac-files), with the same requirements. The PC must
-also allow PowerShell. Folders cannot be dropped. The files stay on the Windows clipboard, and
+The program gets copies, as [above](#open-mac-files), with the same requirements. The PC also
+needs [Kafes Helper](helper.md). Folders cannot be dropped. The files stay on the Windows clipboard, and
 if you share files through the clipboard, they also replace what is on the Mac's.
 
 ## Trackpad gestures
@@ -194,22 +193,16 @@ click opens the app, but not the message in it. When you dismiss a notification 
 app takes it back, it also goes away on the Mac. Kafes shows only what arrives while you are
 connected.
 
-Remote Desktop does not forward these, so Kafes runs a small helper of its own on the PC. It needs
-Windows Apps mode, **Open Mac files in Windows apps** turned on, and a PC that allows PowerShell.
+Remote Desktop does not forward these. This needs [Kafes Helper](helper.md) on the PC, Windows Apps
+mode, and **Open Mac files in Windows apps** turned on. The helper reads the notifications and only
+tells Kafes, over the Remote Desktop connection. Kafes tells you if it cannot start.
 
-- **What it does.** Kafes copies `KafesHelper.exe` to `%LOCALAPPDATA%\Kafes` when you open an app
-  and starts it as you, without administrator rights. It reads the notifications, only talks to
-  Kafes, over the Remote Desktop connection, and ends with the connection.
-- **On a work PC, ask first.** The helper has no Windows code signature. Security software may
-  block or report it, and Kafes tells you if it cannot start.
-- **If nothing arrives.** Windows can hide notifications from other apps. On the PC, open
-  **Settings → Privacy & security → Notifications** and let apps and desktop apps access them.
-  Apps that you turned off in **Settings → System → Notifications** stay quiet. Windows
-  also sends them only to the session that you signed in to first, such as Windows Desktop or the
-  PC's own screen. Signing out there is not enough: sign out of Windows Apps too and connect
-  again. Kafes offers both when it notices.
-
-To remove the helper, turn the setting off and delete that folder.
+If nothing arrives, Windows can hide notifications from other apps. On the PC, open
+**Settings → Privacy & security → Notifications** and let apps and desktop apps access them.
+Apps that you turned off in **Settings → System → Notifications** stay quiet. Windows
+also sends them only to the session that you signed in to first, such as Windows Desktop or the
+PC's own screen. Signing out there is not enough: sign out of Windows Apps too and connect
+again. Kafes offers both when it notices.
 
 ## Shortcuts
 

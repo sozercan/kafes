@@ -1034,7 +1034,7 @@ fn real_windows_starts_notepad_through_tailcat() {
 
     let (sender, events) = channel();
     let start = Instant::now();
-    let session = Session::start(config, ChannelSink(sender)).unwrap();
+    let session = Session::start(config.clone(), ChannelSink(sender)).unwrap();
     let mut screen = Screen {
         graphics: true,
         ..Screen::default()
@@ -1141,10 +1141,13 @@ fn real_windows_starts_notepad_through_tailcat() {
             },
         );
     }
+    exercise_real_helper(&session, &events, &mut screen, &files);
     exercise_real_notifications(&session, &events, &mut screen, &files);
-    std::fs::remove_dir_all(files).unwrap();
     exercise_real_display_request(&session, &events, &mut screen);
     exercise_real_tray(&session, &events, &mut screen);
+    drop(session);
+    exercise_real_sign_out(&config, &files);
+    std::fs::remove_dir_all(files).unwrap();
 }
 
 #[test]
@@ -1179,6 +1182,102 @@ fn notifications_of_windows_apps_arrive_only_when_wanted() {
     }
 }
 
+/// Starts a command of the helper as the apps do, and returns its answer.
+fn ask_helper(
+    session: &Session,
+    events: &Receiver<Event>,
+    screen: &mut Screen,
+    files: &std::path::Path,
+    command: &str,
+    rest: &str,
+) -> String {
+    let file = files.join(format!("{command}.txt"));
+    let _ = std::fs::remove_file(&file);
+    assert!(session.launch(&Launch {
+        arguments: format!("{command} \\\\tsclient\\Kafes\\{command}.txt {rest}"),
+        ..launch("C:\\Program Files\\Kafes Helper\\KafesHelper.exe")
+    }));
+    let started = Instant::now();
+    wait_for(
+        events,
+        screen,
+        &format!("the helper to answer {command}"),
+        Duration::from_secs(120),
+        |_| std::fs::read(&file).is_ok_and(|answer| !answer.is_empty()) && !is_being_written(&file),
+    );
+    let answer = std::fs::read_to_string(&file).unwrap();
+    println!(
+        "The helper answered {command} with {} bytes after {:?}",
+        answer.len(),
+        started.elapsed()
+    );
+    answer
+}
+
+/// What the apps ask the installed helper, in a session of Remote Desktop.
+fn exercise_real_helper(
+    session: &Session,
+    events: &Receiver<Event>,
+    screen: &mut Screen,
+    files: &std::path::Path,
+) {
+    let apps = ask_helper(session, events, screen, files, "apps", "large");
+    assert!(
+        apps.contains("\"AppID\":\"Microsoft.Windows.Explorer\""),
+        "{apps:.500}"
+    );
+    assert!(apps.contains("\"Icon\":\"iVBORw0KGgo"), "{apps:.500}");
+    let sessions = ask_helper(session, events, screen, files, "sessions", "");
+    assert!(sessions.starts_with("OK"), "{sessions}");
+}
+
+/// Leaves a session with the whole desktop, and signs out of it from one for apps.
+fn exercise_real_sign_out(config: &Settings, files: &std::path::Path) {
+    let connect = |config: Settings, description: &str| {
+        let (sender, events) = channel();
+        let session = Session::start(config, ChannelSink(sender)).unwrap();
+        let mut screen = Screen {
+            graphics: true,
+            ..Screen::default()
+        };
+        let timeout = Duration::from_secs(180);
+        wait_for(&events, &mut screen, description, timeout, |screen| {
+            screen.connected && !screen.canvases.is_empty()
+        });
+        (session, events, screen)
+    };
+    let desktop = Settings {
+        mode: Mode::Desktop,
+        ..config.clone()
+    };
+    let (session, ..) = connect(desktop, "the whole desktop");
+    std::thread::sleep(Duration::from_secs(15));
+    drop(session);
+
+    let (session, events, mut screen) = connect(config.clone(), "the apps again");
+    let mut ask = |command: &str, rest: &str| {
+        ask_helper(&session, &events, &mut screen, files, command, rest)
+    };
+    let others = |answer: &str| -> Vec<String> {
+        answer
+            .split(' ')
+            .filter(|word| word.parse::<u32>().is_ok())
+            .map(str::to_owned)
+            .collect()
+    };
+    // This can start before Windows has the folder of the Mac again.
+    let found = others(&ask("sessions", ""));
+    assert_eq!(found.len(), 1, "only the one with the desktop");
+    // These are the session in use, those of Windows and of other people, and nobody's.
+    let wrong: Vec<String> = (0..200)
+        .map(|id: u32| id.to_string())
+        .filter(|id| !found.contains(id))
+        .collect();
+    assert_eq!(others(&ask("sign-out", &wrong.join(" "))), found);
+    assert!(others(&ask("sign-out", &found[0])).is_empty());
+    assert!(others(&ask("sessions", "")).is_empty());
+}
+
 /// Lets the helper see notifications, as the user does in the settings of Windows, and posts
 /// one from another program.
 fn exercise_real_notifications(
@@ -1189,10 +1288,9 @@ fn exercise_real_notifications(
 ) {
     const SCRIPT: &str = "$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\userNotificationListener'; \
         [void](New-Item -Force $key); Set-ItemProperty $key Value Allow; \
-        $helper = Join-Path $env:TEMP 'KafesHelper.exe'; \
-        Copy-Item '\\\\tsclient\\Kafes\\KafesHelper.exe' $helper; \
-        $process = Start-Process $helper -ArgumentList '4000000000' -PassThru; \
-        Start-Sleep 10; \
+        Set-Content '\\\\tsclient\\Kafes\\allowed.txt' OK; \
+        while (-not (Test-Path '\\\\tsclient\\Kafes\\started.txt')) { Start-Sleep 1 }; \
+        Start-Sleep 5; \
         $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]; \
         $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]; \
         $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
@@ -1202,17 +1300,30 @@ fn exercise_real_notifications(
         Start-Sleep 10; \
         [Windows.UI.Notifications.ToastNotificationManager]::History.Clear($app); \
         Start-Sleep 5; \
-        $process.Refresh(); \
-        $state = if ($process.HasExited) { 'exited ' + $process.ExitCode } else { 'used ' + $process.TotalProcessorTime.TotalMilliseconds + ' ms' }; \
+        $process = Get-Process KafesHelper -ErrorAction SilentlyContinue; \
+        $state = if ($process) { 'used ' + $process.TotalProcessorTime.TotalMilliseconds + ' ms' } else { 'is gone' }; \
         Set-Content '\\\\tsclient\\Kafes\\helper.txt' $state";
-    let helper =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/helper/KafesHelper.exe");
-    std::fs::copy(helper, files.join("KafesHelper.exe")).unwrap();
     assert!(session.launch(&Launch {
         arguments: format!("-NoProfile -WindowStyle Hidden -Command \"{SCRIPT}\""),
         ..launch("powershell.exe")
     }));
     let timeout = Duration::from_secs(120);
+    let has_line = |name: &str| {
+        let file = files.join(name);
+        move || std::fs::read_to_string(&file).is_ok_and(|text| text.ends_with('\n'))
+    };
+    let allowed = has_line("allowed.txt");
+    wait_for(events, screen, "the permission", timeout, |_| allowed());
+    let answer = ask_helper(
+        session,
+        events,
+        screen,
+        files,
+        "notifications",
+        "4000000000",
+    );
+    assert_eq!(answer, "OK");
+    std::fs::write(files.join("started.txt"), "").unwrap();
     let posted = |screen: &Screen| {
         screen.helper.iter().find_map(|message| match message {
             Message::Posted(notification) if notification.title == "Kafes toast" => {
@@ -1221,15 +1332,15 @@ fn exercise_real_notifications(
             _ => None,
         })
     };
-    let report = files.join("helper.txt");
+    let ended = has_line("helper.txt");
     wait_for(
         events,
         screen,
         "the helper to end its test",
         timeout,
-        |_| std::fs::read_to_string(&report).is_ok_and(|text| text.ends_with('\n')),
+        |_| ended(),
     );
-    let state = std::fs::read_to_string(&report).unwrap();
+    let state = std::fs::read_to_string(files.join("helper.txt")).unwrap();
     println!("The helper {}", state.trim());
     let Some(notification) = posted(screen) else {
         panic!("no notification, only {:?}, {state}", screen.helper);

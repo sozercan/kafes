@@ -52,6 +52,33 @@ Set-Content "$work\wtsapi32.dll" 'Not a DLL'
 Invoke-Program $Program install --quiet
 Assert ([IO.File]::ReadAllText($hosts).Contains('127.0.0.1 localhost')) 'The hosts file does not name localhost'
 
+# What Kafes asks for in the session of its user. It answers in a file.
+$session = "$folder\KafesHelper.exe"
+Invoke-Program $session apps "$work\apps.json" large | Out-Null
+$apps = Get-Content "$work\apps.json" -Raw | ConvertFrom-Json
+Assert ($apps.AppID -contains 'Microsoft.Windows.Explorer') "File Explorer is missing: $($apps.AppID)"
+$icons = @($apps | Where-Object Icon)
+Assert ($icons.Count -ge $apps.Count / 2) "Only $($icons.Count) of $($apps.Count) apps have an icon"
+Add-Type -AssemblyName System.Drawing
+foreach ($app in $icons) {
+    $image = [Drawing.Image]::FromStream([IO.MemoryStream]::new([Convert]::FromBase64String($app.Icon)))
+    Assert ([Math]::Max($image.Width, $image.Height) -le 96) "The icon of $($app.Name) has $($image.Width) pixels"
+}
+Invoke-Program $session sessions "$work\sessions.txt" | Out-Null
+$answer = Get-Content "$work\sessions.txt" -Raw
+Assert ($answer -match '^OK( quiet)?( \d+)*$') "The answer about sessions is $answer"
+Invoke-Program $session sign-out "$work\sessions.txt" 99999 | Out-Null
+Assert ((Get-Content "$work\sessions.txt" -Raw) -eq $answer) 'It signed somebody out'
+Set-Content "$work\files.txt" $hosts, $helper
+Invoke-Program $session clipboard "$work\files.txt" | Out-Null
+Assert ((Get-Content "$work\files.txt" -Raw) -eq 'OK') "The clipboard answers $(Get-Content "$work\files.txt" -Raw)"
+Add-Type -AssemblyName System.Windows.Forms
+$dropped = @([Windows.Forms.Clipboard]::GetFileDropList())
+Assert (($dropped -join '|') -eq "$hosts|$helper") "The clipboard has $($dropped -join ', ')"
+# There is no Kafes at the other end.
+Invoke-Program $session notifications "$work\notifications.txt" 7 | Out-Null
+Assert ((Get-Content "$work\notifications.txt" -Raw) -ne 'OK') 'Something takes notifications'
+
 $env:APPDATA = $env:LOCALAPPDATA = "$work"
 & $tailcat genkey --client --key=client-default
 Assert ($LASTEXITCODE -eq 0) 'There is no key'

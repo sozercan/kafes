@@ -202,32 +202,28 @@ final class InstalledAppsTests: XCTestCase {
         settings.openedFiles = folder
         let installed = InstalledApps(for: settings, defaults: emptyDefaults())
         var requests: [String] = []
-        let powerShell = PowerShell { _, arguments in
+        let helper = PCHelper { _, arguments in
             requests.append(arguments)
             return true
         }
-        installed.refresh(with: powerShell)
-        installed.refresh(with: powerShell)
+        installed.refresh(with: helper)
+        installed.refresh(with: helper)
         XCTAssertEqual(requests.count, 1)
-        powerShell.connectionLost()
+        XCTAssertTrue(requests[0].hasSuffix(".json large"))
+        helper.connectionLost()
         installed.connectionLost()
-        installed.refresh(with: powerShell)
+        installed.refresh(with: helper)
         XCTAssertEqual(requests.count, 2)
 
         let start = try XCTUnwrap(requests[1].range(of: #"\\tsclient\Kafes\"#)).upperBound
-        let file = folder.appendingPathComponent(String(requests[1][start...].prefix { $0 != "'" }))
+        let file = folder.appendingPathComponent(String(requests[1][start...].prefix { $0 != " " }))
         try Data(#"[{"Name":"Word","AppID":"Word"}]"#.utf8).write(to: file)
         let deadline = Date(timeIntervalSinceNow: 30)
         while installed.apps.isEmpty, Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
         XCTAssertEqual(installed.apps.map(\.name), ["Word"])
         installed.connectionLost()
-        installed.refresh(with: powerShell)
+        installed.refresh(with: helper)
         XCTAssertEqual(requests.count, 2, "it has the list")
-    }
-
-    func testTheHelperIsInTheApp() throws {
-        let helper = try XCTUnwrap(WindowsNotifications.bundledHelper())
-        XCTAssertEqual(helper.prefix(2), Data("MZ".utf8))
     }
 
     @MainActor func testAShortcutNeedsASavedPassword() {

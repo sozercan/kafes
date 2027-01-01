@@ -25,8 +25,9 @@ The build includes Tailcat automatically when those tools are available.
 Use `KAFES_TAILCAT=1 scripts/build.sh` to require it or `KAFES_TAILCAT=0 scripts/build.sh`
 to build with direct connections only.
 
-`scripts/build-setup.sh` makes `build/setup/KafesHelperSetup.exe`, the
-[Kafes Helper](tailcat.md#set-up-the-pc) for the PC, on the Mac. It contains the Tailcat server
+`scripts/build-setup.sh` makes the programs for the PC on the Mac: `build/setup/KafesHelper.exe`,
+the [Kafes Helper](helper.md), and `build/setup/KafesHelperSetup.exe`, which installs it
+[together with a tunnel](tailcat.md#set-up-the-pc). The second one contains the Tailcat server
 that Tailscale publishes for Windows, which the script downloads once and checks.
 
 ## Test the PC tools without building the apps

@@ -19,7 +19,7 @@ final class WindowsNotificationsTests: XCTestCase {
     private var opened: [String] = []
     private let mac = FakeNotifications()
     private var notifications: WindowsNotifications!
-    private lazy var powerShell = PowerShell { [unowned self] _, arguments in
+    private lazy var helper = PCHelper { [unowned self] _, arguments in
         launches.append(arguments)
         return acceptsLaunches
     }
@@ -28,7 +28,7 @@ final class WindowsNotificationsTests: XCTestCase {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         notifications = WindowsNotifications(
-            folder: folder, powerShell: powerShell, notifications: mac, helper: { Data("helper".utf8) },
+            folder: folder, helper: helper, notifications: mac,
             onOpen: { [unowned self] in opened.append($0) }, onFailure: { [unowned self] in failures.append($0) }
         )
     }
@@ -42,8 +42,13 @@ final class WindowsNotificationsTests: XCTestCase {
         (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
     }
 
+    /// The file that a launch names.
+    private func file(_ launch: String) -> URL {
+        folder.appendingPathComponent(launch.split(separator: " ")[1].split(separator: #"\"#).last.map(String.init) ?? "")
+    }
+
     private func answer(_ text: String) throws {
-        try Data(text.utf8).write(to: XCTUnwrap(files.first))
+        try Data(text.utf8).write(to: file(XCTUnwrap(launches.last)))
         RunLoop.main.run(until: Date() + 0.4)
         XCTAssertTrue(files.isEmpty)
     }
@@ -52,8 +57,7 @@ final class WindowsNotificationsTests: XCTestCase {
         notifications.start()
         notifications.start()
         XCTAssertEqual(launches.count, 1)
-        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(files.first)), Data("helper".utf8))
-        XCTAssertTrue(launches[0].contains(try XCTUnwrap(files.first).lastPathComponent))
+        XCTAssertTrue(launches[0].hasPrefix(#"notifications \\tsclient\Kafes\notifications-"#))
         try answer("OK")
         notifications.start()
         XCTAssertEqual(launches.count, 1, "it runs")
@@ -62,7 +66,7 @@ final class WindowsNotificationsTests: XCTestCase {
         notifications.start()
         XCTAssertEqual(launches.count, 2)
         // A new connection does not wait for the answer to the old one, nor takes it for its own.
-        let old = try XCTUnwrap(files.first)
+        let old = file(launches[1])
         notifications.connectionLost()
         notifications.start()
         XCTAssertEqual(launches.count, 3)
@@ -82,7 +86,6 @@ final class WindowsNotificationsTests: XCTestCase {
         acceptsLaunches = true
         notifications.start()
         XCTAssertEqual(launches.count, 2)
-        XCTAssertEqual(files.count, 1)
     }
 
     func testAHelperThatCannotRunIsReportedOnce() throws {
@@ -127,13 +130,13 @@ final class WindowsNotificationsTests: XCTestCase {
 
     func testTheNextHelperLearnsWhatIsStillShown() {
         notifications.start()
-        XCTAssertFalse(launches[0].contains("-ArgumentList"))
+        XCTAssertTrue(launches[0].hasSuffix(".txt"))
         for id in [7, 8, 9] as [UInt32] { notifications.handle(.posted(WindowsNotification(id: id))) }
         notifications.handle(.removed(8))
         notifications.connectionLost()
         XCTAssertEqual(mac.removed, [8], "the others can still be unread")
         notifications.start()
-        XCTAssertTrue(launches[1].contains("Start-Process $program -ArgumentList '7 9' -PassThru"))
+        XCTAssertTrue(launches[1].hasSuffix(".txt 7 9"))
 
         // One too many for the launch.
         let most = UInt32(WindowsNotifications.mostShown)
@@ -141,16 +144,13 @@ final class WindowsNotificationsTests: XCTestCase {
         notifications.connectionLost()
         notifications.start()
         XCTAssertEqual(mac.removed, [8, 7])
-        XCTAssertTrue(launches[2].contains("-ArgumentList '9 10 "))
+        XCTAssertTrue(launches[2].contains(".txt 9 10 "))
     }
 
-    func testTheScriptIsOneCommandForPowerShell() {
-        let shown = Set(UInt32.max - UInt32(WindowsNotifications.mostShown)..<UInt32.max)
-        let script = WindowsNotifications.script(file: "helper-\(UUID().uuidString).exe", shown: shown)
-        // It goes in double quotes on a command line.
-        XCTAssertFalse(script.contains("\""))
-        XCTAssertFalse(script.contains("\n"))
-        XCTAssertLessThan(script.utf16.count, 7800, "PowerShell's own options come before it")
+    func testTheMostIDsFitInALaunch() {
+        for id in UInt32.max - UInt32(WindowsNotifications.mostShown)..<UInt32.max { notifications.handle(.posted(WindowsNotification(id: id))) }
+        notifications.start()
+        XCTAssertLessThan(launches[0].utf16.count, 8000)
     }
 
     func testAClickLeadsToTheWindowInFront() {

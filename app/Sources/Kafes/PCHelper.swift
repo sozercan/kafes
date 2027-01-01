@@ -1,17 +1,18 @@
 import Foundation
 
-/// PowerShell commands that Kafes runs on the PC, apart from what the user starts there. Each
-/// answers in a file of its own, in the folder that Kafes shares for opened files.
+/// The program that does on the PC what Remote Desktop cannot: it lists the installed apps and the
+/// user's other sessions, takes dropped files, and tells of notifications. An administrator
+/// installs it, as Kafes puts no program on a PC and runs no scripts there. It answers each
+/// command in a file of its own, in the folder that Kafes shares for opened files.
 @MainActor
-final class PowerShell {
-    // Windows echoes this in the launch result.
-    nonisolated static let program = "powershell.exe"
+final class PCHelper {
+    /// Only administrators can change what is there. Windows echoes this in the launch result.
+    nonisolated static let program = #"C:\Program Files\Kafes Helper\KafesHelper.exe"#
 
     private let launch: (_ program: String, _ arguments: String) -> Bool
     private var running: [UUID: (timer: Timer, file: URL, completion: (Result<Data, Error>) -> Void)] = [:]
-    /// Launches of `program` without a result yet, and the command each is for. The user can
-    /// start PowerShell as well. Windows answers in the order of the launches.
-    private var launches: [UUID?] = []
+    /// The commands without a launch result yet. Windows answers in the order of the launches.
+    private var launches: [UUID] = []
 
     init(launch: @escaping (_ program: String, _ arguments: String) -> Bool) {
         self.launch = launch
@@ -30,28 +31,10 @@ final class PowerShell {
         return folder.appendingPathComponent(prefix + UUID().uuidString + suffix)
     }
 
-    /// PowerShell gets a single command line. Only Kafes supplies the script and filename.
-    nonisolated static func command(_ lines: String) -> String {
-        lines.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
-    }
-
-    /// Read a request and replace it with "OK" or the error in one round trip to the shared drive.
-    nonisolated static func exchange(file: String, _ body: String) -> String {
-        command(#"""
-        $ErrorActionPreference = 'Stop';
-        $file = [IO.File]::Open('\\tsclient\Kafes\\#(file)', 'Open', 'ReadWrite');
-        try {
-          \#(body)
-          $answer = 'OK'
-        } catch { $answer = $_.Exception.Message };
-        $answer = [Text.Encoding]::UTF8.GetBytes($answer);
-        $file.SetLength(0); $file.Write($answer, 0, $answer.Length); $file.Close()
-        """#)
-    }
-
-    func send(_ request: Data, file: URL, script: String, timeout: TimeInterval,
+    /// For a command that answers "OK" or with the error.
+    func send(_ command: String, _ arguments: [String] = [], file: URL, request: Data = Data(), timeout: TimeInterval,
               completion: @escaping (Result<Void, Error>) -> Void) -> Bool {
-        run(script, file: file, request: request, limit: 1 << 12, timeout: timeout) { result in
+        run(command, arguments, file: file, request: request, limit: 1 << 12, timeout: timeout) { result in
             completion(result.flatMap { answer in
                 let text = String(decoding: answer, as: UTF8.self)
                 return text == "OK" ? .success(()) : .failure(SessionError(message: text))
@@ -59,10 +42,10 @@ final class PowerShell {
         }
     }
 
-    /// Runs `script` and gives what it wrote to `file`, which goes away then. A `request` waits
-    /// there for the script to replace it. Returns whether Kafes could ask for it.
+    /// Runs `command` and gives what it wrote to `file`, which goes away then. A `request` waits
+    /// there for the helper to replace it. Returns whether Kafes could ask for it.
     func run(
-        _ script: String, file: URL, request: Data = Data(), limit: Int, timeout: TimeInterval,
+        _ command: String, _ arguments: [String] = [], file: URL, request: Data = Data(), limit: Int, timeout: TimeInterval,
         completion: @escaping (Result<Data, Error>) -> Void
     ) -> Bool {
         if !request.isEmpty {
@@ -70,7 +53,9 @@ final class PowerShell {
                 return false
             }
         }
-        guard launch(Self.program, "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command \"\(script)\"") else {
+        // None of them has a space.
+        let words = [command, #"\\tsclient\Kafes\"# + file.lastPathComponent] + arguments
+        guard launch(Self.program, words.joined(separator: " ")) else {
             unlink(file.path)
             return false
         }
@@ -113,7 +98,7 @@ final class PowerShell {
             return .failure(CocoaError(.fileReadUnknown))
         }
         do {
-            // PowerShell creates or empties the file before it writes.
+            // The helper creates or empties the file before it writes.
             // Until then, it holds the request, which can be longer than any answer.
             guard let data = try handle.read(upToCount: max(limit, request.count) + 1), !data.isEmpty, data != request else {
                 return nil
@@ -125,28 +110,14 @@ final class PowerShell {
         }
     }
 
-    /// PowerShell opens a console window for a moment before it hides it.
-    func isConsole(appID: String) -> Bool { isRunning && Self.isConsole(appID: appID) }
-
-    nonisolated static func isConsole(appID: String) -> Bool {
-        let id = appID.lowercased()
-        return id == "microsoft.windowsterminal_8wekyb3d8bbwe!app" || id.hasSuffix("\\" + program)
-    }
-
-    /// Whether a console window may come up now.
-    var isRunning: Bool { !running.isEmpty }
-
-    func userLaunched(_ program: String) {
-        if program == Self.program { launches.append(nil) }
-    }
-
     /// Windows does not answer launches from before.
     func connectionLost() { launches.removeAll() }
 
     /// Whether this was the answer to one of the commands above, which the user did not start.
     func completed(_ program: String, failure: String?) -> Bool {
-        guard program == Self.program, !launches.isEmpty, let id = launches.removeFirst() else { return false }
-        if let failure { end(id, .failure(SessionError(message: failure))) }
+        guard program == Self.program, !launches.isEmpty else { return false }
+        let id = launches.removeFirst()
+        if let failure { end(id, .failure(SessionError(message: "Kafes Helper did not start on the PC. \(failure)"))) }
         return true
     }
 }

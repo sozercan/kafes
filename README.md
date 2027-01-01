@@ -75,6 +75,9 @@ installs nothing, and `setup.ps1 -Undo` removes the RemoteApp settings again. If
 prefer to import them by hand, [`windows/enable-remoteapp.reg`](windows/enable-remoteapp.reg)
 holds the same two settings.
 
+To see all apps of the PC, its notifications and more on your Mac, also install the optional
+[Kafes Helper](docs/helper.md) there.
+
 Then **sign out of the PC**. While you are signed in at its own screen, Windows 11 may not
 open apps on your Mac, and Windows sends no notifications to it.
 

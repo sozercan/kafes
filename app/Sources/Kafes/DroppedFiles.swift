@@ -13,18 +13,11 @@ enum DroppedFiles {
     /// `paths` are as Windows sees them. Returns whether Kafes could ask for it.
     @MainActor
     static func copy(
-        _ paths: [String], folder: URL, with powerShell: PowerShell, completion: @escaping (Result<Void, Error>) -> Void
+        _ paths: [String], folder: URL, with helper: PCHelper, completion: @escaping (Result<Void, Error>) -> Void
     ) -> Bool {
-        let file = PowerShell.file("dropped-files-", ".txt", in: folder)
+        let file = PCHelper.file("dropped-files-", ".txt", in: folder)
         // No path can hold a line break.
         let request = Data(paths.map { $0 + "\r\n" }.joined().utf8)
-        let script = PowerShell.exchange(file: file.lastPathComponent, #"""
-          Add-Type -AssemblyName System.Windows.Forms;
-          $reader = New-Object IO.StreamReader $file;
-          $paths = New-Object Collections.Specialized.StringCollection;
-          while ($path = $reader.ReadLine()) { [void]$paths.Add($path) };
-          [Windows.Forms.Clipboard]::SetFileDropList($paths);
-        """#)
-        return powerShell.send(request, file: file, script: script, timeout: timeout, completion: completion)
+        return helper.send("clipboard", file: file, request: request, timeout: timeout, completion: completion)
     }
 }

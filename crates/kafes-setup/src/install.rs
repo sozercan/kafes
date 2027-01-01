@@ -43,6 +43,8 @@ const ACCOUNT: &str = r"NT SERVICE\KafesTunnel";
 
 /// The Tailcat server, as gzip made it.
 static TAILCAT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tailcat.exe.gz"));
+/// What Kafes starts in the session of its user.
+static HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/KafesHelper.exe"));
 static LICENSE: &str = include_str!("../TAILCAT-LICENSE");
 
 const ALLOW_LIST: &str =
@@ -87,14 +89,19 @@ pub fn install() -> Result<()> {
     if edition.starts_with("Core") {
         return Err("Windows Home does not accept Remote Desktop connections. Kafes needs Windows Pro, Enterprise or Education.".into());
     }
-    let tailcat =
-        unpack(TAILCAT).ok_or("This copy of Kafes Helper is incomplete. Download it again.")?;
+    let tailcat = unpack(TAILCAT)
+        .filter(|_| !HELPER.is_empty())
+        .ok_or("This copy of Kafes Helper is incomplete. Download it again.")?;
     let files = Files::new()?;
     let services = Services::open()?;
     let _lock = setup_lock(&files)?;
     // Write the new programs before the tunnel of an old version stops.
     let program = fs::read(env::current_exe()?)?;
-    for (path, content) in [(&files.tailcat, tailcat), (&files.program, program)] {
+    for (path, content) in [
+        (&files.tailcat, tailcat),
+        (&files.program, program),
+        (&files.helper, HELPER.to_vec()),
+    ] {
         fs::write(path.with_extension("new"), content)?;
     }
     let existing = services.find()?;
@@ -121,6 +128,7 @@ pub fn install() -> Result<()> {
 fn set_up(files: &Files, services: &Services) -> Result<()> {
     swap(&files.tailcat)?;
     swap(&files.program)?;
+    swap(&files.helper)?;
     fs::write(files.folder.join("Tailcat-LICENSE.txt"), LICENSE)?;
 
     // From here on, people can remove what a failed installation leaves.

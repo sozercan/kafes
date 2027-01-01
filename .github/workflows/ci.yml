@@ -51,7 +51,7 @@ jobs:
           if git diff --quiet --no-renames HEAD^1 HEAD -- . \
             ':(exclude)app/**' ':(exclude)broker/**' ':(exclude)ios/**' \
             ':(exclude)docs/**' ':(exclude)README.md' \
-            ':(exclude)crates/kafes-core/src/**' ':(exclude)crates/kafes-helper/src/**' \
+            ':(exclude)crates/kafes-core/src/**' \
             ':(exclude)crates/kafes-mockhost/src/**' ':(exclude)crates/kafes-mockhost/tests/**'; then
             echo 'skip-setup=true' >> "$GITHUB_OUTPUT"
           fi
@@ -173,12 +173,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mac"
           build/tailcat/KafesTailcat generate > "$RUNNER_TEMP/identity.json"
           plutil -extract public_key raw "$RUNNER_TEMP/identity.json" > "$RUNNER_TEMP/mac/key"
+          # The PC gets it before the tests connect.
+          scripts/build-windows.sh kafes-helper KafesHelper "$RUNNER_TEMP/mac"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: key
         with:
           name: kafes-mac-key-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/mac/key
+          path: ${{ runner.temp }}/mac
           retention-days: 1
 
       # The session tests link the Apple client and are empty on Linux.

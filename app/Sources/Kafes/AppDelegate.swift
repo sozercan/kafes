@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         var preferences: [StartMenuShortcuts.Entry]
         var launchers: ProgramLaunchers?
         let installed: InstalledApps
-        let powerShell: PowerShell
+        let helper: PCHelper
         /// The window that has the focus in Windows.
         private(set) var activeWindow: UInt32?
         /// Whether files dropped on a window are on their way.
@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             desktop = DesktopRequest(geometry)
             preferences = StartMenuShortcuts.load(for: settings.persistentPC)
             installed = InstalledApps(for: settings)
-            powerShell = PowerShell { [weak session] in session?.launch(.executable($0, arguments: $1)) ?? false }
+            helper = PCHelper { [weak session] in session?.launch(.executable($0, arguments: $1)) ?? false }
             windows = WindowManager(
                 control: session, geometry: geometry,
                 textShortcuts: settings.commandAsControl && Preference.macTextShortcuts.isOn(),
@@ -52,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 send: { [weak windows] in windows?.send($0) }, notify: { [weak session] in session?.notify($0, $1) }
             )
             notifications = settings.mode == .desktop || !settings.notifications ? nil : WindowsNotifications(
-                folder: settings.openedFiles, powerShell: powerShell, notifications: mac,
+                folder: settings.openedFiles, helper: helper, notifications: mac,
                 onOpen: openApp, onFailure: { AppDelegate.reportNotificationFailure($0) }
             )
             if settings.mode == .desktop {
@@ -64,7 +64,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             } else {
                 router = nil
             }
-            router?.mayFlash = { [weak powerShell] in powerShell?.isConsole(appID: $0) ?? false }
             installed.onChange = { [weak self] in self?.updateDockMenus() }
         }
 
@@ -617,7 +616,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case let .reconnecting(detail, reason):
             // Every attempt reports this. Launches made in between are still to come.
             if case .connected = phase {
-                connection.powerShell.connectionLost()
+                connection.helper.connectionLost()
                 connection.installed.connectionLost()
                 connection.launchers?.connectionLost()
                 connection.notifications?.connectionLost()
@@ -644,7 +643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 retryLaunchers = nil
                 sawWindow = true
                 if settings.mode == .apps {
-                    connection.installed.refresh(with: connection.powerShell)
+                    connection.installed.refresh(with: connection.helper)
                     connection.notifications?.start()
                     lookForSessions(in: connection)
                 }
@@ -658,7 +657,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func launchResult(_ program: String, failure: String?, in connection: Connection) {
-        if connection.powerShell.completed(program, failure: failure) { return }
+        if connection.helper.completed(program, failure: failure) { return }
         do { try connection.launchers?.completed(program, ok: failure == nil, settings: connection.settings) }
         catch { NSLog("Kafes: could not save a launcher: %@", error.localizedDescription) }
         // It also makes a launcher for what is running, which adds the program to the Start menu.
@@ -676,7 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func ask(_ request: WindowsSessions.Request, folder: URL, in live: Connection) -> Bool {
-        WindowsSessions.run(request, folder: folder, with: live.powerShell) { [weak self, weak live] result in
+        WindowsSessions.run(request, folder: folder, with: live.helper) { [weak self, weak live] result in
             guard let self, let live, self.connection === live else { return }
             switch (request, result) {
             case (.signOutHere, .success): break // Signing out ends this connection.
@@ -1065,7 +1064,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let launch = WindowsLaunch(target.program, arguments: arguments)
         guard live.session.launch(launch) else { return false }
         guard case let .executable(path, arguments) = launch else { return true }
-        live.powerShell.userLaunched(path)
         // Opening a file in a named app still makes a launcher for the app.
         // Explorer opening a document or shell ID must not become a launcher.
         let saveProgram = path == target.program && target.pc != nil
@@ -1118,13 +1116,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard let self, let live, self.connection === live else { return }
             do {
                 let paths = try paths.map { try $0.get() }
-                let asked = DroppedFiles.copy(paths, folder: folder, with: live.powerShell) { [weak self, weak live] result in
+                let asked = DroppedFiles.copy(paths, folder: folder, with: live.helper) { [weak self, weak live] result in
                     guard let self, let live, self.connection === live else { return }
                     switch result {
                     case .success: self.paste(into: window, in: live, unless: actions)
                     case let .failure(error):
                         live.isPasting = false
-                        self.pasteFailed("\(error.localizedDescription) The PC has to allow PowerShell and drive redirection.")
+                        self.pasteFailed("\(error.localizedDescription) The PC needs Kafes Helper and drive redirection.")
                     }
                 }
                 if !asked { throw SessionError(message: "Check that the session is connected and try again.") }
@@ -1135,8 +1133,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
-    /// Waits for the window to have the focus: Windows may have given it to any other when the
-    /// PowerShell console closed. The files must not end up there, such as in another chat. Nor
+    /// Waits for the window to have the focus: Windows may have given it to any other since the
+    /// drop. The files must not end up there, such as in another chat. Nor
     /// in another chat in the same window, if the user did anything there since `actions`.
     private func paste(into window: UInt32, in live: Connection, unless actions: Int, giveUp: Date? = nil) {
         let deadline = giveUp ?? Date() + 2

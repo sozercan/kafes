@@ -114,58 +114,50 @@ class Notifications: NSObject {
     }
 }
 
-/// Runs the optional notification helper on the PC.
+/// Has the helper on the PC tell of the notifications of all apps.
 @MainActor
 final class WindowsNotifications {
     static let timeout: TimeInterval = 60
-    /// The launch takes 8000 characters with the script. Windows keeps 20 for each app.
+    /// The launch takes 8000 characters. Windows keeps 20 for each app.
     static let mostShown = 400
 
     private let folder: URL?
-    private let helper: () -> Data?
-    private let powerShell: PowerShell
+    private let helper: PCHelper
     private let notifications: Notifications?
     private let onFailure: (String) -> Void
     /// A late result belongs only to the launch that used its file.
-    private enum Helper: Equatable { case idle, started(URL), failed }
-    private var status = Helper.idle
+    private enum Status: Equatable { case idle, started(URL), failed }
+    private var status = Status.idle
     /// Those on the Mac that are still on the PC, as far as Kafes knows.
     private var shown: Set<UInt32> = []
     private var hasReported = false
 
     init(
-        folder: URL?, powerShell: PowerShell, notifications: Notifications?,
-        helper: @escaping () -> Data? = WindowsNotifications.bundledHelper,
+        folder: URL?, helper: PCHelper, notifications: Notifications?,
         onOpen: ((_ appID: String) -> Void)? = nil, onFailure: @escaping (String) -> Void
     ) {
         self.folder = folder
-        self.powerShell = powerShell
-        self.notifications = notifications
         self.helper = helper
+        self.notifications = notifications
         self.onFailure = onFailure
         notifications?.onOpen = onOpen
     }
 
-    nonisolated static func bundledHelper() -> Data? {
-        Bundle.main.url(forResource: "KafesHelper", withExtension: "exe").flatMap { try? Data(contentsOf: $0) }
-    }
-
     /// Starts the helper once per connection. Call this only while a Windows app is open: Windows
-    /// signs a session out soon after its last program ends, and PowerShell must not be that one.
+    /// signs a session out soon after its last program ends, and the helper must not be that one.
     func start() {
         guard status == .idle, let folder else { return }
-        guard let helper = helper() else { return failed("This copy of Kafes does not include the helper.") }
         // The helper cannot say whether the oldest of too many are gone, so they do not stay.
         for id in shown.sorted().dropLast(Self.mostShown) { handle(.removed(id)) }
-        let file = PowerShell.file("helper-", ".exe", in: folder)
-        let script = Self.script(file: file.lastPathComponent, shown: shown)
-        let asked = powerShell.send(helper, file: file, script: script, timeout: Self.timeout) { [weak self] result in
+        let file = PCHelper.file("notifications-", ".txt", in: folder)
+        let ids = shown.sorted().map(String.init)
+        let asked = helper.send("notifications", ids, file: file, timeout: Self.timeout) { [weak self] result in
             guard let self, self.status == .started(file) else { return }
             if case let .failure(error) = result { self.failed(error.localizedDescription) }
         }
-        // Do not stage another copy for every window. A reconnect can try again.
+        // Do not ask again for every window. A reconnect can try again.
         status = .started(file)
-        if !asked { report("Could not send the helper to the PC.") }
+        if !asked { report("Could not ask the PC for them.") }
     }
 
     /// Once is enough: what stops the helper, such as a policy of the PC, stops the next one too.
@@ -204,30 +196,5 @@ final class WindowsNotifications {
     func close() {
         connectionLost()
         notifications?.close()
-    }
-
-    /// Runs a copy, as the shared folder goes away with the connection. A helper that ends right
-    /// away says why with its exit code.
-    static func script(file: String, shown: Set<UInt32> = []) -> String {
-        let ids = shown.sorted().map(String.init).joined(separator: " ")
-        let arguments = ids.isEmpty ? "" : " -ArgumentList '\(ids)'"
-        return PowerShell.exchange(file: file, #"""
-          $bytes = New-Object byte[] $file.Length;
-          $read = 0;
-          while ($read -lt $bytes.Length) {
-            $count = $file.Read($bytes, $read, $bytes.Length - $read);
-            if ($count -eq 0) { throw 'The helper did not arrive in full.' };
-            $read += $count
-          };
-          $session = (Get-Process -Id $PID).SessionId;
-          Get-Process KafesHelper -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session |
-            ForEach-Object { $_.Kill(); [void]$_.WaitForExit(5000) };
-          $folder = Join-Path $env:LOCALAPPDATA 'Kafes';
-          [void][IO.Directory]::CreateDirectory($folder);
-          $program = Join-Path $folder 'KafesHelper.exe';
-          [IO.File]::WriteAllBytes($program, $bytes);
-          $helper = Start-Process $program\#(arguments) -PassThru;
-          if ($helper.WaitForExit(2000)) { throw ('The helper ended with code ' + $helper.ExitCode + '.') };
-        """#)
     }
 }

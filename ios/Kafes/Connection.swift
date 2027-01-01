@@ -32,8 +32,6 @@ final class RemoteWindow {
     var isStale = false
     /// An app user model ID or a path, once Windows told it.
     var appID: String?
-    /// Whether this waits for the ID: it can be the console of a command that Kafes runs.
-    var isHeld = false
     /// The launch that this was taken for.
     fileprivate var launch: Connection.Launch?
 
@@ -137,9 +135,8 @@ final class Connection: ObservableObject {
     private(set) var windows: [UInt32: RemoteWindow] = [:]
     /// Topmost first.
     private var stacking: [UInt32] = []
-    /// The window that has the keyboard in Windows, and the last one that was not a console of Kafes.
+    /// The window that has the keyboard in Windows.
     private(set) var active: UInt32?
-    private var lastActive: UInt32?
     private(set) var cursor = RemoteCursor.standard
     /// The focused text control or caret.
     private(set) var textArea: CGRect?
@@ -165,7 +162,7 @@ final class Connection: ObservableObject {
     private var presentation: Timer?
     /// The apps on the connected PC.
     @Published private(set) var installed: InstalledApps?
-    private var powerShell: PowerShell?
+    private var helper: PCHelper?
     private var notifications: WindowsNotifications?
     /// The app of a notification that the user tapped before its PC was connected, or while the
     /// connection was interrupted.
@@ -315,10 +312,10 @@ final class Connection: ObservableObject {
 
     /// What Kafes runs on the PC by itself, once a Windows app is open.
     private func startCommands(_ settings: ConnectionSettings) {
-        let powerShell = self.powerShell ?? PowerShell { [weak self] program, arguments in
+        let helper = self.helper ?? PCHelper { [weak self] program, arguments in
             MainActor.assumeIsolated { self?.session?.launch(.executable(program, arguments: arguments)) ?? false }
         }
-        self.powerShell = powerShell
+        self.helper = helper
         // A new one asks this connection for the list, and starts with the last one.
         let installed = InstalledApps(for: settings, defaults: defaults)
         // Siri knows the apps by name.
@@ -329,7 +326,7 @@ final class Connection: ObservableObject {
         self.installed = installed
         guard settings.notifications, notifications == nil else { return }
         notifications = WindowsNotifications(
-            folder: settings.openedFiles, powerShell: powerShell, notifications: Notifications(pc: settings.destination),
+            folder: settings.openedFiles, helper: helper, notifications: Notifications(pc: settings.destination),
             onFailure: { [weak self] reason in
                 self?.problem = Problem(title: "Windows notifications are not available", message: reason)
             }
@@ -410,7 +407,7 @@ final class Connection: ObservableObject {
     private func endCommands() {
         notifications?.close()
         notifications = nil
-        powerShell = nil
+        helper = nil
     }
 
     private func closeSession() {
@@ -429,7 +426,7 @@ final class Connection: ObservableObject {
         unanswered.removeAll()
         openedPaths.removeAll()
         apps.removeAll()
-        (active, lastActive, moving, textArea, cursor) = (nil, nil, nil, nil, .standard)
+        (active, moving, textArea, cursor) = (nil, nil, nil, .standard)
         held.removeAll()
         for window in appWindows { window.reset() }
         updateCanvases()
@@ -743,7 +740,6 @@ final class Connection: ObservableObject {
             problem = Problem(title: "Could not open \(self.program(program).title)", message: "The connection is busy. Try again.")
             return false
         }
-        powerShell?.userLaunched(target.program)
         track(Launch(target.program, .app(program), in: window))
         remember(program)
         return true
@@ -993,7 +989,7 @@ final class Connection: ObservableObject {
     }
 
     private func launchResult(_ program: String, failure: String?) {
-        if powerShell?.completed(program, failure: failure) == true { return }
+        if helper?.completed(program, failure: failure) == true { return }
         let index = unanswered.firstIndex { $0.program.caseInsensitiveCompare(program) == .orderedSame }
         let launch = unanswered.isEmpty ? nil : unanswered.remove(at: index ?? 0)
         guard let failure else {
@@ -1062,7 +1058,7 @@ final class Connection: ObservableObject {
 
     private func isApp(_ window: RemoteWindow) -> Bool {
         let info = window.info
-        return !window.isHeld && !info.isTransient && (info.visible != nil || info.isMinimized) && !info.title.isEmpty && root(of: info.id) == info.id
+        return !info.isTransient && (info.visible != nil || info.isMinimized) && !info.title.isEmpty && root(of: info.id) == info.id
     }
 
     private func nextApp() -> UInt32? {
@@ -1152,7 +1148,6 @@ final class Connection: ObservableObject {
         if presenting?.info.id == id { stopPresenting() }
         stacking.removeAll { $0 == id }
         if active == id { active = nil }
-        if lastActive == id { lastActive = nil }
         if moving?.id == id { moving = nil }
         guard let window = windows.removeValue(forKey: id) else { return }
         let now = Date()
@@ -1319,7 +1314,7 @@ final class Connection: ObservableObject {
         var order: [UInt32: Int] = [:]
         for (index, id) in stacking.enumerated() { order[id] = index }
         let shown = windows.values.filter { window in
-            guard let visible = window.info.visible, window.surface != nil, !window.isHeld else { return false }
+            guard let visible = window.info.visible, window.surface != nil else { return false }
             // Windows closes menus and tooltips when it loses the connection.
             if window.isStale, window.info.isTransient { return false }
             if root(of: window.info.id) == id { return true }
@@ -1382,7 +1377,7 @@ final class Connection: ObservableObject {
         phase = .interrupted
         kafes_screen_invite(false)
         files.connectionLost()
-        powerShell?.connectionLost()
+        helper?.connectionLost()
         notifications?.connectionLost()
         installed?.connectionLost()
         forgetFingers()
@@ -1396,7 +1391,7 @@ final class Connection: ObservableObject {
             // display only; the first independent paint must start a new surface.
             window.independent = false
         }
-        (workArea, lastActive, active) = (nil, nil, nil)
+        (workArea, active) = (nil, nil)
     }
 
     func handle(_ event: SessionEvent) {
@@ -1472,11 +1467,7 @@ final class Connection: ObservableObject {
                   surface.show(picture, in: update.regions.map(\.cgRect)) else { break }
             for region in update.regions { painted(id, region, isNew: false) }
         case let .activeWindow(id):
-            // The new window may not be listed or identified yet. Remember the one losing
-            // the keyboard now that we know whether it was a console.
-            if let previous = active, previous != id, windows[previous]?.isHeld == false { lastActive = previous }
             active = id
-            takeKeyboardBack()
         case let .zOrder(ids):
             stacking = ids
             windowsChanged()
@@ -1512,8 +1503,8 @@ final class Connection: ObservableObject {
             identify(window)
         }
         windowsChanged()
-        if info.visible != nil, !info.isTransient, !isDesktop, let powerShell {
-            installed?.refresh(with: powerShell)
+        if info.visible != nil, !info.isTransient, !isDesktop, let helper {
+            installed?.refresh(with: helper)
             notifications?.start()
         }
     }
@@ -1522,14 +1513,6 @@ final class Connection: ObservableObject {
         // Some programs own their main window with one that Windows does not list.
         guard !isDesktop, !window.info.isTransient, root(of: window.info.id) == window.info.id else { return }
         session?.requestApplicationID(window.info.id)
-        // PowerShell opens a console for a moment, which must not take over the screen.
-        guard powerShell?.isRunning == true else { return }
-        window.isHeld = true
-        Task { [weak self, weak window] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            // Without an answer, or if the console stayed, the user can deal with it.
-            if let window, window.isHeld { self?.release(window) }
-        }
     }
 
     private func identified(_ id: UInt32, as appID: String) {
@@ -1537,27 +1520,10 @@ final class Connection: ObservableObject {
         let name = appID.trimmingCharacters(in: .whitespacesAndNewlines)
         if name != window.appID { objectWillChange.send() }
         window.appID = name
-        // The command can be done by now, but its console is still there for a moment.
-        if window.isHeld, !PowerShell.isConsole(appID: appID) { release(window) }
-        takeKeyboardBack()
         settle(window)
         endOpening()
         // The app of a tapped notification can turn out to be open.
         if pendingApp?.id.caseInsensitiveCompare(name) == .orderedSame { openPendingApp() }
-    }
-
-    /// The console of a command from Kafes takes the keyboard when it opens, and keeps it after it is
-    /// hidden, for as long as the command runs. What the user types would go there.
-    private func takeKeyboardBack() {
-        guard let id = active, let console = windows[id], console.isHeld, let appID = console.appID, PowerShell.isConsole(appID: appID),
-              let last = lastActive, last != id, windows[last]?.isStale == false else { return }
-        active = last
-        session?.send(.activateWindow(id: last, active: true))
-    }
-
-    private func release(_ window: RemoteWindow) {
-        window.isHeld = false
-        if windows[window.info.id] === window { windowsChanged() }
     }
 
     private func paint(_ id: UInt32, width: Int, height: Int, region: KafesRect, bgra: Data, independent: Bool) {

@@ -55,8 +55,6 @@ final class DockRouter {
         var info: RemoteWindowInfo
         /// Gives up on an application ID that never comes.
         var resolving: DispatchWorkItem?
-        /// Whether this may only flash up, and waits to see whether it does.
-        var isFlash = false
         var icons: [Bool: WindowEvent] = [:]
         var surface: WindowSurface?
         // A minimized window can report an offscreen sentinel instead of its restore frame.
@@ -123,9 +121,6 @@ final class DockRouter {
     var resolveTimeout: TimeInterval = 1
     /// How long a Dock app outlives its last window, so a replacement window can keep it.
     var endGrace: TimeInterval = 0.2
-    /// Whether an app's window may only flash up. It has this long to disappear again.
-    var mayFlash: (_ appID: String) -> Bool = { _ in false }
-    var flashTimeout: TimeInterval = 2
     var recoveryLimit = 256 << 20
     private let local: WindowManager
     private let requestApplicationID: (UInt32) -> Void
@@ -136,8 +131,6 @@ final class DockRouter {
     private var windows: [UInt32: Window] = [:]
     private var apps: [String: DockApp] = [:]
     private var activeID: UInt32?
-    /// The window that had the keyboard in Windows before.
-    private var lastActiveID: UInt32?
     private var stacking: [UInt32] = []
     private var cursor: RemoteCursor?
     private var inputArea: KafesRect?
@@ -170,14 +163,7 @@ final class DockRouter {
         case let .windowUpserted(info): upsert(info)
         case let .applicationID(id, appID):
             if let window = windows[id], window.pending {
-                let appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
-                if mayFlash(appID) {
-                    window.isFlash = true
-                    resolve(window, appID: appID, after: flashTimeout)
-                    takeKeyboardBack()
-                } else {
-                    resolve(window, appID: appID)
-                }
+                resolve(window, appID: appID.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         case let .windowDeleted(id):
             delete(id)
@@ -196,12 +182,9 @@ final class DockRouter {
             }
             broadcast(event)
         case let .activeWindow(id):
-            // A new window may not be known yet, so remember the one that it takes the keyboard from.
-            if let last = activeID, last != id, windows[last]?.pending == false { lastActiveID = last }
             activeID = id
             broadcast(event)
             if let id, let app = windows[id]?.app { bringForward(app) }
-            takeKeyboardBack()
         case let .zOrder(ids):
             stacking = ids
             broadcast(event)
@@ -212,17 +195,6 @@ final class DockRouter {
             inputArea = area
             broadcast(event)
         }
-    }
-
-    /// The console of a command from Kafes takes the keyboard when it opens, and keeps it after it
-    /// is hidden, for as long as the command runs. What the user types would go there.
-    private func takeKeyboardBack() {
-        guard let id = activeID, let console = windows[id], console.isFlash, console.pending,
-              let last = lastActiveID, last != id, let window = windows[last], !window.pending,
-              // One that the user minimized since could come back up.
-              window.info.visible != nil else { return }
-        activeID = last
-        local.control.send(.activateWindow(id: last, active: true))
     }
 
     func follow(_ geometry: DesktopGeometry) {
@@ -242,7 +214,6 @@ final class DockRouter {
         apps.removeAll()
         windows.removeAll()
         activeID = nil
-        lastActiveID = nil
         stacking = []
         cursor = nil
         inputArea = nil
@@ -287,10 +258,6 @@ final class DockRouter {
         window.resolving?.cancel()
         let timeout = DispatchWorkItem { [weak self, weak window] in
             guard let self, let window, window.pending, self.windows[window.info.id] === window else { return }
-            // A console can stay minimized for as long as its command runs.
-            if window.info.visible == nil, self.mayFlash(appID) {
-                return self.resolve(window, appID: appID, after: delay)
-            }
             self.resolve(window, appID: appID)
         }
         window.resolving = timeout
@@ -299,7 +266,6 @@ final class DockRouter {
 
     private func delete(_ id: UInt32) {
         if activeID == id { activeID = nil }
-        if lastActiveID == id { lastActiveID = nil }
         stacking.removeAll { $0 == id }
         guard let window = windows.removeValue(forKey: id) else { return }
         if let app = window.app { updateLifetime(app) }

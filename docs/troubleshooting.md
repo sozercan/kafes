@@ -21,7 +21,7 @@ Click the four-pane **Windows Start** icon to check the PC name and connection s
    switching: Kafes reconnects and Windows may use a different session.
 2. Try **Run Program… → notepad.exe**. If that opens, check the other program’s path or
    choose **All Apps → Open in File Explorer…** to see the current Windows list. If you see
-   **All Apps…** instead, choose it directly. The Mac list needs [PowerShell and file sharing](using-windows-apps.md#start-menu).
+   **All Apps…** instead, choose it directly. The Mac list needs [Kafes Helper](helper.md) and file sharing.
 3. If Windows is still signed in at the PC, save your work there and **sign out** rather than
    locking it. Disconnecting leaves apps running. Some programs can run in only one session.
    Signing out closes the programs in that session.
