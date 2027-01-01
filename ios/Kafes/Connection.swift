@@ -505,8 +505,7 @@ final class Connection: ObservableObject {
     func enteredBackground() {
         stopPresenting()
         PictureRenderer.isInBackground = true
-        // A suspended app should not hold the memory of the decoder.
-        for window in windows.values { window.surface?.settlePictures() }
+        releasePictures()
         // Also for a connection that starts while iOS asks for the microphone.
         isHidden = true
         guard session != nil else { return }
@@ -514,11 +513,20 @@ final class Connection: ObservableObject {
         session?.setVisible(false)
         guard background == .invalid else { return }
         background = UIApplication.shared.beginBackgroundTask(withName: "Windows connection") { [weak self] in
-            MainActor.assumeIsolated {
-                self?.wasSuspended = true
-                self?.endBackgroundTask()
-            }
+            MainActor.assumeIsolated { self?.willSuspend() }
         }
+    }
+
+    func willSuspend() {
+        wasSuspended = true
+        // Some can have arrived since.
+        releasePictures()
+        endBackgroundTask()
+    }
+
+    /// A suspended app should not hold the memory of the decoder.
+    private func releasePictures() {
+        for window in windows.values { window.surface?.settlePictures() }
     }
 
     func becameActive() {

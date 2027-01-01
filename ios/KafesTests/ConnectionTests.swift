@@ -924,6 +924,17 @@ final class ConnectionTests: XCTestCase {
             XCTAssertNil(held)
             XCTAssertNil(PictureRenderer.current)
             XCTAssertEqual(surface.bgra(rows: 0..<48), expected.bgra(rows: 0..<48))
+
+            // One that was on its way.
+            try autoreleasepool {
+                let picture = try show(4, [all])
+                held = picture
+                XCTAssertTrue(expected.show(picture, in: [all.cgRect]))
+                expected.settlePictures()
+            }
+            connection.willSuspend()
+            XCTAssertNil(held)
+            XCTAssertEqual(surface.bgra(rows: 0..<48), expected.bgra(rows: 0..<48))
             connection.becameActive()
             XCTAssertTrue(PictureRenderer.current === PictureRenderer.shared)
         }
