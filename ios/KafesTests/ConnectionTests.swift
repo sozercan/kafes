@@ -15,6 +15,7 @@ final class ConnectionTests: XCTestCase {
             UserDefaults().removePersistentDomain(forName: suite)
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             connection = Connection(defaults: UserDefaults(suiteName: suite)!, files: OpenedFiles(root: folder))
+            Connection.settling = 0
         }
     }
 
@@ -326,6 +327,96 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(frame.midY, slot.midY, accuracy: 1)
     }
 
+    /// With both columns from the start, it can be too large for H.264.
+    func testTheDesktopGetsItsOtherColumnOnceItIsConnected() throws {
+        let first = appWindow(1000, 1600), second = appWindow(1000, 1600)
+        try connect(.apps, graphics: true, second)
+        connection.launch("notepad.exe", in: second)
+        wait(for: "the app in its column") {
+            let slot = self.connection.slot(of: second)
+            guard slot.minX > self.connection.slot(of: first).minX, slot.maxX <= CGFloat(self.connection.desktop.width),
+                  let frame = second.windowID.flatMap({ self.connection.windows[$0] })?.info.frame.cgRect else { return false }
+            return slot.contains(frame) && frame.midX == slot.midX
+        }
+    }
+
+    /// Windows ignores another size while it signs in, and Kafes would have to connect again.
+    func testTheDesktopGrowsOnlyOnceWindowsSignedIn() throws {
+        Connection.settling = 3
+        defer { Connection.settling = 0 }
+        // Two columns of this height are too large for H.264 on any screen.
+        let first = appWindow(1000, 2400), second = appWindow(1000, 2400)
+        try connect(.apps, graphics: true, second)
+        let (start, connected) = (connection.desktop, Date())
+        XCTAssertEqual(connection.slot(of: second), connection.slot(of: first))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.5))
+        XCTAssertEqual(connection.requestedDesktop, start)
+        wait(for: "a wider desktop") { self.connection.desktop.width > start.width }
+        XCTAssertGreaterThan(-connected.timeIntervalSinceNow, 2.5)
+        XCTAssertGreaterThan(connection.slot(of: second).minX, 0)
+    }
+
+    func testAPCWithALimitIsNotAskedForMore() throws {
+        let first = appWindow(1000, 1600)
+        try connect(.apps, graphics: true, first)
+        let start = connection.desktop
+        // It gave less when it connected.
+        connection.handle(.display(.desktopReset(width: 1600, height: 1200)))
+        connection.handle(.connected)
+        let second = try XCTUnwrap(connection.split(first))
+        XCTAssertEqual(connection.requestedDesktop, start)
+        for window in [first, second] { XCTAssertEqual(connection.slot(of: window), CGRect(x: 0, y: 0, width: 1000, height: 1200)) }
+        // That was the answer to an earlier request, and the one to the last comes now.
+        connection.handle(.display(.desktopReset(width: UInt32(start.width), height: UInt32(start.height))))
+        XCTAssertGreaterThan(try XCTUnwrap(connection.requestedDesktop).width, start.width)
+    }
+
+    /// An app window that takes the place of another starts without its size.
+    func testTheWholeDesktopWaitsForTheSizeOfItsWindow() throws {
+        let window = appWindow(1000, 1600)
+        try connect(.desktop, window)
+        let asked = try XCTUnwrap(connection.requestedDesktop)
+        connection.handle(.display(.desktopReset(width: 800, height: 600)))
+        connection.resize(window, to: PixelSize(width: 200, height: 200))
+        connection.handle(.display(.desktopReset(width: UInt32(asked.width), height: UInt32(asked.height))))
+        XCTAssertEqual(connection.requestedDesktop, asked)
+        connection.remove(window)
+        _ = connection.add(AppWindow())
+        XCTAssertEqual(connection.requestedDesktop, asked)
+    }
+
+    /// The one that a resize takes, and all after it, start with the size asked for then.
+    func testAConnectionForAnotherSizeIsNoLimit() throws {
+        let first = appWindow(1000, 1600)
+        try connect(.apps, graphics: true, first)
+        let start = connection.desktop
+        _ = try XCTUnwrap(connection.split(first))
+        wait(for: "a wider desktop") { self.connection.desktop.width > start.width }
+        let wide = try XCTUnwrap(connection.requestedDesktop)
+        func reconnect(_ reason: SessionEvent.Reconnect) {
+            connection.handle(.reconnecting("", reason))
+            connection.handle(.display(.desktopReset(width: UInt32(wide.width), height: UInt32(wide.height))))
+            connection.handle(.connected)
+        }
+        reconnect(.resize)
+        connection.resize(first, to: PixelSize(width: 1000, height: 3400))
+        wait(for: "a request for a larger desktop") { self.connection.requestedDesktop != wide }
+        Connection.settling = 60
+        defer { Connection.settling = 0 }
+        reconnect(.interruption)
+        XCTAssertEqual(connection.requestedDesktop, wide, "the larger one is to be asked for again")
+    }
+
+    /// A pane can keep the size of the whole window.
+    func testTheDesktopGetsItsOtherColumnForASplitWindow() throws {
+        let first = appWindow(1000, 1600)
+        try connect(.apps, graphics: true, first)
+        let width = connection.desktop.width
+        let second = try XCTUnwrap(connection.split(first))
+        XCTAssertEqual(connection.slot(of: second).minX, 0, "until there is room")
+        wait(for: "its own column") { self.connection.slot(of: second).minX > 0 && self.connection.desktop.width > width }
+    }
+
     /// As Outlook on the outer display of an iPhone Duo.
     func testAnAppThatDoesNotGetNarrowFillsTheScreen() throws {
         let window = appWindow(1000, 1800)
@@ -335,6 +426,13 @@ final class ConnectionTests: XCTestCase {
             let source = self.connection.picture(for: window).source
             return source.width == 1300 && source.height == 2340
         }
+        // Nothing of it is past the end of a desktop with less room.
+        let desktop = connection.desktop
+        connection.handle(.display(.desktopReset(width: UInt32(desktop.width), height: 2000)))
+        wait(for: "a window that fits the desktop") {
+            self.connection.picture(for: window).source == CGRect(x: 0, y: 0, width: 1300, height: 2000)
+        }
+        connection.handle(.display(.desktopReset(width: UInt32(desktop.width), height: UInt32(desktop.height))))
         // The other way up, it fits.
         connection.resize(window, to: PixelSize(width: 1800, height: 1000))
         wait(for: "the whole screen") {

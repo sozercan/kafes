@@ -5,8 +5,14 @@ import XCTest
 final class GeometryTests: XCTestCase {
     func testColumnsKeepAppWindowsApart() {
         // An iPhone Duo: each half of the inner display, then all of it.
-        let columns = Columns(side: 2670)
+        var columns = Columns(side: 2670)
+        XCTAssertEqual(columns.desktop, PixelSize(width: 2670, height: 2670))
+        XCTAssertEqual(columns.start, columns.desktop)
+        columns.fit(windows: 3)
         XCTAssertEqual(columns.desktop, PixelSize(width: 5340, height: 2670))
+        XCTAssertEqual(columns.start, PixelSize(width: 2670, height: 2670))
+        columns.fit(windows: 1)
+        XCTAssertEqual(columns.count, 2, "an app stays where it is")
         let half = PixelSize(width: 1335, height: 1878)
         let (left, right) = (columns.slot(0, size: half), columns.slot(1, size: half))
         XCTAssertEqual(left, CGRect(x: 0, y: 0, width: 1334, height: 1878))
@@ -32,7 +38,26 @@ final class GeometryTests: XCTestCase {
         XCTAssertTrue(columns.fit(PixelSize(width: 2670, height: 1878)))
         XCTAssertEqual(columns.side, 2670)
         XCTAssertTrue(columns.fit(PixelSize(width: 6016, height: 3384)))
+        XCTAssertEqual(columns.desktop, PixelSize(width: 4096, height: 4096))
+        columns.fit(windows: 2)
         XCTAssertEqual(columns.desktop, PixelSize(width: 8192, height: 4096))
+    }
+
+    /// Windows 11 sent H.264 after a start with 3000×3000 and 4096×2304, but not with 4096×2320.
+    func testAConnectionStartsWithADesktopThatGetsH264() {
+        for (side, start) in [(3000, PixelSize(width: 3000, height: 3000)), (1400, PixelSize(width: 2800, height: 1400)),
+                              (4096, PixelSize(width: 4096, height: 2304))] as [(CGFloat, PixelSize)] {
+            var columns = Columns(side: side)
+            columns.fit(windows: 2)
+            XCTAssertEqual(columns.start, start)
+        }
+        for side in stride(from: CGFloat(200), through: 4096, by: 7) {
+            for windows in 1...2 {
+                var columns = Columns(side: side)
+                columns.fit(windows: windows)
+                XCTAssertLessThanOrEqual((columns.start.width + 15) / 16 * ((columns.start.height + 15) / 16), 36864)
+            }
+        }
     }
 
     func testThereIsRoomForAppsThatDoNotGetNarrow() {

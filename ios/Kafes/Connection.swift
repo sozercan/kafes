@@ -179,7 +179,14 @@ final class Connection: ObservableObject {
     private let defaults: UserDefaults
     private let network = NWPathMonitor()
     private var resizing: Task<Void, Never>?
-    private var requestedDesktop: PixelSize?
+    private(set) var requestedDesktop: PixelSize?
+    /// What each connection starts with: the size of the first one, or of the last that a resize took.
+    private var firstDesktop = PixelSize(width: 0, height: 0)
+    /// Whether the PC gave less than Kafes asked for. Asking for more then changes nothing, which takes another connection.
+    private var isLimited = false
+    /// While Windows signs in, it ignores another size for the desktop of its apps. Kafes would have to connect again.
+    static var settling: TimeInterval = 5
+    private var settled = Date.distantPast
     /// Programs that were asked for and have no window yet, in that order.
     private var launches: [Launch] = []
     /// Windows that Windows took off its list. It lists all of them again some seconds after
@@ -270,10 +277,12 @@ final class Connection: ObservableObject {
         guard var settings, let window = isDesktop ? desktopWindow : focused ?? appWindows.first else { return }
         columns = Columns(side: defaults.double(forKey: "desktopSide"))
         for window in appWindows { fitColumns(for: window, settings) }
+        columns.fit(windows: appWindows.count)
         let screen = UIScreen.main.nativeBounds.size
         _ = columns.fit(PixelSize(width: screen.width, height: screen.height))
-        desktop = isDesktop ? window.size : columns.desktop
-        requestedDesktop = desktop
+        desktop = isDesktop ? window.size : columns.start
+        (firstDesktop, requestedDesktop) = (desktop, desktop)
+        isLimited = false
         phase = .connecting
         workArea = slot(of: window)
         settings.openedFiles = nil
@@ -549,7 +558,7 @@ final class Connection: ObservableObject {
     // MARK: App windows
 
     var canOpenWindow: Bool {
-        !isDesktop && appWindows.filter { $0.parent == nil }.count < Columns.count
+        !isDesktop && appWindows.filter { $0.parent == nil }.count < Columns.most
     }
 
     /// A new scene takes over the companion itself. Launches, file opens, timeouts
@@ -575,6 +584,8 @@ final class Connection: ObservableObject {
         }
         // A new app window takes a Windows app that no other shows.
         if window.windowID == nil { window.windowID = nextApp() }
+        // It can need the other column, also with the size of the one before.
+        if !isDesktop { followSizes() }
         arrange()
         // A tap on a notification can come first.
         if phase == .connected { openPendingApp() }
@@ -587,7 +598,7 @@ final class Connection: ObservableObject {
         guard !isDesktop, phase == .connected, appWindows.contains(where: { $0 === primary }) else { return nil }
         primary.expanded = false
         if let other = primary.companion { return window === primary ? other : primary }
-        guard appWindows.count < Columns.count else { return nil }
+        guard appWindows.count < Columns.most else { return nil }
         let pane = AppWindow()
         pane.parent = primary
         pane.size = primary.size
@@ -652,11 +663,23 @@ final class Connection: ObservableObject {
             wanted = window.size
         } else {
             for window in appWindows { fitColumns(for: window, settings) }
+            columns.fit(windows: appWindows.count)
             wanted = columns.desktop
             arrange()
         }
         // The PC may choose another size. Ask once for each.
-        guard wanted != requestedDesktop else { return }
+        guard let asked = requestedDesktop, wanted != asked,
+              isDesktop || !isLimited || wanted.width < asked.width || wanted.height < asked.height else { return }
+        let wait = settled.timeIntervalSinceNow
+        guard isDesktop || wait <= 0 else {
+            resizing?.cancel()
+            resizing = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1e9))
+                guard !Task.isCancelled else { return }
+                self?.followSizes()
+            }
+            return
+        }
         requestedDesktop = wanted
         _ = session?.resizeDesktop(wanted, scalePercent: settings.choices.scalePercent)
     }
@@ -680,7 +703,10 @@ final class Connection: ObservableObject {
     }
 
     func slot(of window: AppWindow) -> CGRect {
-        columns.slot(appWindows.firstIndex { $0 === window } ?? 0, size: window.size)
+        let slot = columns.slot(appWindows.firstIndex { $0 === window } ?? 0, size: window.size)
+        // The desktop can still be without the other column, or a PC gave less than both.
+        let all = desktop.rect.cgRect
+        return (slot.maxX <= all.maxX ? slot : columns.slot(0, size: window.size)).intersection(all)
     }
 
     /// What a Windows app gets to fill `slot`. One that does not get as small is shown smaller, so
@@ -688,7 +714,7 @@ final class Connection: ObservableObject {
     private func area(of window: RemoteWindow?, in slot: CGRect) -> CGRect {
         guard let excess = window?.excess, excess.slot == slot.size else { return slot }
         return CGRect(x: slot.minX, y: slot.minY, width: min(columns.side, (slot.width * excess.factor).rounded()),
-                      height: min(columns.side, (slot.height * excess.factor).rounded()))
+                      height: min(columns.side, (slot.height * excess.factor).rounded())).intersection(desktop.rect.cgRect)
     }
 
     // MARK: Windows apps
@@ -1335,6 +1361,9 @@ final class Connection: ObservableObject {
         // A new connection sends pictures, also when it was made in the background.
         if isHidden { session?.setVisible(false) }
         remember()
+        // The PC gives less if it has a limit.
+        if !isDesktop { (requestedDesktop, isLimited) = (firstDesktop, desktop.isSmaller(than: firstDesktop)) }
+        settled = Date(timeIntervalSinceNow: Self.settling)
         followSizes()
         arrange()
         if !isDesktop { files.watch(true) }
@@ -1373,7 +1402,9 @@ final class Connection: ObservableObject {
     func handle(_ event: SessionEvent) {
         switch event {
         case .connected: connected()
-        case .reconnecting: interrupted()
+        case let .reconnecting(_, reason):
+            if reason == .resize, let requestedDesktop { firstDesktop = requestedDesktop }
+            interrupted()
         case .signedOut, .ended(""): finish(nil)
         case let .ended(message): finish(Problem(title: "Disconnected", message: message))
         case let .failed(message):
@@ -1418,9 +1449,13 @@ final class Connection: ObservableObject {
         switch event {
         case let .desktopReset(width, height):
             desktop = PixelSize(width: CGFloat(width), height: CGFloat(height))
+            let wasLimited = isLimited
+            if let asked = requestedDesktop { isLimited = desktop.isSmaller(than: asked) }
             // Windows can have kept a window on the old desktop when it was asked to move.
             for window in windows.values { window.forgetPlace() }
             arrange()
+            // It was only slow to answer. What Kafes did not ask for meanwhile can still be needed.
+            if !isDesktop, wasLimited, !isLimited { followSizes() }
         case let .windowUpserted(info): upsert(info)
         case let .windowDeleted(id):
             forget(id)
