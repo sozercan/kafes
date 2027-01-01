@@ -25,7 +25,7 @@ fi
 scripts/build-windows.sh kafes-helper KafesHelper "$out"
 # Windows does not come with the libraries of the compiler.
 for library in unwind gcc winpthread; do
-    if LC_ALL=C grep -aqiE "lib$library[a-z0-9_.+-]*\.dll" "$out/KafesHelper.exe"; then
+    if LC_ALL=C grep -aqiE "lib${library}[a-z0-9_.+-]*\.dll" "$out/KafesHelper.exe"; then
         echo "KafesHelper.exe needs a library that Windows does not have: $library" >&2
         exit 1
     fi
