@@ -1449,10 +1449,13 @@ final class Connection: ObservableObject {
         switch event {
         case let .desktopReset(width, height):
             desktop = PixelSize(width: CGFloat(width), height: CGFloat(height))
+            let wasLimited = isLimited
             if let asked = requestedDesktop { isLimited = desktop.isSmaller(than: asked) }
             // Windows can have kept a window on the old desktop when it was asked to move.
             for window in windows.values { window.forgetPlace() }
             arrange()
+            // It was only slow to answer. What Kafes did not ask for meanwhile can still be needed.
+            if wasLimited, !isLimited { followSizes() }
         case let .windowUpserted(info): upsert(info)
         case let .windowDeleted(id):
             forget(id)

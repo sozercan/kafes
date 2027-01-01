@@ -366,6 +366,9 @@ final class ConnectionTests: XCTestCase {
         let second = try XCTUnwrap(connection.split(first))
         XCTAssertEqual(connection.requestedDesktop, start)
         for window in [first, second] { XCTAssertEqual(connection.slot(of: window), CGRect(x: 0, y: 0, width: 1000, height: 1200)) }
+        // That was the answer to an earlier request, and the one to the last comes now.
+        connection.handle(.display(.desktopReset(width: UInt32(start.width), height: UInt32(start.height))))
+        XCTAssertGreaterThan(try XCTUnwrap(connection.requestedDesktop).width, start.width)
     }
 
     /// The one that a resize takes, and all after it, start with the size asked for then.
