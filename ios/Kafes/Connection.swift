@@ -1461,7 +1461,8 @@ final class Connection: ObservableObject {
             paint(id, width: width, height: height, region: region, bgra: bgra, independent: false)
         case let .windowScroll(id, move, rows):
             guard let surface = windows[id]?.surface, surface.scroll(move, rows: rows) else { break }
-            painted(id, move.region, isNew: false)
+            windows[id]?.paints += 1
+            canvases.allObjects.forEach { $0.scrolled(id, move, rows: rows) }
         case let .windowPicture(id, width, height, update):
             guard let surface = windows[id]?.surface, surface.matches(width, height), let picture = update.picture,
                   surface.show(picture, in: update.regions.map(\.cgRect)) else { break }

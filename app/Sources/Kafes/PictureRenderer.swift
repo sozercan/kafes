@@ -147,6 +147,7 @@ final class PictureRenderer {
     private let opaquePipeline: MTLComputePipelineState
     /// Reads the alpha of the window, which costs memory bandwidth.
     private let alphaPipeline: MTLComputePipelineState
+    private let rowsPipeline: MTLComputePipelineState
 
     // The integer transform is the one of MS-RDPEGFX 3.3.8.3.1, exactly as IronRDP computes it, so
     // that a window looks the same whichever of them painted it.
@@ -175,6 +176,12 @@ final class PictureRenderer {
         uint3 product = color * alpha + 128;
         out.write(uint4((product + (product >> 8)) >> 8, alpha), position);
     }
+    kernel void copyRows(texture2d<uint, access::read> source [[texture(0)]],
+                         texture2d<uint, access::write> out [[texture(1)]],
+                         constant uint2 &origin [[buffer(0)]], const device ushort *rows [[buffer(1)]],
+                         uint2 id [[thread_position_in_grid]]) {
+        out.write(source.read(uint2(origin.x + id.x, rows[id.y])), origin + id);
+    }
     """
 
     private init?() {
@@ -182,11 +189,14 @@ final class PictureRenderer {
               Self.isUsable(device),
               let library = try? device.makeLibrary(source: Self.code, options: nil),
               let opaquePipeline = Self.pipeline(library, isOpaque: true),
-              let alphaPipeline = Self.pipeline(library, isOpaque: false) else { return nil }
+              let alphaPipeline = Self.pipeline(library, isOpaque: false),
+              let rows = library.makeFunction(name: "copyRows"),
+              let rowsPipeline = try? device.makeComputePipelineState(function: rows) else { return nil }
         self.device = device
         self.queue = queue
         self.opaquePipeline = opaquePipeline
         self.alphaPipeline = alphaPipeline
+        self.rowsPipeline = rowsPipeline
     }
 
     /// Regions of any size need dispatches that do not round up to whole groups.
@@ -345,6 +355,45 @@ final class PictureRenderer {
                       to: bitmap, destinationSlice: 0, destinationLevel: 0, destinationOrigin: origin)
         }
         copy.endEncoding()
+        return finish(commands)
+    }
+
+    /// Columns of a surface, with the row that each row of the target gets.
+    struct Rows {
+        let source: IOSurface
+        let left: Int
+        let top: Int
+        let width: Int
+        let rows: [UInt16]
+    }
+
+    /// Copies rows into `target`, which is another surface, and returns once they are there.
+    func copy(_ parts: [Rows], into target: IOSurface) -> Bool {
+        let parts = parts.filter { $0.width > 0 && !$0.rows.isEmpty }
+        let all = parts.flatMap(\.rows)
+        guard !all.isEmpty else { return true }
+        guard let out = bitmap(target), let commands = queue.makeCommandBuffer(),
+              let rows = all.withUnsafeBytes({ bytes in
+                  bytes.baseAddress.flatMap { device.makeBuffer(bytes: $0, length: bytes.count, options: .storageModeShared) }
+              }),
+              let encoder = commands.makeComputeCommandEncoder() else { return false }
+        encoder.setComputePipelineState(rowsPipeline)
+        encoder.setTexture(out, index: 1)
+        var first = 0
+        for part in parts {
+            guard let source = bitmap(part.source) else {
+                encoder.endEncoding()
+                return false
+            }
+            var origin = SIMD2(UInt32(part.left), UInt32(part.top))
+            encoder.setTexture(source, index: 0)
+            encoder.setBytes(&origin, length: MemoryLayout.stride(ofValue: origin), index: 0)
+            encoder.setBuffer(rows, offset: first * MemoryLayout<UInt16>.stride, index: 1)
+            encoder.dispatchThreads(MTLSize(width: part.width, height: part.rows.count, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: rowsPipeline.threadExecutionWidth, height: 8, depth: 1))
+            first += part.rows.count
+        }
+        encoder.endEncoding()
         return finish(commands)
     }
 

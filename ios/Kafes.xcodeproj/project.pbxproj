@@ -28,6 +28,7 @@
 		5688D1428267B8065C1E54B2 /* WindowsNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23CEEA102D6A4EC2B8E2DAFF /* WindowsNotifications.swift */; };
 		6D6D1509E1D28E996D1E5DFF /* WindowSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1429636FDDE67536001E201 /* WindowSurface.swift */; };
 		E0947962F1410D41B5C4AE67 /* PictureRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4560967CD0E30D9C73A95185 /* PictureRenderer.swift */; };
+		9A163F27F7C5B72336BFFD30 /* SurfaceFrames.swift in Sources */ = {isa = PBXBuildFile; fileRef = F193BE6892123CBDC26DD19C /* SurfaceFrames.swift */; };
 		C78FE6CED2F7877719E73E98 /* SharedPicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C0C7FD69AC49E2AA27A0CAB /* SharedPicture.swift */; };
 		BA98925C9A7DCF0E44F1A9E5 /* shim.c in Sources */ = {isa = PBXBuildFile; fileRef = 3309A0134080FCE1E8D4E897 /* shim.c */; };
 		016CE83C9280F1E49A212E13 /* WindowPictureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6816EE7CAB88FCCC5EC0D91F /* WindowPictureTests.swift */; };
@@ -96,6 +97,7 @@
 		23CEEA102D6A4EC2B8E2DAFF /* WindowsNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WindowsNotifications.swift; path = ../app/Sources/Kafes/WindowsNotifications.swift; sourceTree = SOURCE_ROOT; };
 		F1429636FDDE67536001E201 /* WindowSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WindowSurface.swift; path = ../app/Sources/Kafes/WindowSurface.swift; sourceTree = SOURCE_ROOT; };
 		4560967CD0E30D9C73A95185 /* PictureRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PictureRenderer.swift; path = ../app/Sources/Kafes/PictureRenderer.swift; sourceTree = SOURCE_ROOT; };
+		F193BE6892123CBDC26DD19C /* SurfaceFrames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SurfaceFrames.swift; path = ../app/Sources/Kafes/SurfaceFrames.swift; sourceTree = SOURCE_ROOT; };
 		8C0C7FD69AC49E2AA27A0CAB /* SharedPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SharedPicture.swift; path = ../app/Sources/Kafes/SharedPicture.swift; sourceTree = SOURCE_ROOT; };
 		3309A0134080FCE1E8D4E897 /* shim.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = shim.c; path = ../app/Sources/CKafes/shim.c; sourceTree = SOURCE_ROOT; };
 		6816EE7CAB88FCCC5EC0D91F /* WindowPictureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WindowPictureTests.swift; path = ../app/Tests/KafesTests/WindowPictureTests.swift; sourceTree = SOURCE_ROOT; };
@@ -183,6 +185,7 @@
 				23CEEA102D6A4EC2B8E2DAFF /* WindowsNotifications.swift */,
 				F1429636FDDE67536001E201 /* WindowSurface.swift */,
 				4560967CD0E30D9C73A95185 /* PictureRenderer.swift */,
+				F193BE6892123CBDC26DD19C /* SurfaceFrames.swift */,
 				8C0C7FD69AC49E2AA27A0CAB /* SharedPicture.swift */,
 				3309A0134080FCE1E8D4E897 /* shim.c */,
 				6816EE7CAB88FCCC5EC0D91F /* WindowPictureTests.swift */,
@@ -404,6 +407,7 @@
 				5688D1428267B8065C1E54B2 /* WindowsNotifications.swift in Sources */,
 				6D6D1509E1D28E996D1E5DFF /* WindowSurface.swift in Sources */,
 				E0947962F1410D41B5C4AE67 /* PictureRenderer.swift in Sources */,
+				9A163F27F7C5B72336BFFD30 /* SurfaceFrames.swift in Sources */,
 				C78FE6CED2F7877719E73E98 /* SharedPicture.swift in Sources */,
 				BA98925C9A7DCF0E44F1A9E5 /* shim.c in Sources */,
 			);

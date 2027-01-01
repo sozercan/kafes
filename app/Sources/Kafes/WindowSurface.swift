@@ -249,28 +249,13 @@ final class WindowSurface {
         guard let storage, destination.width == width, destination.height == height,
               destination.bytesPerElement == 4 else { return false }
         guard !dirty.isEmpty || scroll != nil else { return true }
-        guard storage.lock(options: .readOnly, seed: nil) == 0 else { return false }
-        defer { _ = storage.unlock(options: .readOnly, seed: nil) }
-        guard destination.lock(options: [], seed: nil) == 0 else { return false }
-        defer { _ = destination.unlock(options: [], seed: nil) }
-        let dst = destination.baseAddress
-        let dstStride = destination.bytesPerRow
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        // None of them overlap, apart from those that copy the same pixels to the same place.
+        var copies: [Copy] = []
         func copyRect(_ region: CGRect, from source: IOSurface, offset: Int = 0) {
-            guard !region.isEmpty else { return }
-            let left = Int(region.minX) * 4
-            let top = Int(region.minY)
-            if source === storage {
-                let first = top + offset
-                return read(rows: first..<(first + Int(region.height)),
-                            columns: Int(region.minX)..<Int(region.maxX), from: storage.baseAddress,
-                            to: dst + top * dstStride + left, stride: dstStride)
-            }
-            Self.copyRows(from: source.baseAddress + (top + offset) * source.bytesPerRow + left,
-                          stride: source.bytesPerRow,
-                          to: dst + top * dstStride + left, stride: dstStride,
-                          bytes: Int(region.width) * 4, rows: Int(region.height))
+            if !region.isEmpty { copies.append(Copy(region: region, source: source, offset: offset)) }
         }
+        var unknown: (regions: [CGRect], row: Int) = ([], 0)
         for rect in dirty {
             let region = rect.intersection(bounds).integral
             guard !region.isEmpty else { continue }
@@ -288,21 +273,87 @@ final class WindowSurface {
             copyRect(band.divided(atDistance: band.maxX - inner.maxX, from: .maxXEdge).slice, from: storage)
         }
         if let scroll {
-            // Only the strip that's already scrolled off the server bitmap
-            // needs the previous presentation. No third full-frame snapshot.
+            // Only the strip that the bitmap lacks needs the previous presentation, if that has it.
+            // No third full-frame snapshot.
             let area = scroll.viewport
             guard let previous, previous !== destination, previous.width == width, previous.height == height,
                   previous.bytesPerElement == 4, bounds.contains(area), area == area.integral,
-                  abs(scroll.advance) + abs(scroll.remaining) <= Int(area.height),
-                  scroll.advance * scroll.remaining >= 0,
-                  previous.lock(options: .readOnly, seed: nil) == 0 else { return false }
-            defer { _ = previous.unlock(options: .readOnly, seed: nil) }
+                  abs(scroll.remaining) <= Int(area.height) else { return false }
             let parts = area.divided(atDistance: CGFloat(abs(scroll.remaining)),
                                      from: scroll.remaining > 0 ? .minYEdge : .maxYEdge)
-            copyRect(parts.slice, from: previous, offset: scroll.advance)
+            let known = parts.slice.intersection(area.offsetBy(dx: 0, dy: CGFloat(-scroll.advance)))
+            unknown = (parts.slice.subtracting(known), Int(scroll.remaining > 0 ? area.minY : area.maxY - 1))
+            copyRect(known, from: previous, offset: scroll.advance)
             copyRect(parts.remainder, from: storage, offset: -scroll.remaining)
         }
+        // The processor of an iPhone needs most of a refresh at 120 Hz for a page.
+        let pixels = copies.reduce(0) { $0 + $1.region.width * $1.region.height }
+        let isCopied = pixels >= Self.leastForGPU && PictureRenderer.current?.copy(copies.flatMap(rows), into: destination) == true
+        if isCopied && unknown.regions.isEmpty { return true }
+
+        guard storage.lock(options: .readOnly, seed: nil) == 0 else { return false }
+        defer { _ = storage.unlock(options: .readOnly, seed: nil) }
+        guard destination.lock(options: [], seed: nil) == 0 else { return false }
+        defer { _ = destination.unlock(options: [], seed: nil) }
+        let dst = destination.baseAddress, dstStride = destination.bytesPerRow
+        for region in unknown.regions { fill(region, like: unknown.row, at: dst, stride: dstStride) }
+        guard !isCopied else { return true }
+        for copy in copies {
+            let (left, top) = (Int(copy.region.minX), Int(copy.region.minY)), source = copy.source
+            let first = top + copy.offset, target = dst + top * dstStride + left * 4
+            if source === storage {
+                read(rows: first..<(first + Int(copy.region.height)), columns: left..<Int(copy.region.maxX),
+                     from: storage.baseAddress, to: target, stride: dstStride)
+                continue
+            }
+            guard source.lock(options: .readOnly, seed: nil) == 0 else { return false }
+            defer { _ = source.unlock(options: .readOnly, seed: nil) }
+            Self.copyRows(from: source.baseAddress + first * source.bytesPerRow + left * 4, stride: source.bytesPerRow,
+                          to: target, stride: dstStride, bytes: Int(copy.region.width) * 4, rows: Int(copy.region.height))
+        }
         return true
+    }
+
+    private struct Copy {
+        let region: CGRect
+        let source: IOSurface
+        /// How much further down the rows are in the source.
+        let offset: Int
+    }
+
+    /// In pixels. The GPU takes a while to start.
+    private static let leastForGPU = 1_000_000.0
+
+    /// Where the rows of a copy are in memory.
+    private func rows(of copy: Copy) -> [PictureRenderer.Rows] {
+        let top = Int(copy.region.minY), first = top + copy.offset, sources = first..<(first + Int(copy.region.height))
+        func part(_ columns: Range<Int>, _ rows: [UInt16]) -> PictureRenderer.Rows {
+            PictureRenderer.Rows(source: copy.source, left: columns.lowerBound, top: top, width: columns.count, rows: rows)
+        }
+        let columns = Int(copy.region.minX)..<Int(copy.region.maxX)
+        guard copy.source === storage else { return [part(columns, sources.map { UInt16($0) })] }
+        var result: [PictureRenderer.Rows] = []
+        forEachPart(of: columns) { columns, places in
+            result.append(part(columns, places.map { places in sources.map { UInt16(places[$0]) } } ?? sources.map { UInt16($0) }))
+        }
+        return result
+    }
+
+    /// Gives `region` the color that most of a row of the bitmap has, which usually is that of the page.
+    private func fill(_ region: CGRect, like row: Int, at base: UnsafeMutableRawPointer, stride: Int) {
+        guard let storage, !region.isEmpty else { return }
+        let width = Int(region.width), left = Int(region.minX)
+        var line = [UInt32](repeating: 0, count: width)
+        line.withUnsafeMutableBytes {
+            guard let target = $0.baseAddress else { return }
+            read(rows: row..<(row + 1), columns: left..<(left + width), from: storage.baseAddress, to: target, stride: width * 4)
+        }
+        var counts: [UInt32: Int] = [:]
+        for x in Swift.stride(from: 0, to: width, by: 8) { counts[line[x], default: 0] += 1 }
+        guard var color = counts.max(by: { $0.value < $1.value })?.key else { return }
+        for y in Int(region.minY)..<Int(region.maxY) {
+            memset_pattern4(base + y * stride + left * 4, &color, width * 4)
+        }
     }
 
     private static func copyRows(

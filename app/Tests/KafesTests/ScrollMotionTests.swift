@@ -201,147 +201,277 @@ final class ScrollMotionTests: XCTestCase {
         }
     }
 
-    func testPresentationsJoinOutgoingAndNewRowsInBothDirections() throws {
-        for distance in [14, -14] {
-            let surface = try XCTUnwrap(WindowSurface(width: 72, height: 116))
-            var front = try XCTUnwrap(surface.makeDisplayBuffer())
-            var back = try XCTUnwrap(surface.makeDisplayBuffer())
-            let all = KafesRect(x: 0, y: 0, width: 72, height: 116)
-            func pixels(_ offset: Int, margin: UInt8) -> Data {
-                var result = Data()
-                for y in 0..<116 {
-                    for x in 0..<72 {
-                        let inside = (3..<67).contains(x) && (8..<108).contains(y)
-                        result.append(contentsOf: [inside ? UInt8(60 + y + offset) : margin, UInt8(x), 0, 255])
-                    }
-                }
-                return result
+    /// A page of `height` rows that Windows moves by `steps`, each with its time. Returns what each refresh moves.
+    private func moves(_ steps: [(time: TimeInterval, pixels: Int)], height: Int = 1900, rate: Double = 60,
+                       input: Int = -1, until end: TimeInterval = 3) -> (advances: [Int], remaining: [Int]) {
+        var motion = ScrollMotion(), next = 0, advances: [Int] = [], remaining: [Int] = []
+        motion.wheel(Int16(input), at: 0)
+        for tick in 0..<Int(end * rate) {
+            let time = Double(tick) / rate
+            while next < steps.count, steps[next].time <= time {
+                let pixels = steps[next].pixels, rows = height - abs(pixels), top = max(0, -pixels)
+                let region = KafesRect(x: 0, y: Int32(top), width: 1200, height: UInt32(rows))
+                motion.received(WindowScroll(contentWidth: 1200, contentHeight: height, region: region),
+                                rows: (0..<rows).map { UInt16(top + $0 + pixels) }.withUnsafeBytes { Data($0) }, at: steps[next].time)
+                next += 1
             }
-            func read(_ buffer: IOSurface) -> Data {
-                var data = Data()
-                XCTAssertEqual(buffer.lock(options: .readOnly, seed: nil), 0)
-                defer { _ = buffer.unlock(options: .readOnly, seed: nil) }
-                for y in 0..<116 {
-                    data.append(Data(bytes: buffer.baseAddress + y * buffer.bytesPerRow, count: 72 * 4))
-                }
-                return data
+            let step = motion.step(at: time)
+            advances.append(step?.advance ?? (remaining.last ?? 0))
+            remaining.append(step?.remaining ?? 0)
+        }
+        XCTAssertFalse(motion.isMoving)
+        return (advances, remaining)
+    }
+
+    /// Edge on a PC, as it arrived at an iPhone: even steps, but several at once after a gap.
+    private let bursts: [(time: TimeInterval, pixels: Int)] = [
+        (0.10, 167), (0.24, 178), (0.27, 170), (0.30, 161), (0.31, 153), (0.35, 153), (0.36, 140), (0.361, 132), (0.37, 125),
+        (0.40, 120), (0.44, 113), (0.45, 108), (0.54, 102), (0.543, 97), (0.545, 86), (0.546, 86), (0.547, 82), (0.59, 76), (0.62, 70),
+    ]
+
+    func testAPageMovesEvenlyWhileItsCopiesComeInBursts() throws {
+        for (rate, most) in [(60.0, 41), (120, 11)] {
+            for sign in [1, -1] {
+                let (advances, remaining) = moves(bursts.map { ($0.time, $0.pixels * sign) }, rate: rate)
+                XCTAssertEqual(advances.reduce(0, +), bursts.reduce(0) { $0 + $1.pixels } * sign, "it ends where Windows has it")
+                XCTAssertEqual(remaining.last, 0)
+                let changes = zip(advances, advances.dropFirst()).map { abs($1 - $0) }
+                XCTAssertLessThanOrEqual(try XCTUnwrap(changes.max()), most, "\(rate) Hz")
+                // It does not stop in a gap, or go past Windows and back.
+                let moving = advances[Int(0.2 * rate)..<Int(0.6 * rate)]
+                XCTAssertGreaterThan(try XCTUnwrap(moving.map { $0 * sign }.min()), 0)
+                XCTAssertGreaterThanOrEqual(try XCTUnwrap(advances.map { $0 * sign }.min()), 0)
+                XCTAssertGreaterThanOrEqual(try XCTUnwrap(remaining.map { $0 * sign }.min()), 0)
             }
-            XCTAssertTrue(surface.write(region: all, bgra: pixels(0, margin: 0)))
-            XCTAssertTrue(surface.copy(to: front, dirty: [full]))
-            var motion = ScrollMotion()
-            motion.wheel(Int16(-distance), at: 0)
-            let (move, rows) = scroll(distance)
-            var shown = 0
-            var target = 0
-            for time in [0.0, 0.016, 0.032, 0.048, 0.064, 0.083, 0.120] {
-                if time == 0 || time == 0.032 {
-                    target += distance
-                    XCTAssertTrue(surface.scroll(move, rows: rows))
-                    motion.received(move, rows: rows, at: time)
-                    // Supply the exposed strip and update all four fixed margins.
-                    XCTAssertTrue(surface.write(region: all, bgra: pixels(target, margin: 7)))
-                }
-                let step = motion.step(at: time)
-                if let step {
-                    XCTAssertEqual(step.viewport, viewport)
-                    XCTAssertEqual(step.advance.signum(), distance.signum())
-                    shown += step.advance
-                    XCTAssertEqual(shown + step.remaining, target)
-                } else {
-                    XCTAssertEqual(time, 0.120)
-                    shown = target
-                }
-                XCTAssertTrue(surface.copy(to: back, dirty: [full], scroll: step, previous: front))
-                XCTAssertEqual(read(back), pixels(shown, margin: 7))
-                XCTAssertEqual(surface.bgra(rows: 0..<116), pixels(target, margin: 7))
-                swap(&front, &back)
-            }
-            XCTAssertFalse(motion.isMoving)
         }
     }
 
-    func testOnlyRecentMatchingWheelMotionIsInterpolated() {
+    func testAPageThatTurnsOrStopsDoesNotJump() throws {
+        let turn = (0..<8).map { (time: 0.1 + Double($0) / 30, pixels: 150) } + (0..<8).map { (time: 0.4 + Double($0) / 30, pixels: -200) }
+        // As at the end of the page.
+        let stop = (0..<8).map { (time: 0.1 + Double($0) / 30, pixels: 250) }
+        // A page with pictures can take long to come.
+        let late = [(time: 1.5, pixels: 700), (time: 1.6, pixels: 900)]
+        for steps in [turn, stop, late] {
+            let (advances, _) = moves(steps)
+            XCTAssertEqual(advances.reduce(0, +), steps.reduce(0) { $0 + $1.pixels })
+            XCTAssertLessThanOrEqual(try XCTUnwrap(zip(advances, advances.dropFirst()).map { abs($1 - $0) }.max()), 65)
+        }
+        // It does not go past the end and back.
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(moves(stop).advances.min()), 0)
+    }
+
+    private func receive(_ pixels: Int, by motion: inout ScrollMotion, at time: TimeInterval, height: Int = 1900) {
+        let rows = height - abs(pixels), top = max(0, -pixels)
+        motion.received(WindowScroll(contentWidth: 1200, contentHeight: height,
+                                     region: KafesRect(x: 0, y: Int32(top), width: 1200, height: UInt32(rows))),
+                        rows: (0..<rows).map { UInt16(top + $0 + pixels) }.withUnsafeBytes { Data($0) }, at: time)
+    }
+
+    /// Moves a finger up by 500 pixels within a tenth of a second. Windows answers after 0.2 seconds, if at all.
+    private func swipe(_ motion: inout ScrollMotion, at start: TimeInterval, x: CGFloat = 600, sideways: Bool = false, rest: TimeInterval = 0,
+                       answers: Bool) -> [(time: TimeInterval, page: Int, ahead: Int)] {
+        var result: [(time: TimeInterval, page: Int, ahead: Int)] = [], page = 0, answered = 0
+        motion.fingerDown(at: CGPoint(x: x, y: 1500), slop: 36, time: start)
+        for tick in 1..<240 {
+            let time = Double(tick) / 120
+            if time > rest, time <= rest + 0.1 {
+                let way = CGFloat((time - rest) * 5000)
+                motion.fingerMoved(to: sideways ? CGPoint(x: x + way, y: 1500) : CGPoint(x: x, y: 1500 - way), time: start + time)
+            }
+            if time > rest + 0.1, time <= rest + 0.109 { motion.fingerUp(time: start + time) }
+            if answers, time > 0.2, answered < 8, tick % 4 == 0 {
+                receive(120, by: &motion, at: start + time)
+                answered += 1
+            }
+            let step = motion.step(at: start + time)
+            page = 120 * answered - (step?.remaining ?? 0)
+            result.append((time, page, -(step?.remaining ?? 0)))
+        }
+        XCTAssertFalse(motion.isMoving)
+        return result
+    }
+
+    func testAPageGoesAlongWithTheNextFinger() throws {
         var motion = ScrollMotion()
+        let first = swipe(&motion, at: 0, answers: true)
+        XCTAssertEqual(first.first { $0.page > 0 }.map { $0.time > 0.2 }, true, "nobody knows yet what the finger does")
+        let next = swipe(&motion, at: 10, answers: true)
+        // The finger is 5 pixels per millisecond fast, and Windows answers only later.
+        for moment in next where moment.time > 0.03 && moment.time <= 0.1 {
+            XCTAssertEqual(Double(moment.page), moment.time * 5000 - 36, accuracy: 110)
+        }
+        XCTAssertTrue(zip(next, next.dropFirst()).allSatisfy { $0.page <= $1.page }, "it never goes back")
+        XCTAssertEqual(next.last?.page, 960)
+        XCTAssertLessThan(try XCTUnwrap(next.map(\.ahead).max()), 1900 * 4 / 10)
+        let pages = next.map(\.page), speeds = zip(pages, pages.dropFirst()).map { $1 - $0 }
+        XCTAssertLessThan(try XCTUnwrap(zip(speeds, speeds.dropFirst()).map { abs($1 - $0) }.max()), 25)
+    }
+
+    func testAPageThatWindowsDoesNotScrollGoesBackOnce() throws {
+        var motion = ScrollMotion()
+        _ = swipe(&motion, at: 0, answers: true)
+        let end = swipe(&motion, at: 10, answers: false)
+        XCTAssertGreaterThan(try XCTUnwrap(end.map(\.page).max()), 20)
+        XCTAssertEqual(end.last?.page, 0)
+        XCTAssertTrue(swipe(&motion, at: 20, answers: false).allSatisfy { $0.page == 0 })
+        _ = swipe(&motion, at: 30, answers: true)
+        XCTAssertLessThan(try XCTUnwrap(swipe(&motion, at: 40, answers: true).first { $0.page >= 12 }).time, 0.06)
+    }
+
+    func testOtherFingersDoNotMoveThePage() {
+        var motion = ScrollMotion()
+        _ = swipe(&motion, at: 0, answers: true)
+        XCTAssertTrue(swipe(&motion, at: 10, sideways: true, answers: false).allSatisfy { $0.page == 0 })
+        XCTAssertTrue(swipe(&motion, at: 20, rest: 0.6, answers: false).allSatisfy { $0.page == 0 }, "it selects something")
+        XCTAssertTrue(swipe(&motion, at: 30, x: 1210, answers: false).allSatisfy { $0.page == 0 }, "it is next to the page")
+    }
+
+    /// Windows can move a part of a page, and send the rest as pixels.
+    func testAPageMovesOnWithACopyOfAPartOfIt() {
+        var motion = ScrollMotion()
+        motion.wheel(-1, at: 0)
+        func receive(_ pixels: Int, x: Int32 = 0, width: UInt32 = 1200, rows: Int, at time: TimeInterval) {
+            let region = KafesRect(x: x, y: 100, width: width, height: UInt32(rows))
+            motion.received(WindowScroll(contentWidth: 1200, contentHeight: 1900, region: region),
+                            rows: (0..<rows).map { UInt16(100 + $0 + pixels) }.withUnsafeBytes { Data($0) }, at: time)
+        }
+        receive(100, rows: 1600, at: 0)
+        receive(150, rows: 400, at: 0.01)
+        receive(200, width: 400, rows: 1300, at: 0.02)
+        receive(70, x: 1180, width: 20, rows: 900, at: 0.02) // The scroll bar.
+        let step = motion.step(at: 0.03)
+        XCTAssertEqual(step.map { $0.advance + $0.remaining }, 450)
+    }
+
+    func testPanesThatScrollTogetherDoNotAddUp() {
+        var motion = ScrollMotion()
+        motion.wheel(-1, at: 0)
+        for x in [0, 600] as [Int32] {
+            motion.received(WindowScroll(contentWidth: 1200, contentHeight: 1900, region: KafesRect(x: x, y: 0, width: 590, height: 1800)),
+                            rows: (0..<1800).map { UInt16($0 + 100) }.withUnsafeBytes { Data($0) }, at: 0)
+        }
+        let step = motion.step(at: 0.01)
+        XCTAssertEqual(step.map { $0.advance + $0.remaining }, 100)
+        XCTAssertEqual(step?.viewport.maxX, 590)
+    }
+
+    func testOnlyAPageThatTheUserMovesGlides() {
         let (move, rows) = scroll(14)
+        var motion = ScrollMotion()
         motion.received(move, rows: rows, at: 0)
         XCTAssertFalse(motion.isMoving)
         motion.wheel(-1, at: 1)
-        motion.received(move, rows: rows, at: 1.5)
+        motion.received(move, rows: rows, at: 4.5)
+        XCTAssertFalse(motion.isMoving, "something else moved long after")
+        motion.wheel(-1, at: 5)
+        // A scroll bar, which Windows can move first.
+        let part = WindowScroll(contentWidth: move.contentWidth, contentHeight: move.contentHeight, region: KafesRect(x: 5, y: 60, width: 4, height: 20))
+        let partRows = (58..<78).map { UInt16($0) }.withUnsafeBytes { Data($0) }
+        motion.received(part, rows: partRows, at: 5.1)
         XCTAssertFalse(motion.isMoving)
-        motion.wheel(-1, at: 2)
-        motion.received(move, rows: rows, at: 2.01)
-        motion.painted(CGRect(x: 3, y: 94, width: 64, height: 14))
-        XCTAssertTrue(motion.isMoving)
-        motion.wheel(1, at: 2.02)
-        XCTAssertFalse(motion.isMoving)
-        motion.received(move, rows: rows, at: 2.03)
-        XCTAssertFalse(motion.isMoving)
-        let (reverse, reverseRows) = scroll(-14)
-        motion.received(reverse, rows: reverseRows, at: 2.04)
-        XCTAssertTrue(motion.isMoving)
-        motion.painted(full)
-        XCTAssertFalse(motion.isMoving)
+        motion.received(move, rows: rows, at: 5.1)
+        motion.received(part, rows: partRows, at: 5.1)
+        let step = motion.step(at: 5.11)
+        XCTAssertEqual(step.map { $0.advance + $0.remaining }, 14, "only the page moves")
+        XCTAssertTrue(motion.hasWork(at: 5.2))
+        XCTAssertFalse(motion.hasWork(at: 7))
     }
 
-    func testTiledPageReplacementCancelsMotionWithinOneRefresh() throws {
-        let (move, rows) = scroll(14)
-        var motion = ScrollMotion()
-        motion.wheel(-32, at: 0)
-        motion.received(move, rows: rows, at: 0)
-        let tile = CGRect(x: 3, y: 8, width: 64, height: 25)
-        motion.painted(tile)
-        _ = try XCTUnwrap(motion.step(at: 0.01))
-        motion.painted(tile)
-        XCTAssertTrue(motion.isMoving)
-        for row in 1...3 { motion.painted(tile.offsetBy(dx: 0, dy: CGFloat(row * 25))) }
-        XCTAssertNil(motion.step(at: 0.02))
-    }
-
-    func testDisplayRefreshesBetweenBurstsAndLateRepliesSettleQuickly() throws {
-        let (move, rows) = scroll(14)
-        for rate in [60, 120] {
-            var motion = ScrollMotion()
-            var shown = 0
-            for tick in 0..<rate {
-                let now = Double(tick) / Double(rate)
-                if tick.isMultiple(of: rate / 30) {
-                    motion.wheel(-32, at: now)
-                    motion.received(move, rows: rows, at: now)
-                }
-                let step = try XCTUnwrap(motion.step(at: now))
-                XCTAssertGreaterThan(step.advance, 0)
-                shown += step.advance
-                XCTAssertEqual(shown + step.remaining, (tick / (rate / 30) + 1) * 14)
-            }
-            XCTAssertNil(motion.step(at: 1.055))
-            motion.received(move, rows: rows, at: 1.06)
-            XCTAssertTrue(motion.hasWork(at: 1.06))
-            XCTAssertNil(motion.step(at: 1.08))
+    /// Each row on the screen is the right one, or has the color of the page where nobody has its pixels yet.
+    func testPresentationsShowTheRowsOfThePageAtItsPlace() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 72, height: 116))
+        var front = try XCTUnwrap(surface.makeDisplayBuffer()), back = try XCTUnwrap(surface.makeDisplayBuffer())
+        let all = KafesRect(x: 0, y: 0, width: 72, height: 116), blank: UInt32 = 0xffff_ffff
+        // A third of each row tells which it is.
+        func pixel(_ x: Int, _ y: Int, _ offset: Int, _ margin: UInt32) -> UInt32 {
+            guard (3..<67).contains(x), (8..<108).contains(y) else { return margin }
+            return x < 25 ? 0xff00_0000 | UInt32(1000 + y + offset) : blank
         }
-    }
-
-    func testSteadyScrollDoesNotJumpAtEachServerFrame() throws {
-        // A 30 Hz Edge scroll on a 120 Hz display should keep moving through
-        // the four refreshes between confirmations, including the boundary.
-        let move = WindowScroll(contentWidth: 1200, contentHeight: 1800,
-                                region: KafesRect(x: 0, y: 0, width: 1200, height: 1690))
-        let rows = (110..<1800).map { UInt16($0) }.withUnsafeBytes { Data($0) }
-        var motion = ScrollMotion()
-        var advances: [Int] = []
-        for tick in 0..<24 {
-            let time = Double(tick) / 120
-            if tick.isMultiple(of: 4) {
-                motion.wheel(-32, at: time)
+        func page(_ offset: Int, _ margin: UInt32) -> Data {
+            (0..<116).flatMap { y in (0..<72).map { pixel($0, y, offset, margin) } }.withUnsafeBytes { Data($0) }
+        }
+        XCTAssertTrue(surface.write(region: all, bgra: page(0, 0xff00_0000)))
+        XCTAssertTrue(surface.copy(to: front, dirty: [full]))
+        var motion = ScrollMotion(), target = 0, shown = 0, filled = 0
+        motion.wheel(-1, at: 0)
+        for tick in 0..<200 {
+            let time = Double(tick) / 60, margin = 0xff00_0000 | UInt32(tick)
+            // Down, and then up before the page is there.
+            let distance = tick < 12 && tick % 2 == 0 ? 9 : (14..<20).contains(tick) ? -11 : 0
+            if distance != 0 {
+                let (move, rows) = scroll(distance)
+                XCTAssertTrue(surface.scroll(move, rows: rows))
                 motion.received(move, rows: rows, at: time)
+                target += distance
             }
-            let step = try XCTUnwrap(motion.step(at: time))
-            advances.append(step.advance)
-            XCTAssertEqual(advances.reduce(0, +) + step.remaining, (tick / 4 + 1) * 110)
+            XCTAssertTrue(surface.write(region: all, bgra: page(target, margin)))
+            let step = motion.step(at: time)
+            shown = target - (step?.remaining ?? 0)
+            XCTAssertTrue(surface.copy(to: back, dirty: [full], scroll: step, previous: front))
+            XCTAssertEqual(back.lock(options: .readOnly, seed: nil), 0)
+            for y in 0..<116 {
+                let row = back.baseAddress + y * back.bytesPerRow
+                let first = row.load(fromByteOffset: 12, as: UInt32.self)
+                XCTAssertEqual(row.load(as: UInt32.self), margin)
+                let inBitmap = (8..<108).contains(y - (step?.remaining ?? 0))
+                if first == blank, !inBitmap { filled += 1 } else { XCTAssertEqual(first, pixel(3, y, shown, margin), "row \(y) at \(tick)") }
+                XCTAssertEqual(row.load(fromByteOffset: 50 * 4, as: UInt32.self), pixel(50, y, shown, margin))
+            }
+            _ = back.unlock(options: .readOnly, seed: nil)
+            swap(&front, &back)
         }
-        XCTAssertGreaterThanOrEqual(advances[0], 10)
-        let jumps = zip(advances, advances.dropFirst()).map { abs($1 - $0) }
-        XCTAssertLessThanOrEqual(try XCTUnwrap(jumps.max()), 5)
-        XCTAssertNil(motion.step(at: 0.251))
+        XCTAssertFalse(motion.isMoving)
+        XCTAssertEqual(shown, target)
+        XCTAssertGreaterThan(filled, 0)
+    }
+
+    /// Large enough for the GPU, with columns that scroll apart.
+    func testTheGPUCopiesTheSamePixelsAsTheCPU() throws {
+        guard let renderer = PictureRenderer.shared else { throw XCTSkip("No GPU") }
+        defer { PictureRenderer.isInBackground = false }
+        let width = 1400, height = 1100, all = CGRect(x: 0, y: 0, width: width, height: height)
+        let surface = try XCTUnwrap(WindowSurface(width: width, height: height))
+        var seed: UInt64 = 7
+        func random(_ range: Range<Int>) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return range.lowerBound + Int(seed >> 33) % range.count
+        }
+        func paint(_ region: KafesRect) {
+            let pixels = (0..<Int(region.width * region.height)).map { _ in UInt32(random(0..<1 << 24)) | 0xff00_0000 }
+            XCTAssertTrue(surface.write(region: region, bgra: pixels.withUnsafeBytes { Data($0) }))
+        }
+        func bytes(_ image: IOSurface) -> Data {
+            XCTAssertEqual(image.lock(options: .readOnly, seed: nil), 0)
+            defer { _ = image.unlock(options: .readOnly, seed: nil) }
+            return (0..<height).reduce(into: Data()) { $0.append(Data(bytes: image.baseAddress + $1 * image.bytesPerRow, count: width * 4)) }
+        }
+        paint(KafesRect(x: 0, y: 0, width: UInt32(width), height: UInt32(height)))
+        var front = try XCTUnwrap(surface.makeDisplayBuffer())
+        XCTAssertTrue(surface.copy(to: front, dirty: [all]))
+        XCTAssertTrue(renderer === PictureRenderer.current)
+        for _ in 0..<12 {
+            let left = random(0..<200), top = random(0..<60), offset = random(1..<90) * (random(0..<2) == 0 ? 1 : -1)
+            let region = KafesRect(x: Int32(left), y: Int32(top + max(0, -offset)),
+                                   width: UInt32(width - left - random(0..<100)), height: UInt32(height - 200))
+            let rows = (0..<Int(region.height)).map { UInt16(Int(region.y) + $0 + offset) }
+            XCTAssertTrue(surface.scroll(WindowScroll(contentWidth: width, contentHeight: height, region: region),
+                                         rows: rows.withUnsafeBytes { Data($0) }))
+            paint(KafesRect(x: Int32(random(0..<900)), y: Int32(random(0..<900)), width: 300, height: 90))
+            // In turn with what the front lacks, and without.
+            let step = ScrollMotion.Step(viewport: CGRect(x: left, y: 60, width: width - left - 100, height: height - 120),
+                                         advance: random(0..<40), remaining: random(-80..<80))
+            var images: [IOSurface] = []
+            for isInBackground in [false, true] {
+                PictureRenderer.isInBackground = isInBackground
+                let image = try XCTUnwrap(surface.makeDisplayBuffer())
+                XCTAssertTrue(surface.copy(to: image, dirty: [all], scroll: step, previous: front))
+                images.append(image)
+            }
+            PictureRenderer.isInBackground = false
+            XCTAssertEqual(bytes(images[0]), bytes(images[1]))
+            front = images[0]
+        }
     }
 
     func testBusyDisplayBuffersAreNeverOverwrittenAndCancelShowsExactBitmap() throws {
@@ -408,7 +538,7 @@ final class ScrollMotionTests: XCTestCase {
         XCTAssertEqual(seen.allObjects.count, 2)
     }
 
-    func testStationaryRefreshSkipsCopyButReplacementPaintCannotReuseOldRows() throws {
+    func testStationaryRefreshSkipsCopyAndAReplacementPaintEndsExact() throws {
         _ = NSApplication.shared
         try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let display = SurfaceView(frame: full)
@@ -443,7 +573,7 @@ final class ScrollMotionTests: XCTestCase {
         XCTAssertTrue(surface.write(region: all, bgra: Data(repeating: 255, count: 72 * 116 * 4)))
         display.surfaceChanged(in: all)
         applyScroll(14)
-        display.updateLayer()
+        for tick in 0..<120 { display.present(at: now + 0.003 + Double(tick) / 60) }
         let replacement = try front()
         XCTAssertEqual(replacement.lock(options: .readOnly, seed: nil), 0)
         defer { _ = replacement.unlock(options: .readOnly, seed: nil) }
