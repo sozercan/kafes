@@ -74,7 +74,8 @@ runs:
         $password = 'Kf1!' + [Convert]::ToBase64String($bytes).Replace('+', 'a').Replace('/', 'b')
         net user kafes $password /add /y
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        net localgroup Administrators kafes /add
+        # A standard user, as most people are.
+        net localgroup 'Remote Desktop Users' kafes /add
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         New-Item -ItemType Directory "$env:RUNNER_TEMP\host" | Out-Null
         Set-Content "$env:RUNNER_TEMP\host\password" $password -NoNewline
