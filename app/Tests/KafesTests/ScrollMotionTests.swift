@@ -247,9 +247,12 @@ final class ScrollMotionTests: XCTestCase {
     }
 
     func testAPageThatTurnsOrStopsDoesNotJump() throws {
-        let turn = (0..<8).map { (time: 0.1 + Double($0) / 30, pixels: 150) } + (0..<8).map { (time: 0.4 + Double($0) / 30, pixels: -200) }
+        func even(_ pixels: Int, from start: TimeInterval) -> [(time: TimeInterval, pixels: Int)] {
+            (0..<8).map { index in (time: start + Double(index) / 30, pixels: pixels) }
+        }
+        let turn = even(150, from: 0.1) + even(-200, from: 0.4)
         // As at the end of the page.
-        let stop = (0..<8).map { (time: 0.1 + Double($0) / 30, pixels: 250) }
+        let stop = even(250, from: 0.1)
         // A page with pictures can take long to come.
         let late = [(time: 1.5, pixels: 700), (time: 1.6, pixels: 900)]
         for steps in [turn, stop, late] {
