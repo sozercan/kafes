@@ -231,6 +231,10 @@ unsafe fn property(item: &IShellItem2, name: &str) -> Option<String> {
 }
 
 fn is_local(program: &str) -> bool {
+    // File Explorer and the Control Panel are parts of Windows, which have an ID and no path.
+    if program.starts_with("::{") && !program.contains('\\') {
+        return true;
+    }
     let Some(drive) = program.get(..3).filter(|drive| drive.ends_with(":\\")) else {
         return false;
     };
