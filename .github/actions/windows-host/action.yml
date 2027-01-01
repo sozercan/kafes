@@ -80,6 +80,15 @@ runs:
         $listening = Test-NetConnection localhost -Port 3389
         if (-not $listening.TcpTestSucceeded) { throw 'Remote Desktop is not listening' }
 
+    - name: Install Kafes Helper, if the job with the tests sent one
+      shell: pwsh
+      run: |
+        $helper = "$env:RUNNER_TEMP\mac\KafesHelper.exe"
+        if (Test-Path $helper) {
+          $folder = New-Item -ItemType Directory "$env:ProgramFiles\Kafes Helper"
+          Copy-Item $helper $folder
+        }
+
     - name: Serve Remote Desktop through Tailcat
       shell: pwsh
       run: |

@@ -20,7 +20,7 @@ On any other PC:
 1. Download **KafesHelper.exe** from the
    [latest release](https://github.com/sozercan/kafes/releases/latest).
 2. As an administrator, create the folder `C:\Program Files\Kafes Helper` and put the file in it. Kafes
-   starts it only from there, where only administrators can change it.
+   starts it only from there, where only administrators can change it. Windows has to be on drive C.
 3. Connect again.
 
 To remove it, delete that folder.
