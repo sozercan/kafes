@@ -562,6 +562,24 @@ final class ScrollMotionTests: XCTestCase {
         present()
         scrollPage()
         XCTAssertTrue(frames.isMoving)
+
+        // Also if the first step never got to the screen.
+        frames.cancelScroll()
+        present()
+        var held: [IOSurface] = []
+        defer { held.forEach { $0.decrementUseCount() } }
+        for _ in 0..<3 {
+            guard let image = front else { break }
+            image.incrementUseCount()
+            held.append(image)
+            frames.painted(KafesRect(x: 0, y: 0, width: 1, height: 1))
+            present()
+        }
+        scrollPage()
+        guard case .busy = frames.next(of: surface, at: CACurrentMediaTime()) else { return XCTFail("a buffer is free") }
+        frames.cancelScroll()
+        scrollPage()
+        XCTAssertFalse(frames.isMoving)
     }
 
     func testBusyDisplayBuffersAreNeverOverwrittenAndCancelShowsExactBitmap() throws {

@@ -95,6 +95,7 @@ final class SurfaceFrames {
             return .ready(image)
         case .busy:
             missed = step?.advance ?? 0
+            if step != nil { isDisplaced = true }
             receivedUpdate = true
             return .busy
         case .unavailable:

@@ -5,7 +5,8 @@ import Foundation
 ///
 /// Windows moves a page in steps, up to 30 times per second, and they reach Kafes in bursts with
 /// gaps of several refreshes. So the page on the screen follows them as if a spring pulled it: it
-/// gets faster and slower gradually, and comes to rest where Windows has it, without going past that.
+/// gets faster and slower gradually, and comes to rest where Windows has it. Without a finger, it is
+/// never in a place where Windows has not had it.
 ///
 /// What a finger does takes a while to come back from Windows. So a page that followed a finger before
 /// moves with the next one at once, and glides on once that is gone, up to a part of its height. The
