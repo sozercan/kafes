@@ -1101,6 +1101,8 @@ struct Router<S> {
     /// Asks the client for all of a window's picture, which Windows sends only once. Returns
     /// whether there was room for that.
     repaint: Box<dyn Fn(u32) -> bool + Send>,
+    /// Windows that lack rows, until `repaint` takes the request.
+    incomplete: BTreeSet<u32>,
     /// Windows from before an interruption. They stay with the sink until the server lists
     /// its windows again, so the Mac can keep showing them.
     stale: BTreeSet<u32>,
@@ -1130,6 +1132,7 @@ impl<S: Sink> Router<S> {
                 .collect(),
             unseen: VecDeque::new(),
             repaint: Box::new(|_| true),
+            incomplete: BTreeSet::new(),
             stale: BTreeSet::new(),
             display_required: false,
             notices: None,
@@ -1237,6 +1240,7 @@ impl<S: Sink> Router<S> {
         }
         // The next connection starts with new pictures.
         self.unseen.clear();
+        self.incomplete.clear();
         self.desktop.pixels.clear();
         self.sink.active_window(None);
         self.sink.z_order(&[]);
@@ -1354,7 +1358,7 @@ impl<S: Sink> Router<S> {
                     ),
                     // It was on its way when the copies ended. Its rows come with all of the window instead.
                     Some(_) => {
-                        (self.repaint)(id);
+                        self.incomplete.insert(id);
                     }
                     None => {}
                 }
@@ -1561,6 +1565,7 @@ impl<S: Sink> Router<S> {
                 self.sink.frame(true);
                 self.surface_updates(&mut updates);
                 self.sink.frame(false);
+                self.incomplete.retain(|id| !(self.repaint)(*id));
             }
             Event::RdpeiInputState(state) => {
                 self.sink.touch_available(state.touch && !state.suspended);
@@ -2236,16 +2241,25 @@ mod tests {
         let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
         let requests = asked.clone();
         router.repaint = Box::new(move |id| {
-            requests.lock().unwrap().push(id);
-            true
+            let mut requests = requests.lock().unwrap();
+            requests.push(id);
+            // The first finds the queue full.
+            requests.len() > 1
         });
         full_desktop(&mut router, [0; 16]);
         recorder.take();
         let mut copy = tile(u64::from(DESKTOP_ID), (4, 4), (0, 0, 4, 3), &[]);
         copy.scroll_rows = vec![1, 2, 3];
-        router.surface_updates(&mut [copy]);
-        assert!(recorder.take().is_empty());
-        assert_eq!(*asked.lock().unwrap(), [DESKTOP_ID]);
+        for updates in [vec![copy], vec![], vec![]] {
+            router.output(RdpOutputEvent::WindowSurfaceUpdates(updates));
+        }
+        assert!(
+            recorder
+                .take()
+                .iter()
+                .all(|seen| matches!(seen, Seen::Frame(_)))
+        );
+        assert_eq!(*asked.lock().unwrap(), [DESKTOP_ID; 2]);
     }
 
     #[test]
