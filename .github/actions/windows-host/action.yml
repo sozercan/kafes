@@ -65,6 +65,8 @@ runs:
         .\windows\setup.ps1
         # setup.ps1 opens the firewall for Remote Desktop; the tunnel connects locally.
         Disable-NetFirewallRule -Group '@FirewallAPI.dll,-28752'
+        # As on Windows 11, one user gets a session for the desktop and another for apps.
+        Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fSingleSessionPerUser 0
         Set-Service TermService -StartupType Manual
         Start-Service TermService
         $bytes = New-Object byte[] 18

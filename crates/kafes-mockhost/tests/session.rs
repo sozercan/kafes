@@ -1034,7 +1034,7 @@ fn real_windows_starts_notepad_through_tailcat() {
 
     let (sender, events) = channel();
     let start = Instant::now();
-    let session = Session::start(config, ChannelSink(sender)).unwrap();
+    let session = Session::start(config.clone(), ChannelSink(sender)).unwrap();
     let mut screen = Screen {
         graphics: true,
         ..Screen::default()
@@ -1143,9 +1143,11 @@ fn real_windows_starts_notepad_through_tailcat() {
     }
     exercise_real_helper(&session, &events, &mut screen, &files);
     exercise_real_notifications(&session, &events, &mut screen, &files);
-    std::fs::remove_dir_all(files).unwrap();
     exercise_real_display_request(&session, &events, &mut screen);
     exercise_real_tray(&session, &events, &mut screen);
+    drop(session);
+    exercise_real_sign_out(&config, &files);
+    std::fs::remove_dir_all(files).unwrap();
 }
 
 #[test]
@@ -1190,6 +1192,7 @@ fn ask_helper(
     rest: &str,
 ) -> String {
     let file = files.join(format!("{command}.txt"));
+    let _ = std::fs::remove_file(&file);
     assert!(session.launch(&Launch {
         arguments: format!("{command} \\\\tsclient\\Kafes\\{command}.txt {rest}"),
         ..launch("C:\\Program Files\\Kafes Helper\\KafesHelper.exe")
@@ -1226,6 +1229,48 @@ fn exercise_real_helper(
     assert!(apps.contains("\"Icon\":\"iVBORw0KGgo"), "{apps:.500}");
     let sessions = ask_helper(session, events, screen, files, "sessions", "");
     assert!(sessions.starts_with("OK"), "{sessions}");
+}
+
+/// Leaves a session with the whole desktop, and signs out of it from one for apps.
+fn exercise_real_sign_out(config: &Settings, files: &std::path::Path) {
+    let connect = |config: Settings, description: &str| {
+        let (sender, events) = channel();
+        let session = Session::start(config, ChannelSink(sender)).unwrap();
+        let mut screen = Screen {
+            graphics: true,
+            ..Screen::default()
+        };
+        let timeout = Duration::from_secs(180);
+        wait_for(&events, &mut screen, description, timeout, |screen| {
+            screen.connected && !screen.canvases.is_empty()
+        });
+        (session, events, screen)
+    };
+    let desktop = Settings {
+        mode: Mode::Desktop,
+        ..config.clone()
+    };
+    let (session, ..) = connect(desktop, "the whole desktop");
+    std::thread::sleep(Duration::from_secs(15));
+    drop(session);
+
+    let (session, events, mut screen) = connect(config.clone(), "the apps again");
+    let mut ask = |command: &str, rest: &str| {
+        ask_helper(&session, &events, &mut screen, files, command, rest)
+    };
+    let others = |answer: &str| -> Vec<String> {
+        answer
+            .split(' ')
+            .filter(|word| word.parse::<u32>().is_ok())
+            .map(str::to_owned)
+            .collect()
+    };
+    let found = others(&ask("sessions", ""));
+    assert_eq!(found.len(), 1, "only the one with the desktop");
+    // Another number is nobody's, or not the user's.
+    assert_eq!(others(&ask("sign-out", "99999")), found);
+    assert!(others(&ask("sign-out", &found[0])).is_empty());
+    assert!(others(&ask("sessions", "")).is_empty());
 }
 
 /// Lets the helper see notifications, as the user does in the settings of Windows, and posts
