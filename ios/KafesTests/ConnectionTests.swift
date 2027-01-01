@@ -885,6 +885,61 @@ final class ConnectionTests: XCTestCase {
         for id: UInt32 in [9001, 9002] { connection.handle(.windowDeleted(id)) }
     }
 
+    /// A window and the desktop show pictures, and do not hold them in the background.
+    func testPicturesReachTheirWindowAndGoInTheBackground() throws {
+        defer { PictureRenderer.isInBackground = false }
+        for id: UInt32 in [9001, 0] {
+            if id != 0 { arrive(id) }
+            let all = KafesRect(x: 0, y: 0, width: 64, height: 48)
+            connection.handle(.windowPixels(id: id, contentWidth: 64, contentHeight: 48, region: all, bgra: Data(repeating: 255, count: 64 * 48 * 4)))
+            let window = try XCTUnwrap(connection.windows[id]), surface = try XCTUnwrap(window.surface)
+            func show(_ seed: Int, _ regions: [KafesRect], width: Int = 64) throws -> WindowPicture {
+                let picture = try WindowPictureTests.picture(WindowPictureTests.buffer(width: 64, height: 48, seed: seed), mapped: (64, 48), isOpaque: true)
+                connection.handle(.windowPicture(id: id, contentWidth: width, contentHeight: 48, PictureUpdate(picture, regions: regions)))
+                return picture
+            }
+
+            let parts = [KafesRect(x: 0, y: 0, width: 64, height: 20), KafesRect(x: 8, y: 30, width: 20, height: 10)]
+            let expected = try XCTUnwrap(WindowSurface(width: 64, height: 48))
+            expected.write(region: all, bgra: surface.bgra(rows: 0..<48))
+            let paints = window.paints
+            XCTAssertTrue(expected.show(try show(1, parts), in: parts.map(\.cgRect)))
+            XCTAssertEqual(window.paints, paints + 2, "each part is drawn")
+            XCTAssertEqual(surface.bgra(rows: 0..<48), expected.bgra(rows: 0..<48))
+
+            _ = try show(2, [all], width: 65)
+            _ = try show(2, [KafesRect(x: 1, y: 0, width: 64, height: 48)])
+            XCTAssertEqual(window.paints, paints + 2, "they do not fit")
+            XCTAssertEqual(surface.bgra(rows: 0..<48), expected.bgra(rows: 0..<48))
+
+            weak var held: WindowPicture?
+            try autoreleasepool {
+                let picture = try show(3, [all])
+                held = picture
+                XCTAssertTrue(expected.show(picture, in: [all.cgRect]))
+                expected.settlePictures()
+            }
+            XCTAssertEqual(held == nil, PictureRenderer.shared == nil)
+            connection.enteredBackground()
+            XCTAssertNil(held)
+            XCTAssertNil(PictureRenderer.current)
+            XCTAssertEqual(surface.bgra(rows: 0..<48), expected.bgra(rows: 0..<48))
+
+            // One that was on its way.
+            try autoreleasepool {
+                let picture = try show(4, [all])
+                held = picture
+                XCTAssertTrue(expected.show(picture, in: [all.cgRect]))
+                expected.settlePictures()
+            }
+            connection.willSuspend()
+            XCTAssertNil(held)
+            XCTAssertEqual(surface.bgra(rows: 0..<48), expected.bgra(rows: 0..<48))
+            connection.becameActive()
+            XCTAssertTrue(PictureRenderer.current === PictureRenderer.shared)
+        }
+    }
+
     private func arrive(_ id: UInt32, title: String = "Silent") {
         let frame = KafesRect(x: 10, y: 10, width: 300, height: 200)
         connection.handle(.windowUpserted(RemoteWindowInfo(
