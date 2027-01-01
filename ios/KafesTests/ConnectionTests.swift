@@ -15,6 +15,7 @@ final class ConnectionTests: XCTestCase {
             UserDefaults().removePersistentDomain(forName: suite)
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             connection = Connection(defaults: UserDefaults(suiteName: suite)!, files: OpenedFiles(root: folder))
+            Connection.settling = 0
         }
     }
 
@@ -324,6 +325,20 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(frame.size, size)
         XCTAssertEqual(frame.midX, slot.midX, accuracy: 1)
         XCTAssertEqual(frame.midY, slot.midY, accuracy: 1)
+    }
+
+    /// With both columns from the start, it can be too large for H.264.
+    func testTheDesktopGetsItsOtherColumnOnceItIsConnected() throws {
+        _ = appWindow(1600, 2000)
+        let second = appWindow(1000, 1800)
+        try connect(.apps, graphics: true, second)
+        let side = connection.slot(of: second).minX
+        XCTAssertGreaterThan(side, 1999)
+        wait(for: "the whole desktop") { CGFloat(self.connection.desktop.width) == 2 * side && CGFloat(self.connection.desktop.height) == side }
+        connection.launch("notepad.exe", in: second)
+        wait(for: "the app in its column") {
+            second.windowID.flatMap { self.connection.windows[$0]?.info.frame.cgRect } == self.connection.slot(of: second)
+        }
     }
 
     /// As Outlook on the outer display of an iPhone Duo.

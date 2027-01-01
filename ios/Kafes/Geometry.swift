@@ -37,21 +37,33 @@ extension KafesRect {
 /// Where the app windows have their Windows apps on the remote desktop.
 ///
 /// iOS does not let an app place its windows, and Windows may draw the parts of overlapping
-/// windows only once. So the desktop is two columns wide, each with room for a full screen
+/// windows only once. So the desktop has up to two columns, each with room for a full screen
 /// either way up, and each app window gets a column of its own. Resizing one never moves
 /// another. A third app window shares the first column.
 struct Columns: Equatable {
-    static let count = 2
+    static let most = 2
+    /// The second one comes with the second app window, and stays.
+    private(set) var count = 1
     /// Windows keeps several pictures of the whole desktop, so there is a limit to spare room.
     static let largestRoom: CGFloat = 3000
     /// The width of a column and the height of the desktop.
     private(set) var side: CGFloat
 
     init(side: CGFloat) {
-        self.side = min(max(side, PixelSize.limits.lowerBound), PixelSize.limits.upperBound / CGFloat(Self.count))
+        self.side = min(max(side, PixelSize.limits.lowerBound), PixelSize.limits.upperBound / CGFloat(Self.most))
     }
 
-    var desktop: PixelSize { PixelSize(width: side * CGFloat(Self.count), height: side) }
+    var desktop: PixelSize { PixelSize(width: side * CGFloat(count), height: side) }
+
+    /// The desktop to connect with. Windows sends no H.264 for as long as a connection lasts if its desktop has
+    /// more blocks of 16 by 16 pixels than this when it starts. One that grows later keeps it.
+    var start: PixelSize {
+        let largest = 4096 / 16 * 2304 / 16
+        func blocks(_ length: Int) -> Int { (length + 15) / 16 }
+        guard blocks(desktop.width) * blocks(desktop.height) > largest else { return desktop }
+        let width = PixelSize(width: side, height: side).width
+        return PixelSize(width: side, height: min(side, CGFloat(largest / blocks(width) * 16)))
+    }
 
     /// The size to have ready for a screen that is narrower than some Windows apps get, such as
     /// Outlook. They are shown smaller, and need more height to fill it. Windows starts a new
@@ -65,16 +77,18 @@ struct Columns: Equatable {
 
     /// The place for the Windows app that the app window at `index` shows in `size` pixels.
     func slot(_ index: Int, size: PixelSize) -> CGRect {
-        CGRect(x: CGFloat(index % Self.count) * side, y: 0,
+        CGRect(x: CGFloat(index % count) * side, y: 0,
                width: min(CGFloat(size.width), side), height: min(CGFloat(size.height), side))
     }
 
     /// Whether the columns had to grow for a screen of this size.
     mutating func fit(_ size: PixelSize) -> Bool {
-        let larger = Columns(side: max(side, CGFloat(max(size.width, size.height))))
-        defer { self = larger }
-        return larger != self
+        let before = side
+        side = Columns(side: max(side, CGFloat(max(size.width, size.height)))).side
+        return side != before
     }
+
+    mutating func fit(windows: Int) { count = min(max(count, windows), Self.most) }
 }
 
 /// Maps a part of the remote desktop to a view that can zoom into it.
