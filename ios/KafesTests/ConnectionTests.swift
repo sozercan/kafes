@@ -344,7 +344,8 @@ final class ConnectionTests: XCTestCase {
     func testTheDesktopGrowsOnlyOnceWindowsSignedIn() throws {
         Connection.settling = 3
         defer { Connection.settling = 0 }
-        let first = appWindow(1000, 1600), second = appWindow(1000, 1600)
+        // Two columns of this height are too large for H.264 on any screen.
+        let first = appWindow(1000, 2400), second = appWindow(1000, 2400)
         try connect(.apps, graphics: true, second)
         let (start, connected) = (connection.desktop, Date())
         XCTAssertEqual(connection.slot(of: second), connection.slot(of: first))
