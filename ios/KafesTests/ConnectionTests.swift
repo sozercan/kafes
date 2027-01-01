@@ -387,6 +387,13 @@ final class ConnectionTests: XCTestCase {
             let source = self.connection.picture(for: window).source
             return source.width == 1300 && source.height == 2340
         }
+        // Nothing of it is past the end of a desktop with less room.
+        let desktop = connection.desktop
+        connection.handle(.display(.desktopReset(width: UInt32(desktop.width), height: 2000)))
+        wait(for: "a window that fits the desktop") {
+            self.connection.picture(for: window).source == CGRect(x: 0, y: 0, width: 1300, height: 2000)
+        }
+        connection.handle(.display(.desktopReset(width: UInt32(desktop.width), height: UInt32(desktop.height))))
         // The other way up, it fits.
         connection.resize(window, to: PixelSize(width: 1800, height: 1000))
         wait(for: "the whole screen") {

@@ -716,7 +716,7 @@ final class Connection: ObservableObject {
     private func area(of window: RemoteWindow?, in slot: CGRect) -> CGRect {
         guard let excess = window?.excess, excess.slot == slot.size else { return slot }
         return CGRect(x: slot.minX, y: slot.minY, width: min(columns.side, (slot.width * excess.factor).rounded()),
-                      height: min(columns.side, (slot.height * excess.factor).rounded()))
+                      height: min(columns.side, (slot.height * excess.factor).rounded())).intersection(desktop.rect.cgRect)
     }
 
     // MARK: Windows apps
