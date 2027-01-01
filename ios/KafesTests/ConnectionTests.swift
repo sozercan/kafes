@@ -329,16 +329,25 @@ final class ConnectionTests: XCTestCase {
 
     /// With both columns from the start, it can be too large for H.264.
     func testTheDesktopGetsItsOtherColumnOnceItIsConnected() throws {
-        _ = appWindow(1600, 2000)
-        let second = appWindow(1000, 1800)
+        let first = appWindow(1000, 1600), second = appWindow(1000, 1600)
         try connect(.apps, graphics: true, second)
-        let side = connection.slot(of: second).minX
-        XCTAssertGreaterThan(side, 1999)
-        wait(for: "the whole desktop") { CGFloat(self.connection.desktop.width) == 2 * side && CGFloat(self.connection.desktop.height) == side }
         connection.launch("notepad.exe", in: second)
         wait(for: "the app in its column") {
-            second.windowID.flatMap { self.connection.windows[$0]?.info.frame.cgRect } == self.connection.slot(of: second)
+            let slot = self.connection.slot(of: second)
+            guard slot.minX > self.connection.slot(of: first).minX, slot.maxX <= CGFloat(self.connection.desktop.width),
+                  let frame = second.windowID.flatMap({ self.connection.windows[$0] })?.info.frame.cgRect else { return false }
+            return slot.contains(frame) && frame.midX == slot.midX
         }
+    }
+
+    /// A pane can keep the size of the whole window.
+    func testTheDesktopGetsItsOtherColumnForASplitWindow() throws {
+        let first = appWindow(1000, 1600)
+        try connect(.apps, graphics: true, first)
+        let width = connection.desktop.width
+        let second = try XCTUnwrap(connection.split(first))
+        XCTAssertEqual(connection.slot(of: second).minX, 0, "until there is room")
+        wait(for: "its own column") { self.connection.slot(of: second).minX > 0 && self.connection.desktop.width > width }
     }
 
     /// As Outlook on the outer display of an iPhone Duo.

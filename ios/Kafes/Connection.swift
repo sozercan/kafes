@@ -182,6 +182,8 @@ final class Connection: ObservableObject {
     private var requestedDesktop: PixelSize?
     /// Whether the PC takes another connection for another size.
     private var resizeReconnects = false
+    /// Whether the PC gave less than Kafes asked for. Asking for more then changes nothing, which takes another connection.
+    private var isLimited = false
     /// While Windows signs in, it ignores another size for the desktop of its apps. Kafes would have to connect again.
     static var settling: TimeInterval = 5
     private var settled = Date.distantPast
@@ -280,11 +282,9 @@ final class Connection: ObservableObject {
         _ = columns.fit(PixelSize(width: screen.width, height: screen.height))
         desktop = isDesktop ? window.size : columns.start
         requestedDesktop = desktop
-        resizeReconnects = false
+        (resizeReconnects, isLimited) = (false, false)
         phase = .connecting
-        // One in another column gets its own once the desktop has all of them.
-        let area = slot(of: window)
-        workArea = desktop.rect.cgRect.contains(area) ? area : desktop.rect.cgRect
+        workArea = slot(of: window)
         settings.openedFiles = nil
         if !isDesktop, !settings.insecure {
             do { settings.openedFiles = try files.folder(for: settings.filesKey) }
@@ -294,7 +294,7 @@ final class Connection: ObservableObject {
             session = try RemoteSession(
                 settings: settings, trust: settings.insecure ? .firstUse : ServerTrustStore(defaults: defaults).trust(host: settings.host),
                 authorization: authorization,
-                desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(workArea ?? area)
+                desktop: desktop, workArea: isDesktop ? desktop.rect : KafesRect(slot(of: window))
             ) { [weak self] in self?.handle($0) }
             if !isDesktop { startCommands(settings) }
             if let session, settings.choices.clipboard != .off, !settings.insecure {
@@ -584,6 +584,8 @@ final class Connection: ObservableObject {
         }
         // A new app window takes a Windows app that no other shows.
         if window.windowID == nil { window.windowID = nextApp() }
+        // It can need the other column, also with the size of the one before.
+        followSizes()
         arrange()
         // A tap on a notification can come first.
         if phase == .connected { openPendingApp() }
@@ -666,7 +668,8 @@ final class Connection: ObservableObject {
             arrange()
         }
         // The PC may choose another size. Ask once for each.
-        guard wanted != requestedDesktop else { return }
+        guard let asked = requestedDesktop, wanted != asked,
+              isDesktop || !isLimited || wanted.width < asked.width || wanted.height < asked.height else { return }
         let wait = settled.timeIntervalSinceNow
         guard isDesktop || wait <= 0 else {
             resizing?.cancel()
@@ -700,7 +703,9 @@ final class Connection: ObservableObject {
     }
 
     func slot(of window: AppWindow) -> CGRect {
-        columns.slot(appWindows.firstIndex { $0 === window } ?? 0, size: window.size)
+        let slot = columns.slot(appWindows.firstIndex { $0 === window } ?? 0, size: window.size)
+        // The desktop can still be without the other column.
+        return slot.minX < CGFloat(desktop.width) ? slot : columns.slot(0, size: window.size)
     }
 
     /// What a Windows app gets to fill `slot`. One that does not get as small is shown smaller, so
@@ -1356,7 +1361,7 @@ final class Connection: ObservableObject {
         if isHidden { session?.setVisible(false) }
         remember()
         // Each connection starts with the size of the first one.
-        if !isDesktop, !resizeReconnects { requestedDesktop = desktop }
+        if !isDesktop, !resizeReconnects { (requestedDesktop, isLimited) = (desktop, false) }
         settled = Date(timeIntervalSinceNow: Self.settling)
         followSizes()
         arrange()
@@ -1443,6 +1448,7 @@ final class Connection: ObservableObject {
         switch event {
         case let .desktopReset(width, height):
             desktop = PixelSize(width: CGFloat(width), height: CGFloat(height))
+            if let asked = requestedDesktop { isLimited = desktop.width < asked.width - 16 || desktop.height < asked.height - 16 }
             // Windows can have kept a window on the old desktop when it was asked to move.
             for window in windows.values { window.forgetPlace() }
             arrange()
