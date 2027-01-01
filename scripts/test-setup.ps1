@@ -59,6 +59,9 @@ $apps = Get-Content "$work\apps.json" -Raw | ConvertFrom-Json
 Assert ($apps.AppID -contains 'Microsoft.Windows.Explorer') "File Explorer is missing: $($apps.AppID)"
 $icons = @($apps | Where-Object Icon)
 Assert ($icons.Count -ge $apps.Count / 2) "Only $($icons.Count) of $($apps.Count) apps have an icon"
+foreach ($id in 'Microsoft.Windows.Explorer', 'Microsoft.Windows.ControlPanel') {
+    Assert ($icons.AppID -contains $id) "$id has no icon"
+}
 Add-Type -AssemblyName System.Drawing
 foreach ($app in $icons) {
     $image = [Drawing.Image]::FromStream([IO.MemoryStream]::new([Convert]::FromBase64String($app.Icon)))
