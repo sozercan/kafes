@@ -22,6 +22,9 @@ struct PixelSize: Equatable {
     }
 
     var rect: KafesRect { KafesRect(x: 0, y: 0, width: UInt32(width), height: UInt32(height)) }
+
+    /// By more than a PC rounds.
+    func isSmaller(than other: PixelSize) -> Bool { width < other.width - 16 || height < other.height - 16 }
 }
 
 extension KafesRect {

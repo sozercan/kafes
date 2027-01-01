@@ -340,6 +340,33 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    /// Windows ignores another size while it signs in, and Kafes would have to connect again.
+    func testTheDesktopGrowsOnlyOnceWindowsSignedIn() throws {
+        Connection.settling = 3
+        defer { Connection.settling = 0 }
+        let first = appWindow(1000, 1600), second = appWindow(1000, 1600)
+        try connect(.apps, graphics: true, second)
+        let (start, connected) = (connection.desktop, Date())
+        XCTAssertEqual(connection.slot(of: second), connection.slot(of: first))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.5))
+        XCTAssertEqual(connection.requestedDesktop, start)
+        wait(for: "a wider desktop") { self.connection.desktop.width > start.width }
+        XCTAssertGreaterThan(-connected.timeIntervalSinceNow, 2.5)
+        XCTAssertGreaterThan(connection.slot(of: second).minX, 0)
+    }
+
+    func testAPCWithALimitIsNotAskedForMore() throws {
+        let first = appWindow(1000, 1600)
+        try connect(.apps, graphics: true, first)
+        let start = connection.desktop
+        // It gave less when it connected.
+        connection.handle(.display(.desktopReset(width: 1600, height: 1200)))
+        connection.handle(.connected)
+        let second = try XCTUnwrap(connection.split(first))
+        XCTAssertEqual(connection.requestedDesktop, start)
+        for window in [first, second] { XCTAssertEqual(connection.slot(of: window), CGRect(x: 0, y: 0, width: 1000, height: 1200)) }
+    }
+
     /// A pane can keep the size of the whole window.
     func testTheDesktopGetsItsOtherColumnForASplitWindow() throws {
         let first = appWindow(1000, 1600)

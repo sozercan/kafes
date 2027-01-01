@@ -179,7 +179,9 @@ final class Connection: ObservableObject {
     private let defaults: UserDefaults
     private let network = NWPathMonitor()
     private var resizing: Task<Void, Never>?
-    private var requestedDesktop: PixelSize?
+    private(set) var requestedDesktop: PixelSize?
+    /// What each connection starts with.
+    private var firstDesktop = PixelSize(width: 0, height: 0)
     /// Whether the PC takes another connection for another size.
     private var resizeReconnects = false
     /// Whether the PC gave less than Kafes asked for. Asking for more then changes nothing, which takes another connection.
@@ -281,7 +283,7 @@ final class Connection: ObservableObject {
         let screen = UIScreen.main.nativeBounds.size
         _ = columns.fit(PixelSize(width: screen.width, height: screen.height))
         desktop = isDesktop ? window.size : columns.start
-        requestedDesktop = desktop
+        (firstDesktop, requestedDesktop) = (desktop, desktop)
         (resizeReconnects, isLimited) = (false, false)
         phase = .connecting
         workArea = slot(of: window)
@@ -704,8 +706,9 @@ final class Connection: ObservableObject {
 
     func slot(of window: AppWindow) -> CGRect {
         let slot = columns.slot(appWindows.firstIndex { $0 === window } ?? 0, size: window.size)
-        // The desktop can still be without the other column.
-        return slot.minX < CGFloat(desktop.width) ? slot : columns.slot(0, size: window.size)
+        // The desktop can still be without the other column, or a PC gave less than both.
+        let all = desktop.rect.cgRect
+        return (slot.maxX <= all.maxX ? slot : columns.slot(0, size: window.size)).intersection(all)
     }
 
     /// What a Windows app gets to fill `slot`. One that does not get as small is shown smaller, so
@@ -1360,8 +1363,8 @@ final class Connection: ObservableObject {
         // A new connection sends pictures, also when it was made in the background.
         if isHidden { session?.setVisible(false) }
         remember()
-        // Each connection starts with the size of the first one.
-        if !isDesktop, !resizeReconnects { (requestedDesktop, isLimited) = (desktop, false) }
+        // Each connection starts with the size of the first one, or with less if the PC has a limit.
+        if !isDesktop, !resizeReconnects { (requestedDesktop, isLimited) = (firstDesktop, desktop.isSmaller(than: firstDesktop)) }
         settled = Date(timeIntervalSinceNow: Self.settling)
         followSizes()
         arrange()
@@ -1448,7 +1451,7 @@ final class Connection: ObservableObject {
         switch event {
         case let .desktopReset(width, height):
             desktop = PixelSize(width: CGFloat(width), height: CGFloat(height))
-            if let asked = requestedDesktop { isLimited = desktop.width < asked.width - 16 || desktop.height < asked.height - 16 }
+            if let asked = requestedDesktop { isLimited = desktop.isSmaller(than: asked) }
             // Windows can have kept a window on the old desktop when it was asked to move.
             for window in windows.values { window.forgetPlace() }
             arrange()
