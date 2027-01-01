@@ -3,6 +3,31 @@ import XCTest
 @testable import Kafes
 
 final class DeliveryBudgetTests: XCTestCase {
+    func testAGroupArrivesInOneTurnHoweverLarge() {
+        func order(limit: Int) -> [String] {
+            let budget = DeliveryBudget(limit: limit)
+            var seen: [String] = []
+            let done = expectation(description: "delivered")
+            DispatchQueue.global().async {
+                budget.beginGroup()
+                for name in ["scroll", "tile"] {
+                    budget.deliver(40 << 10) { seen.append(name) }
+                    DispatchQueue.main.async { seen.append("display") }
+                }
+                budget.endGroup()
+                budget.deliver(0) {
+                    seen.append("next")
+                    done.fulfill()
+                }
+            }
+            wait(for: [done], timeout: 5)
+            return seen
+        }
+        for limit in [1 << 20, 40 << 10] {
+            XCTAssertEqual(order(limit: limit), ["display", "display", "scroll", "tile", "next"])
+        }
+    }
+
     func testSmallEventsReleaseTheirFullChargeEvenWithAnOversizeWaiter() {
         let budget = DeliveryBudget()
         defer { budget.cancel() }

@@ -407,6 +407,8 @@ pub trait Sink: Send + 'static {
     fn window_pixels_owned(&mut self, id: u32, content: (u32, u32), region: Rect, bgra: Vec<u8>) {
         self.window_pixels(id, content, region, &bgra);
     }
+    /// What comes until the call with `false` belongs to one frame, to be shown at once.
+    fn frame(&mut self, _open: bool) {}
     /// Opt in only when the sink retains the window bitmap and processes every
     /// paint and row copy in order.
     fn accepts_window_scrolls(&self) -> bool {
@@ -932,6 +934,10 @@ pub(crate) fn build_config(
         // Core Graphics and IOSurface compose this format.
         .with_window_pixel_format(WindowPixelFormat::PremultipliedBgra)
         .with_window_pictures(settings.window_pictures)
+        // The desktop then gets the pictures and scrolls of windows.
+        .with_output_window(
+            (!matches!(settings.mode, Mode::Apps { .. })).then_some(u64::from(DESKTOP_ID)),
+        )
         .with_h264_decoder(if settings.video {
             crate::video::decoder_factory()
         } else {
@@ -1010,6 +1016,9 @@ pub(crate) fn build_config(
     let config = builder.build().context("invalid connection settings")?;
     Ok((config, devices))
 }
+
+/// What the sink calls the full desktop. No window has this ID.
+const DESKTOP_ID: u32 = 0;
 
 enum PaintSource {
     /// Last visible size. A move alone must not flash stale pixels from the desktop.
@@ -1092,6 +1101,8 @@ struct Router<S> {
     /// Asks the client for all of a window's picture, which Windows sends only once. Returns
     /// whether there was room for that.
     repaint: Box<dyn Fn(u32) -> bool + Send>,
+    /// Windows that lack rows, until `repaint` takes the request.
+    incomplete: BTreeSet<u32>,
     /// Windows from before an interruption. They stay with the sink until the server lists
     /// its windows again, so the Mac can keep showing them.
     stale: BTreeSet<u32>,
@@ -1115,9 +1126,13 @@ impl<S: Sink> Router<S> {
                 bounds: desktop,
                 pixels: Vec::new(),
             },
-            sources: BTreeMap::new(),
+            sources: full_desktop
+                .then_some((DESKTOP_ID, PaintSource::Surface(None)))
+                .into_iter()
+                .collect(),
             unseen: VecDeque::new(),
             repaint: Box::new(|_| true),
+            incomplete: BTreeSet::new(),
             stale: BTreeSet::new(),
             display_required: false,
             notices: None,
@@ -1220,8 +1235,12 @@ impl<S: Sink> Router<S> {
         changes.retain(|change| matches!(change, Change::NotifyIconDeleted { .. }));
         self.apply_changes(changes);
         self.sources.clear();
+        if self.full_desktop {
+            self.stop_desktop_scrolls();
+        }
         // The next connection starts with new pictures.
         self.unseen.clear();
+        self.incomplete.clear();
         self.desktop.pixels.clear();
         self.sink.active_window(None);
         self.sink.z_order(&[]);
@@ -1240,6 +1259,7 @@ impl<S: Sink> Router<S> {
     fn desktop_resized(&mut self, width: u32, height: u32) {
         // A full desktop can reset the graphics pipeline at the same resolution.
         if self.full_desktop {
+            self.stop_desktop_scrolls();
             return self.sink.desktop_reset(width, height);
         }
         let bounds = &mut self.desktop.bounds;
@@ -1252,6 +1272,11 @@ impl<S: Sink> Router<S> {
         // The desktop clips each window's visible part.
         let ids: Vec<u32> = self.model.iter().map(|window| window.id).collect();
         self.apply_changes(ids.into_iter().map(Change::Upserted));
+    }
+
+    /// Until the next paint of the whole desktop.
+    fn stop_desktop_scrolls(&mut self) {
+        self.sources.insert(DESKTOP_ID, PaintSource::Surface(None));
     }
 
     fn desktop_update(
@@ -1270,7 +1295,10 @@ impl<S: Sink> Router<S> {
                 .map(|pixel| (pixel | 0xFF00_0000).to_le_bytes())
                 .collect::<Vec<_>>()
                 .into_flattened();
-            self.sink.window_pixels_owned(0, size, region, bgra);
+            self.sink
+                .window_pixels_owned(DESKTOP_ID, size, region, bgra);
+            // This is not in the surface whose rows move.
+            self.stop_desktop_scrolls();
             return;
         }
         let desktop = &mut self.desktop;
@@ -1321,13 +1349,18 @@ impl<S: Sink> Router<S> {
             };
             let size = (u32::from(first.width), u32::from(first.height));
             if !first.scroll_rows.is_empty() {
-                if let Some(PaintSource::Surface(Some(_))) = self.sources.get(&id) {
-                    self.sink.window_scroll(
+                match self.sources.get(&id) {
+                    Some(PaintSource::Surface(Some(_))) => self.sink.window_scroll(
                         id,
                         size,
                         Rect::from(&first.region),
                         &first.scroll_rows,
-                    );
+                    ),
+                    // It was on its way when the copies ended. Its rows come with all of the window instead.
+                    Some(_) => {
+                        self.incomplete.insert(id);
+                    }
+                    None => {}
                 }
                 updates = &mut updates[1..];
                 continue;
@@ -1527,8 +1560,12 @@ impl<S: Sink> Router<S> {
                 let changes = self.model.apply(orders);
                 self.apply_changes(changes);
             }
-            Event::WindowSurfaceUpdates(mut updates) if !self.full_desktop => {
-                self.surface_updates(&mut updates)
+            Event::WindowSurfaceUpdates(mut updates) => {
+                // A scroll moves its rows first. Without the paints after that, it shows some twice.
+                self.sink.frame(true);
+                self.surface_updates(&mut updates);
+                self.sink.frame(false);
+                self.incomplete.retain(|id| !(self.repaint)(*id));
             }
             Event::RdpeiInputState(state) => {
                 self.sink.touch_available(state.touch && !state.suspended);
@@ -1864,6 +1901,7 @@ mod tests {
 
     #[derive(Debug, PartialEq, Eq)]
     enum Seen {
+        Frame(bool),
         Upserted(u32, Option<Rect>),
         Deleted(u32),
         Pixels {
@@ -1912,6 +1950,9 @@ mod tests {
                 region,
                 bgra: bgra.to_vec(),
             });
+        }
+        fn frame(&mut self, open: bool) {
+            self.0.lock().unwrap().push(Seen::Frame(open));
         }
         fn accepts_window_scrolls(&self) -> bool {
             true
@@ -2190,6 +2231,64 @@ mod tests {
             }]
         );
         assert!(router.desktop.pixels.is_empty());
+    }
+
+    /// IronRDP can have sent it before it knew that the copies ended.
+    #[test]
+    fn a_row_copy_that_comes_too_late_asks_for_the_whole_window() {
+        let recorder = Recorder::default();
+        let mut router = Router::new(DESKTOP, true, recorder.clone());
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let requests = asked.clone();
+        router.repaint = Box::new(move |id| {
+            let mut requests = requests.lock().unwrap();
+            requests.push(id);
+            // The first finds the queue full.
+            requests.len() > 1
+        });
+        full_desktop(&mut router, [0; 16]);
+        recorder.take();
+        let mut copy = tile(u64::from(DESKTOP_ID), (4, 4), (0, 0, 4, 3), &[]);
+        copy.scroll_rows = vec![1, 2, 3];
+        for updates in [vec![copy], vec![], vec![]] {
+            router.output(RdpOutputEvent::WindowSurfaceUpdates(updates));
+        }
+        assert!(
+            recorder
+                .take()
+                .iter()
+                .all(|seen| matches!(seen, Seen::Frame(_)))
+        );
+        assert_eq!(*asked.lock().unwrap(), [DESKTOP_ID; 2]);
+    }
+
+    #[test]
+    fn full_desktop_takes_the_updates_of_its_surface() {
+        let recorder = Recorder::default();
+        let mut router = Router::new(DESKTOP, true, recorder.clone());
+        let whole = |id| tile(id, (2, 2), (0, 0, 2, 2), &[7; 16]);
+        router.surface_updates(&mut [whole(u64::from(DESKTOP_ID)), whole(9)]);
+        let seen = recorder.take();
+        assert_eq!(seen.len(), 1, "it has no other windows");
+        assert!(matches!(
+            &seen[0],
+            Seen::Pixels {
+                id: 0,
+                content: (2, 2),
+                ..
+            }
+        ));
+
+        // After an interruption, too.
+        router.interrupt();
+        recorder.take();
+        router.output(RdpOutputEvent::WindowSurfaceUpdates(vec![whole(
+            u64::from(DESKTOP_ID),
+        )]));
+        assert!(matches!(
+            recorder.take()[..],
+            [Seen::Frame(true), Seen::Pixels { .. }, Seen::Frame(false)]
+        ));
     }
 
     #[test]

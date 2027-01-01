@@ -147,6 +147,27 @@ final class DockRouterTests: XCTestCase {
         XCTAssertTrue(host.awaitingResize, "Timed out waiting for a desktop resize request", file: file, line: line)
     }
 
+    func testTheDesktopShowsPicturesAndScrolls() throws {
+        let manager = WindowManager(control: control, geometry: geometry)
+        defer { manager.closeAll() }
+        let host = manager.takeWorkspace()
+        manager.showDesktop(in: host, onClose: {})
+        let all = KafesRect(x: 0, y: 0, width: 200, height: 100)
+        let rows = Data((0..<100).flatMap { [UInt8](repeating: UInt8($0 * 2), count: 200 * 4) })
+        manager.handle(.windowPixels(id: 0, contentWidth: 200, contentHeight: 100, region: all, bgra: rows))
+        let surface = try XCTUnwrap((host.firstResponder as? RemoteContentView)?.surface)
+
+        let move = WindowScroll(contentWidth: 200, contentHeight: 100, region: KafesRect(x: 0, y: 0, width: 200, height: 90))
+        manager.handle(.windowScroll(id: 0, move: move, rows: (10..<100).map { UInt16($0) }.withUnsafeBytes { Data($0) }))
+        XCTAssertEqual(surface.bgra(rows: 0..<90), rows.suffix(90 * 200 * 4))
+
+        let picture = try WindowPictureTests.picture(WindowPictureTests.buffer(width: 208, height: 112, seed: 1), mapped: (200, 100), isOpaque: true)
+        manager.handle(.windowPicture(id: 0, contentWidth: 200, contentHeight: 100, PictureUpdate(picture, regions: [all])))
+        let expected = try XCTUnwrap(WindowSurface(width: 200, height: 100))
+        XCTAssertTrue(expected.show(picture, in: [all.cgRect]))
+        XCTAssertEqual(surface.bgra(rows: 0..<100), expected.bgra(rows: 0..<100))
+    }
+
     func testDesktopLayoutChangesUseUnicodeForTypingAndPreserveShortcuts() throws {
         let us = "com.apple.keylayout.US"
         let manager = WindowManager(control: control, geometry: geometry, initialKeyboardSource: us)

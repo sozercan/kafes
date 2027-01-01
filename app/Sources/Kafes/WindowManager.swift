@@ -216,9 +216,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
         case let .windowPixels(id, contentWidth, contentHeight, region, bgra):
             windowPixels(id: id, contentWidth: contentWidth, contentHeight: contentHeight, region: region, bgra: bgra)
         case let .windowPicture(id, contentWidth, contentHeight, update):
-            windows[id]?.remoteView.paint(contentWidth: contentWidth, contentHeight: contentHeight, update)
+            // Pixels of the whole desktop or window always come first, also after a resize.
+            (desktop?.view ?? windows[id]?.remoteView)?.paint(contentWidth: contentWidth, contentHeight: contentHeight, update)
         case let .windowScroll(id, move, rows):
-            windows[id]?.remoteView.scroll(move, rows: rows)
+            (desktop?.view ?? windows[id]?.remoteView)?.scroll(move, rows: rows)
         case let .activeWindow(id):
             activeWindowChanged(id)
         case let .zOrder(ids):

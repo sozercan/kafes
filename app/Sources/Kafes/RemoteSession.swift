@@ -243,6 +243,10 @@ private final class Relay {
             })
             Relay.from(context).paint(id, width, height, region, pixels)
         }
+        callbacks.frame = { context, open in
+            let budget = Relay.from(context).budget
+            if open { budget.beginGroup() } else { budget.endGroup() }
+        }
         callbacks.window_scroll = { context, id, width, height, region, rows, count in
             guard let rows, count == Int(region.height) else { return }
             FrameTrace.mark("Scroll ready", windowID: id)
