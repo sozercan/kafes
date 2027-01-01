@@ -15,12 +15,12 @@ import Foundation
 struct ScrollMotion {
     struct Step {
         let viewport: CGRect
-        /// The part that moved with the last step, which is all that the last presentation has of the page.
-        let shown: CGRect
         /// How far the page moves on the screen.
         let advance: Int
         /// How far the bitmap of Windows is from that. Negative if the page is past it.
         let remaining: Int
+        /// The part of the page that the last presentation moved, if that was not all of it.
+        var shown: CGRect?
     }
 
     /// Per second. An even scroll is behind Windows by twice the inverse, which is 80 ms.
@@ -67,7 +67,6 @@ struct ScrollMotion {
     private var lastStep: TimeInterval = 0
     private var steps = 0
     private var viewport = CGRect.zero
-    private var shown: CGRect?
     private var speed = 0.0
     /// What the page on the screen still has to move.
     private var gap = 0.0
@@ -121,7 +120,6 @@ struct ScrollMotion {
     }
 
     private mutating func begin(at time: TimeInterval) {
-        shown = nil
         (isMoving, lastStep, steps, speed, gap, lead, hand, coast, remaining) = (true, time, 0, 0, 0, 0, 0, 0, 0)
     }
 
@@ -190,7 +188,6 @@ struct ScrollMotion {
         }
         let before = remaining, most = Int(viewport.height)
         remaining = min(max(Int((gap + hand - ahead).rounded()), -most), most)
-        defer { shown = viewport }
-        return Step(viewport: viewport, shown: shown ?? viewport, advance: before - remaining, remaining: remaining)
+        return Step(viewport: viewport, advance: before - remaining, remaining: remaining)
     }
 }

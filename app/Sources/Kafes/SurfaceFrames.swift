@@ -20,6 +20,8 @@ final class SurfaceFrames {
     /// Whether the page on the screen is not where the bitmap has it. A scroll that was canceled leaves it
     /// there until the next presentation, and another cannot start from that.
     private var isDisplaced = false
+    /// The part of the page that moved with what is on the screen.
+    private var shown: CGRect?
     // Intermediate buffers stay dirty until restored to the server image.
     // Track actual deliveries separately so stationary ticks need no copy.
     private var receivedUpdate = false
@@ -36,7 +38,7 @@ final class SurfaceFrames {
     /// For a window that got another bitmap.
     func reset() {
         motion = ScrollMotion()
-        isDisplaced = false
+        (isDisplaced, shown) = (false, nil)
         buffers.removeAll()
     }
 
@@ -76,7 +78,7 @@ final class SurfaceFrames {
     func next(of surface: WindowSurface, at time: TimeInterval) -> Frame {
         let current = front()
         if motion.isMoving, !buffers.contains(where: { $0.storage === current }) { motion.finish() }
-        let step = motion.step(at: time).map { ScrollMotion.Step(viewport: $0.viewport, shown: $0.shown, advance: $0.advance + missed, remaining: $0.remaining) }
+        let step = motion.step(at: time).map { ScrollMotion.Step(viewport: $0.viewport, advance: $0.advance + missed, remaining: $0.remaining, shown: shown) }
         missed = 0
         defer {
             lastPresentation = CACurrentMediaTime()
@@ -89,6 +91,7 @@ final class SurfaceFrames {
         switch surface.frame(in: &buffers, replacing: current, limit: 3, scroll: step) {
         case let .ready(image):
             isDisplaced = (step?.remaining ?? 0) != 0
+            shown = isDisplaced ? step?.viewport : nil
             return .ready(image)
         case .busy:
             missed = step?.advance ?? 0
@@ -96,7 +99,7 @@ final class SurfaceFrames {
             return .busy
         case .unavailable:
             motion.finish()
-            isDisplaced = false
+            (isDisplaced, shown) = (false, nil)
             return .unavailable
         }
     }

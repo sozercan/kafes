@@ -281,7 +281,7 @@ final class WindowSurface {
                   abs(scroll.remaining) <= Int(area.height) else { return false }
             let parts = area.divided(atDistance: CGFloat(abs(scroll.remaining)),
                                      from: scroll.remaining > 0 ? .minYEdge : .maxYEdge)
-            let known = parts.slice.intersection(area.intersection(scroll.shown).offsetBy(dx: 0, dy: CGFloat(-scroll.advance)))
+            let known = parts.slice.intersection(area.intersection(scroll.shown ?? area).offsetBy(dx: 0, dy: CGFloat(-scroll.advance)))
             unknown = (parts.slice.subtracting(known), Int(scroll.remaining > 0 ? area.minY : area.maxY - 1))
             copyRect(known, from: previous, offset: scroll.advance)
             copyRect(parts.remainder, from: storage, offset: -scroll.remaining)

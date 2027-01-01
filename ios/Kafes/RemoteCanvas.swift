@@ -894,6 +894,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     }
 
     func releaseInput() {
+        touched?.cancelScroll()
+        touched = nil
         lens.removeFromSuperview()
         if let pressing {
             self.pressing = nil

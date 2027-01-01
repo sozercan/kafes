@@ -151,7 +151,7 @@ final class ScrollMotionTests: XCTestCase {
         XCTAssertLessThanOrEqual(dirty.count, 128)
         XCTAssertLessThan(dirty.reduce(0) { $0 + $1.width * $1.height }, CGFloat(surface.width * surface.height) / 3)
 
-        let step = ScrollMotion.Step(viewport: viewport, shown: viewport, advance: 1, remaining: 2)
+        let step = ScrollMotion.Step(viewport: viewport, advance: 1, remaining: 2)
         guard case let .ready(intermediate) = surface.frame(in: &buffers, replacing: second, limit: 2, scroll: step)
         else { return XCTFail() }
         XCTAssertTrue(intermediate === first)
@@ -460,7 +460,7 @@ final class ScrollMotionTests: XCTestCase {
             paint(KafesRect(x: Int32(random(0..<900)), y: Int32(random(0..<900)), width: 300, height: 90))
             // In turn with what the front lacks, and without.
             let page = CGRect(x: left, y: 60, width: width - left - 100, height: height - 120)
-            let step = ScrollMotion.Step(viewport: page, shown: page, advance: random(0..<40), remaining: random(-80..<80))
+            let step = ScrollMotion.Step(viewport: page, advance: random(0..<40), remaining: random(-80..<80))
             var images: [IOSurface] = []
             for isInBackground in [false, true] {
                 PictureRenderer.isInBackground = isInBackground
@@ -486,13 +486,54 @@ final class ScrollMotionTests: XCTestCase {
         XCTAssertTrue(surface.copy(to: front, dirty: [full]))
         fill(0xff00_0002)
         let page = CGRect(x: 3, y: 8, width: 64, height: 100)
-        for (shown, strip) in [(page, UInt32(0xff00_0001)), (CGRect(x: 3, y: 8, width: 64, height: 50), 0xff00_0002)] {
-            let step = ScrollMotion.Step(viewport: page, shown: shown, advance: 1, remaining: -7)
+        for (shown, strip) in [(nil as CGRect?, UInt32(0xff00_0001)), (CGRect(x: 3, y: 8, width: 64, height: 50), 0xff00_0002)] {
+            let step = ScrollMotion.Step(viewport: page, advance: 1, remaining: -7, shown: shown)
             XCTAssertTrue(surface.copy(to: back, dirty: [full], scroll: step, previous: front))
             XCTAssertEqual(back.lock(options: .readOnly, seed: nil), 0)
             XCTAssertEqual((back.baseAddress + 103 * back.bytesPerRow + 12).load(as: UInt32.self), strip)
             _ = back.unlock(options: .readOnly, seed: nil)
         }
+    }
+
+    func testAPageThatGrowsWhileAllBuffersAreBusyTakesNoRowsThatHaveNotMoved() throws {
+        let surface = try XCTUnwrap(WindowSurface(width: 72, height: 116))
+        func fill(_ value: UInt32) {
+            let pixels = [UInt32](repeating: value, count: 72 * 116)
+            XCTAssertTrue(surface.write(region: KafesRect(x: 0, y: 0, width: 72, height: 116), bgra: pixels.withUnsafeBytes { Data($0) }))
+        }
+        var front: IOSurface?, held: [IOSurface] = []
+        let frames = SurfaceFrames { front }
+        var time = CACurrentMediaTime()
+        func present() -> Bool {
+            time += 1.0 / 120
+            guard case let .ready(image) = frames.next(of: surface, at: time) else { return false }
+            front = image
+            return true
+        }
+        func scrollUp(_ region: KafesRect) {
+            let rows = (0..<Int(region.height)).map { UInt16(Int(region.y) + $0 - 14) }.withUnsafeBytes { Data($0) }
+            let move = WindowScroll(contentWidth: 72, contentHeight: 116, region: region)
+            XCTAssertTrue(surface.scroll(move, rows: rows))
+            frames.scrolled(move, rows: rows)
+        }
+        fill(0xff00_0001)
+        XCTAssertTrue(present())
+        frames.wheel(1)
+        scrollUp(KafesRect(x: 3, y: 22, width: 64, height: 40))
+        // The compositor takes each buffer until there is no other.
+        for _ in 0..<3 where present() { if let front { front.incrementUseCount(); held.append(front) } }
+        fill(0xff00_0002)
+        frames.painted(KafesRect(x: 0, y: 0, width: 72, height: 116))
+        scrollUp(KafesRect(x: 3, y: 22, width: 64, height: 86))
+        XCTAssertFalse(present())
+        held.dropLast().forEach { $0.decrementUseCount() }
+        XCTAssertTrue(present())
+        held.last?.decrementUseCount()
+        let image = try XCTUnwrap(front)
+        XCTAssertEqual(image.lock(options: .readOnly, seed: nil), 0)
+        defer { _ = image.unlock(options: .readOnly, seed: nil) }
+        // Below what moved before. It has the new color, from Windows or as the color of the page.
+        for y in 76..<108 { XCTAssertEqual((image.baseAddress + y * image.bytesPerRow + 12).load(as: UInt32.self), 0xff00_0002, "row \(y)") }
     }
 
     func testAScrollDoesNotStartFromACanceledOne() throws {
