@@ -350,7 +350,8 @@ final class WindowSurface {
         }
         var counts: [UInt32: Int] = [:]
         for x in Swift.stride(from: 0, to: width, by: 8) { counts[line[x], default: 0] += 1 }
-        guard var color = counts.max(by: { $0.value < $1.value })?.key else { return }
+        // Always the same of several, or it would flicker.
+        guard var color = counts.max(by: { ($0.value, $0.key) < ($1.value, $1.key) })?.key else { return }
         for y in Int(region.minY)..<Int(region.maxY) {
             memset_pattern4(base + y * stride + left * 4, &color, width * 4)
         }
