@@ -2355,7 +2355,7 @@ dependencies = [
 name = "kafes-helper"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "serde",
  "serde_json",
  "windows",
@@ -2391,7 +2391,7 @@ dependencies = [
 name = "kafes-setup"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "embed-manifest",
  "miniz_oxide 0.8.9",
  "serde",
