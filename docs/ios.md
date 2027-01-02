@@ -152,6 +152,10 @@ scrolls a page and draws in Paint, touching and holding is a right-click, and tw
 the app can do that. While the on-screen keyboard covers a part of the app, two fingers move the
 picture instead.
 
+Once a page has scrolled with your finger, Kafes moves it with the next swipe before the PC answers.
+The edge of the page can stay empty for a moment until the PC sends that part. With **Reduce Motion**
+in the iOS settings, a page moves only as the PC sends it.
+
 A mouse, a trackpad and Apple Pencil work too. Fold an iPhone Duo like a laptop to put Windows above
 the fold. Below it are the open apps, keyboard button, Windows keys and a trackpad. Tap to click,
 touch and hold then move to drag, tap with two fingers to right-click, slide two fingers to scroll,

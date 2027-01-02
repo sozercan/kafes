@@ -181,20 +181,15 @@ final class SurfaceView: NSView {
     var surface: WindowSurface? {
         didSet {
             cancelScroll()
-            buffers.removeAll()
+            frames.reset()
             needsDisplay = true
         }
     }
 
-    private var buffers: [WindowSurface.Buffer] = []
-    private static let quietTime: TimeInterval = 1
-    private var lastPresentation: TimeInterval = 0
-    private var isTrimming = false
-    private var motion = ScrollMotion()
+    private lazy var frames = SurfaceFrames { [weak self] in self?.layer?.contents as? IOSurface }
     private var stopRefreshing: (() -> Void)?
-    // Intermediate buffers stay dirty until restored to the server image.
-    // Track actual deliveries separately so stationary ticks need no copy.
-    private var receivedUpdate = false
+    /// When the display shows what is drawn next.
+    private var shownAt: TimeInterval?
 
     override var wantsUpdateLayer: Bool { true }
 
@@ -203,14 +198,14 @@ final class SurfaceView: NSView {
             cancelScroll()
             return
         }
-        let moving = motion.isMoving
-        motion.wheel(units, at: CACurrentMediaTime())
-        if moving && !motion.isMoving { needsDisplay = true }
+        let moving = frames.isMoving
+        frames.wheel(units)
+        if moving && !frames.isMoving { needsDisplay = true }
     }
 
     func cancelScroll() {
-        if motion.isMoving { needsDisplay = true }
-        motion = ScrollMotion()
+        if frames.isMoving { needsDisplay = true }
+        frames.cancelScroll()
         refreshWhileMoving()
     }
 
@@ -225,7 +220,7 @@ final class SurfaceView: NSView {
     }
 
     private func refreshWhileMoving() {
-        guard motion.isMoving else {
+        guard frames.isMoving else {
             stopRefreshing?()
             stopRefreshing = nil
             return
@@ -246,39 +241,33 @@ final class SurfaceView: NSView {
     @objc private func refresh(_ sender: AnyObject) {
         // Occluded windows may stop receiving updateLayer calls while the
         // timer is still running. Don't keep waking them indefinitely.
-        if !motion.hasWork(at: CACurrentMediaTime()) {
-            motion.finish()
-            refreshWhileMoving()
-        }
+        frames.settle()
+        if !frames.isMoving { refreshWhileMoving() }
+        if #available(macOS 14, *) { shownAt = (sender as? CADisplayLink)?.targetTimestamp }
         needsDisplay = true
     }
 
-    private func isCurrent(_ image: IOSurface?) -> Bool {
-        buffers.contains { $0.storage === image && $0.dirty.isEmpty }
-    }
-
     func scrolled(_ move: WindowScroll, rows: Data) {
-        // After a reversal, reset or replacement paint, first present the
-        // exact bitmap. An intermediate frame no longer has a known offset.
-        if motion.isMoving || isCurrent(layer?.contents as? IOSurface) {
-            motion.received(move, rows: rows, at: CACurrentMediaTime())
-        }
-        invalidate(move.region)
+        frames.scrolled(move, rows: rows)
+        changed()
     }
 
     /// Marks `region` of the surface, in its pixels from the top-left corner, as changed.
     func surfaceChanged(in region: KafesRect) {
-        invalidate(region)
-        motion.painted(region.cgRect)
+        frames.painted(region)
+        changed()
     }
 
-    private func invalidate(_ region: KafesRect) {
-        receivedUpdate = true
-        for index in buffers.indices { buffers[index].invalidate(region.cgRect) }
-        needsDisplay = true
+    /// While a page moves, each refresh shows all changes. Another picture between two of them
+    /// would have its step at the wrong time.
+    private func changed() {
+        if stopRefreshing == nil { needsDisplay = true }
     }
 
-    override func updateLayer() { present(at: CACurrentMediaTime()) }
+    override func updateLayer() {
+        present(at: shownAt ?? CACurrentMediaTime())
+        shownAt = nil
+    }
 
     func present(at time: TimeInterval) {
         guard let layer else { return }
@@ -289,44 +278,15 @@ final class SurfaceView: NSView {
         let scaled = window is WorkspaceWindow || (window as? RemoteWindow)?.isOnAnotherScale == true
         layer.minificationFilter = scaled ? .linear : .nearest
         layer.magnificationFilter = .nearest
-        let current = layer.contents as? IOSurface
-        if motion.isMoving, !buffers.contains(where: { $0.storage === current }) { motion.finish() }
-        let moving = motion.isMoving
-        let step = moving ? motion.step(at: time) : nil
-        defer {
-            lastPresentation = CACurrentMediaTime()
-            if buffers.count > 2 { trimWhenQuiet() }
-            refreshWhileMoving()
-        }
-        if step == nil && isCurrent(current) { return }
-        if step?.advance == 0 && !receivedUpdate { return }
-        // During resize or scrolling the compositor can still be reading both buffers.
-        switch surface.frame(in: &buffers, replacing: current, limit: 3, scroll: step) {
+        if frames.isMoving, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { frames.cancelScroll() }
+        defer { refreshWhileMoving() }
+        switch frames.next(of: surface, at: time) {
+        case .unchanged: return
         case let .ready(image): layer.contents = image
-        case .busy, .unavailable:
-            motion.finish()
-            layer.contents = surface.makeImage()
+        case .busy where frames.isMoving: return // The next refresh shows it.
+        case .busy, .unavailable: layer.contents = surface.makeImage()
         }
-        receivedUpdate = false
         FrameTrace.mark("Layer updated", windowID: (self.window as? RemoteWindow)?.info.id)
-    }
-
-    /// A new buffer needs a copy of the whole window, so keep the third while frames still come.
-    private func trimWhenQuiet() {
-        guard !isTrimming else { return }
-        isTrimming = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.quietTime) { [weak self] in
-            guard let self else { return }
-            isTrimming = false
-            guard buffers.count > 2 else { return }
-            let front = layer?.contents as? IOSurface
-            // Dropping a busy buffer would let the next paint allocate a fourth.
-            guard !motion.isMoving, CACurrentMediaTime() - lastPresentation >= Self.quietTime,
-                  let spare = buffers.firstIndex(where: { $0.storage !== front && !$0.storage.isInUse }) else {
-                return trimWhenQuiet()
-            }
-            buffers.remove(at: spare)
-        }
     }
 
     // AppKit also draws into offscreen contexts for printing and snapshots.

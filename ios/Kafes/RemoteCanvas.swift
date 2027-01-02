@@ -113,6 +113,13 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
         link?.isPaused = false
     }
 
+    func scrolled(_ id: UInt32, _ move: WindowScroll, rows: Data) {
+        guard let presenter = presenters[id] else { return }
+        presenter.scrolled(move, rows: rows)
+        setRate()
+        link?.isPaused = false
+    }
+
     private func drawFrame(_ link: CADisplayLink) {
         guard visible else { link.isPaused = true; return }
         CATransaction.begin()
@@ -123,8 +130,19 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
             needsArranging = false
             arrange()
         }
-        for presenter in presenters.values { presenter.present() }
-        link.isPaused = !presenters.values.contains(where: \.isDirty) && momentum == .zero
+        for presenter in presenters.values { presenter.present(at: link.targetTimestamp) }
+        setRate()
+        link.isPaused = !presenters.values.contains(where: \.needsFrame) && momentum == .zero && touched == nil
+    }
+
+    /// The window under a finger, which can scroll a page.
+    private var touched: SurfacePresenter?
+
+    /// iOS decides the rate otherwise, which saves power.
+    private func setRate() {
+        let isMoving = touched != nil || momentum != .zero || presenters.values.contains(where: \.isMoving)
+        let range = isMoving ? CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120) : .default
+        if let link, link.preferredFrameRateRange != range { link.preferredFrameRateRange = range }
     }
 
     private func arrange() {
@@ -563,6 +581,7 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     private func scroll(by offset: CGPoint, speed: CGFloat = 0.4) {
         let units = wheel.units(x: offset.x * speed, y: offset.y * speed, precise: true)
+        if units.vertical != 0 { presenters.values.forEach { $0.wheel(units.vertical) } }
         connection.wheel(vertical: units.vertical, horizontal: units.horizontal, in: appWindow)
     }
 
@@ -603,6 +622,20 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
+        if usesTouch, let finger = touches.first, finger.type == .direct {
+            // Two fingers zoom.
+            let isAlone = event?.touches(for: self)?.count == 1
+            if isAlone {
+                let point = layer.convert(finger.location(in: self), to: content)
+                touched = presenters.values.filter { $0.layer.frame.contains(point) }.max { $0.layer.zPosition < $1.layer.zPosition }
+                touched?.fingerDown(at: content.convert(point, to: touched?.layer))
+            } else {
+                presenters.values.forEach { $0.cancelScroll() }
+            }
+            // iOS tells of a finger with each refresh.
+            setRate()
+            link?.isPaused = false
+        }
         send(touches, .started, event)
         guard pressing == nil, let touch = touches.first(where: { $0.type != .direct }) else { return }
         var button = RemoteInput.Button.left
@@ -620,6 +653,16 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
+        if usesTouch, let finger = touches.first, finger.type == .direct {
+            let isAlone = event?.touches(for: self)?.count == 1
+            if isAlone, let touched {
+                touched.fingerMoved(to: layer.convert(finger.location(in: self), to: touched.layer))
+            } else if !isAlone {
+                presenters.values.forEach { $0.cancelScroll() }
+            }
+            setRate()
+            link?.isPaused = false
+        }
         send(touches, .moved, event)
         guard let pressing, touches.contains(pressing.touch) else { return }
         for touch in event?.coalescedTouches(for: pressing.touch) ?? [pressing.touch] {
@@ -632,13 +675,23 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
         send(touches, .ended, event)
+        endTouch(event)
         endPress(touches)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
         send(touches, .canceled, event)
+        endTouch(event, isCanceled: true)
         endPress(touches)
+    }
+
+    private func endTouch(_ event: UIEvent?, isCanceled: Bool = false) {
+        // Others can be on another view, which then hears of their end.
+        let isOver = event?.touches(for: self)?.allSatisfy { $0.phase == .ended || $0.phase == .cancelled } ?? true
+        guard let touched, isOver else { return }
+        self.touched = nil
+        if isCanceled { touched.cancelScroll() } else { touched.fingerUp() }
     }
 
     private func endPress(_ touches: Set<UITouch>) {
@@ -841,6 +894,8 @@ final class RemoteCanvas: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPoi
     }
 
     func releaseInput() {
+        touched?.cancelScroll()
+        touched = nil
         lens.removeFromSuperview()
         if let pressing {
             self.pressing = nil

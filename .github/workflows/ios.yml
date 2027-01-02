@@ -26,6 +26,7 @@ on:
       - 'app/Sources/Kafes/ServerTrust.swift'
       - 'app/Sources/Kafes/SharedPicture.swift'
       - 'app/Sources/Kafes/Shortcuts.swift'
+      - 'app/Sources/Kafes/SurfaceFrames.swift'
       - 'app/Sources/Kafes/Tailcat.swift'
       - 'app/Sources/Kafes/WindowSurface.swift'
       - 'app/Sources/Kafes/WindowsNotifications.swift'
